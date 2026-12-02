@@ -9,7 +9,7 @@
 
 **大部分功能可纯手动完成，AI 按需开启。** 大纲导航、缩写表、离线正则、手动标注、笔记编辑和课题工作台都不需要 API Key；需要 AI 辅助时，可以填自己的模型 API，也可以连接电脑上已有的本机 Agent。
 
-> 想先看实际手感，可直接打开 **[官网交互体验](https://coolcoldplay.github.io/Brevess/#features)**：基于真实侧栏与工作台界面，可试划句、翻译备注、展开 Figure / Panel、问答、编辑笔记并把材料拖入课题。无需登录或填 Key，AI 结果为预置示例。
+> [查看 r23.19.9 实装截图](https://coolcoldplay.github.io/Brevess/#installed)。想试操作，可直接打开 **[官网交互体验](https://coolcoldplay.github.io/Brevess/#features)**：基于真实侧栏与工作台界面，可试划句、翻译备注、展开 Figure / Panel、问答、编辑笔记并把材料拖入课题。无需登录或填 Key，AI 结果为预置示例。
 
 ---
 
@@ -19,13 +19,13 @@
 
 打开论文网页后点击扩展图标，右侧会呼出侧栏。五个模块按读一篇论文的自然顺序排列，所有摘要、高亮和问答引用都保留到原文的跳转锚点。
 
-以下截图均取自 **AlphaFold 2 的 Nature 原论文**，其中解图与问答为模型实际生成的阅读示例，大纲、高亮和笔记展示同一篇论文的阅读过程。
+下图截自 **r23.19.9** 在 macOS 上的 Chrome for Testing 和 Microsoft Edge。网页使用项目自制的演示论文，PDF 使用一篇开放获取论文。点击图片可看原尺寸，官网也可切换[六组中英文实装画面](https://coolcoldplay.github.io/Brevess/#installed)。
 
 ### 1. 大纲：先看清结构，再决定精读哪段
 
 自动提取论文的分层标题树和全文缩写表（纯本地解析，不消耗 Token），点击标题或缩写直接跳转原文。需要快速过内容时，可按整篇或单段调用 AI 生成概述，点一下概述即可回到对应段落。
 
-![大纲：AlphaFold 原文与段落概述并排阅读](docs/assets/site/real-navigation-after.webp)
+[![在 Chrome 侧栏展开自制演示论文的大纲](docs/assets/site/r23-19-9/outline-zh-CN.webp)](docs/assets/site/r23-19-9/outline-zh-CN.webp)
 
 [亲手体验大纲](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -33,7 +33,7 @@
 
 自动高亮支持**离线正则**和 **LLM 精确模式**，内置快速主线、机制证据链、批判性审读、综述脉络等分析视角；分析完成后可直接在本地调整置信度筛选，不会重复请求接口。手动划句可自定义类别并写备注。自动识别用粗下划线，手动标注用荧光笔背景，重叠时也能区分清楚。
 
-![高亮：在 AlphaFold 原文中提取关键信息](docs/assets/site/real-highlights-after.webp)
+[![在 Edge 中保存手工高亮，侧栏显示摘句](docs/assets/site/r23-19-9/manual-highlight-zh-CN.webp)](docs/assets/site/r23-19-9/manual-highlight-zh-CN.webp)
 
 [亲手体验高亮](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -41,7 +41,7 @@
 
 先在本地从网页结构和图注中生成 Figure / Panel 目录，支持高清原图缩放查看。接入视觉模型后，可以逐个 Panel 拆看实验目的、设计、观察与结论，也支持整图深度审读或把多张主图串成论证链。对解读有疑问可以继续追问，或者直接手动修订；若模型不支持视觉或图片受权限限制，会明确回退到图注和正文，不把纯文本分析伪装成看图。
 
-![解图：AlphaFold Figure 1 与真实 Panel 解读](docs/assets/site/r27-figures-after.webp)
+[![在 Edge 的 PDF 图目录点击图 1，跳到论文结构示意图原页](docs/assets/site/r23-19-9/figures-zh-CN.webp)](docs/assets/site/r23-19-9/figures-zh-CN.webp)
 
 [亲手体验解图](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -49,7 +49,7 @@
 
 在侧栏结合论文内容向大模型追问方法细节与结论边界：输入 `@` 可限定章节，输入 `/` 可调用自定义快捷提示词，回答里的引用点一下就能跳回正文核实。也支持用自然语言直接让模型在正文中“查找并高亮”。每轮对话都可以随时切换不同的模型或本机 Agent。
 
-![问答：AlphaFold 原文与侧栏中的 DeepSeek 讨论、解释和引用](docs/assets/site/r27-chat-citation.webp)
+早期 r27 留有一组基于 AlphaFold 原论文生成的问答，可查看[原始 DeepSeek 回答与引用](docs/assets/site/r27-chat-citation.webp)。
 
 [亲手体验问答](https://coolcoldplay.github.io/Brevess/#features) · [查看宽表格展开示例](docs/assets/site/r27-chat-table.webp)
 
@@ -57,11 +57,11 @@
 
 围绕研究背景、科学问题、关键证据和主要发现沉淀单篇笔记。编辑区支持表格、插图、原文划句编号，输入 `@F1A` 或 `@FS1A` 可直接引用已识别的主图或补图 Panel。可以完全自己写，也可以让 AI 先按正文起草，再手动调整。
 
-![笔记：将 AlphaFold 阅读所得整理为知识结构](docs/assets/site/real-notes-after.webp)
+[![在 Chrome 中一边读原文，一边写下研究背景与问题](docs/assets/site/r23-19-9/notes-zh-CN.webp)](docs/assets/site/r23-19-9/notes-zh-CN.webp)
 
 [亲手体验笔记](https://coolcoldplay.github.io/Brevess/#features)
 
-<sub>论文及图表：Jumper et al., [Nature (2021)](https://www.nature.com/articles/s41586-021-03819-2)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。截图保留模型原始输出未改写；官网交互体验中的 AI 结果为预置示例。详见[素材记录与限制](docs/media/alphafold-r27.md)。</sub>
+<sub>PDF 截图展示 Mensh 与 Kording 的《[Ten simple rules for structuring papers](https://doi.org/10.1371/journal.pcbi.1005619)》（PLOS Computational Biology，2017），图 1 采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。截图裁切了浏览器外框并缩放。上方两条笔记为本次手工输入。历史 AlphaFold 问答的出处与许可见[原始素材记录](docs/media/alphafold-r27.md)。</sub>
 
 ---
 
@@ -71,19 +71,16 @@
 
 单篇论文保存后，你的高亮、图解和笔记会沉淀到课题工作台，不再散落在浏览器标签页里。四个模块对应研究推进的不同环节：
 
-| [1. 文献雷达](https://coolcoldplay.github.io/Brevess/#workbench) | [2. 文献总库](https://coolcoldplay.github.io/Brevess/#workbench) |
-| :---: | :---: |
-| ![文献雷达操作示例](docs/assets/site/wb-radar-poster.webp) | ![文献总库操作示例](docs/assets/site/wb-library-poster.webp) |
-| 保存检索式，追踪新文献与阅读状态，管好“看什么”。 | 汇集已读文献、来源信息与阅读记录，方便按课题检索复用。 |
+文献雷达用来保存检索式并追踪新文献，文献总库用于回看已读材料。下面两张图来自 r23.19.9 内置的示例课题。
 
-| [3. 假说梳理](https://coolcoldplay.github.io/Brevess/#workbench) | [4. 组图规划](https://coolcoldplay.github.io/Brevess/#workbench) |
-| :---: | :---: |
-| ![假说梳理操作示例](docs/assets/site/wb-hypothesis-poster.webp) | ![组图规划操作示例](docs/assets/site/wb-figures-poster.webp) |
-| 在画布上用节点与连线组织机制逻辑，直接挂接原文证据。 | 按 Figure / Panel 排布实验设计与论证顺序，提前搭好论文骨架。 |
+| 假说梳理 | 组图规划 |
+| --- | --- |
+| [![Chrome 中的示例假说画布](docs/assets/site/r23-19-9/hypothesis-zh-CN.webp)](docs/assets/site/r23-19-9/hypothesis-zh-CN.webp) | [![Edge 中的示例组图计划](docs/assets/site/r23-19-9/plan-zh-CN.webp)](docs/assets/site/r23-19-9/plan-zh-CN.webp) |
+| 用节点和连线记录假说与分支。 | 按 Figure 与 Panel 安排实验依据。 |
 
 工作台同样可以从手动整理开始，按需让 AI 辅助补充思路；支持多套方案、本机保存、撤销重做与导入导出。
 
-<sub>以上工作台截图为**早期版本实录**。点击上方模块标题可进入使用 r18 界面组件的[官网工作台](https://coolcoldplay.github.io/Brevess/#workbench)，体验材料引用、画布编辑和撤销。</sub>
+<sub>[官网交互工作台](https://coolcoldplay.github.io/Brevess/#workbench) 使用 r18 界面和预置材料，可试材料引用、画布编辑和撤销。</sub>
 
 ---
 
