@@ -100,6 +100,7 @@
     if (doi) aliases.push(`doi:${doi}`);
     if (pmid) aliases.push(`pmid:${pmid}`);
     if (boundedString(record.sourceId, 700, false) && !/\s/u.test(record.sourceId)) aliases.push(`source:${record.sourceId}`);
+    if (record.sourceKind==='radar' && boundedString(record.queueSourceId,700,false) && /^reading-queue:\S+$/u.test(record.queueSourceId)) aliases.push('source:'+record.queueSourceId);
     for (const document of Array.isArray(record.sourceDocuments) ? record.sourceDocuments : []) {
       if (record.inventoryOnly !== true && document?.inventoryOnly !== true && /^workspace:[a-f0-9]{64}$/u.test(document?.workspaceId || '')) {
         aliases.push(document.workspaceId);
@@ -107,6 +108,7 @@
     }
     return unique(aliases).sort();
   }
+  const validProjectId = id => typeof id==='string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id);
   function normalizeFields(fields) {
     assert(plain(fields), 'LIBRARY_CATALOG_FIELDS_INVALID');
     for (const [key, value] of Object.entries(fields)) assert(FIELDS.includes(key) &&
@@ -206,12 +208,14 @@
       }
     }
     for (const entry of value.entries) {
-      onlyKeys(entry, ['id', 'aliases', 'addedAt', 'fields', 'tagIds', 'attachments', 'removedAt']);
+      onlyKeys(entry, ['id', 'aliases', 'addedAt', 'fields', 'tagIds', 'projectIds', 'excludedQueueProjects', 'attachments', 'removedAt']);
       id(entry.id, 'entry'); assert(!entryIds.has(entry.id)); entryIds.add(entry.id);
       const normalized = normalizeAliases(entry.aliases);
       assert(JSON.stringify(normalized) === JSON.stringify(entry.aliases), 'LIBRARY_CATALOG_ALIASES_INVALID');
       for (const alias of entry.aliases) { assert(!aliases.has(alias), 'LIBRARY_CATALOG_IDENTITY_CONFLICT'); aliases.add(alias); }
       timestamp(entry.addedAt); timestamp(entry.removedAt); normalizeFields(entry.fields);
+      if(own(entry,'projectIds')) assert(Array.isArray(entry.projectIds) && entry.projectIds.every(validProjectId) && unique(entry.projectIds).length===entry.projectIds.length, 'LIBRARY_CATALOG_PROJECT_INVALID');
+      if(own(entry,'excludedQueueProjects')) assert(Array.isArray(entry.excludedQueueProjects) && entry.excludedQueueProjects.every(validProjectId), 'LIBRARY_CATALOG_PROJECT_INVALID');
       assert(Array.isArray(entry.tagIds) && entry.tagIds.every(tagId => tagIds.has(tagId)) && unique(entry.tagIds).length === entry.tagIds.length);
       for (const group of value.groups.filter(group => group.mode === 'single')) {
         assert(group.tags.filter(tag => !tag.removedAt && entry.tagIds.includes(tag.id)).length <= 1, 'LIBRARY_CATALOG_SINGLE_SELECTION');
@@ -249,7 +253,7 @@
     assert(plain(request) && Number.isSafeInteger(request.expectedRevision) && request.expectedRevision >= 0 && boundedString(request.idempotencyKey, 200, false) && plain(request.command),
       'LIBRARY_CATALOG_REQUEST_INVALID');
     const commandKeys = {
-      'entry.types.fill': ['rows'], 'entry.create': ['aliases', 'addedAt', 'fields'], 'entry.aliases.add': ['entryId', 'aliases'],
+      'entry.classify': ['aliases','addProjects','removeProjects','addTags','removeTags','newTags'], 'entry.types.fill': ['rows'], 'entry.create': ['aliases', 'addedAt', 'fields'], 'entry.aliases.add': ['entryId', 'aliases'],
       'entry.update': ['entryId', 'fields', 'clearOverrides', 'addedAt'], 'entry.remove': ['entryId'], 'entry.restore': ['entryId'],
       'group.create': ['name', 'mode'], 'group.update': ['groupId', 'name', 'mode'], 'group.remove': ['groupId'], 'group.restore': ['groupId'],
       'tag.create': ['groupId', 'name'], 'tag.update': ['groupId', 'tagId', 'name'], 'tag.remove': ['groupId', 'tagId'], 'tag.restore': ['groupId', 'tagId'],
@@ -279,6 +283,41 @@
     };
     let targetId = null;
     switch (command.type) {
+      case 'entry.classify': {
+        const aliases=normalizeAliases(command.aliases);
+        const matches=state.entries.filter(entry=>entry.aliases.some(alias=>aliases.includes(alias)));
+        assert(matches.length<=1,'LIBRARY_CATALOG_IDENTITY_CONFLICT');
+        let entry=matches[0];
+        if(!entry){
+          entry={id:id(createId('entry'),'entry'),aliases,addedAt:at,fields:{},tagIds:[],attachments:[],removedAt:null};
+          state.entries.push(entry);
+        }
+        assert(!entry.removedAt,'LIBRARY_CATALOG_ENTRY_REMOVED');
+        entry.aliases=normalizeAliases([...entry.aliases,...aliases]);
+        const activeTagIds=new Set(state.groups.filter(g=>!g.removedAt).flatMap(g=>g.tags.filter(t=>!t.removedAt).map(t=>t.id)));
+        for(const list of [command.addProjects,command.removeProjects])assert(Array.isArray(list)&&list.every(validProjectId),'LIBRARY_CATALOG_PROJECT_INVALID');
+        for(const list of [command.addTags,command.removeTags])assert(Array.isArray(list)&&list.every(t=>activeTagIds.has(t)),'LIBRARY_CATALOG_TAG_NOT_FOUND');
+        assert(Array.isArray(command.newTags)&&command.newTags.length<=100,'LIBRARY_CATALOG_TAG_ASSIGNMENT_INVALID');
+        const added=[...command.addTags];
+        if(command.newTags.length){
+          let group=state.groups.find(g=>!g.removedAt&&g.mode==='multiple'&&g.name==='阅读标签');
+          if(!group){
+            group={id:id(createId('group'),'group'),name:'阅读标签',mode:'multiple',tags:[],removedAt:null};
+            state.groups.push(group);state.preferences.groupOrder.push(group.id);
+          }
+          for(const value of command.newTags){
+            const label=name(value);
+            let tag=group.tags.find(t=>!t.removedAt&&fold(t.name)===fold(label));
+            if(!tag){tag={id:id(createId('tag'),'tag'),name:label,removedAt:null};group.tags.push(tag);}
+            added.push(tag.id);
+          }
+        }
+        entry.tagIds=unique([...entry.tagIds.filter(id=>!command.removeTags.includes(id)),...added]);
+        entry.projectIds=unique([...(entry.projectIds||[]).filter(id=>!command.removeProjects.includes(id)),...command.addProjects]);
+        if(command.removeProjects.length || entry.excludedQueueProjects)
+          entry.excludedQueueProjects=unique([...(entry.excludedQueueProjects||[]),...command.removeProjects]).filter(id=>!command.addProjects.includes(id));
+        targetId=entry.id;break;
+      }
       case 'entry.types.fill': {
         const group = state.groups.find(item => item.id === 'group:document-type' && !item.removedAt);
         assert(group, 'LIBRARY_CATALOG_GROUP_NOT_FOUND');
@@ -429,9 +468,10 @@
       }
       return result;
     });
-    return { aliases, fields, sourceId: record.sourceId || null, sourceKind: record.sourceKind || 'unknown',
+    return { aliases, fields, authorNames: Array.isArray(record.authorNames) ? record.authorNames.filter(name => typeof name === 'string' && name.trim()) : [], sourceId: record.sourceId || null, sourceKind: record.sourceKind || 'unknown',
       addedAt: iso(record.addedAt) ? record.addedAt : null, inventoryOnly: record.inventoryOnly === true,
       legacyTags: unique((Array.isArray(record.tags) ? record.tags : []).filter(tag => boundedString(tag, 4096))), searchText, attachments, sourceDocuments,
+      ...(record.sourceKind==='reading-queue' && validProjectId(record.queueProjectId) ? {queueProjectId:record.queueProjectId}:{}),
       url: safeUrl(record.url) ? record.url : null };
   }
   function projectRow(sources, entry, aliases, catalog, conflict = null) {
@@ -452,7 +492,9 @@
     });
     return { ...fields, entryId: entry?.id || null, viewId: entry?.id || `view:${encodeURIComponent(aliases.join('|'))}`,
       aliases, addedAt: entry ? entry.addedAt : sources.map(source => source.addedAt).filter(Boolean).sort()[0] || null,
-      removedAt: entry?.removedAt || null, sourceRecords: sources, sourceDocuments: sources.flatMap(source => source.sourceDocuments),
+      removedAt: entry?.removedAt || null,
+      projectIds: unique([...(entry?.projectIds||[]),...sources.map(s=>s.queueProjectId).filter(id=>id && !entry?.excludedQueueProjects?.includes(id))]),
+      sourceRecords: sources, sourceDocuments: sources.flatMap(source => source.sourceDocuments),
       legacyTags: unique(sources.flatMap(source => source.legacyTags)), tagGroups,
       tagIds: tagGroups.flatMap(group => group.tags.map(tag => tag.id)), attachments: visibleAttachments,
       searchText: Object.fromEntries(TEXT_SCOPES.map(scope => [scope, sources.filter(source => own(source.searchText, scope)).map(source => source.searchText[scope])])),
@@ -528,7 +570,7 @@
     };
   }
   function queryLibraryCatalog(records, { catalog = createEmptyLibraryCatalog(), conditions = [], match = 'all',
-    sort = catalog.preferences.sort, page = 1, pageSize = 40, includeRemoved = false, evaluateCondition, includeRow } = {}) {
+    sort = catalog.preferences.sort, page = 1, pageSize = 40, includeRemoved = false, allMatches = false, evaluateCondition, includeRow } = {}) {
     assert(Array.isArray(conditions) && conditions.length <= 50 && ['all', 'any'].includes(match) &&
       plain(sort) && (SORT_FIELDS.includes(sort.field) || ['legacyTags','attachments'].includes(sort.field) || catalog.groups.some(g=>g.id===sort.field&&!g.removedAt)) && ['asc', 'desc'].includes(sort.direction) &&
       Number.isSafeInteger(page) && page >= 1 && Number.isSafeInteger(pageSize) && pageSize >= 1 && pageSize <= 500 &&
@@ -570,7 +612,7 @@
     });
     const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize)), current = Math.min(page, pageCount);
     const attachments = visible.flatMap(row => row.attachments);
-    return { items: filtered.slice((current - 1) * pageSize, current * pageSize), page: current, pageSize, pageCount,
+    return { items: allMatches ? filtered : filtered.slice((current - 1) * pageSize, current * pageSize), page: current, pageSize, pageCount,
       matchedCount: filtered.length, totalCount: visible.length, warnings,
       counts: { papers: visible.length, sources: visible.reduce((sum, row) => sum + row.sourceRecords.length, 0),
         pdf: unique(attachments.filter(item => item.kind === 'pdf').map(item => item.assetId)).length,

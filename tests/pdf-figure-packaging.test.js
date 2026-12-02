@@ -13,10 +13,13 @@ test('PDF Figure engine and runtime are pinned by version and SHA-256', () => {
   assert.equal(engine.version, '0.1.0');
   assert.equal(engine.commit, '3d7ad46753d4a315cccd1c2bcab398380e88c534');
   assert.match(engine.jarSha256, /^[a-f0-9]{64}$/);
+  assert.equal(engine.bouncyCastle, '1.87');
+  assert.equal(engine.logging, 'slf4j-jdk14 1.7.36');
+  assert.ok(fs.existsSync(projectFile(engine.securityPatch)));
   assert.equal(engine.imageIo.version, '1.4.0');
   assert.match(engine.imageIo.coreSha256, /^[a-f0-9]{64}$/);
   assert.match(engine.imageIo.jpeg2000Sha256, /^[a-f0-9]{64}$/);
-  assert.equal(runtime.version, '8u492-b09');
+  assert.equal(runtime.version, '8u514-b01');
   assert.match(runtime.archiveSha256, /^[a-f0-9]{64}$/);
 });
 

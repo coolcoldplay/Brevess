@@ -141,8 +141,8 @@ test('normalizes task policies to bounded catalog defaults without credentials',
     customHeaders: { Authorization: 'must-not-copy' }
   }, profiles);
   assert.deepEqual(invalid, {
-    mode: 'global',
-    profileId: null,
+    mode: 'profile',
+    profileId: 'profile_missing',
     reasoningEnabled: false,
     reasoningEffort: 'auto',
     tokenRule: 'auto',
@@ -815,9 +815,12 @@ test('preserves an explicitly empty v5 profile collection', () => {
   assert.equal(settings.globalProfileId, '');
   assert.equal(settings.taskRoutes, undefined);
   assert.deepEqual(Object.keys(settings.taskPolicies), LLM_TASK_IDS);
-  assert.ok(Object.entries(settings.taskPolicies).every(([taskId, policy]) =>
-    policy.mode === (['full_text_translation', 'navigation_title_translation'].includes(taskId) ? 'local' : 'global') && policy.profileId === null
-  ));
+  for (const [taskId,policy] of Object.entries(settings.taskPolicies)) {
+    const figure = ['figure_walkthrough','figure_panel_interpretation','figure_panel_followup'].includes(taskId);
+    const local = ['full_text_translation','navigation_title_translation'].includes(taskId);
+    assert.equal(policy.mode,figure ? 'profile' : local ? 'local' : 'global');
+    assert.equal(policy.profileId,figure ? 'profile_deleted' : null);
+  }
 });
 
 test('falls back to the default profile for malformed v5 profile collections', () => {
@@ -843,7 +846,7 @@ test('falls back to the default profile for malformed v5 profile collections', (
     assert.deepEqual(settings.profileOrder, ['profile_default_openai']);
     assert.equal(settings.globalProfileId, 'profile_default_openai');
     assert.deepEqual(settings.taskPolicies.figure_walkthrough, {
-      mode: 'global', profileId: null, reasoningEnabled: false,
+      mode: 'profile', profileId: 'invalid_entry', reasoningEnabled: false,
       reasoningEffort: 'auto', tokenRule: 'auto', allowTextFallback: false
     });
   });

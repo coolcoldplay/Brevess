@@ -283,7 +283,7 @@ const PaperPDF=(()=>{
       }
       meta.blocks=meta.blocks.filter(b=>!meta.form&&(b.native||(!((b.b[3]<meta.h*.19||b.b[1]>meta.h*.87)&&
         b.b[3]-b.b[1]<meta.h*.14&&b.letterCount<2)))&&(!b.native?!(number===1&&meta.proseCount>9&&b.letterCount<2):true));
-    }finally{c.width=c.height=1;page.cleanup();}
+    }finally{c.width=c.height=1;if(doc.releasePage)doc.releasePage(page);else page.cleanup();}
     delete meta.lines;delete meta.marginText;return meta;
   }
   function collect(pages){
@@ -372,7 +372,7 @@ const PaperPDF=(()=>{
     const c=canvas(Math.max(1,Math.ceil(w*scale)),Math.max(1,Math.ceil(h*scale)));
     try{await page.render({canvas:c,viewport:page.getViewport({scale}),transform:[1,0,0,1,-box[0]*scale,-box[1]*scale],annotationMode:0,background:'white'}).promise;}
     catch(e){c.width=c.height=1;throw e;}
-    finally{page.cleanup();}
+    finally{if(doc.releasePage)doc.releasePage(page);else page.cleanup();}
     return c;
   }
   function hints(meta,box,source){

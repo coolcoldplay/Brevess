@@ -3,31 +3,19 @@
 
   const byId = id => document.getElementById(id);
   const body = document.body;
-  const documentRoot = document.documentElement;
   const toolbar = byId('pdfReaderToolbar');
   const toolbarReveal = byId('pdfReaderToolbarReveal');
   const focusToggle = byId('pdfReaderFocusToggle');
   const moreToggle = byId('pdfReaderMoreToggle');
   const moreMenu = byId('pdfReaderMoreMenu');
-  const noticeStack = byId('pdfReaderNoticeStack');
-  const noticesToggle = byId('pdfReaderNoticesToggle');
-  const noticesSummary = byId('pdfReaderNoticesSummary');
   const readerControl = byId('pdfReaderControl');
-  const readerStatusTitle = byId('pdfReaderStatusTitle');
   const readerStatus = byId('pdfReaderStatus');
   const readerProgress = readerControl?.querySelector('.pdf-reader-progress');
   const readerProgressBar = byId('pdfReaderProgressBar');
   const originalViewer = byId('pdfOriginalViewer');
   const nativeViewer = byId('pdfNativeViewer');
   const originalFrame = byId('pdfOriginalFrame');
-  const noticeNodes = [
-    byId('pdfMineruQuotaStatus'),
-    byId('pdfFigureEngineStatus'),
-    byId('pdfReaderSaveStatus')
-  ].filter(Boolean);
-
   let scheduled = false;
-  let lastSevereSignature = '';
   let toolbarPointerInside = false;
   let toolbarKeyboardFocus = false;
   let toolbarHideTimer = 0;
@@ -82,28 +70,6 @@
     if (restoreFocus) (focusToggle || moreToggle).focus();
   }
 
-  function setNoticesExpanded(expanded) {
-    const next = Boolean(expanded);
-    noticeStack.toggleAttribute('data-collapsed', !next);
-    noticesToggle.setAttribute('aria-expanded', String(next));
-    noticesToggle.textContent = next ? '收起' : '展开';
-  }
-
-  function isReaderControlVisible() {
-    if (!readerControl || readerControl.hidden) return false;
-    return !['idle', 'ready'].includes(String(readerControl.dataset.state || ''));
-  }
-
-  function currentSevereSignature() {
-    const enhancement = String(documentRoot.dataset.pdfEnhancementState || '');
-    const controlState = String(readerControl?.dataset.state || '');
-    const workspaceError = String(documentRoot.dataset.pdfWorkspaceIndexError || '');
-    const enhancementError = String(documentRoot.dataset.pdfEnhancementError || '');
-    if (controlState !== 'error' && !['blocked', 'error'].includes(enhancement) &&
-        !workspaceError && !enhancementError) return '';
-    return [controlState, enhancement, workspaceError, enhancementError].join('|');
-  }
-
   function syncSurfacePresentation() {
     const originalVisible = visible(originalViewer);
     const nativeState = String(nativeViewer?.dataset.state || '');
@@ -115,23 +81,6 @@
       const renderer = frameVisible ? 'iframe' : (nativeState ? 'native' : 'none');
       originalViewer.dataset.renderer = renderer;
     }
-  }
-
-  function syncNotices() {
-    const visibleMessages = noticeNodes.filter(node => visible(node) && node.textContent.trim());
-    const controlVisible = isReaderControlVisible();
-    const count = visibleMessages.length + (controlVisible ? 1 : 0);
-    const severeSignature = currentSevereSignature();
-    const severeTitle = severeSignature && controlVisible
-      ? String(readerStatusTitle?.textContent || '').trim() : '';
-    // Producers retain these DOM nodes; messages are displayed by the side panel.
-    noticeStack.hidden = !severeSignature && !/需文字识别/.test(readerStatusTitle?.textContent || '');
-    noticesSummary.textContent = count
-      ? (severeTitle ? `${severeTitle} · 共 ${count} 条阅读状态` : `${count} 条阅读状态`)
-      : '';
-
-    if (severeSignature && severeSignature !== lastSevereSignature) setNoticesExpanded(true);
-    lastSevereSignature = severeSignature;
   }
 
   function measuredPageProgress() {
@@ -171,7 +120,6 @@
     scheduled = false;
     syncSurfacePresentation();
     syncProgressPresentation();
-    syncNotices();
     if (!moreMenu.hidden && menuItems().length === 0) setMoreMenu(false, { restoreFocus: true });
   }
 
@@ -184,9 +132,6 @@
   moreToggle.addEventListener('click', () => setMoreMenu(moreMenu.hidden));
   moreMenu.addEventListener('click', event => {
     if (event.target.closest('[role="menuitem"]')) setMoreMenu(false);
-  });
-  noticesToggle.addEventListener('click', () => {
-    setNoticesExpanded(noticesToggle.getAttribute('aria-expanded') !== 'true');
   });
   focusToggle?.addEventListener('click', () => {
     setFocusMode(!body.hasAttribute('data-reading-focus'), { restoreFocus: true });
@@ -256,17 +201,14 @@
 
   const observer = new MutationObserver(scheduleSync);
   const observed = [
-    documentRoot, readerControl, originalViewer, nativeViewer, originalFrame, ...noticeNodes,
+    readerControl, originalViewer, nativeViewer, originalFrame,
     ...moreMenu.querySelectorAll('[role="menuitem"]')
   ].filter(Boolean);
   for (const node of observed) {
     observer.observe(node, {
       attributes: true,
-      attributeFilter: node === documentRoot
-        ? ['data-pdf-enhancement-state', 'data-pdf-enhancement-error',
-          'data-pdf-workspace-index-error']
-        : ['hidden', 'data-state', 'aria-disabled'],
-      childList: noticeNodes.includes(node) || node === readerControl,
+      attributeFilter: ['hidden', 'data-state', 'aria-disabled'],
+      childList: node === readerControl,
       subtree: node === readerControl
     });
   }
@@ -274,7 +216,6 @@
   globalThis.BrevessPdfReaderUI = Object.freeze({
     setFocusMode,
     setMoreMenu,
-    setNoticesExpanded,
     syncProgressPresentation,
     sync
   });

@@ -58,7 +58,7 @@
       if (String(sender.url || '').split(/[?#]/)[0] !== chromeApi.runtime.getURL('action-popup.html'))
         fail('PAGE_TOOLS_UNTRUSTED', '请从扩展图标菜单操作。');
       const snapshot = getSnapshot(String(message.nonce || ''));
-      if (!snapshot || Date.now() - snapshot.createdAt > 60000 || snapshot.tab?.id !== message.tabId)
+      if (!snapshot || snapshot.nativePdf || Date.now() - snapshot.createdAt > 60000 || snapshot.tab?.id !== message.tabId)
         fail('PAGE_TOOLS_PAGE_CHANGED', '页面已经变化，请重新打开扩展菜单。');
       const tab = await chromeApi.tabs.get(message.tabId);
       if (!pageToolsSupportedUrl(tab.url) || identity(tab.url) !== identity(snapshot.tab.url))
@@ -90,8 +90,8 @@
       ] });
       await frameFor(target.tabId, target.frame.documentId, target.frame.url);
     }
-    async function publicState(tab) {
-      const supported = pageToolsSupportedUrl(tab?.url);
+    async function publicState(tab, {nativePdf = false} = {}) {
+      const supported = !nativePdf && pageToolsSupportedUrl(tab?.url);
       const preferences = read(), shortcut = getShortcutKey();
       let timer, translation;
       try {
@@ -123,13 +123,17 @@
           if (message.tool === 'pageTranslation' && !message.enabled)
             await send(target, { action: 'BREVESS_TRANSLATION_SET_ENABLED', enabled: false,
               expectedNavigationIdentity: identity(target.frame.url) }).catch(() => {});
-        } else if (message.type === 'PAGE_TOOLS_APPLY') {
+        } else if (message.type === 'PAGE_TOOLS_APPLY' ||
+                   (message.type === 'PAGE_TOOLS_BOOTSTRAP' && message.restoreLauncher === true)) {
           // activeTab also admits ordinary HTTP pages when the user opens the
           // toolbar popup. Restore saved tools without adding broad HTTP hosts.
           await chromeApi.scripting.executeScript({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] },
             files: ['core/credential-boundary.js', 'core/page-tools.js', 'semantic-find-launcher.js'] });
-          if (preferences.pageTranslation) await ensureTranslation(target);
-          await ensureReader(target, preferences);
+          // A newly attached launcher bootstraps the reader from this document.
+          if (message.type === 'PAGE_TOOLS_APPLY') {
+            if (preferences.pageTranslation) await ensureTranslation(target);
+            await ensureReader(target, preferences);
+          }
         } else if (message.type === 'PAGE_TOOLS_BOOTSTRAP') {
           await ensureReader(target, preferences);
         } else if (message.type === 'PAGE_TOOLS_OPEN_SEARCH') {
@@ -152,5 +156,29 @@
     }
     return { handles: type => types.has(type), handle, publicState, read };
   }
-  return { PAGE_TOOLS_STORAGE_KEY, normalizePageToolsSettings, pageToolsSupportedUrl, createPageToolsService, isPopupUiDocumentUrl };
+  // Chromium keeps a web document when an extension updates, but does not rerun
+  // its manifest scripts in that document. Restore only tabs that hosted a reader.
+  async function restoreOpenReadersAfterUpdate(chromeApi) {
+    const tabs = (await chromeApi.tabs.query({})).filter(tab => !tab.discarded && pageToolsSupportedUrl(tab.url));
+    // Visit visible tabs first. A window with many old tabs should not start
+    // dozens of script injections concurrently.
+    for (const tab of tabs.sort((a, b) => Number(b.active) - Number(a.active))) {
+      await chromeApi.scripting.executeScript({
+        target: { tabId: tab.id }, injectImmediately: true,
+        func: () => {
+          if (!document.documentElement?.dataset.sciLlmContentRevision ||
+              typeof readArticleWorkspaceSnapshot === 'function') return;
+          function resume() {
+            if (document.visibilityState !== 'visible') return;
+            document.removeEventListener('visibilitychange', resume);
+            if (!globalThis.chrome?.runtime?.id) return;
+            chrome.runtime.sendMessage({ type: 'PAGE_TOOLS_BOOTSTRAP', restoreLauncher: true }).catch(() => {});
+          }
+          if (document.visibilityState === 'visible') resume();
+          else document.addEventListener('visibilitychange', resume);
+        }
+      }).catch(() => {}); // A tab may have closed, navigated or lost host access.
+    }
+  }
+  return { PAGE_TOOLS_STORAGE_KEY, normalizePageToolsSettings, pageToolsSupportedUrl, createPageToolsService, isPopupUiDocumentUrl, restoreOpenReadersAfterUpdate };
 });

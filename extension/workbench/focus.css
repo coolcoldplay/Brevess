@@ -23,6 +23,23 @@ button>svg,.btn>svg{width:18px;height:18px;flex:none;stroke-width:1.65;vertical-
 .brandbar #save-status{font-size:12px;white-space:nowrap}
 .pane-title{min-height:48px;padding:10px 16px;border:0;font-size:14px;font-weight:600;gap:8px;align-items:center}
 #directory{background:var(--bv-surface, #fafafa);border:0}
+#tree .tree-main[data-library-scope] { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+#tree .tree-main[data-library-scope] small { margin-inline-start:auto; flex:none; font-variant-numeric:tabular-nums; }
+.library-tag-filter { margin:12px 0 6px; padding:12px 8px; border-block:1px solid var(--wb-line); }
+.library-tag-heading { display:flex; align-items:center; justify-content:space-between; min-height:24px; margin-bottom:5px; }
+.library-tag-heading strong { font-size:13px; }
+.library-tag-heading button { min-height:24px; padding:0 5px; color:var(--wb-muted); background:transparent; }
+.library-tag-filter input[type=search] { box-sizing:border-box; min-width:0; width:100%; padding:3px 8px; min-height:29px; font-size:12px; }
+.library-tag-options { display:flex; align-items:flex-start; flex-wrap:wrap; gap:4px; max-height:170px; overflow:auto; margin-top:7px; }
+.library-tag-options button { display:inline-flex; align-items:baseline; gap:5px; max-width:100%; overflow-wrap:anywhere; text-align:start; padding:3px 7px; min-height:24px; font-size:12px; border:1px solid var(--bv-line,#d7d8da); background:var(--bv-surface,#fff); }
+.library-tag-options button[aria-pressed=true] { color:var(--bv-on-selected,#fff); background:var(--bv-selected,#242424); border-color:var(--bv-selected,#242424); }
+.library-tag-options small { color:inherit; font-size:10px; font-variant-numeric:tabular-nums; }
+.library-tag-filter [hidden] { display:none !important; }
+.library-tag-filter [data-filter-tags-empty] { color:var(--wb-muted); font-size:12px; }
+.catalog-record-actions { display:flex; align-items:center; }
+.catalog-record-actions .catalog-online-link { box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; margin:0; padding:6px; color:var(--wb-ink); text-decoration:none; }
+#modal .name-dialog-actions, #modal .radar-queue-actions { position:sticky; bottom:0; padding-block:8px 2px; background:var(--bv-surface,#fff); }
+#modal :is(.name-dialog-actions,.radar-queue-actions) .primary { min-width:74px; padding:6px 14px; background:var(--bv-selected,#262626); color:var(--bv-on-selected,#fff); }
 #directory-list{padding:8px}
 #directory-list .section-title{font-size:12px;color:var(--wb-muted);font-weight:500;margin:20px 10px 8px}
 #directory-list button{font-size:13px;line-height:1.5;border:0;border-radius:7px}

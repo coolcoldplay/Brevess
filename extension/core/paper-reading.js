@@ -106,16 +106,32 @@
         for (const s of edition.summaries) s.quote=articleText.get(s.paragraphId) || '';
         if (binding) edition.boundHash=binding.documentHash;
         edition.note = current(note);
-        const used = new Set();
+        const used = new Set(), selected = new Map();
         for (const values of Object.values(edition.note?.valuesByTemplate || {})) {
-          for (const text of Object.values(values)) for (const match of String(text).matchAll(/(?:p-[a-f0-9]{16}|pdf-paragraph:[a-f0-9]{16})/gu)) used.add(match[0]);
+          for (const text of Object.values(values)) for (const match of String(text).matchAll(/(?:p-|pdf-paragraph:)[a-f0-9]{16}(?:@\d{1,8}-\d{1,8}~[a-f0-9]{8})?/gu)) {
+            const range = shared.parseNoteSelectionId?.(match[0]);
+            if (range) {
+              if (!selected.has(range.paragraphId)) selected.set(range.paragraphId,new Map());
+              selected.get(range.paragraphId).set(match[0],range);
+            } else used.add(match[0]);
+          }
         }
         const citations = Object.create(null);
-        for (const p of [...(current(article)?.paragraphs || []),...(current(article)?.captionRecords || [])]) {
-          if (used.has(p.paragraphId) && p.text) citations[p.paragraphId]=p.text;
+        function collectQuote(id,text) {
+          if (!text) return;
+          if (used.has(id)) citations[id] = text;
+          if (!selected.has(id)) return;
+          const fullText = id.startsWith('pdf-paragraph:') ? text : shared.noteSelectionTextIndex(text).text;
+          for (const [token,range] of selected.get(id)) {
+            const quote = shared.noteSelectionQuote(range,fullText);
+            if (quote) citations[token] = quote;
+          }
         }
+        for (const p of [...(current(article)?.paragraphs || []),...(current(article)?.captionRecords || [])])
+          collectQuote(p.paragraphId,p.text);
         for (const fields of Object.values(edition.note?.fieldEvidenceByTemplate || {})) for (const entry of Object.values(fields)) {
-          for (const locator of entry?.locators || []) if (used.has(locator.paragraphId) && locator.expectedNormalizedQuote) citations[locator.paragraphId]=locator.expectedNormalizedQuote;
+          for (const locator of entry?.locators || []) if (used.has(locator.paragraphId) && locator.expectedNormalizedQuote)
+            citations[locator.paragraphId]=locator.expectedNormalizedQuote;
         }
         edition.noteCitations=citations;
         const paragraphs = current(article)?.paragraphs || [];

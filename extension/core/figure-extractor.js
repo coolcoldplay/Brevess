@@ -3,6 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
+  const splitCaptionHeadings = new WeakMap();
   const FIGURE_PANEL_DIRECTORY_VERSION = '13-caption-block-boundaries';
   const FIGURE_SELECTOR = [
     'figure',
@@ -178,16 +179,19 @@
       if (node.matches?.('button,[role="button"]') && node.closest?.(CAPTION_SELECTOR)) return '';
       const children = Array.from(node.childNodes || []);
       if (!children.length) return String(node.textContent || '');
+      let inCaption;
       return children.map(child => {
         const part = visit(child);
         // Adjacent publisher blocks do not imply inline adjacency. Cell/Elsevier
         // places an unpunctuated title in <p> and its first (A) clause in <div>.
         // Preserve that boundary before parsing; never split inline sup/sub/math
         // notation or infer a Panel label that is absent from the source.
-        const inCaption = node.matches?.(CAPTION_SELECTOR) || node.closest?.(CAPTION_SELECTOR);
-        const block = inCaption && /^(?:P|DIV|LI|DT|DD|FIGCAPTION|H[1-6])$/i.test(child.tagName || '');
-        if (inCaption && /^BR$/i.test(child.tagName || '')) return '\n';
-        return part && block ? '\n' + part + '\n' : part;
+        const tag = child.tagName || '';
+        if (!/^(?:BR|P|DIV|LI|DT|DD|FIGCAPTION|H[1-6])$/i.test(tag)) return part;
+        inCaption ??= Boolean(node.matches?.(CAPTION_SELECTOR) || node.closest?.(CAPTION_SELECTOR));
+        if (!inCaption) return part;
+        if (/^BR$/i.test(tag)) return '\n';
+        return part ? '\n' + part + '\n' : part;
       }).reduce((text, part) => {
         // A Figure label and a separate compact reference can be adjacent DOM
         // nodes (Figure 2 | 2N). Preserve that boundary without changing normal
@@ -841,9 +845,18 @@
 
   function figureInventoryNeedsRefresh(figures) {
     if (!Array.isArray(figures) || !figures.length) return true;
-    const documents = [...new Set(figures.map(f => f?.element?.ownerDocument).filter(Boolean))];
-    const nativeTiffs = shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures;
-    if (typeof nativeTiffs === 'function' && documents.some(doc => nativeTiffs(doc).some(source => !figures.some(f => f.figureId === source.figureId)))) return true;
+    const documents = new Set(figures.map(f => f?.element?.ownerDocument).filter(Boolean));
+    const discoverTiffs = shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures;
+    const tiffsByOwner = new Map();
+    if (typeof discoverTiffs === 'function') {
+      const ids = new Set(figures.map(f => f.figureId));
+      for (const doc of documents) {
+        for (const source of discoverTiffs(doc)) {
+          if (!ids.has(source.figureId)) return true;
+          tiffsByOwner.set(source.element, source);
+        }
+      }
+    }
     const resolveSharedCaption = shared.articleCaptionSource ||
       (typeof globalThis === 'undefined' ? null : globalThis.SciLLM?.articleCaptionSource);
     return figures.some(figure => {
@@ -852,10 +865,16 @@
       if (figure?.element?.isConnected === false ||
           figure?.captionElement?.isConnected === false ||
           isSourceUi(figure?.element) || isSourceUi(figure?.captionElement)) return true;
-      if(figure?.nativeTiffSource) {
-        const doc=figure.element?.ownerDocument;
-        const live=(shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures)?.(doc)?.find(f=>f.element===figure.element&&f.figureId===figure.figureId);
-        return !live || live.caption!==figure.caption || live.sourceUrl!==figure.nativeTiffSource.sourceUrl;
+      if (figure?.nativeTiffSource) {
+        const live = tiffsByOwner.get(figure.element);
+        return !live || live.figureId !== figure.figureId || live.caption !== figure.caption ||
+          live.sourceUrl !== figure.nativeTiffSource.sourceUrl;
+      }
+      const heading = splitCaptionHeadings.get(figure);
+      if (heading) {
+        return heading.isConnected === false || (figure.element.contains &&
+          (!figure.element.contains(heading) || !figure.element.contains(figure.captionElement))) ||
+          normalizeText(sourceText(heading) + ' ' + sourceText(figure.captionElement)) !== figure.caption;
       }
       const nativeCaption = typeof resolveSharedCaption === 'function'
         ? resolveSharedCaption(figure?.captionElement) : null;
@@ -934,13 +953,13 @@
   }
 
   function hasOwnedFigureViewerLink(image, candidate, figureReference, caption) {
-    // A small raster is a discovery clue only when its native caption owner
-    // and same-article viewer agree. It remains below the useful-pixel floor.
+    // Publishers can show a small landscape or portrait thumbnail next to a
+    // numbered caption. Require its matching viewer before accepting it.
     if (!figureReference || figureReference.figureSeries !== 'main' ||
         !candidate?.contains?.(image) || image?.closest?.(FIGURE_SELECTOR) !== candidate) return false;
     const width = imageDimension(image, 'width');
     const height = imageDimension(image, 'height');
-    if (width < 96 || height < 72) return false;
+    if (Math.min(width, height) < 24 || Math.max(width, height) < 48) return false;
     const signals = ['src', 'alt', 'title', 'class', 'aria-label']
       .map(name => image?.getAttribute?.(name) || '').join(' ');
     if (/\b(?:icon|logo|avatar|spinner|placeholder|tracking)\b/i.test(signals) ||
@@ -973,6 +992,7 @@
       'img,picture img,[data-supp-info-image]'
     ) || [])) {
       if (isSourceUi(image)) continue;
+      if (candidate.tagName === 'FIGURE' && image.closest?.('figure') !== candidate) continue;
       const imageIdentity = parseFigureLabel(image?.getAttribute?.('alt'));
       if (imageIdentity && figureReference && !sameFigureIdentity(imageIdentity, figureReference)) continue;
       const source = imageSource(image);
@@ -985,6 +1005,17 @@
     // Panel. Keep the entire Figure group instead of silently dropping Panel I+
     // from large composite Figures.
     return images.slice(0, 40);
+  }
+
+  // Some typeset HTML papers render a numbered Figure as an SVG object or
+  // a native table. Keep the live element for navigation without passing it
+  // to raster-image loaders that require an HTMLImageElement.
+  function collectFigureMedia(owner) {
+    if (owner.tagName !== 'FIGURE') return [];
+    return Array.from(owner.querySelectorAll('object[type="image/svg+xml"][data],table')).filter(el =>
+      el.closest('figure') === owner && !el.closest('figcaption') && !isSourceUi(el) &&
+      !el.parentElement?.closest('table,object')
+    ).slice(0, 40);
   }
 
   function paragraphReferencesFigure(value, figureReference) {
@@ -1094,17 +1125,38 @@
       element,
       captionElement = null,
       expectedIdentity = null,
-      captionOverride = ''
+      captionOverride = '',
+      captionHeading = null
     ) => {
       if (!element || isSourceUi(element) || isSourceUi(captionElement) || candidateElements.has(element)) return;
       if (nativeSources.some(source => source.element !== element && source.element.contains?.(element))) return;
       candidateElements.add(element);
-      candidates.push({ element, captionElement, expectedIdentity, captionOverride });
+      candidates.push({ element, captionElement, expectedIdentity, captionOverride, captionHeading });
     };
     nativeSources.forEach(source => appendCandidate(source.element, source.titleElement,
       parseLeadingFigureLabel(source.text), source.text));
-    Array.from(documentLike?.querySelectorAll?.(FIGURE_SELECTOR) || [])
-      .forEach(element => appendCandidate(element));
+    const separateLegends = new Map();
+    const host = documentLike?.location?.hostname;
+    for (const element of Array.from(documentLike?.querySelectorAll?.(FIGURE_SELECTOR) || [])) {
+      let heading, legend;
+      // PMC nests independently numbered supplements inside their main figure.
+      if (host === 'pmc.ncbi.nlm.nih.gov' && element.matches?.('figure.fig[id]') && element.querySelector('figure.fig')) {
+        heading = element.querySelector(':scope > h4.obj_head');
+        legend = element.querySelector(':scope > figcaption');
+      } else if (host === 'lens.elifesciences.org' && element.matches?.('.resource-view .content-node.figure[data-id]')) {
+        heading = element.querySelector(':scope > .content > .label');
+        legend = element.querySelector(':scope > .content > .content-node.caption');
+      }
+      if (heading && legend && !legend.querySelector('figure') && sourceText(legend).trim()) {
+        const identity = parseLeadingFigureLabel(sourceText(heading));
+        if (identity) {
+          separateLegends.set(element, {heading, legend});
+          appendCandidate(element, legend, identity, normalizeText(sourceText(heading) + ' ' + sourceText(legend)), heading);
+          continue;
+        }
+      }
+      appendCandidate(element);
+    }
     for (const captionElement of Array.from(
       documentLike?.querySelectorAll?.(STANDALONE_CAPTION_SELECTOR) || []
     )) {
@@ -1149,7 +1201,8 @@
           scope,
           contentElement || titleElement || scope,
           identity,
-          caption
+          caption,
+          contentElement && titleElement !== contentElement ? titleElement : null
         );
       }
     }
@@ -1211,13 +1264,15 @@
       const parsed = expectedIdentity || parseLeadingFigureLabel(labelText) || parseLeadingFigureLabel(caption) ||
         parseLeadingFigureLabel(sourceText(element));
       if (!parsed) continue;
-      const titleElement = scientificSource?.titleElement;
-      const isolatedHeading = titleElement && scientificSource.parts?.length > 1 &&
+      const separateLegend = separateLegends.get(element);
+      const titleElement = separateLegend?.heading || scientificSource?.titleElement;
+      const isolatedHeading = titleElement && scientificSource?.parts?.length > 1 &&
         scientificSource.parts[0] === titleElement &&
         parseLeadingFigureLabel(sourceText(titleElement))?.figureId === parsed.figureId;
-      const figureTitle = isolatedHeading
+      const figureTitle = separateLegend || isolatedHeading
         ? extractFigureTitle(sourceText(titleElement), parsed.figureLabel, { heading: true }).title : '';
       const imageElements = collectImages(element, parsed, caption);
+      const mediaElements = imageElements.length ? [] : collectFigureMedia(element);
       const item = {
         ...parsed,
         caption,
@@ -1225,13 +1280,15 @@
         ...(captionScientificContext ? { captionScientificContext } : {}),
         captionElement: captionElement || element,
         imageElements,
-        panelHints: extractElementPanelHints(element, caption, parsed),
+        ...(mediaElements.length ? { mediaElements } : {}),
+        panelHints: extractElementPanelHints(separateLegend?.legend || element, caption, parsed),
         panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
         contextParagraphs: relatedParagraphs(records, parsed),
         documentOrder,
         element
       };
-      const score = caption.length + imageElements.length * 500;
+      if (candidate.captionHeading) splitCaptionHeadings.set(item, candidate.captionHeading);
+      const score = caption.length + (imageElements.length + mediaElements.length) * 500;
       const previous = byId.get(item.figureId);
       if (!previous || score > previous.score) byId.set(item.figureId, { score, item });
     }
@@ -1298,6 +1355,7 @@
     extractElementPanelHints,
     figureInventoryNeedsRefresh,
     isUsefulFigureImage,
+    hasOwnedFigureViewerLink,
     rebindFigureContextLocators,
     extractArticleFiguresFromRecords,
     extractArticleFigures

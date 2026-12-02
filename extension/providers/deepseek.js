@@ -379,7 +379,7 @@
                 body: JSON.stringify({
                   query,
                   count: 6,
-                  ori_question: cleanWebSearchQuery(request.webSearchQuestion || query),
+                  ori_question: query,
                   need_content: true
                 }),
                 signal: request.signal,

@@ -4,7 +4,7 @@
   const open = document.getElementById('pdfPanelWorkspaceOpen');
   let target, timer, closeTimer, selection, gallery;
   const sizeKey = 'brevessFigurePreviewSize';
-  let previewSize;
+  let previewSize, sidebarScreenLeft;
   chrome.storage.local.get(sizeKey).then(values=>{if(previewSize===undefined)previewSize=values[sizeKey];}).catch(()=>{});
   chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local' && sizeKey in changes)previewSize=changes[sizeKey].newValue;});
   function validSize(value) {
@@ -32,7 +32,7 @@
   function scopeValid(scope) {
     if (!isWeb(scope)) return isCurrentPanelContext(scope);
     const now = capturePanelContext();
-    return now.tabId === scope.tabId && now.key === scope.key && isCurrentPanelContext(now);
+    return now.tabId === scope.tabId && now.key === scope.key && now.browserDocumentId === scope.browserDocumentId && isCurrentPanelContext(now);
   }
   let scan, scanTimer;
   function stopScan() {
@@ -122,33 +122,53 @@
     crop: (scope,item,label) => request(scope,scope.pdfMode ? 'readPdfPanelCrop' : 'readWebPanelCrop',
       {figureId:item.figureId,index:item.index,label,edge:1600})
   };
-  async function show(info) {
+  async function show(info, existing) {
     const badge = replacement(info),
       scope = capturePanelContext();
     if (!badge || (view.hidden && !badge.closest('#figureQuickNav')) || !scopeValid(scope)) return;
     const rect = badge.getBoundingClientRect(),
-      selected = { scope, figureId: info.figureId, label: info.label, token: crypto.randomUUID() };
+      selected = existing || { scope, figureId: info.figureId, label: info.label, token: crypto.randomUUID() };
+    const catalog = badge.dataset.catalogDocument;
+    if (catalog) selected.scope.panelDocumentIdentity = catalog;
     target = badge;
     selection = selected;
     try {
       const size = previewSize;
       if (selection !== selected || !scopeValid(scope)) return;
-      await request(scope, 'showArticleFigurePreview', {
+      await request(selected.scope, 'showArticleFigurePreview', {
         size: validSize(size) ? size : null,
         figureId: info.figureId,
         label: info.label,
         token: selected.token,
+        ...(catalog ? { catalogSequence: Number(badge.dataset.catalogSequence) } : {}),
+        sidebarPixelRatio: devicePixelRatio,
+        sidebarWidth: innerWidth,
+        sidebarScreenLeft,
         anchor: Math.max(0, Math.min(1, (rect.top + rect.height / 2) / innerHeight))
       });
       if (selection !== selected) dismiss(selected);
     } catch (e) {
-      if (selection === selected && scopeValid(scope)) showStatus(e.message, 'error');
+      if (selection === selected) {
+        hide();
+        if (scopeValid(scope)) showStatus(e.message, 'error');
+      }
     }
   }
   function enter(e) {
     const info = locate(e.target);
     if (!info || e.pointerType === 'touch') return;
+    if (e.type === 'pointerover' && e.isTrusted) sidebarScreenLeft = e.screenX - e.clientX;
     clearTimeout(closeTimer);
+    if (selection && scopeValid(selection.scope) && selection.figureId === info.figureId && selection.label === info.label) {
+      target = info.badge;
+      // A snapshot refresh may replace the hovered DOM node. Keep the same preview
+      // and reader request, even if the new element receives another pointerover.
+      if (selection.softDismissed) {
+        selection.softDismissed = false;
+        void show(info, selection);
+      }
+      return;
+    }
     if (target === info.badge) return;
     hide();
     target = info.badge;
@@ -160,7 +180,10 @@
     clearTimeout(timer);
     target = null;
     const item = selection;
-    if (item) closeTimer = setTimeout(() => dismiss(item, true), 240);
+    if (item) closeTimer = setTimeout(() => {
+      item.softDismissed = true;
+      dismiss(item, true);
+    }, 240);
   }
   for (const key of ['pointerover', 'focusin']) document.addEventListener(key, enter);
   for (const key of ['pointerout', 'focusout']) document.addEventListener(key, leave);
@@ -170,36 +193,64 @@
   view.addEventListener('scroll', hide, { passive: true });
   addEventListener('pagehide', hide);
   function attach(p) {
-    const name = p.name + ' ' + p.label;
+    const name = [p.name, p.label].filter(Boolean).join(' ');
+    const extension = {'image/jpeg':'.jpg','image/webp':'.webp','image/png':'.png'}[p.mediaType] || '.png';
     const file = {
       attachmentId: p.attachmentId || crypto.randomUUID(),
       kind: 'image',
-      name: name + (/jpeg/.test(p.mediaType) ? '.jpg' : '.png'),
+      name: name + extension,
       mediaType: p.mediaType,
       dataUrl: p.dataUrl
     };
+    const wasAttached = articleChatAttachments.some(f => f.attachmentId === file.attachmentId);
     articleChatAttachments = SciLLM.normalizeArticleChatAttachments([
       ...articleChatAttachments.filter((f) => f.attachmentId !== file.attachmentId),
       file
     ]);
     renderArticleChatAttachmentChips();
-    switchWorkspaceView('chat');
     const input = document.getElementById('articleChatQuestion');
+    const pages = p.pages?.length ? p.pages : p.page ? [p.page] : [];
     const lines = [
-      name + (p.page ? '（PDF 第 ' + p.page + ' 页）' : '（网页原图裁片）'),
+      name + (pages.length ? '（PDF 第 ' + pages.join('、') + ' 页）' : p.label ? '（网页原图裁片）' : '（网页整图）'),
       p.caption,
       p.ambiguous ? '此裁图的自动定位待核对。' : '',
       '我的问题：'
     ].filter(Boolean);
-    input.value = [input.value.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    hide();
-    input.focus();
+    if (!wasAttached) {
+      input.value = [input.value.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (activeWorkspaceView === 'chat') input.focus();
   }
-  async function editor(scope, figureId, label) {
+  async function askWithImage(scope, figureId, label, index) {
+    const button = document.getElementById('addArticleChatAttachment');
+    if (button.getAttribute('aria-busy') === 'true') {
+      showStatus('正在读取附件，请稍候。', 'info'); return;
+    }
+    switchWorkspaceView('chat');
+    hide();
+    document.getElementById('articleChatQuestion').focus();
+    const sequence = ++articleChatAttachmentReadSequence;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    showStatus(label ? '正在添加 Panel 图片…' : '正在添加 Figure 整图…', 'info');
+    try {
+      const action = label ? (scope.pdfMode ? 'readPdfPanelCrop' : 'readWebPanelCrop') : 'readWholeFigureAttachment';
+      const image = await request(scope, action, {figureId, label, index, edge:1400});
+      if (!scopeValid(scope) || sequence !== articleChatAttachmentReadSequence) return;
+      attach(image);
+      showStatus('已添加图片，可继续输入问题。', 'success');
+    } catch (error) {
+      if (scopeValid(scope) && sequence === articleChatAttachmentReadSequence) showStatus(error.message, 'error');
+    } finally {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+  async function editor(scope, figureId, label, index) {
     const token = crypto.randomUUID();
     gallery = { scope, token };
-    await request(scope, 'openArticleFigureGallery', { figureId, label, token });
+    await request(scope, 'openArticleFigureGallery', { figureId, label, index, token });
   }
   open.onclick = () => editor(capturePanelContext()).catch((e) => showStatus(e.message, 'error'));
   chrome.runtime.onMessage.addListener((m, sender) => {
@@ -218,19 +269,11 @@
         .catch(() => showStatus('预览尺寸未保存', 'error'));
       return;
     }
-    if (m.kind === 'review')
-      void editor(item.scope, m.figureId, m.label).catch((e) => showStatus(e.message, 'error'));
-    if (m.kind === 'ask')
-      void request(item.scope, item.scope.pdfMode ? 'readPdfPanelCrop' : 'readWebPanelCrop', {
-        figureId: m.figureId,
-        label: m.label,
-        index: m.index,
-        edge: 1400
-      })
-        .then((p) => {
-          if (scopeValid(item.scope)) attach(p);
-        })
-        .catch((e) => showStatus(e.message, 'error'));
+    if (m.kind === 'review') {
+      hide();
+      void editor(item.scope, m.figureId, m.label, m.index).catch((e) => showStatus(e.message, 'error'));
+    }
+    if (m.kind === 'ask') void askWithImage(item.scope, m.figureId, m.label, m.index);
   });
   new MutationObserver(sync).observe(document.getElementById('workspace-figures'), {
     attributes: true,

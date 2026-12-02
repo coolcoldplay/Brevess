@@ -1081,7 +1081,7 @@ function jsonResponse(body, status = 200) {
   };
 }
 
-test('semantic find uses its configured TypeSafe decision route without global LLM readiness', async () => {
+test('consented semantic find uses its configured TypeSafe decision route', async () => {
   const storageArea = createMemoryStorage();
   const router = createBackgroundRouter({ storageArea, fetchImpl: async () => jsonResponse({}) });
   const savedProfile = await router.handle({
@@ -1097,8 +1097,8 @@ test('semantic find uses its configured TypeSafe decision route without global L
   });
   assert.equal(savedProfile.success, true);
   const settings = structuredClone(storageArea.values.sciLlmSettingsV2);
-  settings.mode = 'regex';
-  settings.consentGranted = false;
+  settings.mode = 'llm';
+  settings.consentGranted = true;
   settings.taskPolicies.semantic_find = {
     mode: 'profile', profileId: 'profile_typesafe_semantic',
     reasoningEnabled: false, reasoningEffort: 'auto', tokenRule: 'auto',
@@ -1978,6 +1978,19 @@ test('document preparation cannot overwrite an annotation mutation interleaved a
   assert.equal(annotated.success, true);
   assert.equal(saved.annotations.length, 1);
   assert.equal(saved.annotations[0].annotationId, 'manual-1');
+});
+
+test('creating a rule for a scenario draft leaves the current reading scenario intact', async () => {
+  const storageArea = createMemoryStorage();
+  const router = createBackgroundRouter({ storageArea, documentStore: createMemoryDocumentStore() });
+  const created = await router.handle({ type: 'LLM_SAVE_CUSTOM_CATEGORY', addToCurrentView: false,
+    category: { name: 'Evidence to review', definition: 'Identify passages that require verification.' }
+  });
+  assert.equal(created.success, true);
+  const { createdCategoryId, availableCategories, settings } = created.data;
+  assert.ok(availableCategories.some(item => item.categoryId === createdCategoryId));
+  assert.equal(settings.analysisModes.some(mode => mode.categoryIds.includes(createdCategoryId)), false);
+  assert.equal(settings.selectedCategoryIds.includes(createdCategoryId), false);
 });
 
 test('deleting a referenced custom category retires it until references are removed', async () => {
@@ -15994,6 +16007,43 @@ test('closed-tab supplemental draft maps eight create-only conflicts to one safe
   assert.equal(providerCalls, 0);
 });
 
+test('Figure catalog seed returns its local commit before an optional directory mirror', async () => {
+  const workspace = await globalThis.SciLLM.createArticleWorkspaceIdentity({
+    canonicalUrl: 'https://journal.example/cell-study', title: 'Catalog with saved notes'
+  });
+  const store = createArticleWorkspaceStoreDouble();
+  await store.ensureWorkspace(workspace);
+  const path = 'figures/workspace-draft.json';
+  const content = { figures: { figure1: { note: 'previous reading note' } } };
+  const deferred = [];
+  const directorySync = createDirectorySyncDouble({
+    readWorkspaceAsset: async () => ({ found: true, value: { data: content } })
+  });
+  directorySync.deferWorkspaceAsset = async (owner, relativePath) => {
+    deferred.push([owner.workspaceId, relativePath]);
+  };
+  const router = createBackgroundRouter({
+    storageArea: createMemoryStorage(), directorySync, articleWorkspaceStore: store
+  });
+  const message = {
+    type: 'ARTICLE_WORKSPACE_SAVE_ASSET', workspaceId: workspace.workspaceId,
+    workspaceGeneration: 1, relativePath: path, content
+  };
+  const local = await router.handle(message);
+  assert.equal(local.success, true);
+  assert.equal(local.data.saved, true);
+  assert.equal(local.data.queued, true);
+  assert.equal(local.data.directoryPersisted, false);
+  assert.deepEqual(deferred, [[workspace.workspaceId, path]]);
+  assert.equal(directorySync.workspaceAssets.length, 0);
+  assert.deepEqual((await store.listAssets(workspace.workspaceId))[0].content, content);
+
+  const verified = await router.handle({ ...message, requireDirectoryPersistence: true });
+  assert.equal(verified.data.directoryPersisted, true);
+  assert.equal(directorySync.workspaceAssets.length, 1);
+  assert.equal(deferred.length, 1);
+});
+
 test('persists Figure and chat provider route metadata through router storage and directory flush', async () => {
   const workspace = {
     schemaVersion: 1,
@@ -22747,7 +22797,7 @@ test('duplicates all local profile behavior but returns only public data', async
   assert.doesNotMatch(JSON.stringify(duplicated), /duplicate-key-secret|duplicate-header-secret/);
 });
 
-test('deleting a routed global profile switches global and clears every dangling policy', async () => {
+test('deleting a global profile preserves the chosen recipient for explicitly routed tasks', async () => {
   const storageArea = createMemoryStorage();
   const router = createBackgroundRouter({ storageArea, fetchImpl: async () => jsonResponse({}) });
   for (const [id, name] of [['profile_delete_me', 'Delete'], ['profile_keep_me', 'Keep']]) {
@@ -22768,6 +22818,10 @@ test('deleting a routed global profile switches global and clears every dangling
     globalProfileId: 'profile_delete_me', taskRoutes: routes
   })).success, true);
 
+  const explicitlyRouted = Object.entries(storageArea.values.sciLlmSettingsV2.taskPolicies)
+    .filter(([, policy]) => policy.mode === 'profile' && policy.profileId === 'profile_delete_me')
+    .map(([taskId]) => taskId);
+  assert.ok(explicitlyRouted.includes('document_highlight'));
   const deleted = await router.handle({
     type: 'LLM_DELETE_PROFILE', profileId: 'profile_delete_me'
   });
@@ -22784,12 +22838,18 @@ test('deleting a routed global profile switches global and clears every dangling
     [...globalThis.SciLLM.LLM_TASK_IDS].sort()
   );
   Object.entries(saved.taskPolicies).forEach(([taskId, policy]) => {
+    if (explicitlyRouted.includes(taskId)) {
+      assert.equal(policy.mode, 'profile', taskId);
+      assert.equal(policy.profileId, 'profile_delete_me', taskId);
+      assert.throws(() => globalThis.SciLLM.resolveTaskProfile(saved, taskId), { code: 'NO_USABLE_PROFILE' });
+      return;
+    }
     assert.equal(policy.mode, translationTasks.includes(taskId) ? 'local' : 'global', taskId);
     assert.equal(policy.profileId, null, taskId);
   });
 });
 
-test('routing rejects a missing global profile and ingests transitional task routes', async () => {
+test('routing rejects a missing global profile and preserves explicit recipients in transitional routes', async () => {
   const storageArea = createMemoryStorage();
   const router = createBackgroundRouter({ storageArea, fetchImpl: async () => jsonResponse({}) });
 
@@ -22814,7 +22874,14 @@ test('routing rejects a missing global profile and ingests transitional task rou
     Object.keys(normalizedPolicies).sort(),
     [...globalThis.SciLLM.LLM_TASK_IDS].sort()
   );
+  const figureTasks = ['figure_walkthrough', 'figure_panel_interpretation', 'figure_panel_followup'];
   Object.entries(normalizedPolicies).forEach(([taskId, policy]) => {
+    if (figureTasks.includes(taskId)) {
+      assert.equal(policy.mode, 'profile', taskId);
+      assert.equal(policy.profileId, 'profile_missing', taskId);
+      assert.throws(() => globalThis.SciLLM.resolveTaskProfile(storageArea.values.sciLlmSettingsV2, taskId), { code: 'NO_USABLE_PROFILE' });
+      return;
+    }
     assert.equal(policy.mode, translationTasks.includes(taskId) ? 'local' : 'global', taskId);
     assert.equal(policy.profileId, null, taskId);
   });

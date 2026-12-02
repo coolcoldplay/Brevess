@@ -440,6 +440,13 @@ PDF 尚未准备完成	The PDF is not ready
 原 PDF 没有可提取的文字层。原页可正常阅读；使用“增强文本识别”补充 OCR 后可进行划选、自动高亮和问答。	The original PDF has no extractable text layer. Its pages remain readable; use Enhance text recognition to add OCR for selection, automatic highlighting and questions.
 原页可读，需文字识别	Original pages are readable; text recognition is needed
 原页与文字索引已就绪	Original pages and text index are ready
+文字索引保存待确认	Awaiting confirmation that the text index was saved
+文字索引保存失败	Could not save the text index
+文字索引已保存	Text index saved
+当前可用的 PDF 文字索引已保存。	The available PDF text index has been saved.
+浏览器未返回文字索引的保存结果，PDF 原页仍可阅读。	The browser did not confirm whether it saved the text index. You can continue reading the PDF.
+备注会关联到译句对应的原文。	The note will be attached to the corresponding source sentence.
+无法定位这段译文对应的原句，请在原文上添加备注。	The original sentence could not be located. Select the original passage to add your note.
 文字索引不完整	The text index is incomplete
 ；当前始终显示 PDF 原页。	; the original PDF pages remain displayed.`.split('\n').map(line => line.split('\t')));
 

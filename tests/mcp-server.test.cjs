@@ -681,6 +681,19 @@ test('localhost HTTP MCP and bridge exchange a real tools/call roundtrip', async
   });
   const health = await fetch(`${instance.baseUrl}/health`);
   assert.equal(health.status, 200);
+  assert.deepEqual(Object.keys(await health.json()).sort(),['ok','server']);
+  const {parseAgentPairingLink} = require('../extension/core/agent-connection-ui.js');
+  const config = parseAgentPairingLink(instance.connectUrl, TOKEN);
+  assert.equal(config.server, instance.baseUrl);
+  assert.equal(parseAgentPairingLink(instance.baseUrl, TOKEN).token, TOKEN);
+  const legacy = parseAgentPairingLink(instance.connectUrl + '?token=' + TOKEN);
+  assert.deepEqual(legacy, config);
+  for (const address of ['https://example.test/',instance.connectUrl+'?token=A',instance.baseUrl+'/other',instance.connectUrl+'#section']) {
+    assert.throws(() => parseAgentPairingLink(address, TOKEN));
+  }
+  assert.throws(() => parseAgentPairingLink(instance.connectUrl));
+  const paired = await fetch(config.server+'/health',{headers:bridgeHeaders(config.token)});
+  assert.deepEqual((await paired.json()).scopes,['read']);
   const initialized = await fetch(`${instance.baseUrl}/mcp`, {
     method: 'POST',
     headers: {

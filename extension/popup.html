@@ -23,34 +23,18 @@
 <link rel="stylesheet" href="ui-focus.css">
 <link rel="stylesheet" href="ui-theme.css">
 <script src="ui-focus.js" defer></script>
+<link rel="stylesheet" href="core/library-classification.css">
 </head>
 <body data-ui-surface="sidebar">
     <div id="sidePanelApp" class="side-panel-app">
       <header id="sidePanelHeader" class="side-panel-header compact-paper-header">
         <div id="sidePanelPaperTitle" class="side-panel-paper-title">正在连接当前论文…</div>
-        <details id="sidePanelNotificationCenter" class="side-panel-notification-center"
-          data-sidebar-focus-escape-priority>
-          <summary id="sidePanelNotificationSummary"
-            aria-label="查看通知历史" title="查看通知历史">
-            <i class="ph ph-bell" aria-hidden="true"></i>
-            <time id="sidePanelNotificationTime" datetime="">--:--</time>
-            <span id="sidePanelNotificationLatest">暂无通知</span>
-          </summary>
-          <section class="side-panel-notification-popover" role="dialog" aria-label="通知历史">
-            <div class="side-panel-notification-heading">
-              <strong>通知历史</strong><button id="dismissNotificationHistory" type="button" aria-label="关闭">×</button>
-              <div class="side-panel-notification-actions">
-                <span>仅保留最近 40 条</span>
-                <button id="exportAdapterDiagnosticBundle" class="side-panel-tool-button"
-                  type="button" aria-label="导出网页适配诊断包" title="导出网页适配诊断包">
-                  <i class="ph ph-warning" aria-hidden="true"></i>
-                </button>
-              </div>
-            </div>
-            <div id="pdfReaderNoticeActions" class="side-panel-pdf-notice-actions" hidden></div>
-            <ol id="sidePanelNotificationHistory" class="side-panel-notification-history"></ol>
-          </section>
-        </details>
+        <button id="sidePanelNotificationSummary" class="side-panel-tool-button side-panel-notification-trigger" type="button"
+          aria-label="查看通知历史" title="查看通知历史" aria-haspopup="dialog" aria-controls="sidePanelNotificationCenter" aria-expanded="false">
+          <i class="ph ph-bell" aria-hidden="true"></i>
+          <time id="sidePanelNotificationTime" datetime="">--:--</time>
+          <span id="sidePanelNotificationLatest">暂无通知</span>
+        </button>
         <button id="showArticleAbbreviations" class="side-panel-tool-button" type="button"
             aria-label="查看全文缩写表" title="查看全文缩写表">
             <span class="side-panel-tool-letter" aria-hidden="true">A</span>
@@ -71,8 +55,6 @@
               <span class="side-panel-more-glyph" aria-hidden="true">•••</span>
             </summary>
             <div class="side-panel-more-tools-menu" role="menu" aria-label="更多论文工具">
-              
-              <button id="exportGlobalAbbreviationMemory" type="button" class="side-panel-more-tool" role="menuitem">导出本地词库</button>
               <button id="scanArticleWorkspace" class="side-panel-more-tool" type="button" role="menuitem">
                 <i class="ph ph-folder-open" aria-hidden="true"></i><span>扫描并恢复本地工作区</span>
               </button>
@@ -99,10 +81,7 @@
       <div id="sidePanelDocumentStatus" class="side-panel-document-status">
         <span class="side-panel-live-dot" aria-hidden="true"></span>
         <button id="sidePanelDocumentStatusText" class="side-panel-layout-toggle" type="button"
-          aria-label="切换原网页与聚焦布局" aria-pressed="false" aria-live="polite" disabled>已激活，正在读取当前页面</button>
-        <button id="retryArticlePreparation" class="diagnostic-retry-button" type="button" hidden>
-          <i class="ph ph-arrows-clockwise" aria-hidden="true"></i>重新提取
-        </button>
+          aria-label="切换原网页与聚焦布局" aria-pressed="false" aria-live="polite" disabled><span id="sidePanelDocumentLabel">已激活，正在读取当前页面</span><span id="articleOutlineLoading" hidden></span></button>
         <div class="side-panel-global-tools" role="group" aria-label="当前论文的本地工作区与档案">
           <div id="figurePanelHeaderFieldsControl" class="figure-panel-header-fields-control" hidden>
             <button id="figurePanelHeaderFieldsButton"
@@ -136,6 +115,7 @@
             aria-label="刷新论文导航" title="刷新论文导航">
             <i class="ph ph-arrows-clockwise" aria-hidden="true"></i>
           </button>
+            <button id="requestNavigationOutline" type="button" class="side-panel-tool-button" aria-label="用 AI 重新提取大纲" title="用 AI 重新提取大纲"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v13a2 2 0 0 0 2 2h5M4 10h6m3-6h6M8 10h3m4 10 1.5-4.5L21 14l-4.5-1.5L15 8l-1.5 4.5L9 14l4.5 1.5z"/></svg></button>
             <button id="batchOutline" type="button" class="side-panel-tool-button" data-batch-shortcut="navigation" title="AI 解读全部大纲" aria-label="AI 解读全部大纲"></button>
           </div>
           <div id="highlightsModuleTools" class="module-action-tools" data-workspace-tools="highlights"
@@ -239,8 +219,7 @@
 
       <main class="workspace-main">
       <section id="workspace-navigation" class="workspace-view active" data-workspace-view="navigation" role="tabpanel" aria-labelledby="workspace-tab-navigation">
-        <div id="articleOutlineLoading" class="outline-loading" role="status" hidden></div>
-        <div id="articleNavigationStatus" class="workspace-status">等待读取当前论文结构…</div>
+        <div id="articleNavigationStatus" class="workspace-status"></div>
         <div id="articleNavigationFocusStatus" class="workspace-navigation-focus-status"
           role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="articleNavigationTree" class="article-navigation-tree"></div>
@@ -523,6 +502,22 @@
         <footer><button id="quickPromptCancel" type="button">取消</button><button id="quickPromptSave" type="submit">保存</button></footer>
       </form>
     </dialog>
+    <dialog id="sidePanelNotificationCenter" class="abbreviation-dialog side-panel-notifications" aria-labelledby="sidePanelNotificationTitle">
+      <header class="abbreviation-dialog-header">
+        <div><h2 id="sidePanelNotificationTitle">通知历史</h2><p>最近 1 小时</p></div>
+        <div class="side-panel-notification-actions">
+          <button id="exportAdapterDiagnosticBundle" class="side-panel-tool-button" type="button" aria-label="导出网页适配诊断包" title="导出网页适配诊断包"><i class="ph ph-warning" aria-hidden="true"></i></button>
+          <button id="dismissNotificationHistory" class="abbreviation-dialog-close" type="button" aria-label="关闭通知历史" title="关闭">×</button>
+        </div>
+      </header>
+      <div class="abbreviation-dialog-actions side-panel-notification-copy">
+        <button id="copyNotificationErrors" type="button" data-action-icon="none" disabled>复制报错</button>
+        <button id="copyNotificationAll" type="button" data-action-icon="none" disabled>复制全部</button>
+        <span id="notificationCopyStatus" role="status"></span>
+      </div>
+      <div id="pdfReaderNoticeActions" class="side-panel-pdf-notice-actions" hidden></div>
+      <ol id="sidePanelNotificationHistory" class="side-panel-notification-history" tabindex="0" aria-labelledby="sidePanelNotificationTitle"></ol>
+    </dialog>
     <dialog id="articleAbbreviationDialog" class="abbreviation-dialog"
       aria-labelledby="articleAbbreviationTitle">
       <form method="dialog" class="abbreviation-dialog-content">
@@ -567,9 +562,10 @@
     <dialog id="addAbbreviationDialog" class="abbreviation-small-dialog" aria-labelledby="addAbbreviationHeading">
       <form id="addAbbreviationForm" class="abbreviation-dialog-content">
         <h2 id="addAbbreviationHeading">新增词条</h2>
-        <label>缩写<input name="abbreviation" maxlength="32" required></label>
+        <label>缩写（可选）<input name="abbreviation" maxlength="30"></label>
         <label>英文全称<input name="fullName" maxlength="240" required></label>
         <label>中文全称<input name="meaningZh" maxlength="240"></label>
+        <label>含义<textarea name="definitionZh" rows="2" maxlength="1000"></textarea></label>
         <p role="status"></p><footer><button type="button" data-dismiss>取消</button><button type="submit">添加</button></footer>
       </form>
     </dialog>
@@ -903,10 +899,17 @@
     <script src="core/chat-message-ui.js"></script>
     <script src="core/web-media.js"></script>
     <script src="core/literature-note-inserts.js"></script>
+    <script src="core/navigation-outline.js"></script>
     <script src="popup.js"></script>
 <script src="core/reading-focus-model.js"></script>
 <script src="reading-focus-ui.js"></script>
 <script src="unified-reading-ui.js"></script>
+<script src="core/library-catalog-model.js"></script>
+<script src="core/library-catalog-store.js"></script>
+<script src="core/research-workbench-group-table.js"></script>
+<script src="core/research-workbench-model.js"></script>
+<script src="core/research-workbench-store.js"></script>
+<script src="core/library-classification.js"></script>
 <script src="workspace-storage-choices.js"></script>
 <script src="web-filters-general/ux-context.js"></script>
 <script src="providers/provider-registry.js"></script>

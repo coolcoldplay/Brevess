@@ -148,7 +148,7 @@
     async function exportBytes(descriptor) {
       const blob = await load(descriptor);
       // Downloads retain exact bytes; HTML is never exposed as an executable top-level Blob URL.
-      return { blob: new Blob([await blob.arrayBuffer()], { type: 'application/octet-stream' }), name: attachmentName(descriptor.name), size: blob.size, sha256: descriptor.sha256 };
+      return { blob: blob.slice(0, blob.size, 'application/octet-stream'), name: attachmentName(descriptor.name), size: blob.size, sha256: descriptor.sha256 };
     }
     async function prepareOpen(descriptor, { getURL, document = globalThis.document } = {}) {
       const blob = await load(descriptor);

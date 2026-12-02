@@ -167,17 +167,38 @@
     bar.append(node('span','请在当前论文原文划选句子，松开即插入引文。'));
     const stop=node('button','取消（Esc）');stop.type='button';bar.append(stop);field.closest('.literature-note-field').prepend(bar);
     const port=chrome.tabs.connect(scope.tabId,{name:'brevess-note-citation'});
-    let done=false;
-    const cancel=()=>{if(done)return;done=true;clearInterval(timer);port.disconnect();bar.remove();document.removeEventListener('keydown',escape,true);if(pendingCitation?.cancel===cancel)pendingCitation=null;};
-    const escape=e=>{if(e.key==='Escape'){e.preventDefault();cancel();}};
-    const timer=setInterval(()=>{if(!dest.valid()||!isCurrentPanelContext(scope))cancel();},200);
-    pendingCitation={cancel};stop.onclick=cancel;document.addEventListener('keydown',escape,true);
+    const templateId = literatureNoteDocumentState?.templateId;
+    const fieldId = field.dataset.literatureNoteField;
+    const savedValue = literatureNoteDocumentState?.valuesByTemplate?.[templateId]?.[fieldId] || '';
+    let done = false, deferred = false;
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer); port.disconnect(); bar.remove();
+      document.removeEventListener('keydown',escape,true);
+      if (pendingCitation?.cancel === cancel) pendingCitation = null;
+      if (deferred) queueMicrotask(() => {
+        if (!pendingCitation && activeWorkspaceView === 'notes' && isCurrentPanelContext(scope) &&
+            isCurrentLiteratureNoteContext(dest.context)) renderLiteratureNoteDrawer();
+      });
+    };
+    const current = () => dest.valid() && isCurrentPanelContext(scope) && activeWorkspaceView === 'notes';
+    const escape = e => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } };
+    const timer = setInterval(() => { if (!current()) cancel(); },200);
+    pendingCitation = {cancel, retainEditor(template, values) {
+      deferred = current() && template === templateId && (values[fieldId] || '') === savedValue;
+      if (!deferred) cancel();
+      return deferred;
+    }};
+    stop.onclick = cancel;
+    document.addEventListener('keydown',escape,true);
     port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(!done){cancel();showStatus('引文选择已结束；可重新点击插入引文。','info');}});
     port.onMessage.addListener(m=>{
       if(m.cancelled){cancel();return;}
       if(m.error){bar.firstChild.textContent=m.error;return;}
       if(!dest.valid()||!isCurrentPanelContext(scope)){cancel();return;}
-      if(!Array.isArray(m.ids)||!m.ids.length||m.ids.some(id=>!sources().some(p=>p.id===id))){bar.firstChild.textContent='原文位置尚未就绪，请稍候重新划选。';return;}
+      const available = new Set(sources().map(p=>p.id));
+      if(!Array.isArray(m.ids)||!m.ids.length||m.ids.some(id=>!available.has(SciLLM.parseNoteSelectionId(id)?.paragraphId))){bar.firstChild.textContent='原文位置尚未就绪，请稍候重新划选。';return;}
       try{dest.insert(m.ids.map(id=>'('+id+')').join(''));cancel();showStatus('已插入原文引文。','success');}catch(e){cancel();showStatus(e.message,'error');}
     });
   }
@@ -228,5 +249,6 @@
     new MutationObserver(refresh).observe(field,{attributes:true,attributeFilter:['hidden']});
     field.addEventListener('input',refresh);refresh();
   }
-  globalThis.BrevessNoteInserts={bind,action,hydrate,portable};
+  globalThis.BrevessNoteInserts={bind,action,hydrate,portable,
+    retainCitationEditor:(template,values) => pendingCitation?.retainEditor(template,values) === true};
 })();

@@ -293,3 +293,54 @@ test('accepts partial Chinese translation batches for automatic repair', () => {
   assert.equal(prompt.responseSchema.properties.translations.minItems, 1);
   assert.deepEqual(translated.map(item => item.abbreviation), ['AAV']);
 });
+
+test('full names without acronyms stay independent in article edits, exclusion and local translation', () => {
+  const terms = require('../extension/core/abbreviation-extractor.js');
+  const glossary = require('../extension/core/translation-glossary.js');
+  const solid = {abbreviation:'',fullName:'solid tumors',meaningZh:'实体瘤',definitionZh:'源于实体组织的肿瘤。'};
+  const renal = {abbreviation:'',fullName:'renal absorption',meaningZh:'肾脏吸收',definitionZh:'肾脏对物质的吸收。'};
+  const memory = terms.mergeGlobalAbbreviationMemory({},[solid,renal]).memory;
+  assert.equal(memory.entries.length,2);
+  assert.equal(new Set(memory.entries.map(e=>e.entryId)).size,2);
+  let article = terms.upsertArticleManualAbbreviation({},solid);
+  article=terms.upsertArticleManualAbbreviation(article,renal);
+  article=terms.updateArticleAbbreviationTranslations(article,[{...renal,meaningZh:'肾吸收'}]);
+  article=terms.excludeArticleAbbreviation(article,'',solid.fullName);
+  const paragraphs=[{paragraphId:'p',text:'Solid tumors are distinct from renal absorption.'}];
+  const {entries: rows}=terms.composeArticleAbbreviations({paragraphs,articleState:article,globalMemory:memory});
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].fullName,renal.fullName);
+  assert.equal(rows[0].meaningZh,'肾吸收');
+  assert.equal(terms.composeArticleAbbreviations({paragraphs,globalMemory:memory}).entries.length,2);
+  const index=glossary.compile(memory);
+  assert.deepEqual(index.find('SOLID TUMORS and renal absorption.').map(t=>t.target),['实体瘤','肾脏吸收']);
+  assert.equal(index.find('solid tumorsphere').length,0);
+});
+
+test('full-name edits preserve the other field and enrichment identifies multiple empty acronyms', () => {
+  const terms = require('../extension/core/abbreviation-extractor.js');
+  const rows=[{fullName:'solid tumors',meaningZh:'实体瘤',definitionZh:'定义一。'},{fullName:'renal absorption'}];
+  let memory=terms.mergeGlobalAbbreviationMemory({},rows).memory;
+  memory=terms.mergeGlobalAbbreviationMemory(memory,[{fullName:'solid tumors',meaningZh:''}],{replaceTermFields:true}).memory;
+  const row=memory.entries.find(t=>t.fullName==='solid tumors');
+  assert.equal(row.meaningZh,undefined);assert.equal(row.definitionZh,'定义一。');
+  const prompt=terms.compileAbbreviationTranslationPrompt(rows,{fields:['meaningZh']});
+  const values=JSON.parse(prompt.userPrompt).terms;
+  assert.notEqual(values[0].abbreviation,values[1].abbreviation);
+  const result=terms.validateAbbreviationTranslationResult({translations:values.map(r=>({abbreviation:r.abbreviation,meaning_zh:'译名'}))},rows,{fields:['meaningZh']});
+  assert.deepEqual(result.map(r=>[r.abbreviation,r.fullName]),[['','solid tumors'],['','renal absorption']]);
+});
+
+
+test('editing a full-name term in settings updates the same term in the article table', () => {
+  const terms = require('../extension/core/abbreviation-extractor.js');
+  const entry = {fullName:'renal absorption', meaningZh:'肾吸收', definitionZh:'旧定义'};
+  const old = {now:'2026-11-20T09:00:00Z'};
+  const articleState = terms.upsertArticleManualAbbreviation({}, entry, old);
+  const initial = terms.mergeGlobalAbbreviationMemory({}, [entry], old).memory;
+  const {memory} = terms.mergeGlobalAbbreviationMemory(initial, [{...entry, meaningZh:'肾脏吸收', definitionZh:''}],
+    {replaceTermFields:true, now:'2026-11-21T09:00:00Z'});
+  const {entries:[shown]} = terms.composeArticleAbbreviations({articleState, globalMemory:memory});
+  assert.equal(shown.meaningZh, '肾脏吸收');
+  assert.equal(shown.definitionZh, '');
+});

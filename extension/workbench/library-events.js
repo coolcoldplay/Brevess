@@ -8,6 +8,13 @@
   document.addEventListener('click', event => {
     const rt = runtime();
     if (!rt) return;
+    const tag=event.target.closest('[data-filter-tag],[data-filter-tags-clear]');
+    if(tag){
+      const selected=new Set(rt.ui.libraryTagFilters||[]);
+      const key=tag.dataset.filterTag;
+      if(key===undefined)selected.clear();else if(selected.has(key))selected.delete(key);else selected.add(key);
+      rt.ui.libraryTagFilters=[...selected];rt.ui.libraryPage=1;run(rt.loadGlobalLibrary);return;
+    }
     const entry = event.target.closest('[data-library-entry]');
     if (entry) { rt.ui.librarySelected = entry.dataset.libraryEntry; rt.renderLibraryView(); return; }
     const scope = event.target.closest('[data-library-scope]');
@@ -31,6 +38,17 @@
     if (planFigure) { rt.ui.materialPlanOpen = true; rt.renderResources(); return; }
     const editLink = event.target.closest('[data-edit-material-link]');
     if (editLink) run(() => rt.editMaterialLink?.(editLink.dataset.editMaterialLink));
+  });
+  document.addEventListener('input', event => {
+    if(!event.target.matches('[data-filter-tags-search]'))return;
+    const rt=runtime();if(!rt)return;
+    rt.ui.libraryTagSearch=event.target.value;
+    const term=event.target.value.normalize('NFKC').trim().toLowerCase();
+    const section=event.target.closest('.library-tag-filter');
+    for(const option of section.querySelectorAll('[data-filter-tag]'))option.hidden=!option.dataset.filterTag.includes(term);
+    const empty=section.querySelector('[data-filter-tags-empty]');
+    empty.textContent=section.querySelector('[data-filter-tag]')?'没有匹配的标签':'当前范围暂无标签';
+    empty.hidden=Boolean(section.querySelector('[data-filter-tag]:not([hidden])'));
   });
   document.addEventListener('change', event => {
     const rt = runtime();

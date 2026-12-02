@@ -11,6 +11,71 @@ function read(file) {
   return fs.readFileSync(projectFile(file), 'utf8');
 }
 
+test('PDF index notifications follow the current reader after choosing a local file', () => {
+  const {functionSource} = require('./helpers/r28-full07-source');
+  const base = 'chrome-extension://brevess/', reader = base + 'pdf-reader.html';
+  const url = reader + '?source=file.pdf';
+  const ctx = {activePanelTabContext:{activated:true, pdfMode:true, tabId:4, url, browserDocumentId:'current'},
+    chrome:{runtime:{id:'brevess', getURL:path => base + path}}, SciLLM:{normalizeTabDocumentUrl:value => value || ''}};
+  const admits = require('node:vm').runInNewContext('(' + functionSource(read('popup.js'), 'isCurrentPdfReaderNoticeSender') + ')', ctx);
+  const sender = {id:'brevess', documentId:'current', frameId:0, url:reader, tab:{id:4, url}};
+  assert.equal(admits(sender), true);
+  assert.equal(admits({...sender, documentId:'previous'}), false);
+  assert.equal(admits({...sender, url:base+'options.html'}), false);
+  assert.equal(admits({...sender, frameId:1}), false);
+  assert.equal(admits({...sender, tab:{id:5,url}}), false);
+  assert.equal(admits({...sender, tab:{id:4,url:reader+'?source=other.pdf'}}), false);
+});
+
+test('PDF index notifications distinguish an unacknowledged save and a confirmed retry', async () => {
+  const {functionSource} = require('./helpers/r28-full07-source');
+  const vm = require('node:vm');
+  const structure = {documentHash:'paper', paragraphs:[{}]};
+  const native = {structure, phase:'text-ready', documentGeneration:1};
+  const dataset = {};
+  const nodes = {pdfReaderControl:{dataset:{}}, pdfReaderStatus:{}, pdfReaderStatusTitle:{textContent:'原页与文字索引已就绪'}};
+  let first = true;
+  const ctx = {__brevessNativePdfDocument:native, activeNativePdfStructure:() => structure,
+    document:{documentElement:{dataset}, getElementById:id => nodes[id]},
+    nativePdfWorkspacePreparation:null, articleWorkspaceLifecycleGeneration:1,
+    getManualDocumentInputAndBlocks:() => ({blocks:[{}]}), initializeManualAnnotationUi() {},
+    prepareManualDocument:async () => true, nativePdfManualDocumentProof:() => true,
+    ensureCurrentArticleWorkspace:async () => ({workspaceId:'paper'}), loadNativePdfWorkspaceCheckpoint() {},
+    loadNativePdfRegexRestoreFromWorkspace() {}, buildArticleWorkspaceBaselineAssets() {},
+    chrome:{runtime:{sendMessage:async () => {}}}, persistArticleWorkspaceArtifacts:async () => {
+      if (first) { first = false; throw Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'); }
+    }};
+  vm.runInNewContext(functionSource(read('content.js'), 'prepareNativePdfWorkspace'), ctx);
+  await ctx.prepareNativePdfWorkspace();
+  assert.equal(nodes.pdfReaderControl.dataset.state, 'error');
+  assert.equal(nodes.pdfReaderStatusTitle.textContent, '文字索引保存待确认');
+  assert.match(nodes.pdfReaderStatus.textContent, /仍可阅读/);
+  await ctx.prepareNativePdfWorkspace();
+  assert.equal(dataset.pdfWorkspaceIndexed, 'true');
+  assert.equal(dataset.pdfWorkspaceIndexError, undefined);
+  assert.equal(nodes.pdfReaderControl.dataset.state, 'ready');
+  assert.equal(nodes.pdfReaderStatusTitle.textContent, '文字索引已保存');
+});
+
+test('PDF checkpoint binds growing text indexes to the original PDF bytes', async () => {
+  const {functionSource} = require('./helpers/r28-full07-source');
+  const native = {documentGeneration:3, structure:{documentHash:'original-pdf'}};
+  const workspace = {workspaceId:'paper', workspaceGeneration:2, canonicalUrl:'file:///test.pdf', contentHash:'partial'};
+  const saved = {...workspace, contentHash:'complete'};
+  const source = {relativePath:'article/structure.json', content:{documentHash:'original-pdf'}};
+  const ctx = {__brevessNativePdfDocument:native, currentArticleWorkspace:workspace, articleWorkspaceLifecycleGeneration:1,
+    chrome:{runtime:{sendMessage:async () => ({success:true, data:{workspace:saved, assets:[source]}})}},
+    articleWorkspaceRestoreError:code => Error(code), validateNativePdfWorkspaceCheckpointAssets() {},
+    applyArticleWorkspaceAssetsUnsafe:async () => 'restored'};
+  const restore = require('node:vm').runInNewContext('(' + functionSource(read('content.js'), 'loadNativePdfWorkspaceCheckpoint') + ')', ctx);
+  assert.equal(await restore(workspace, native.structure, native), 'restored');
+  await assert.rejects(restore(workspace, native.structure, native, () => false), /CHECKPOINT_STALE/);
+  source.content.documentHash = 'another-pdf';
+  await assert.rejects(restore(workspace, native.structure, native), /SOURCE_CHANGED/);
+  source.content = {};
+  await assert.rejects(restore(workspace, native.structure, native), /CHECKPOINT_INVALID/);
+});
+
 test('PDF reader exposes safe annotated-copy UI and keeps overwrite capability handle-only', () => {
   const html = read('pdf-reader.html');
   const script = read('pdf-reader.js');
@@ -72,6 +137,30 @@ test('PDF detection routes HTTP and local PDF tabs into the extension reader', (
   const parsed = new URL(reader);
   assert.equal(parsed.searchParams.get('source'), 'https://example.org/paper.pdf');
   assert.equal(parsed.searchParams.get('title'), 'Paper title');
+});
+
+test('PDF activation uses the top document MIME even when its publisher URL has no file extension', async () => {
+  const url = 'https://www.cell.com/action/showPdf?pii=S0092-8674%2826%2901255-9';
+  const tab = {id:13, url, title:'TECR palmitoylation'};
+  let top = {url, type:'application/pdf; charset=UTF-8'}, target;
+  const chrome = {scripting:{executeScript:async options => {
+    target = options.target;
+    return [{frameId:0, result:top}];
+  }}};
+  assert.equal(await pdf.isBrowserPdfTab(chrome, tab, 'document-id'), true);
+  assert.deepEqual(target, {tabId:13, documentIds:['document-id']});
+  tab.url = 'https://publisher.example/resource/831';
+  top.url = tab.url;
+  assert.equal(await pdf.isBrowserPdfTab(chrome, tab), true);
+  assert.deepEqual(target, {tabId:13, frameIds:[0]});
+  top.type = 'text/html'; tab.title = 'supplement.pdf';
+  assert.equal(await pdf.isBrowserPdfTab(chrome, tab), false);
+  top = {type:'application/pdf', url:'https://publisher.example/other'};
+  assert.equal(await pdf.isBrowserPdfTab(chrome, tab), false);
+  const restricted = {scripting:{executeScript:async () => { throw Error('Native viewer is restricted'); }}};
+  assert.equal(await pdf.isBrowserPdfTab(restricted, {id:13, url, title:'Article'}), true);
+  assert.equal(await pdf.isBrowserPdfTab(restricted, {id:13, url:'file:///papers/one.pdf'}), true);
+  assert.equal(await pdf.isBrowserPdfTab(restricted, {id:13, url:'https://www.cell.com/cell/fulltext/S0092-8674(26)01255-9'}), false);
 });
 
 test('original PDF text enhancement preserves settings for a complete native text layer', () => {
@@ -1655,4 +1744,30 @@ test('supplemental PDF parsing persists rendered Markdown and restorable Figure 
   assert.match(content, /preparePersistedFigureImages/);
   assert.match(content, /analysisImages:/);
   assert.match(content, /parsedDocument:\s*nextParsedDocument/);
+});
+
+
+test('PDF inferred titles preserve a raised charge and its exact source range across wrapped lines', () => {
+  const {analyzePdfHeadings} = require('../extension/core/pdf-heading-extractor.js');
+  const rows = [
+    ['The effect of Ca', 'TitleBold', 20, 50, 40, 134, 60],
+    ['2+', 'TitleBold', 11, 134, 40, 146, 51],
+    ['on the timing of release', 'TitleBold', 20, 50, 64, 210, 84],
+    ['Department of Physics and Applied Mathematics', 'Body', 10, 50, 105, 300, 115],
+    ['Abstract', 'HeadingBold', 14, 50, 128, 107, 142],
+    ...Array.from({length:8}, (_, n) => ['A line of ordinary body text for the experiment.', 'Body', 10, 50, 150 + 15*n, 300, 160 + 15*n])
+  ];
+  let text = '';
+  const spans = rows.map(([value,fontName,fontSize,left,top,right,bottom]) => {
+    const start = text.length;
+    text += value + '\n';
+    return {text:value, start, end:text.length-1, fontName, fontSize, rect:{left,top,right,bottom}};
+  });
+  const page = {pageNumber:1, pageWidth:400, pageHeight:700, text, spans};
+  const headings = () => analyzePdfHeadings({documentHash:'a'.repeat(64), pages:[page]}).headings;
+  const title = headings().find(heading => heading.normalizedText.startsWith('The effect'));
+  assert.equal(title.displayTitle, 'The effect of Ca²⁺ on the timing of release');
+  assert.equal(text.slice(title.start, title.end), rows.slice(0,3).map(row=>row[0]).join('\n'));
+  spans[1].rect = {left:240, top:40, right:252, bottom:51};
+  assert.equal(headings().some(heading => heading.displayTitle?.includes('²⁺')), false);
 });

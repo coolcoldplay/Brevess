@@ -19,6 +19,26 @@
     function assertHistory(item){const id=activeProject();if(item.projectId!==id||item.kind==='edit'&&(item.before?.id!==id||item.after?.id!==id))throw fault('WORKBENCH_HISTORY_PROJECT_MISMATCH','撤销记录不属于当前课题，已阻止写入');}
     async function assertRecycle(recycleId){const id=activeProject(),items=await store.listRecycle(id);if(!items.some(item=>item.id===recycleId&&item.projectId===id))throw fault('WORKBENCH_RECYCLE_NOT_FOUND','当前课题没有这条回收记录');}
     const api={state,store,scopeKey,assertNoProposal,
+      editProjectById:(id,label,mutate)=>serial(()=>operation(async()=>{
+        assertNoProposal();
+        for(let attempt=0;attempt<3;attempt++){
+          const row=await store.getProject(id);
+          if(!row||row.deleted)throw fault('WORKBENCH_PROJECT_NOT_FOUND','所选课题已移除');
+          const next=M.clone(row.project);
+          if(mutate(next)===false)return row;
+          let saved;
+          try{saved=await store.saveProject(next,{expectedRevision:row.revision});}
+          catch(error){if(error.code==='WORKBENCH_REVISION_CONFLICT'&&attempt<2)continue;throw error;}
+          if(state.row?.id===id){
+            if(state.row.revision!==row.revision)state.undo=[];
+            state.undo.push({kind:'edit',projectId:id,label,before:row.project,after:M.clone(saved.project)});
+            state.redo=[];await accept(saved);
+          }else{
+            state.rows=await store.listProjects();notify();sync(id).catch(()=>{});
+          }
+          return saved;
+        }
+      })),
       init:()=>serial(async()=>{state.rows=await store.listProjects();state.selection=await store.getWorkbenchSelection();state.row=state.rows.find(r=>r.id===state.selection.selection.projectId)||null;await refreshMeta();notify();}),
       open:(id,options={})=>serial(async()=>{options.precondition?.(state);assertNoProposal();const row=id?await store.getProject(id):null;if(id&&!row)throw fault('WORKBENCH_PROJECT_NOT_FOUND');state.row=row;state.undo=[];state.redo=[];await refreshMeta();const last=state.view.view||{mode:'overview'};await api._select(restoredSelection(state.row?.project,last),{precondition:options.precondition?.after});notify();}),
       _select:async (selection,options={})=>{const next=M.selection(state.row?.project,selection);state.selection={...state.selection,selection:next};for(let attempt=0;attempt<2;attempt++){const recent=await store.getWorkbenchSelection();try{const saved=await store.saveWorkbenchSelection(next,{precondition:options.precondition,expectedRevision:recent.revision});state.selection={revision:saved.revision,selection:next};return;}catch(error){if(error.code!=='WORKBENCH_SELECTION_CONFLICT'||attempt===1)throw error;}}},

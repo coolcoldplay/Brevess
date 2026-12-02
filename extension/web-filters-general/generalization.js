@@ -185,7 +185,7 @@ Coverage may omit some repetitive records; the host independently checks every m
       try {
         for (const sample of d.samples) await live(sample);
         const shared=sharedLayout(d.samples);
-        const task=shared?null:await createTask({profileId}),userPrompt=shared?'':JSON.stringify({samples:d.samples.map(modelSample)});
+        const task=shared?null:await createTask({profileId,sources:d.samples.map(sample=>sample.url)}),userPrompt=shared?'':JSON.stringify({samples:d.samples.map(modelSample)});
         if (!shared && protocol.length + userPrompt.length > Math.min(task.maxCharacters || 24000, 90000)) throw Error('MULTI_CONTEXT_BUDGET_EXCEEDED');
         let module, checks, correction='';
         for(let attempt=0;attempt<2;attempt++){

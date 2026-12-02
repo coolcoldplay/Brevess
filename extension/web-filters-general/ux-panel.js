@@ -6,7 +6,7 @@ let navigationGeneration=0,refreshSequence=0,contextPending=true,nativeSequenceF
 function binding(value){return value?{tabId:value.tabId,navigationUrl:value.navigationUrl||value.url||'',documentKey:value.documentKey||''}:null;}
 function sameBinding(a,b){return !!a&&!!b&&a.tabId===b.tabId&&a.navigationUrl===b.navigationUrl&&a.documentKey===b.documentKey;}
 function clearTimeline(){for(const log of document.querySelectorAll('#articleChatMessages,#webHistory')){log.querySelectorAll('.article-chat-turn,[data-wfg-turn],[data-turn-id],.article-chat-draft,.workspace-empty').forEach(n=>n.remove());delete log.dataset.wfgDocument;}liveProcess.clear();}
-function invalidateContext(){document.querySelector('dialog.wfg-script-library[open]')?.close();globalThis.WFGWorkflow?.suspend();navigationGeneration++;refreshSequence++;contextPending=true;state=null;tabs=[];busy=false;picking=false;modeBusy=false;pickSequence++;clearTimeout(outlineTimer);outlineSequence++;outline=null;clearTimeline();
+function invalidateContext(){pdfOutlineEditor=null;acceptedOutlinePlan='';displayOutlinePreview(null);document.querySelector('dialog.wfg-script-library[open]')?.close();globalThis.WFGWorkflow?.suspend();navigationGeneration++;refreshSequence++;contextPending=true;state=null;tabs=[];busy=false;picking=false;modeBusy=false;pickSequence++;clearTimeout(outlineTimer);outlineSequence++;outline=null;clearTimeline();
  for(const f of forms()){f.querySelector('.wfg-ux-chips')?.replaceChildren();for(const n of f.querySelectorAll('.wfg-ux-preview,.wfg-ux-sources'))n.hidden=true;const send=f.querySelector('[type=submit]');if(send)send.disabled=true;}
  message('正在连接当前页面…');
  if(typeof activePanelTabContext!=='undefined'&&typeof scheduleActiveTabContextSync==='function'){nativeSequenceFloor=Number(activePanelTabContext.tabContextSequence)||0;scheduleActiveTabContextSync({force:true});}
@@ -22,11 +22,21 @@ function savedNativeContext(context,snapshot){
 }
 function acceptNativeContext(context,snapshot){
  if(savedNativeContext(context,snapshot))return true;
- const target=state?binding(state):contextTarget;
- if(contextPending||!target||!context||context.tabId!==target.tabId)return false;
+ const target=state||contextTarget;
+ if(contextPending||!target||!context?.activated||context.tabId!==target.tabId)return false;
  const normalize=value=>{try{const u=new URL(value);u.hash='';return u.href;}catch{return String(value||'');}};
- if(normalize(context.url)!==normalize(target.navigationUrl))return false;
- return nativeSequenceFloor<0||(Number(context.tabContextSequence)||0)>nativeSequenceFloor;
+ if(normalize(context.url)!==normalize(target.navigationUrl||target.url))return false;
+ const sequence=Number(context.tabContextSequence)||0;
+ if(target.browserDocumentId&&context.browserDocumentId){
+  // Both observers may finish the same navigation in either order. The browser's
+  // top-frame document ID also distinguishes two successive loads of the same URL.
+  if(target.browserDocumentId!==context.browserDocumentId||sequence<nativeSequenceFloor)return false;
+  if(snapshot&&typeof currentWorkspaceSnapshot!=='undefined'&&currentWorkspaceSnapshot){
+   if(snapshot.documentId!==currentWorkspaceSnapshot.documentId||snapshot.documentHash!==currentWorkspaceSnapshot.documentHash)return false;
+  }
+  return true;
+ }
+ return nativeSequenceFloor<0||sequence>nativeSequenceFloor;
 }
 function restoreNativeTimeline(){if(typeof renderArticleChatSnapshot==='function'&&typeof currentWorkspaceSnapshot!=='undefined'&&typeof activePanelTabContext!=='undefined'&&currentWorkspaceSnapshot&&acceptNativeContext(activePanelTabContext,currentWorkspaceSnapshot))renderArticleChatSnapshot(currentWorkspaceSnapshot);}
 async function call(command,data={}){
@@ -39,7 +49,56 @@ async function call(command,data={}){
  if(expected&&r.data&&typeof r.data==='object'&&'sourceIds'in r.data&&command!=='STATE'&&!sameBinding(expected,binding(r.data)))throw Error('PAGE_CHANGED');
  return r.data;
 }
-async function refreshOutline(){const seq=++outlineSequence;try{const result=await call('OUTLINE');if(result.tabId!==state?.tabId)throw Error('OUTLINE_PAGE_CHANGED');if(seq===outlineSequence){outline=result;document.dispatchEvent(new CustomEvent('brevess:temporary-outline',{detail:result}));}return result;}catch(e){if(seq===outlineSequence){outline=null;document.dispatchEvent(new CustomEvent('brevess:temporary-outline',{detail:null}));}throw e;}}
+let acceptedOutlinePlan = '';
+function publishOutline(result) {
+ document.dispatchEvent(new CustomEvent('brevess:temporary-outline',{detail:result}));
+}
+function displayOutlinePreview(result) {
+ const host=document.getElementById('navigationOutlinePreview');
+ if (!host) return;
+ const drafting=state?.adjusting && state.adjustmentMode==='outline' && state.plan && state.preview;
+ const frames=drafting && result?.frames || [];
+ const rows=frames.flatMap(frame=>(frame.groups||[]).flatMap(group=>(group.items||[]).map(item=>({
+   title:item.title, level:item.level||1,
+   ref:{tabId:result.tabId,frameId:frame.frameId,session:frame.session,version:frame.version,id:item.id}
+ }))));
+ host.hidden=!rows.length;
+ if (!rows.length) { if(host.firstChild)host.replaceChildren(); delete host.dataset.signature;return; }
+ const signature=JSON.stringify(rows);
+ if(host.dataset.signature===signature)return;
+ host.dataset.signature=signature;host.replaceChildren();
+ const head=document.createElement('div');head.className='wfg-outline-preview-head';
+ const title=document.createElement('strong');title.textContent='大纲预览 · '+rows.length+' 项';
+ const apply=document.createElement('button');apply.type='button';apply.className='btn btn-secondary';apply.textContent='采用并查看大纲';
+ apply.onclick=()=>{acceptedOutlinePlan=JSON.stringify(state.plan);publishOutline(outline);switchWorkspaceView('navigation');renderArticleNavigationTree();};
+ head.append(title,apply);
+ const tree=document.createElement('div');tree.className='wfg-outline-preview-tree';
+ const stack=[];
+ for (const row of rows) {
+   const li=document.createElement('li'), jump=document.createElement('button');jump.type='button';jump.className='workspace-tree-jump';
+   jump.textContent=row.title;jump.onclick=()=>void call('LOCATE_OUTLINE',{ref:row.ref}).catch(e=>showStatus(errorText(e.message),'error'));
+   while(stack.length&&stack.at(-1).level>=row.level)stack.pop();
+   const parent=stack.at(-1)?.node||tree;
+   let list=parent.lastElementChild;
+   if(list?.tagName!=='UL'){list=document.createElement('ul');parent.append(list);}
+   li.append(jump);list.append(li);stack.push({level:row.level,node:li});
+ }
+ host.append(head,tree);
+}
+
+async function refreshOutline(){
+ const seq=++outlineSequence;
+ try {
+   const result=await call('OUTLINE');
+   if(result.tabId!==state?.tabId) throw Error('OUTLINE_PAGE_CHANGED');
+   if(seq===outlineSequence){
+     outline=result;displayOutlinePreview(result);
+     const draft=state.adjusting&&state.adjustmentMode==='outline'&&state.plan&&!state.saved;
+     if(!draft || acceptedOutlinePlan===JSON.stringify(state.plan)) publishOutline(result);
+   }
+   return result;
+ } catch(error){if(seq===outlineSequence){outline=null;displayOutlinePreview(null);publishOutline(null);}throw error;}
+}
 function forms(){return [...document.querySelectorAll('#articleChatForm,#webQuestionForm')];}
 function input(form){return form.querySelector('#articleChatQuestion,#webQuestion');}
 function defaultQuestionHint(){
@@ -129,7 +188,7 @@ function renderFilterControls(preview){
  toggle.setAttribute('aria-pressed',String(state.preview));
  toggle.disabled=!!state.busy;
  const save=preview.querySelector('[data-save]');
- preview.querySelector('[data-similar-save]').hidden=!state.preview||state.saved||state.adjustmentMode==='outline';save.textContent='保存到当前网页';save.disabled=!state.preview||state.saved||state.busy;
+ preview.querySelector('[data-similar-save]').hidden=!state.preview||state.saved;save.textContent='保存到当前网页';save.disabled=!state.preview||state.saved||state.busy;
  confirmation.querySelector('[data-filter-confirm]').disabled=!!state.busy||scopeDirty;
  preview.querySelector('[data-phase]').textContent=!state.preview?'正在看原貌':state.saved?'已保存 · 自动套用':state.layoutReview?'本页预览 · '+state.layoutReview:'仅本次预览';
 }
@@ -298,11 +357,11 @@ function renderGeneralization(u){
  const cancel=box.querySelector('[data-generalization-cancel]');cancel.hidden=!d;cancel.disabled=!!d?.busy;cancel.textContent=d?.saved?'关闭验证结果':'结束这组验证';
 }
 function mount(form){if(mounted.has(form))return;mounted.add(form);const u=document.createElement('div');u.dataset.wfgUx='';const tools=document.createElement('div');tools.className='wfg-ux-tools';const sources=btn('添加网页',async()=>{tabs=await call('LIST');box.hidden=!box.hidden;list(form);if(!box.hidden)search.focus();});sources.dataset.addSources='';labelButton(sources,'添加网页','file-magnifying-glass');const pick=btn('调整显示',()=>{},'描述整页效果，也可以点选局部调整');pick.dataset.pick='';pick.setAttribute('aria-label','网页滤镜');pick.setAttribute('aria-pressed','false');labelButton(pick,'调整显示','sliders-horizontal');pick.onclick=()=>{if(modeBusy)return;modeBusy=true;render();void run(async()=>{const next=await call('MODE',{active:!state?.adjusting,mode:'display'});state=next;render();return next;}).finally(()=>{modeBusy=false;render();});};
-const outlineMode=btn('调整大纲',()=>call('MODE',{active:!(state?.adjusting&&state.adjustmentMode==='outline'),mode:'outline'}),'提取非论文网页的条目、字段与层级');outlineMode.dataset.outlineMode='';labelButton(outlineMode,'调整大纲','list-tree');
+
 const outlineReset=btn('恢复默认大纲',()=>call('RESET_OUTLINE'));outlineReset.dataset.outlineReset='';outlineReset.hidden=true;
 const outlineUndo=btn('撤销大纲调整',()=>call('UNDO'));outlineUndo.dataset.outlineUndo='';outlineUndo.hidden=true;
 const exitDisplay=btn('退出',()=>call('MODE',{active:false}),'返回普通问答，取消未保存的预览和元素选择');exitDisplay.dataset.exitDisplay='';exitDisplay.hidden=true;
-const stop=btn('停止',()=>call(picking?'CANCEL_PICK':'CANCEL'));stop.dataset.stop='';stop.hidden=true;tools.append(sources,pick,outlineReset,outlineUndo,exitDisplay,stop);const chips=document.createElement('div');chips.className='wfg-ux-chips';const box=document.createElement('div');box.className='wfg-ux-sources';box.hidden=true;const search=document.createElement('input');search.type='search';search.placeholder='按网页标题搜索';search.setAttribute('aria-label','搜索已打开网页');search.oninput=()=>list(form);const rows=document.createElement('div');rows.dataset.rows='';const searchWrap=document.createElement('label');searchWrap.className='wfg-ux-search';searchWrap.append(icon('magnifying-glass'),search);const sourceHead=document.createElement('div');sourceHead.className='wfg-ux-source-head';sourceHead.append('选择要一起阅读的网页',btn('收起',()=>{box.hidden=true;}));box.append(sourceHead,searchWrap,rows);const preview=document.createElement('div');preview.className='wfg-ux-preview';preview.hidden=true;const head=document.createElement('div');head.className='wfg-ux-preview-head';const heading=document.createElement('strong');heading.dataset.heading='';const phase=document.createElement('small');phase.dataset.phase='';head.append(heading,phase);const info=document.createElement('p');info.className='wfg-ux-scope';info.dataset.info='';const primary=document.createElement('div');primary.className='wfg-ux-primary-actions';const secondary=document.createElement('div');secondary.className='wfg-ux-secondary-actions';preview.append(head,info,primary,secondary);const share=btn('分享滤镜',async()=>{const data=await call('EXPORT'),url=URL.createObjectURL(new Blob([data.raw],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='Brevess-filter-'+data.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);message('已导出滤镜 JSON；通过原附件按钮导入，预览后保存。');});share.dataset.share='';labelButton(share,'分享','export');share.title='导出滤镜 JSON';secondary.append(share);for(const [text,key,command]of [['查看原貌','toggle','TOGGLE'],['撤销一步','undo','UNDO'],['取消预览','cancel','CANCEL'],['保存并自动套用','save','PREPARE_SAVE'],['停用滤镜','disable','DISABLE']]){const b=btn(text,()=>call(command));b.dataset[key]='';if(key==='save'){labelButton(b,text,'floppy-disk');primary.prepend(b);}else if(key==='toggle')primary.append(b);else {if(key==='undo')labelButton(b,text,'arrow-counter-clockwise');secondary.append(b);}}const confirmation=document.createElement('div');confirmation.dataset.filterConfirmation='';confirmation.className='wfg-filter-confirmation';confirmation.hidden=true;confirmation.setAttribute('role','group');confirmation.setAttribute('aria-label','确认保存滤镜');
+const stop=btn('停止',()=>call(picking?'CANCEL_PICK':'CANCEL'));stop.dataset.stop='';stop.hidden=true;tools.append(sources,pick,outlineReset,outlineUndo,exitDisplay,stop);const chips=document.createElement('div');chips.className='wfg-ux-chips';const box=document.createElement('div');box.className='wfg-ux-sources';box.hidden=true;const search=document.createElement('input');search.type='search';search.placeholder='按网页标题搜索';search.setAttribute('aria-label','搜索已打开网页');search.oninput=()=>list(form);const rows=document.createElement('div');rows.dataset.rows='';const searchWrap=document.createElement('label');searchWrap.className='wfg-ux-search';searchWrap.append(icon('magnifying-glass'),search);const sourceHead=document.createElement('div');sourceHead.className='wfg-ux-source-head';sourceHead.append('选择要一起阅读的网页',btn('收起',()=>{box.hidden=true;}));box.append(sourceHead,searchWrap,rows);const preview=document.createElement('div');preview.className='wfg-ux-preview';preview.hidden=true;const head=document.createElement('div');head.className='wfg-ux-preview-head';if(form.id==='articleChatForm'){const list=document.createElement('section');list.id='navigationOutlinePreview';list.hidden=true;preview.append(list);}const heading=document.createElement('strong');heading.dataset.heading='';const phase=document.createElement('small');phase.dataset.phase='';head.append(heading,phase);const info=document.createElement('p');info.className='wfg-ux-scope';info.dataset.info='';const primary=document.createElement('div');primary.className='wfg-ux-primary-actions';const secondary=document.createElement('div');secondary.className='wfg-ux-secondary-actions';preview.append(head,info,primary,secondary);const share=btn('分享滤镜',async()=>{const data=await call('EXPORT'),url=URL.createObjectURL(new Blob([data.raw],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='Brevess-filter-'+data.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);message('已导出滤镜 JSON；通过原附件按钮导入，预览后保存。');});share.dataset.share='';labelButton(share,'分享','export');share.title='导出滤镜 JSON';secondary.append(share);for(const [text,key,command]of [['查看原貌','toggle','TOGGLE'],['撤销一步','undo','UNDO'],['取消预览','cancel','CANCEL'],['保存并自动套用','save','PREPARE_SAVE'],['停用滤镜','disable','DISABLE']]){const b=btn(text,()=>call(command));b.dataset[key]='';if(key==='save'){labelButton(b,text,'floppy-disk');primary.prepend(b);}else if(key==='toggle')primary.append(b);else {if(key==='undo')labelButton(b,text,'arrow-counter-clockwise');secondary.append(b);}}const confirmation=document.createElement('div');confirmation.dataset.filterConfirmation='';confirmation.className='wfg-filter-confirmation';confirmation.hidden=true;confirmation.setAttribute('role','group');confirmation.setAttribute('aria-label','确认保存滤镜');
 const confirmationText=document.createElement('p');confirmationText.dataset.filterConfirmationText='';
 const confirmSave=btn('确认保存',()=>call('SAVE',{confirmationToken:state?.saveConfirmation?.token}));confirmSave.dataset.filterConfirm='';
 const declineSave=btn('仅本次预览',()=>call('CANCEL_SAVE'));declineSave.dataset.filterDecline='';
@@ -315,7 +374,7 @@ input(form).addEventListener('compositionstart',()=>{composing=true;});
 input(form).addEventListener('compositionend',()=>{composing=false;justComposed=true;setTimeout(()=>justComposed=false,0);});
 form.addEventListener('keydown',event=>{if(event.target!==input(form)||event.key!=='Enter')return;if(composing||justComposed||event.isComposing||event.keyCode===229){event.stopImmediatePropagation();return;}if(event.shiftKey){event.stopImmediatePropagation();return;}const menu=document.getElementById('articleChatCommandMenu');if(menu&&!menu.hidden&&menu.getBoundingClientRect().height>0)return;if(!WFGUXContext.shouldSubmit(event))return;event.preventDefault();event.stopImmediatePropagation();if(!busy&&!state?.busy)form.requestSubmit();},true);
 
-form.addEventListener('submit',e=>{e.preventDefault();e.stopImmediatePropagation();if(form.id==='articleChatForm'&&typeof activePanelTabContext!=='undefined'&&savedNativeContext(activePanelTabContext,currentWorkspaceSnapshot)){void (document.getElementById('sendArticleChat')?.dataset.mode==='cancel'?cancelArticleChat():submitArticleChat());return;}if(form.id==='articleChatForm'&&document.getElementById('sendArticleChat')?.dataset.mode==='cancel'){void run(()=>cancelArticleChat());return;}const text=input(form).value.trim();if(!text||busy||modeBusy)return;if(form.id==='articleChatForm'&&!state?.adjusting&&(globalThis.BrevessPresentationUI?.isRequest(input(form))||globalThis.BrevessChatAgentControls?.route())){void submitArticleChat();return;}form.querySelector('.wfg-ux-sources').hidden=true;const submissionGeneration=navigationGeneration;busy=true;render();const attachments=form.id==='articleChatForm'&&typeof articleChatAttachments!=='undefined'?articleChatAttachments:[];void run(async()=>{try{if(state?.adjusting&&state.adjustmentMode!=='outline')await finishPendingPick();const contextScope=!globalThis.WFGWorkflow?.isDisplay(form)&&form.id==='articleChatForm'&&typeof articleChatContextScopePayload==='function'?articleChatContextScopePayload():{};const webSearch={mode:form.id==='articleChatForm'&&typeof articleChatWebSearchMode!=='undefined'?articleChatWebSearchMode:'off'};const route=explicitFilterSaveReply(text)?{kind:'display',webSearch:{mode:'off',enabled:false}}:WFGUXContext.route({contextScope,webSearch,...state,question:text});if(route.kind==='original'){if(form.id!=='articleChatForm'||typeof submitArticleChat!=='function'||typeof activePanelTabContext==='undefined'||(Number.isInteger(state?.tabId)?activePanelTabContext.tabId!==state.tabId:!activePanelTabContext.activated||!currentWorkspaceSnapshot?.documentHash))throw Error('ORIGINAL_CONTEXT_UNAVAILABLE');message('');await submitArticleChat();return null;}input(form).value='';input(form).dispatchEvent(new Event('input',{bubbles:true}));const result=await call('RUN',{question:text,attachments,contextScope,webSearch:route.webSearch,profileId:document.getElementById('articleChatProfile')?.value||''});if(form.id==='articleChatForm'&&typeof articleChatAttachments!=='undefined'&&articleChatAttachments===attachments){articleChatAttachments=[];if(typeof renderArticleChatAttachmentChips==='function')renderArticleChatAttachmentChips();}return result;}finally{if(submissionGeneration===navigationGeneration){busy=false;render();}}});},true);
+form.addEventListener('submit',e=>{e.preventDefault();e.stopImmediatePropagation();if(form.id==='articleChatForm'&&pdfOutlineEditor){void generatePdfOutline(input(form).value.trim()).catch(error=>showStatus(error.message,'error'));return;}if(form.id==='articleChatForm'&&typeof activePanelTabContext!=='undefined'&&savedNativeContext(activePanelTabContext,currentWorkspaceSnapshot)){void (document.getElementById('sendArticleChat')?.dataset.mode==='cancel'?cancelArticleChat():submitArticleChat());return;}if(form.id==='articleChatForm'&&document.getElementById('sendArticleChat')?.dataset.mode==='cancel'){void run(()=>cancelArticleChat());return;}const text=input(form).value.trim();if(!text||busy||modeBusy)return;if(form.id==='articleChatForm'&&!state?.adjusting&&(globalThis.BrevessPresentationUI?.isRequest(input(form))||globalThis.BrevessChatAgentControls?.route())){void submitArticleChat();return;}form.querySelector('.wfg-ux-sources').hidden=true;const submissionGeneration=navigationGeneration;busy=true;render();const attachments=form.id==='articleChatForm'&&typeof articleChatAttachments!=='undefined'?articleChatAttachments:[];void run(async()=>{try{if(state?.adjusting&&state.adjustmentMode!=='outline')await finishPendingPick();const contextScope=!globalThis.WFGWorkflow?.isDisplay(form)&&form.id==='articleChatForm'&&typeof articleChatContextScopePayload==='function'?articleChatContextScopePayload():{};const webSearch={mode:form.id==='articleChatForm'&&typeof articleChatWebSearchMode!=='undefined'?articleChatWebSearchMode:'off'};const route=explicitFilterSaveReply(text)?{kind:'display',webSearch:{mode:'off',enabled:false}}:WFGUXContext.route({contextScope,webSearch,...state,question:text});if(route.kind==='original'){if(form.id!=='articleChatForm'||typeof submitArticleChat!=='function'||typeof activePanelTabContext==='undefined'||(Number.isInteger(state?.tabId)?activePanelTabContext.tabId!==state.tabId:!activePanelTabContext.activated||!currentWorkspaceSnapshot?.documentHash))throw Error('ORIGINAL_CONTEXT_UNAVAILABLE');message('');await submitArticleChat();return null;}input(form).value='';input(form).dispatchEvent(new Event('input',{bubbles:true}));const result=await call('RUN',{question:text,attachments,contextScope,webSearch:route.webSearch,profileId:document.getElementById('articleChatProfile')?.value||''});if(form.id==='articleChatForm'&&typeof articleChatAttachments!=='undefined'&&articleChatAttachments===attachments){articleChatAttachments=[];if(typeof renderArticleChatAttachmentChips==='function')renderArticleChatAttachmentChips();}return result;}finally{if(submissionGeneration===navigationGeneration){busy=false;render();}}});},true);
 form.addEventListener('change',event=>{const fileInput=event.target;if(fileInput.id!=='articleChatAttachmentFiles'||![...fileInput.files].some(f=>/\.json$/i.test(f.name)))return;event.stopImmediatePropagation();const files=[...fileInput.files];fileInput.value='';void run(async()=>{const other=[];for(const file of files){if(/\.json$/i.test(file.name)&&file.size<=64000){const raw=await file.text();let value;try{value=JSON.parse(raw);}catch{}if(value?.format==='brevess.reading-module'){state=await call('IMPORT_MODULE',{raw});render();continue;}if(value?.schemaVersion===2&&Array.isArray(value.operations)){state=await call('IMPORT',{raw});render();continue;}}other.push(file);}if(other.length&&typeof addArticleChatAttachmentFiles==='function')await addArticleChatAttachmentFiles(other);});},true);
 const scope=form.querySelector('#webScope');if(scope){scope.hidden=true;form.querySelector('label[for=webScope]')?.setAttribute('hidden','');form.querySelector('#webScopeInfo')?.setAttribute('hidden','');}
 }
@@ -358,10 +417,144 @@ chrome.runtime.onMessage.addListener((m,s)=>{
    for(const form of forms())history(form);return;
  }
  if(m?.type==='WFG_UX_STATE'&&s.id===chrome.runtime.id&&!contextPending&&sameBinding(binding(state),binding(m.state))){state=m.state;render();}});
+let pdfOutlineEditor = null;
+const pdfOutlines = new Map();
+
+function pdfOutlineSource(snapshot, navigation) {
+ if (!snapshot || !activePanelTabContext.pdfMode || !snapshot.documentHash) return null;
+ const anchors = [], seen = new Set();
+ const add = (key, text, section, page, target, level = 0, workspaceTarget = false) => {
+   if (!key || !text || seen.has(key)) return;
+   seen.add(key); anchors.push({id:anchors.length, key, text:String(text).trim().slice(0,360), section, page, target, level, workspaceTarget});
+ };
+ const visit = (sections, depth = 1) => {
+   for (const section of sections || []) {
+     const header = section.headerTarget;
+     if (header && isTrustedPopupPdfOutlineHeaderTarget(header, navigation, section))
+       add('h:' + (header.headingId || section.sectionId), section.title, section.title, header.pageNumber, header, depth);
+     for (const p of section.paragraphTargets || [])
+       add('p:' + p.paragraphId, p.expectedNormalizedQuote, section.title, p.pageNumber, p);
+     visit(section.children, depth+1);
+   }
+ };
+ if (navigation) visit(popupPdfNavigationSections(navigation));
+ // Native page text also represents pages with no bookmarks. Keep its original
+ // workspace target available when a later semantic index replaces the tree.
+ for (const p of snapshot.paragraphs || []) {
+   const page = p.pageNumber || p.anchor?.pageNumber || Number(/^pdf-page-(\d+)$/.exec(p.paragraphId)?.[1]);
+   if (p.paragraphId && page > 0) add('p:' + p.paragraphId, p.text, p.sectionTitle, page, paragraphJumpTarget(p), 0, true);
+ }
+ anchors.sort((a,b) => a.page - b.page);
+ anchors.forEach((anchor, index) => {anchor.id = index;});
+ return {key:'brevess.pdfOutline.' + snapshot.documentHash, anchors};
+}
+function storedPdfOutline(snapshot, navigation) {
+ if (!snapshot?.documentHash || !activePanelTabContext.pdfMode) return null;
+ const key = 'brevess.pdfOutline.' + snapshot.documentHash;
+ if (!pdfOutlines.has(key)) {
+   pdfOutlines.set(key, null);
+   void chrome.storage.local.get(key).then(data => {
+     if (data[key]?.length && !pdfOutlines.get(key)) {pdfOutlines.set(key,data[key]);renderArticleNavigationTree();}
+   }).catch(()=>{});
+ }
+ const rows = pdfOutlines.get(key);
+ if (!Array.isArray(rows) || !rows.length) return null;
+ const source=pdfOutlineSource(snapshot,navigation);
+ const known=new Map(source.anchors.map(a=>[a.key,a])), nodes=[], parents=[];
+ for (const row of rows) {
+   const a=known.get(row.key);
+   if (!a || a.text!==row.quote || row.level>parents.length+1) return null;
+   const node={sectionId:'pdf-ai:'+a.key,title:row.title,level:row.level,children:[],
+     pdfOutlineTarget:a.target,pdfOutlineUsesWorkspaceSource:a.workspaceTarget,paragraphs:[],analysisSectionIds:[]};
+   parents.length=row.level-1; (parents.length?parents.at(-1).children:nodes).push(node);parents.push(node);
+ }
+ return nodes;
+}
+function closePdfOutlineEditor() {
+ pdfOutlineEditor=null;
+ const field=document.getElementById('articleChatQuestion');
+ if (field) field.placeholder=defaultQuestionHint();
+ syncPdfDisplayControls();
+}
+async function startNavigationOutline() {
+ const generation=navigationGeneration;
+ const pdf=activePanelTabContext.pdfMode, field=document.getElementById('articleChatQuestion');
+ switchWorkspaceView('chat');
+ if (pdf) {
+   pdfOutlineEditor={context:capturePanelContext(),busy:false};
+   field.placeholder='描述希望得到的 PDF 大纲…';
+   syncPdfDisplayControls();
+ } else {
+   const next=await call('MODE',{active:true,mode:'outline'});
+   if(generation!==navigationGeneration)return;
+   state=next;render();
+ }
+ field.value=BrevessNavigationOutline.prompt;field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();
+}
+async function readyPdfOutlineSource(editor) {
+ const deadline = Date.now() + 120000;
+ let readySince = 0, lastProgress = '';
+ while (pdfOutlineEditor === editor && isCurrentPanelContext(editor.context)) {
+   const snapshot = currentWorkspaceSnapshot;
+   const navigation = normalizePopupPdfSemanticNavigation(currentPdfSemanticNavigation, snapshot);
+   const runtime = await sendTabMessage(editor.context.tabId, {action:'getPdfWorkspaceState'}).catch(() => null);
+   if (pdfOutlineEditor !== editor || !isCurrentPanelContext(editor.context)) return null;
+   if (runtime?.state === 'error') throw Error('PDF 读取失败，请重新打开原文后再生成大纲。');
+   const coverage = runtime?.textCoverage;
+   const source = pdfOutlineSource(snapshot, navigation);
+   const textReady = coverage ? coverage.checkedComplete : runtime?.indexed;
+   if (source?.anchors.length && textReady) {
+     const pages = new Set(source.anchors.map(anchor => anchor.page));
+     if (navigation?.sections?.length && pages.size >= (coverage?.textPages || 1)) return source;
+     // Wait briefly for the final workspace/semantic update after native indexing.
+     // Text-less pages, or an evicted page, should not prevent using the available anchors.
+     readySince ||= Date.now();
+     if (Date.now() - readySince >= 1500) return source;
+   }
+   if (coverage?.checkedComplete && !coverage.textPages && !source?.anchors.length && !runtime?.indexed)
+     throw Error('PDF 没有可定位的文字或书签，请先使用增强文本识别。');
+   if (Date.now() >= deadline) {
+     if (source?.anchors.length && !coverage?.pendingPages) return source;
+     throw Error('PDF 文字索引尚未就绪，完成后可重新生成大纲。');
+   }
+   const progress = coverage?.totalPages ? '正在读取 PDF 大纲素材，已检查 ' + coverage.checkedPages + '/' + coverage.totalPages + ' 页…' : '正在读取 PDF 书签和文字层…';
+   if (progress !== lastProgress) {showStatus(progress, 'info'); lastProgress = progress;}
+   await new Promise(resolve => setTimeout(resolve, 300));
+ }
+ return null;
+}
+async function generatePdfOutline(question) {
+ const editor = pdfOutlineEditor;
+ if (!editor || editor.busy || !question.trim()) return;
+ editor.busy = true;
+ try {
+   const source = await readyPdfOutlineSource(editor);
+   if (!source) return;
+   const current = () => pdfOutlineEditor === editor && isCurrentPanelContext(editor.context) &&
+     'brevess.pdfOutline.' + currentWorkspaceSnapshot?.documentHash === source.key;
+   if (!current()) return;
+   showStatus('正在根据 PDF 原文生成大纲…','info');
+   const anchors=BrevessNavigationOutline.samplePdfAnchors(source.anchors,128).map(({id,text,level,page})=>({id,text,level,page}));
+   const result=await chrome.runtime.sendMessage({type:'GENERATE_PDF_NAVIGATION_OUTLINE', question,
+     tabId:editor.context.tabId,url:activePanelTabContext.url,profileId:document.getElementById('articleChatProfile')?.value||'',anchors});
+   if (!current()) return;
+   if (!result?.success) throw Error(result?.error || '大纲生成失败');
+   const rows=BrevessNavigationOutline.validate(result.rows,anchors).map(row=>{
+     const a=source.anchors[row.id];return {key:a.key,quote:a.text,title:row.title,level:row.level};
+   });
+   await chrome.storage.local.set({[source.key]:rows});
+   pdfOutlines.set(source.key,rows);
+   if (!current())return;
+   closePdfOutlineEditor();document.getElementById('articleChatQuestion').value='';
+   switchWorkspaceView('navigation');renderArticleNavigationTree();showStatus('PDF 大纲已更新，可点击标题定位原文。','success');
+ } finally {editor.busy=false;}
+}
+document.getElementById('requestNavigationOutline')?.addEventListener('click',()=>void startNavigationOutline().catch(error=>showStatus(errorText(error.message),'error')));
+
 function syncChatModeTool(pdf) {
  const tool=document.getElementById('chatDisplayMode'); if(!tool)return;
- const editing=!!state?.adjusting && state.adjustmentMode!=='outline';
- tool.disabled=pdf || modeBusy || !document.querySelector('#articleChatForm [data-pick]');
+ const editing=!!state?.adjusting || !!pdfOutlineEditor;
+ tool.disabled=(pdf&&!activePanelTabContext.pdfMode) || modeBusy || !document.querySelector('#articleChatForm [data-pick]');
  tool.setAttribute('aria-pressed',String(editing));
  const modeLabel=editing?'调整显示':'普通问答';
  tool.querySelector('.chat-mode-label')?.remove();
@@ -370,7 +563,7 @@ function syncChatModeTool(pdf) {
  if(path&&path.getAttribute('d')!==shape)path.setAttribute('d',shape);
  tool.title='当前：'+modeLabel+'；'+(editing?'切换到普通问答':'切换到调整显示'); tool.setAttribute('aria-label',tool.title);
  tool.dataset.mode=editing?'display':'chat';
- tool.onclick=()=>document.querySelector(editing?'#articleChatForm [data-exit-display]':'#articleChatForm [data-pick]')?.click();
+ tool.onclick=()=>pdf&&activePanelTabContext.pdfMode?(pdfOutlineEditor?closePdfOutlineEditor():startNavigationOutline()):document.querySelector(editing?'#articleChatForm [data-exit-display]':'#articleChatForm [data-pick]')?.click();
 }
 function syncPdfDisplayControls(){const pdf=typeof activePanelTabContext!=='undefined'&&!!(activePanelTabContext?.pdfMode||activePanelTabContext?.offlineMode);syncChatModeTool(pdf);for(const n of document.querySelectorAll('[data-pick],[data-exit-display]')){if(pdf)n.hidden=true;else if(n.hasAttribute('data-pick'))n.hidden=!!state?.adjusting&&state.adjustmentMode!=='outline';}}
 const observer=new MutationObserver(()=>{if(scheduled)return;scheduled=true;setTimeout(()=>{scheduled=false;syncPdfDisplayControls();for(const f of forms())if(!mounted.has(f))void refresh();if(state)for(const f of forms())history(f);},100);});observer.observe(document.documentElement,{childList:true,subtree:true});if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',refresh);else void refresh();
@@ -379,5 +572,5 @@ function observeActiveTab(tabId,windowId){
  contextTarget={tabId,navigationUrl:''};invalidateContext();void refresh();
 }
 chrome.tabs.onActivated.addListener(({tabId,windowId})=>observeActiveTab(tabId,windowId));chrome.tabs.onUpdated.addListener((id,c)=>{if(id===(state?.tabId??contextTarget?.tabId)&&(c.status==='loading'||c.url)){invalidateContext();void refresh();}else if(id===(state?.tabId??contextTarget?.tabId)&&c.status==='complete')void refresh();});
-globalThis.BrevessUnifiedComposer={observeActiveTab,showSavedScripts,isEditing:()=>!!state?.adjusting||pendingSelectTab!==null,setFilterOriginal:async original=>{if(state?.plan&&state.preview===original)await call('TOGGLE');},inspectFilter:async()=>{const exported=await call('EXPORT');const exportedValue=JSON.parse(exported.raw),value=exportedValue.module||exportedValue,u=new URL(state.navigationUrl);return {raw:exported.raw,scope:value.scope?value.scope.origin+value.scope.path:u.origin+(value.match?.pathPrefixes?.[0]||u.pathname),basePlan:JSON.stringify(state.plan||null)};},saveFilter:async data=>{const next=await call('EDIT_FILTER',data);state=next;render();return next;},refresh,mount,getOutline:refreshOutline,get outline(){return outline;},locateOutline:ref=>call('LOCATE_OUTLINE',{ref}),version:2};
+globalThis.BrevessUnifiedComposer={storedPdfOutline,observeActiveTab,showSavedScripts,isEditing:()=>!!state?.adjusting||pendingSelectTab!==null,setFilterOriginal:async original=>{if(state?.plan&&state.preview===original)await call('TOGGLE');},inspectFilter:async()=>{const exported=await call('EXPORT');const exportedValue=JSON.parse(exported.raw),value=exportedValue.module||exportedValue,u=new URL(state.navigationUrl);return {raw:exported.raw,scope:value.scope?value.scope.origin+value.scope.path:u.origin+(value.match?.pathPrefixes?.[0]||u.pathname),basePlan:JSON.stringify(state.plan||null)};},saveFilter:async data=>{const next=await call('EDIT_FILTER',data);state=next;render();return next;},refresh,mount,getOutline:refreshOutline,get outline(){return outline;},locateOutline:ref=>call('LOCATE_OUTLINE',{ref}),version:2};
 })();

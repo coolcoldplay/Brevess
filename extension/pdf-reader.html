@@ -16,6 +16,7 @@
 <script src="core/translation-glossary.js"></script><script src="core/local-translator.js"></script>
 <script src="core/credential-boundary.js"></script>
 <script src="core/input-tools.js"></script>
+<script src="core/private-editor-client.js"></script>
 <script src="core/web-media.js"></script>
 <link rel="stylesheet" href="ui-focus.css">
 <link rel="stylesheet" href="ui-theme.css">
@@ -95,38 +96,31 @@
     </div>
   </header>
 
-  <section id="pdfReaderNoticeStack" class="pdf-reader-notice-stack"
-    aria-label="PDF 阅读状态" hidden>
-    <div class="pdf-reader-notice-heading">
-      <output id="pdfReaderNoticesSummary" aria-live="polite"></output>
-      <button id="pdfReaderNoticesToggle" class="pdf-reader-notice-toggle" type="button"
-        aria-expanded="true" aria-controls="pdfReaderNotices">收起</button>
-    </div>
-    <div id="pdfReaderNotices" class="pdf-reader-notices">
-      <p id="pdfMineruQuotaStatus" class="pdf-reader-quota" role="status"
-        aria-live="polite" aria-atomic="true" hidden></p>
-      <p id="pdfFigureEngineStatus" class="pdf-reader-figure-engine-status" role="status"
-        aria-live="polite" aria-atomic="true" hidden></p>
-      <p id="pdfReaderSaveStatus" class="pdf-reader-save-status" role="status"
-        aria-live="polite" aria-atomic="true" hidden></p>
+  <!-- These status producers feed the sidebar notification center. -->
+  <div id="pdfReaderNoticeStack" hidden>
+    <p id="pdfMineruQuotaStatus" class="pdf-reader-quota" role="status"
+      aria-live="polite" aria-atomic="true" hidden></p>
+    <p id="pdfFigureEngineStatus" class="pdf-reader-figure-engine-status" role="status"
+      aria-live="polite" aria-atomic="true" hidden></p>
+    <p id="pdfReaderSaveStatus" class="pdf-reader-save-status" role="status"
+      aria-live="polite" aria-atomic="true" hidden></p>
 
-      <section id="pdfReaderControl" class="pdf-reader-control" aria-labelledby="pdfReaderStatusTitle">
-        <div class="pdf-reader-status-copy">
-          <h1 id="pdfReaderStatusTitle">正在准备 PDF</h1>
-          <p id="pdfReaderStatus" role="status" aria-live="polite">
-            直接显示 PDF 原页并在本机建立文字索引；扫描件可使用增强识别。
-          </p>
-          <div class="pdf-reader-progress" role="progressbar" aria-label="PDF 页处理进度"
-            aria-hidden="true" hidden>
-            <span id="pdfReaderProgressBar"></span>
-          </div>
-        </div>
-        <p class="pdf-reader-privacy">
-          原页阅读与文字索引在本机完成。仅主动使用“增强文本识别”时，PDF 才发送至 MinerU；显示仍保留 PDF 原页。
+    <section id="pdfReaderControl" class="pdf-reader-control" aria-labelledby="pdfReaderStatusTitle">
+      <div class="pdf-reader-status-copy">
+        <h1 id="pdfReaderStatusTitle">正在准备 PDF</h1>
+        <p id="pdfReaderStatus" role="status" aria-live="polite">
+          直接显示 PDF 原页并在本机建立文字索引；扫描件可使用增强识别。
         </p>
-      </section>
-    </div>
-  </section>
+        <div class="pdf-reader-progress" role="progressbar" aria-label="PDF 页处理进度"
+          aria-hidden="true" hidden>
+          <span id="pdfReaderProgressBar"></span>
+        </div>
+      </div>
+      <p class="pdf-reader-privacy">
+        原页阅读与文字索引在本机完成。仅主动使用“增强文本识别”时，PDF 才发送至 MinerU；显示仍保留 PDF 原页。
+      </p>
+    </section>
+  </div>
 
   <section id="pdfLocalFileFallback" class="pdf-reader-local-fallback pdf-reader-source-entry" hidden>
           <strong>浏览器尚未允许扩展读取这个本地 PDF</strong>
@@ -186,6 +180,7 @@
   <script src="core/article-preindex.js"></script>
   <script src="core/abbreviation-extractor.js"></script>
   <script src="core/article-chat-citations.js"></script>
+  <script src="core/literature-note-sources.js"></script>
   <script src="core/article-chat-attachments.js"></script>
   <script src="core/article-chat.js"></script>
     <script src="core/agent-setup-prompt.js"></script>

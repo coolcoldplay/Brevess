@@ -1,11 +1,20 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;Object.assign(root.SciLLM ||= {},api);})(globalThis,function(){
   'use strict';
   const SETUP_PROMPT='请帮我配置当前 Agent 与 BREVESS 的连接。先从设置的“连接你的 Agent”选择当前客户端并取得匹配提示词；阅读 docs/AGENT_QUICK_CONNECT.md，保留已有配置、登录和研究资料，先备份再增量配置。完成后点击“连接并测试”，再从客户端真实调用 brevess.status、brevess.capabilities 和 library.query_global_library。分别报告浏览器连接、客户端读取和模型调用的真实状态，不以配置完成代替验收。凭据不要出现在聊天或报告；不要自动修改研究资料。';
-  function parseAgentPairingLink(value){
-    let url;try{url=new URL(String(value||'').trim());}catch(_){throw Error('请粘贴 MCP 服务提供的完整本机配对链接。');}
-    const token=url.searchParams.get('token');
-    if(url.protocol!=='http:'||!['127.0.0.1','localhost'].includes(url.hostname)||url.pathname!=='/connect'||url.username||url.password||url.hash||!token||token.length>512||url.searchParams.getAll('token').length!==1||[...url.searchParams.keys()].some(k=>k!=='token'))throw Error('配对链接必须来自本机 MCP 服务的 /connect 页面。');
-    return{server:url.origin,token};
+  function parseAgentPairingLink(value, separateToken = '') {
+    const invalid = () => Error('请核对本机 MCP 服务地址和配对令牌。');
+    let url;
+    try { url = new URL(String(value || '').trim()); } catch { throw invalid(); }
+    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+        url.username || url.password || url.hash || !['/', '/connect'].includes(url.pathname)) throw invalid();
+    let token = String(separateToken).trim();
+    if (url.search) {
+      // Older companions supplied a single link. Read it only inside extension settings.
+      if (token || url.pathname !== '/connect' || url.searchParams.size !== 1 || !url.searchParams.has('token')) throw invalid();
+      token = url.searchParams.get('token');
+    }
+    if (!token || token.length > 512 || /[\s\u0000-\u001f\u007f]/u.test(token)) throw invalid();
+    return { server: url.origin, token };
   }
   function requestNativeAgentConnection(action,{runtime=globalThis.chrome?.runtime,timeoutMs=35000}={}){
     if(!['status','pair'].includes(action)||!runtime?.connectNative)return Promise.reject(Object.assign(Error('本地连接组件不可用'),{code:'AGENT_CONNECTION_NATIVE_UNAVAILABLE'}));
@@ -256,7 +265,7 @@
       AGENT_INSTALLATION_MISMATCH: '请重新复制配置提示词，让 Agent 修复安装路径。',
       AGENT_ORIGIN_MISMATCH: '请重新复制配置提示词，匹配当前安装的 BREVESS。',
       SERVICE_RESTART_REQUIRED: '连接组件已更新。请在高级选项断开连接，退出旧客户端连接后重试。',
-      MCP_BRIDGE_CONFIG_INVALID: '配对链接无效，请使用本机服务提供的完整链接。',
+      MCP_BRIDGE_CONFIG_INVALID: '请核对本机服务的地址和配对令牌。',
       CANCELLED: '连接操作已停止，可重新测试。'
     };
     const errorView = error => {
@@ -433,15 +442,18 @@
       await options.forget(); tested = false; render(await options.status());
     });
     if (options.revoke) button('撤回写入权限', advancedActions, async () => { await options.revoke(); render(await options.status()); });
-    if (options.pair) {
+    if (options.pair && doc.location?.protocol === 'chrome-extension:' && doc.location.host === globalThis.chrome?.runtime?.id) {
       const manual = add('div', '', advancedBody, 'agent-manual');
-      const manualLabel = add('label', '手动配对', manual, 'agent-label'); manualLabel.htmlFor = 'agentPairingLink';
-      const input = add('input', '', manual); input.id = 'agentPairingLink'; input.type = 'password'; input.autocomplete = 'off'; input.placeholder = '粘贴本机配对链接';
+      const manualLabel = add('label', '本机 MCP 服务地址或旧版配对链接', manual, 'agent-label'); manualLabel.htmlFor = 'agentPairingLink';
+      const input = add('input', '', manual); input.id = 'agentPairingLink'; input.type = 'password'; input.autocomplete = 'off'; input.placeholder = 'http://127.0.0.1:端口';
+      const tokenLabel = add('label', '配对令牌', manual, 'agent-label'); tokenLabel.htmlFor = 'agentPairingToken';
+      const secret = add('input', '', manual); secret.id = 'agentPairingToken'; secret.type = 'password'; secret.autocomplete = 'off';
+      add('p', '单独启动 MCP 服务时，令牌保存在服务终端列出的 token file，或由启动者设置。使用旧版配对链接时留空。', manual, 'agent-help');
       const row = add('div', '', manual, 'agent-advanced-actions');
-      button('使用此链接连接', row, async () => {
+      button('手动连接', row, async () => {
         let config;
-        try { config = parseAgentPairingLink(input.value); } catch { throw Object.assign(Error('invalid pairing link'), { code: 'MCP_BRIDGE_CONFIG_INVALID' }); }
-        input.value = '';
+        try { config = parseAgentPairingLink(input.value, secret.value); } catch { throw Object.assign(Error('invalid pairing configuration'), { code: 'MCP_BRIDGE_CONFIG_INVALID' }); }
+        input.value = ''; secret.value = '';
         try { await options.pair(config); } finally { config.token = ''; }
         const status = await connectAndTestAgent({ ...options, manualPairing: true, signal: controller.signal, progress: text => report(text, '', 'busy') });
         tested = status?.bridge?.state === 'connected'; render(status);

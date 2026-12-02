@@ -152,7 +152,7 @@ async function loadState() {
     pageTitle.textContent = next.title || '当前页面';
     document.getElementById('resumeQuickSetup').hidden = !next.setupPending;
     startButton.classList.toggle('action-popup__button--primary', !next.setupPending);
-    updatePrimaryLabel('侧栏打开工作台');
+    updatePrimaryLabel(next.nativePdf ? '打开 PDF 阅读侧栏' : '侧栏打开工作台');
     startButton.disabled = !next.readable;
     if (next.pageTools?.supported && !next.pageDocumentId) {
       renderPageTools();
@@ -198,7 +198,7 @@ startButton.addEventListener('click', () => {
   if (!currentState || startButton.disabled) return;
   startButton.disabled = true;
   root.classList.add('is-busy');
-  setStatus('正在打开研读侧栏…');
+  setStatus(currentState.nativePdf ? '正在读取当前 PDF 并打开侧栏…' : '正在打开研读侧栏…');
   runtimeMessage({
     type: 'ACTION_POPUP_START_READING',
     tabId: currentState.tabId,

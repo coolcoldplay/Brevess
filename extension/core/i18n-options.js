@@ -316,6 +316,9 @@ Base URL 格式不正确	Invalid Base URL format
 在选区工具条显示	Show in the selection toolbar
 发送到全文问答的提示词	Prompt sent to full-text Q&A
 尚未设置选中文段后的分析动作。	No analysis actions configured for selected passages.
+已创建类别规则；保存阅读场景后参与分析。	Rule created. Save the scenario to include it in analysis.
+返回阅读场景	Back to reading scenarios
+{0} 个类别	{0} categories
 {0} 个类别 · {1}	{0} categories · {1}
 恢复内置场景“{0}”的默认名称、说明和类别组合？	Restore the default name, description and categories of built-in mode “{0}”?
 删除阅读场景“{0}”？类别规则与历史高亮不会被删除。	Delete reading mode “{0}”? Category rules and existing highlights will remain.

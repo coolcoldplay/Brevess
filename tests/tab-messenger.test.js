@@ -24,6 +24,20 @@ try {
   // The first red run intentionally exercises the missing recovery module.
 }
 
+test('activating an upgraded tab replaces the r20 reader in an empty world without navigating', async () => {
+  const tabId = 2420, expectedUrl = 'https://example.test/reading-tools-upgrade';
+  const harness = createTabMessengerNavigationHarness({
+    tabId, url: expectedUrl, revision: PREINDEX_CONTENT_REVISION, receiver: false
+  });
+  harness.current().dataset.sciLlmContentRevision = '1.0.2-reading-tools-r20';
+  harness.onAfterFiles(() => { harness.current().dataset.sciLlmContentRevision = PREINDEX_CONTENT_REVISION; });
+  const documentId = harness.current().documentIdentity;
+  await messenger.ensureContentScriptForActivation(harness.chromeApi, tabId, {expectedUrl});
+  assert.equal(harness.current().documentIdentity, documentId);
+  assert.equal(harness.calls.filter(call => call.type === 'reload').length, 0);
+  assert.equal(harness.calls.filter(call => call.type === 'files').length, 1);
+});
+
 test('passive listeners returning no revision are recovered before bound business messages', async () => {
   const tabId = 9988, expectedUrl = 'https://example.test/passive-translation';
   const harness = createTabMessengerNavigationHarness({ tabId, url: expectedUrl,
@@ -172,7 +186,7 @@ test('reinjects the content script and retries when a tab has no message receive
     'sendMessage',
     'sendMessage'
   ]);
-  assert.deepEqual(calls[4][2], ['content.css', 'semantic-find.css', 'bilingual-translation.css']);
+  assert.deepEqual(calls[4][2], ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css']);
   assert.deepEqual(calls[5][2], messenger.CONTENT_SCRIPT_FILES);
   const schedulerIndex = calls[5][2].indexOf('core/figure-concurrency.js');
   assert.ok(schedulerIndex >= 0 && schedulerIndex < calls[5][2].indexOf('content.js'));
@@ -230,6 +244,7 @@ test('Figure refresh hot-loads the latest extractor into an existing content wor
 
   assert.deepEqual(calls[0], {
     target: { tabId: 42 },
+    injectImmediately: true,
     files: ['core/supplemental-materials.js', 'core/figure-extractor.js']
   });
   assert.equal(typeof calls[1].func, 'function');

@@ -21,7 +21,10 @@ function inspectBoundedTiff(input){
  for(let i=0;i<count;i++){
   const p=offset+2+i*12,tag=u16(p),type=u16(p+2),n=u32(p+4);
   if(Object.hasOwn(tags,tag))fail('TIFF_DUPLICATE_TAG');
-  if(!types[type]||!n||n>TIFF_LIMITS.values)fail('TIFF_TAG_LIMIT');
+  // Photoshop image resources are opaque metadata. Check their bounds below
+  // without allocating an array for them or passing them to the pixel decoder.
+  const maxValues=tag===34377 && type===1 ? 256*1024 : TIFF_LIMITS.values;
+  if(!types[type]||!n||n>maxValues)fail('TIFF_TAG_LIMIT');
   const length=n*types[type],at=length<=4?p+8:u32(p+8);range(at,length);
   if([330,34665,34853,40965].includes(tag)||type===13)fail('TIFF_NESTED_IFD_UNSUPPORTED');
   if([322,323,324,325].includes(tag))fail('TIFF_UNSUPPORTED_TILES');
@@ -44,10 +47,11 @@ function inspectBoundedTiff(input){
  const bits=tags[258]||[1];if(bits.length!==samples||!bits.every(x=>x===bits[0]))fail('TIFF_UNSUPPORTED_BITS');
  if(tags[339]&&(tags[339].length!==samples||!tags[339].every(x=>x===1)))fail('TIFF_UNSUPPORTED_SAMPLE');
  const extraSamples=tags[338]?one(338):0;
- if(!([0,1].includes(photometric)&&samples===1&&[1,8].includes(bits[0])||photometric===2&&[3,4].includes(samples)&&bits[0]===8||photometric===3&&samples===1&&bits[0]===8))fail('TIFF_UNSUPPORTED_COLOR');
+ const rgb16=photometric===2 && samples===3 && bits[0]===16;
+ if(!(rgb16||[0,1].includes(photometric)&&samples===1&&[1,8].includes(bits[0])||photometric===2&&[3,4].includes(samples)&&bits[0]===8||photometric===3&&samples===1&&bits[0]===8))fail('TIFF_UNSUPPORTED_COLOR');
  if(samples===4?extraSamples!==2:tags[338]!==undefined)fail('TIFF_UNSUPPORTED_ALPHA');
  if(photometric===3&&(!tags[320]||tags[320].length!==768))fail('TIFF_PALETTE');
- if(![1,2].includes(predictor)||predictor===2&&bits[0]!==8)fail('TIFF_UNSUPPORTED_PREDICTOR');
+ if(![1,2].includes(predictor)||predictor===2&&bits[0]!==8&&!rgb16)fail('TIFF_UNSUPPORTED_PREDICTOR');
  const rowsPerStrip=one(278,height),offsets=tags[273],counts=tags[279];
  if(!rowsPerStrip||rowsPerStrip>height||!offsets||!counts||offsets.length!==Math.ceil(height/rowsPerStrip)||offsets.length!==counts.length||offsets.length>TIFF_LIMITS.strips)fail('TIFF_STRIPS');
  const rowBytes=Math.ceil(width*samples*bits[0]/8),occupied=[];
@@ -87,6 +91,25 @@ function inflateTiffStrip(bytes,expected,pako){
  stream.onData=chunk=>{if(offset+chunk.length>expected)fail('TIFF_DECOMPRESS_BUDGET');out.set(chunk,offset);offset+=chunk.length;};
  stream.push(bytes,true);if(stream.err||!stream.ended||offset!==expected||stream.strm.avail_in!==0)fail('TIFF_DEFLATE_INVALID');return out;
 }
+// TIFF predictor 2 stores channel differences at the original sample depth.
+function rgb16DisplayPixels(bytes, metadata) {
+ const {width,height,predictor,byteOrder}=metadata;
+ const source=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength), little=byteOrder==='II';
+ const rgba=new Uint8Array(width*height*4), previous=new Uint16Array(3);
+ let offset=0, pixel=0;
+ for(let y=0;y<height;y++){
+  previous.fill(0);
+  for(let x=0;x<width;x++,pixel+=4){
+   for(let channel=0;channel<3;channel++,offset+=2){
+    const sample=source.getUint16(offset,little);
+    previous[channel]=predictor===2 ? previous[channel]+sample : sample;
+    rgba[pixel+channel]=Math.round(previous[channel]/257);
+   }
+   rgba[pixel+3]=255;
+  }
+ }
+ return rgba;
+}
 function decodeBoundedTiff(input,UTIF,pako){
  const bytes=input instanceof Uint8Array?input:new Uint8Array(input),m=inspectBoundedTiff(bytes),decoded=new Uint8Array(m.rowBytes*m.height);
  let lzwTerminalNormalizations=0;
@@ -97,8 +120,8 @@ function decodeBoundedTiff(input,UTIF,pako){
   if(m.compression===32773){let p=0,q=at;while(p<strip.length){const n=strip[p++];if(n===128)continue;const size=n<128?n+1:257-n;if(q+size>at+expected)fail('TIFF_DECOMPRESS_BUDGET');
    if(n<128){if(p+size>strip.length)fail('TIFF_PACKBITS_INVALID');decoded.set(strip.subarray(p,p+size),q);p+=size;}else{if(p>=strip.length)fail('TIFF_PACKBITS_INVALID');decoded.fill(strip[p++],q,q+size);}q+=size;}if(q!==at+expected)fail('TIFF_STRIP_LENGTH');}
  });
- if(m.predictor===2)for(let y=0;y<m.height;y++){const row=y*m.rowBytes;for(let x=m.samples;x<m.rowBytes;x++)decoded[row+x]=(decoded[row+x]+decoded[row+x-m.samples])&255;}
- const rgba=UTIF.toRGBA8({width:m.width,height:m.height,data:decoded,t262:[m.photometric],t258:Array(m.samples).fill(m.bits),t320:m.tags[320]});
+ if(m.predictor===2 && m.bits===8)for(let y=0;y<m.height;y++){const row=y*m.rowBytes;for(let x=m.samples;x<m.rowBytes;x++)decoded[row+x]=(decoded[row+x]+decoded[row+x-m.samples])&255;}
+ const rgba=m.bits===16 ? rgb16DisplayPixels(decoded,m) : UTIF.toRGBA8({width:m.width,height:m.height,data:decoded,t262:[m.photometric],t258:Array(m.samples).fill(m.bits),t320:m.tags[320]});
  const swaps=m.orientation>=5,width=swaps?m.height:m.width,height=swaps?m.width:m.height;let oriented=rgba;
  if(m.orientation!==1){oriented=new Uint8Array(rgba.length);for(let y=0;y<m.height;y++)for(let x=0;x<m.width;x++){
   let ox=x,oy=y;switch(m.orientation){case 2:ox=m.width-1-x;break;case 3:ox=m.width-1-x;oy=m.height-1-y;break;case 4:oy=m.height-1-y;break;case 5:ox=y;oy=x;break;case 6:ox=m.height-1-y;oy=x;break;case 7:ox=m.height-1-y;oy=m.width-1-x;break;case 8:ox=y;oy=m.width-1-x;break;}

@@ -4,11 +4,46 @@
   const key=(prefix,value)=>value?prefix+encodeURIComponent(String(value)):'';
   const localId=paper=>key('local:',paper.paperId||paper.id||paper.workspaceId);
   const textScopes=new Set(['notes','fulltext','abstract','method','caption']);
-  const authors=value=>Array.isArray(value)?value.map(author=>typeof author==='string'?author:author?.literal||author?.name||author?.fullName||author?.displayName||author?.collectiveName||'').filter(Boolean).join(', '):String(value||'');
+  const tagKey=value=>value.normalize('NFKC').trim().toLowerCase();
+  function resolveTagFilters(result,options,allMatches) {
+    const selected=(options.tagFilters||[]).map(tagKey), choices=new Map(), matched=[];
+    for(const row of result.items){
+      const names=new Map([...row.legacyTags,...row.tagGroups.flatMap(group=>group.tags.map(tag=>tag.name))].map(name=>[tagKey(name),name]));
+      const matches=selected.every(key=>names.has(key));
+      if(matches)matched.push(row);
+      for(const [key,name] of names){
+        if(!choices.has(key))choices.set(key,{key,name,count:0});
+        if(matches)choices.get(key).count++;
+      }
+    }
+    const pageCount=Math.max(1,Math.ceil(matched.length/result.pageSize));
+    const page=Math.min(result.page,pageCount),start=(page-1)*result.pageSize;
+    return {...result,items:allMatches?matched:matched.slice(start,start+result.pageSize),page,pageCount,matchedCount:matched.length,
+      tagOptions:[...choices.values()].filter(t=>t.count||selected.includes(t.key)).sort((a,b)=>a.name.localeCompare(b.name))};
+  }
+  function queueSources(projects,state) {
+    const sources=[], historical=new Map();
+    const wanted=new Set(projects.flatMap(row=>row.readingQueue.filter(q=>q&&!q.addedAt).map(q=>q.radarId)));
+    for(const radar of state?.radars||[]){
+      if(!wanted.has(radar.id))continue;
+      for(const rev of radar.revisions||[])for(const paper of rev.articles||[])
+        historical.set(JSON.stringify([radar.id,paper.source||radar.source,paper.id]),paper);
+    }
+    for(const row of projects)for(const q of row.readingQueue){
+      if(!q?.source||!q.paperId)continue;
+      const original=historical.get(JSON.stringify([q.radarId,q.source,q.paperId]));
+      const fields=legacy.radarBibliography(original||{...q,id:q.paperId},q.source);
+      sources.push({...fields,title:fields.title||q.title,url:fields.url||q.url,
+        sourceId:key('reading-queue:',q.source+':'+q.paperId),sourceKind:'reading-queue',
+        queueProjectId:row.deleted?null:row.id,addedAt:q.addedAt||null});
+    }
+    return sources;
+  }
+  const authorNames=value=>Array.isArray(value)?value.map(author=>typeof author==='string'?author:author?.literal||author?.name||author?.fullName||author?.displayName||author?.collectiveName||'').filter(Boolean):[];
   function sourceRecord(paper,kind){
     const inventoryOnly=kind==='import',sourceId=kind==='local'?localId(paper):kind==='radar'?key('radar:',paper.radarId+':'+paper.id):key('import:',paper.stableId||paper.id);
     const addedAt=Object.hasOwn(paper,'addedAt')?paper.addedAt:kind==='local'&&typeof paper.createdAt==='string'&&Number.isFinite(Date.parse(paper.createdAt))?new Date(paper.createdAt).toISOString():null;
-    return {...paper,sourceId,sourceKind:kind,inventoryOnly,authors:authors(paper.authors),addedAt,
+    return {...paper,sourceId,sourceKind:kind,inventoryOnly,authorNames:authorNames(paper.authors),authors:Array.isArray(paper.authors)?authorNames(paper.authors).join(', '):String(paper.authors||''),addedAt,
       sourceDocuments:(paper.sourceDocuments||[]).map(source=>({...source,...(inventoryOnly?{inventoryOnly:true}:{})}))};
   }
   function decorateRow(row){
@@ -23,10 +58,12 @@
     return {...row,contentType:derived?'research-session':localDocuments.some(d=>d.contentType==='web')?'web':'literature',id:row.viewId,stableId:row.aliases.find(alias=>alias.startsWith('doi:'))||row.aliases.find(alias=>alias.startsWith('pmid:'))||row.viewId,
       tags:row.legacyTags,sources,radarRead:sources.radar,sourceKind:sources.local&&sources.radar?'mixed':sources.radar?'radar':'local',status,
       availability:sources.local||hasLocalAttachment?'local':'metadata-only',hasLocalAttachment,inventoryOnly:row.inventoryOnly&&!hasLocalAttachment,
-      url:row.sourceRecords.find(source=>source.url)?.url||'',abstract:row.searchText.abstract.join('\n'),year:String(row.publicationDate||'').slice(0,4)};
+      url:row.sourceRecords.find(source=>source.url)?.url||'',abstract:[...new Set(row.searchText.abstract.filter(Boolean))].join('\n'),year:String(row.publicationDate||'').slice(0,4)};
   }
-  function inScope(row,scope){
+  function inScope(row,scope,activeProjectIds){
     if(!scope||scope==='all')return true;
+    if(scope==='unclassified')return !row.projectIds.some(id=>!activeProjectIds||activeProjectIds.has(id))||(!row.tagIds.length&&!row.legacyTags.length);
+    if(scope.startsWith('project:'))return row.projectIds.includes(scope.slice(8));
     const entry=decorateRow(row);
     if(scope==='local')return entry.availability==='local';if(scope==='radar')return entry.sources.radar;
     if(scope==='literature'||scope==='web'||scope==='research-session')return entry.contentType===scope;
@@ -34,7 +71,7 @@
     if(['complete','partial','unknown','missing'].includes(scope))return entry.status===scope;
     throw fail('LIBRARY_CATALOG_SCOPE_INVALID');
   }
-  function createCatalogLibraryReader({adapter,radarStore,importStore,catalogStore}={}){
+  function createCatalogLibraryReader({adapter,radarStore,importStore,catalogStore,projectStore}={}){
     if(!adapter?.queryLibrary||!catalogModel?.queryLibraryCatalog)throw fail('LIBRARY_CATALOG_READER_UNAVAILABLE');
     async function scanLocal(query='',scope='all',filters={}){
       const rows=[];let pages=1;
@@ -47,14 +84,17 @@
       return rows;
     }
     async function snapshot({includeRadarRead=true}={}){
-      const [local,imported,catalog]=await Promise.all([scanLocal(),importStore?.readAll?.()||[],catalogStore?.read?.()||catalogModel.createEmptyLibraryCatalog()]);
-      const warnings=[];let radar=[];
-      if(includeRadarRead&&radarStore)try{radar=legacy.radarReadPapers(await radarStore.read());}catch(error){warnings.push({code:'RADAR_LIBRARY_UNAVAILABLE',message:error.code||error.message});}
-      const records=[...local.map(paper=>sourceRecord(paper,'local')),...radar.map(paper=>sourceRecord(paper,'radar')),...imported.map(paper=>sourceRecord(paper,'import'))];
+      const [local,imported,catalog,projects]=await Promise.all([scanLocal(),importStore?.readAll?.()||[],catalogStore?.read?.()||catalogModel.createEmptyLibraryCatalog(),projectStore?.listReadingQueues()||[]]);
+      const warnings=[];let state;
+      const needsHistory=projects.some(row=>row.readingQueue.some(q=>q&&!q.addedAt));
+      if((includeRadarRead||needsHistory)&&radarStore)try{state=await radarStore.read();}catch(error){warnings.push({code:'RADAR_LIBRARY_UNAVAILABLE',message:error.code||error.message});}
+      const records=[...local.map(paper=>sourceRecord(paper,'local')),...legacy.radarReadPapers(includeRadarRead?state:null).map(paper=>sourceRecord(paper,'radar')),...imported.map(paper=>sourceRecord(paper,'import')),...queueSources(projects,state)];
       return {records,catalog,warnings};
     }
-    async function query(options={}){
-      if(options.scope&&!['all','literature','web','research-session','local','radar','metadata-only','complete','partial','missing','unknown'].includes(options.scope))throw fail('LIBRARY_CATALOG_SCOPE_INVALID');
+    async function query(options={}, {allMatches=false}={}){
+      const activeProjectIds=Array.isArray(options.activeProjectIds)?new Set(options.activeProjectIds):null;
+      if(options.tagFilters!==undefined&&(!Array.isArray(options.tagFilters)||options.tagFilters.some(t=>typeof t!=='string')))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
+      if(options.scope&&!/^project:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(options.scope)&&!['all','unclassified','literature','web','research-session','local','radar','metadata-only','complete','partial','missing','unknown'].includes(options.scope))throw fail('LIBRARY_CATALOG_SCOPE_INVALID');
       if(options.tags!==undefined&&(!Array.isArray(options.tags)||options.tags.some(tag=>typeof tag!=='string'))||options.tagMode&&!['any','all'].includes(options.tagMode))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
       const {records,catalog,warnings}=await snapshot(options),conditions=options.conditions?structuredClone(options.conditions):[];
       const queryText=String(options.query||'').trim(),field=options.field||'all',operator=options.operator||'contains';
@@ -73,16 +113,18 @@
         external.set(condition,new Set(hits.map(localId).filter(Boolean)));
         for(const hit of hits){const id=localId(hit);if(id)contentHits.set(id,hit);}
       }
-      const result=catalogModel.queryLibraryCatalog(records,{catalog,conditions,match:options.match||'all',
+      const result=resolveTagFilters(catalogModel.queryLibraryCatalog(records,{catalog,conditions,allMatches:true,match:options.match||'all',
         sort:options.sort||catalog.preferences.sort,page:Math.max(1,Math.floor(Number(options.page)||1)),pageSize:Math.max(1,Math.min(100,Math.floor(Number(options.pageSize)||40))),includeRemoved:options.includeRemoved===true,
-        includeRow:row=>inScope(row,options.scope)&&matchesLegacyTags(row),
+        includeRow:row=>inScope(row,options.scope,activeProjectIds)&&matchesLegacyTags(row),
         evaluateCondition:(row,condition,defaultMatch)=>{
           const hits=external.get(condition),sourceMatch=hits&&row.sourceRecords.some(source=>hits.has(source.sourceId));
           return defaultMatch||Boolean(sourceMatch);
-        }});
+        }}),options,allMatches);
       const allRows=catalogModel.buildLibraryCatalogRows(records,catalog).rows.filter(row=>options.includeRemoved===true||!row.removedAt);
       const legacyTagOptions=[...new Set(allRows.flatMap(row=>row.legacyTags))].sort((a,b)=>a.localeCompare(b));
-      const scopeCounts=Object.fromEntries(['all','literature','web','research-session','local','radar','metadata-only','partial','missing'].map(scope=>[scope,allRows.filter(row=>inScope(row,scope)).length]));
+      const scopeCounts=Object.fromEntries(['all','unclassified','literature','web','research-session','local','radar','metadata-only','partial','missing'].map(scope=>[scope,allRows.filter(row=>inScope(row,scope,activeProjectIds)).length]));
+      for(const row of allRows)for(const id of row.projectIds)scopeCounts['project:'+id]=(scopeCounts['project:'+id]||0)+1;
+      for(const id of activeProjectIds||[])scopeCounts['project:'+id]??=0;
       const sourceCoverage=new Map(records.filter(record=>record.sourceKind==='local'&&!record.inventoryOnly).map(record=>[record.sourceId,record.coverage||{}]));
       const items=result.items.map(row=>{
         const entry=decorateRow(row),hits=row.sourceRecords.map(source=>contentHits.get(source.sourceId)).filter(Boolean);

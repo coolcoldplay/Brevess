@@ -27,11 +27,11 @@ const PaperBatch=(()=>{
     $('pdfDesk').hidden=true;$('imageDesk').hidden=false;$('imageDesk').inert=false;$('figureNav').replaceChildren();$('batchGallery').replaceChildren();
     if(j.prior?.model&&restore)PanelEditor.mount(j.prior.model,j.prior);
     else PanelEditor.clear();
-    destroy(j.loading||j.doc);
+    if(!j.sharedDocument)destroy(j.loading||j.doc);
     if(restore)PanelEditor.status(j.prior?.model?'已关闭 PDF。':'');PanelEditor.controls();
   }
   async function modelFor(j,rec){
-    const fused=await PaperFusion.analyze(j.doc,rec,j.pages,()=>j===job);
+    const fused=await PaperFusion.analyze(j.doc,rec,j.pages,()=>j===job,j.analyzeRaster);
     const source=fused.source;
     try{
       if(j!==job)throw Error('已取消');
@@ -107,7 +107,7 @@ const PaperBatch=(()=>{
     $('archiveName').value=safeFile(file.name.replace(/\.pdf$/i,''));$('pdfProgress').removeAttribute('value');
     phase(j,'read','正在打开 PDF…');PanelEditor.status('正在本机读取论文…','busy');
     try{
-      j.doc=await PaperPDF.open(file,(update,reason)=>{
+      j.doc=j.sharedDocument || await PaperPDF.open(file,(update,reason)=>{
         if(j!==job)return;const pw=prompt(reason===2?'密码有误，请重新输入 PDF 密码':'请输入 PDF 打开密码');
         if(pw===null){leave(true);return;}update(pw);
       },t=>{if(j===job)j.loading=t;else destroy(t);});
@@ -134,13 +134,40 @@ const PaperBatch=(()=>{
         j.entries.forEach(rec=>BrevessPanelEditor.restore(j,rec));
       }
       if(j.indexOnly){
-        const matches=j.entries.filter(r=>SciLLM.PdfPanelEvidence.figureId(r)===j.preferred);
-        if(matches.length===1 && matches[0].box){
-          const m=await modelFor(j,matches[0]);
-          try { if(j===job)await BrevessPanelEditor.record(j,matches[0],m); }
-          finally { m.source.width=m.source.height=0; }
+        const store=SciLLM.PdfPanelEvidence, groups=new Map();
+        for(const rec of j.entries){
+          const id=store.figureId(rec);
+          if(!id || !rec.box || (j.preferred && id!==j.preferred))continue;
+          if(!groups.has(id))groups.set(id,[]);
+          groups.get(id).push(rec);
         }
-        return;
+        j.onPlan?.(groups.size);
+        let complete=!j.pages.some(page=>page.failed);
+        while(groups.size && j===job){
+          const wanted=j.nextFigure?.();
+          const id=groups.has(wanted)?wanted:groups.keys().next().value;
+          const records=groups.get(id);
+          groups.delete(id);
+          for(const rec of records){
+            const prior=j.priorRecords.get(store.key(rec));
+            if(prior)continue;
+            let model;
+            try{
+              model=await modelFor(j,rec);
+              if(j!==job)return;
+              const row=await BrevessPanelEditor.record(j,rec,model);
+              if(j===job && !row.edit)await j.onRaster?.(row,model.source);
+            }catch(error){
+              if(j!==job)return;
+              complete=false;
+              if(j.preferred)throw error;
+            }finally{if(model)model.source.width=model.source.height=0;}
+            await tick();
+          }
+          if(j===job)j.onFigure?.(id);
+        }
+        if(complete && j===job && !j.preferred)await store.complete(j.hash);
+        return {complete};
       }
       let first;
       const priority=j.entries.find(r=>SciLLM.PdfPanelEvidence.figureId(r)===j.preferred);

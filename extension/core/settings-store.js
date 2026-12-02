@@ -593,8 +593,8 @@
     const input = isPlainObject(value) ? value : {};
     const availableProfiles = isPlainObject(profiles) ? profiles : {};
     const profileId = String(input.profileId || '');
-    const validProfileRoute = input.mode === 'profile' &&
-      Object.prototype.hasOwnProperty.call(availableProfiles, profileId);
+    // Preserve the explicit destination even if a connection was removed.
+    const validProfileRoute = input.mode === 'profile' && /^[\w.-]{1,160}$/.test(profileId);
     const translationTask = definition.requirements?.translation === true;
     const translationMode = ['global', 'profile'].includes(input.mode)
       ? input.mode : 'local';

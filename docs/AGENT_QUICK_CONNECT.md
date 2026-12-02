@@ -4,6 +4,10 @@
 
 已配对的浏览器可以在工作台和设置均关闭时响应连接状态、能力和文献总库查询。操作某个具体课题时，打开对应的工作台并按原流程授权。多个工作台同时打开时，连接继续提供总库读取，课题操作等待选定唯一目标。
 
+### 单独启动本机 MCP 服务
+
+在扩展设置的「管理配对与连接 → 高级选项」打开手动配对。把服务终端显示的本机 HTTP 地址和令牌分别填入两个框。令牌保存在终端 `token file` 一行指向的本机文件中；若由启动者指定，使用该令牌。旧版配套程序给出的配对链接仍可直接粘贴到地址框。完成配对后，可在客户端调用 `brevess.status` 和只读总库查询来确认连接。
+
 ## 客户端能力
 
 | 客户端 | MCP 配置 | BREVESS 问答通道 |
@@ -24,7 +28,7 @@ MCP 当前开放文献总库查询、阅读素材、课题、假说梳理和组�
 
 ## 给接入 Agent 的操作说明
 
-要求 Node.js 22+，复用已安装的运行时。安装器无需 npm 依赖、不下载软件、不接触密码库。先确认正在加载的插件源码及扩展 ID，从[本版源码](https://github.com/coolcoldplay/Brevess/archive/refs/tags/v1.0.2-r27-reader-r23.2.zip)解压后的仓库根目录运行以下命令，将占位符替换为扩展管理页显示的 ID。
+要求 Node.js 22+，复用已安装的运行时。安装器无需 npm 依赖、不下载软件、不接触密码库。先确认正在加载的插件源码及扩展 ID，从[本版源码](https://github.com/coolcoldplay/Brevess/archive/refs/tags/v1.0.2-r27-reader-r23.19.9.zip)解压后的仓库根目录运行以下命令，将占位符替换为扩展管理页显示的 ID。
 
 ```sh
 node scripts/setup-agent-connection.mjs --client qwen --extension-id <扩展ID> --dry-run

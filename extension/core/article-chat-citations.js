@@ -709,18 +709,26 @@
       0,
       Number(evidence?.documentRevision || evidence?.navigationRevision) || 0
     );
-    const revisionChanged = Boolean(
+    let revisionChanged = Boolean(
       evidenceRevision && currentRevision && evidenceRevision !== currentRevision
     );
     const evidenceDocumentHash = normalizeEvidenceIdentity(evidence?.documentHash)
       .replace(/^sha256:/i, '').toLowerCase();
     const currentDocumentHash = normalizeEvidenceIdentity(snapshot?.documentHash)
       .replace(/^sha256:/i, '').toLowerCase();
-    if (evidenceDocumentHash && currentDocumentHash &&
-      evidenceDocumentHash !== currentDocumentHash) {
-      return verificationResult('stale', snapshot, {
-        reason: 'DOCUMENT_CHANGED'
-      });
+    const differentHash = !!(evidenceDocumentHash && currentDocumentHash && evidenceDocumentHash !== currentDocumentHash);
+    if (differentHash) {
+      const knownVersion = (snapshot.citationDocumentHashes || []).some(hash =>
+        normalizeEvidenceIdentity(hash).replace(/^sha256:/i,'').toLowerCase() === evidenceDocumentHash);
+      const sameOwner = !!evidence.documentId && evidence.documentId === snapshot.documentId;
+      const pageUrl = url => typeof url === 'string' ? url.split('#')[0] : '';
+      const samePage = !!pageUrl(evidence.sourcePageUrl) && pageUrl(evidence.sourcePageUrl) === pageUrl(snapshot.url);
+      if ((!knownVersion && !sameOwner && !samePage) || !(evidence.quote || evidence.support) ||
+          evidence.locatorKind === 'pdf-semantic' || snapshot.pdfNativeMode || snapshot.structure?.adapterId === 'pdf-native') {
+        return verificationResult('stale', snapshot, {reason:'DOCUMENT_CHANGED'});
+      }
+      // Rebind only against exact live text of the same web document.
+      revisionChanged = true;
     }
 
     const paragraphId = normalizeEvidenceIdentity(evidence?.paragraphId);
@@ -790,7 +798,7 @@
 
       // Identity-bearing model evidence must be grounded by an exact quote;
       // approximate navigation is reserved for legacy quote-only lookups.
-      const scopedMatches = (paragraphId || sourceKey || textHash) ? [] : paragraphs.filter(paragraph =>
+      const scopedMatches = (differentHash || paragraphId || sourceKey || textHash) ? [] : paragraphs.filter(paragraph =>
         sectionsOverlap(evidence, paragraph) &&
         tolerantQuoteSimilarity(paragraph?.text, quote) >= 0.82
       );

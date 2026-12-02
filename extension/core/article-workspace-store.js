@@ -11,6 +11,13 @@
   const MAX_PAGE_SIZE = 10_000;
   const INTERNAL_FIGURE_RETRY_STAGING_PREFIX = 'internal/figure-retry-staging/';
 
+  const PDF_READING_ASSETS = new Set([
+    'article/structure.json', 'annotations/highlights.json', 'annotations/figure-images.json',
+    'annotations/paragraph-notes.json', 'annotations/abbreviations.json', 'analysis/full-analysis.json',
+    'figures/inventory.json', 'figures/workspace-draft.json', 'mechanism/cleanup-intents.json',
+    'logic-maps/index.json', 'chat/index.json', 'ui/state.json'
+  ]);
+
   function fail(code) {
     const error = new Error(code);
     error.code = code;
@@ -792,9 +799,33 @@
     async function listAssets(value) {
       const id = workspaceId(value);
       return run(WORKSPACE_ASSET_STORE_NAME, 'readonly', async transaction => {
-        const records = await request(transaction.objectStore(WORKSPACE_ASSET_STORE_NAME).getAll());
+        const store = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
+        const records = typeof store.index === 'function'
+          ? await request(store.index('workspaceId').getAll(id))
+          : await request(store.getAll());
         return records.filter(record => record.workspaceId === id).map(cloneValue)
           .sort((first, second) => first.relativePath.localeCompare(second.relativePath));
+      });
+    }
+
+    // Opening a PDF needs its saved reading records. Scanning keys keeps the
+    // original PDF, screenshots, OCR and rendered image caches out of memory.
+    async function readNativePdfCheckpointAssets(value) {
+      const id = workspaceId(value);
+      return run(WORKSPACE_ASSET_STORE_NAME, 'readonly', async transaction => {
+        const store = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
+        const index = typeof store.index === 'function' ? store.index('workspaceId') : null;
+        const rows = index ? null : (await request(store.getAll())).filter(row => row.workspaceId === id);
+        const paths = rows ? rows.map(row => row.relativePath)
+          : (await request(index.getAllKeys(id))).map(key => key.slice(id.length + 1));
+        const selected = paths.filter(path => PDF_READING_ASSETS.has(path) ||
+          /^figures\/supplemental\/[^/]+\.json$/iu.test(path) ||
+          path.startsWith(INTERNAL_FIGURE_RETRY_STAGING_PREFIX));
+        const assets = rows ? rows.filter(row => selected.includes(row.relativePath))
+          : await Promise.all(selected.map(path => request(store.get(assetKey(id, path)))));
+        const hasSavedResults = paths.some(path => !path.startsWith(INTERNAL_FIGURE_RETRY_STAGING_PREFIX) &&
+          !['article/structure.json', 'article/paragraphs.json', 'legacy/archive.json'].includes(path));
+        return { assets, hasSavedResults };
       });
     }
 
@@ -1522,6 +1553,7 @@
       sweepExpiredFigureRetryStaging,
       getAsset,
       listAssets,
+      readNativePdfCheckpointAssets,
       readPublicAssetCandidates,
       deleteAsset,
       deleteSelectedData,

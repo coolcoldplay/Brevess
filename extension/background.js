@@ -1,7 +1,45 @@
-importScripts('core/credential-boundary.js');
+importScripts('core/credential-boundary.js','core/private-editor-broker.js');
 const credentialStorageReady = SciLLM.installCredentialBoundary(chrome);
-importScripts('core/r20-agent-bridge.js');
+importScripts('core/outbound-policy.js','core/r20-agent-bridge.js');
+const outboundPrivacy = SciLLM.createOutboundPolicy(chrome.storage.local, chrome.storage.onChanged);
+function handleOutboundPermission(msg,sender,reply) {
+  if (!['BREVESS_OUTBOUND_PERMISSION','BREVESS_WORKBENCH_AGENT_DISPATCH','BREVESS_ARTICLE_AGENT_DISPATCH'].includes(msg?.type)) return;
+  if (sender.id !== chrome.runtime.id) { reply({allowed:false}); return; }
+  const sources = [sender.url, ...(Array.isArray(msg.sources) ? msg.sources : [])];
+  if (sources.length > 2048) { reply({allowed:false}); return; }
+  if (msg.type !== 'BREVESS_OUTBOUND_PERMISSION') {
+    const article = msg.type === 'BREVESS_ARTICLE_AGENT_DISPATCH';
+    const page = String(sender.url || '').split(/[?#]/)[0];
+    if (page !== chrome.runtime.getURL(article ? 'popup.html' : 'workbench/index.html') || !Number.isSafeInteger(msg.units) || msg.units < 0) { reply({allowed:false}); return; }
+    const dispatch = async () => {
+      if (article) {
+        if (!Number.isInteger(msg.tabId) || !msg.documentId) throw Error('ARTICLE_CHANGED');
+        const document = await chrome.webNavigation.getFrame({tabId:msg.tabId,frameId:0});
+        if (!document || document.documentId !== msg.documentId) throw Error('ARTICLE_CHANGED');
+        sources.push(document.url);
+      }
+      await outboundPrivacy.reserve(sources,{units:msg.units});
+    };
+    dispatch().then(()=>reply({allowed:true}),e=>reply({allowed:false,code:e.code})); return true;
+  }
+  const permission = async () => {
+    const {rules}=await outboundPrivacy.assertSources(sources);
+    const result={allowed:true,minimize:rules.minimize};
+    if (['semantic_find','selection_chat'].includes(msg.pageAction)) {
+      const settings=await SciLLM.loadSettings(chrome.storage.local);
+      if (settings.mode!=='llm' || settings.consentGranted!==true) return {allowed:false};
+      const route=SciLLM.resolveTaskProfile(settings,msg.pageAction);
+      let endpoint='';
+      try {endpoint=new URL(route.config?.baseUrl || route.config?.endpoint).origin;} catch {}
+      result.recipient=[route.publicProfile?.name,route.providerId,route.publicProfile?.model,endpoint].filter(Boolean).join(' · ');
+    }
+    return result;
+  };
+  permission().then(reply,()=>reply({allowed:false})); return true;
+}
+SciLLM.outboundPrivacy = outboundPrivacy;
 importScripts(
+  'core/navigation-outline.js',
   'core/sharing-background.js',
   'core/literature-radar-model.js',
   'core/literature-radar-store.js',
@@ -27,6 +65,7 @@ importScripts(
   'core/page-load-indicator.js',
   'core/pdf-workspace.js',
   'core/pdf-source-store.js',
+  'core/supplemental-pdf-import-store.js',
   'core/library-catalog-model.js',
   'core/library-catalog-store.js',
   'core/library-attachment-store.js',
@@ -84,6 +123,7 @@ importScripts(
   'core/evidence-first-mechanism.js',
   'core/cross-figure-logic.js',
   'core/review-outline.js',
+  'core/zotero-local-api.js',
   'core/zotero-connector.js',
   'core/cache-planner.js',
   'core/privacy-sanitizer.js',
@@ -211,6 +251,7 @@ function mergeGlobalAbbreviationEntries(entries, options = {}) {
     const current = await loadGlobalAbbreviationMemory();
     const merged = SciLLM.mergeGlobalAbbreviationMemory(current, entries, {
       incrementSupport: options.incrementSupport === true,
+      replaceTermFields: options.replaceTermFields === true,
       importedAt: options.importedAt
     });
     await chrome.storage.local.set({
@@ -353,7 +394,21 @@ function actionPopupReadableTab(tab) {
   }
 }
 
-function rememberActionPopupTab(tab, documentId) {
+// Warm one already-cached native PDF while its toolbar menu is visible. Never
+// initiate a network download or a disk write before the reader is requested.
+let toolbarPdfPreparation = null;
+function prepareToolbarPdf(tab, documentId) {
+  if (!documentId || !/^https?:/i.test(tab.url)) return;
+  if (toolbarPdfPreparation?.documentId === documentId && toolbarPdfPreparation.tabId === tab.id) return;
+  const key = Symbol();
+  const prepared = {key, tabId:tab.id, documentId, source:tab.url,
+    promise:SciLLM.captureBrowserPdfSource(chrome, tab, documentId, 16 * 1024 * 1024, true).catch(() => null)};
+  toolbarPdfPreparation = prepared;
+  setTimeout(() => {if (toolbarPdfPreparation?.key === key) toolbarPdfPreparation = null;}, 20000);
+}
+
+function rememberActionPopupTab(tab, documentId, nativePdf) {
+  if (nativePdf) prepareToolbarPdf(tab, documentId);
   const nonce = crypto.randomUUID();
   const now = Date.now();
   for (const [key, snapshot] of actionPopupTabSnapshots.entries()) {
@@ -365,6 +420,7 @@ function rememberActionPopupTab(tab, documentId) {
     nonce,
     createdAt: now,
     documentId,
+    nativePdf,
     tab: {
       id: Number(tab.id),
       windowId: Number(tab.windowId),
@@ -422,19 +478,21 @@ async function actionPopupPublicState(sender, popupWindowId) {
     await SciLLM.isTabActivated(chrome.storage.session, tab).catch(() => false)
   );
   const frame = r20WorkbenchTab(tab)?await r20WorkbenchContext(tab.id):readable ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null) : null;
+  const nativePdf = readable && await SciLLM.isBrowserPdfTab(chrome, tab, frame?.documentId);
   return {
     tabId: Number.isInteger(Number(tab?.id)) ? Number(tab.id) : null,
     title: String(tab?.title || '当前页面').trim().slice(0, 120),
     readable,
+    nativePdf,
     activatedBefore,
     setupPending: await actionPopupSetupPending().catch(() => false),
     primaryLabel: r20WorkbenchTab(tab)?'Agent辅助':activatedBefore ? '继续研读' : '开始研读',
     historyUrl: 'options.html#page=data',
     settingsUrl: 'options.html#page=overview',
-    nonce: readable ? rememberActionPopupTab(tab, frame?.documentId) : '',
+    nonce: readable ? rememberActionPopupTab(tab, frame?.documentId, nativePdf) : '',
     pageDocumentId: frame?.documentId || '',
     pageUrl: String(tab?.url || '').split('#')[0],
-    pageTools: await independentPageTools.publicState(tab)
+    pageTools: await independentPageTools.publicState(tab, {nativePdf})
   };
 }
 
@@ -566,7 +624,7 @@ async function activateTabAndOpenSidePanel(tab, panelOpen) {
     type: 'PANEL_TAB_ACTIVATED',
     activation
   }).catch(() => {});
-  chrome.tabs.sendMessage(tab.id, { action: 'disarmSidePanelRestore' }).catch(() => {});
+  chrome.tabs.sendMessage(tab.id, { action: 'disarmSidePanelRestore', activatedUrl:expectedUrl }).catch(() => {});
   return { activation, pdfReader: false };
 }
 
@@ -633,7 +691,7 @@ function warmActivatedArticleTab(tabId, generation, tab) {
   return syncActivatedTabAfterUpdate(tabId, generation, tab, { warm: true });
 }
 
-async function activatePdfReaderAndOpenSidePanel(tab, panelOpen) {
+async function activatePdfReaderAndOpenSidePanel(tab, panelOpen, expectedDocumentId) {
   if (!tab?.id || !tab?.windowId) return;
   const attempt = panelOpen || beginToolbarSidePanelOpen(tab);
   if (!attempt) return;
@@ -645,6 +703,22 @@ async function activatePdfReaderAndOpenSidePanel(tab, panelOpen) {
   if (!readerUrl) {
     await activateTabAndOpenSidePanel(tab, attempt);
     return;
+  }
+  const source = SciLLM.normalizePdfSourceUrl(tab.url || tab.pendingUrl);
+  if (/^https?:/i.test(source)) {
+    const frame = await chrome.webNavigation.getFrame({tabId:tab.id, frameId:0}).catch(() => null);
+    const documentId = expectedDocumentId || frame?.documentId;
+    const prepared = toolbarPdfPreparation;
+    const matches = documentId && prepared?.documentId === documentId && prepared.tabId === tab.id && prepared.source === tab.url;
+    if (matches) toolbarPdfPreparation = null;
+    const cached = matches ? await prepared.promise : null;
+    const pdf = cached || await SciLLM.captureBrowserPdfSource(chrome, tab, documentId, SciLLM.PDF_MINERU_MAX_FILE_BYTES).catch(() => null);
+    // Revalidate after reading and again before replacing the tab. Another
+    // navigation must not receive the bytes or the redirect for this paper.
+    await currentActivationTab(tab, documentId);
+    if (pdf) await SciLLM.saveBrowserPdfHandoff(tab.id, source, pdf);
+    else await SciLLM.discardBrowserPdfHandoff(tab.id).catch(() => {});
+    await currentActivationTab(tab, documentId);
   }
   activatedSidePanelTabIds.add(tab.id);
   const activationTab = {
@@ -672,12 +746,12 @@ async function activatePdfReaderAndOpenSidePanel(tab, panelOpen) {
   return { activation, pdfReader: true, readerUrl };
 }
 
-async function activateTabFromOpenSidePanel(tab) {
+async function activateTabFromOpenSidePanel(tab, nativePdf) {
   const panelOpen = {
     enablePromise: ensureGlobalSidePanelAvailability(),
     openPromise: Promise.resolve()
   };
-  return SciLLM.isLikelyPdfUrl(tab?.url || tab?.pendingUrl, tab?.title)
+  return nativePdf
     ? activatePdfReaderAndOpenSidePanel(tab, panelOpen)
     : activateTabAndOpenSidePanel(tab, panelOpen);
 }
@@ -690,14 +764,24 @@ async function openOnboardingForTab(tab) {
   return openQuickSetupWindow();
 }
 
-async function handleToolbarAction(tab, panelOpen, expectedDocumentId) {
+async function currentActivationTab(tab, expectedDocumentId) {
+  // The menu may have remained open while this tab navigated or switched documents.
+  const [current, frame] = await Promise.all([
+    chrome.tabs.get(tab.id),
+    expectedDocumentId ? chrome.webNavigation.getFrame({tabId:tab.id, frameId:0}).catch(() => null) : null
+  ]);
+  if (!current.active || current.windowId !== tab.windowId || normalizedWarmUrl(current) !== normalizedWarmUrl(tab) ||
+      (expectedDocumentId && frame?.documentId !== expectedDocumentId)) {
+    throw Object.assign(new Error('当前标签页已经变化，请重新打开菜单。'), {code:'ACTION_POPUP_TAB_CHANGED'});
+  }
+  return current;
+}
+
+async function handleToolbarAction(tab, panelOpen, expectedDocumentId, nativePdf) {
   if(r20WorkbenchTab(tab)){const current=await r20ResolveWorkbenchTab(await chrome.tabs.get(tab.id));const frame=await r20WorkbenchContext(tab.id);if(!r20WorkbenchTab(current)||!frame?.documentId||expectedDocumentId&&frame.documentId!==expectedDocumentId)throw Error('WORKBENCH_AGENT_OWNER_CHANGED');await panelOpen?.enablePromise;await repairLegacyTabSidePanelOptions(current);await panelOpen?.openPromise;return {agent:true};}
 
-  if (SciLLM.isLikelyPdfUrl(tab?.url || tab?.pendingUrl, tab?.title)) {
-    await activatePdfReaderAndOpenSidePanel(tab, panelOpen);
-    return;
-  }
-  await activateTabAndOpenSidePanel(tab, panelOpen);
+  const current = await currentActivationTab(tab, expectedDocumentId);
+  return nativePdf ? activatePdfReaderAndOpenSidePanel(current, panelOpen, expectedDocumentId) : activateTabAndOpenSidePanel(current, panelOpen);
 }
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
@@ -737,6 +821,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  void SciLLM.discardBrowserPdfHandoff(tabId).catch(() => {});
   activatedSidePanelTabIds.delete(tabId);
   tabSidePanelNavigationGenerations.delete(tabId);
   SciLLM.forgetContentScriptState?.(tabId);
@@ -769,7 +854,8 @@ if (chrome.sidePanel?.onClosed?.addListener) {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(details => {
+  if (details?.reason === 'update') void SciLLM.restoreOpenReadersAfterUpdate(chrome).catch(() => {});
   Promise.all([
     configureSidePanelAction(),
     syncActiveTabSidePanels(),
@@ -848,6 +934,7 @@ const tokenUsageStore = SciLLM.createTokenUsageStore(chrome.storage.local);
 const directorySync = SciLLM.createDirectorySync({
   handleStore: SciLLM.createIndexedDbDirectoryHandleStore(indexedDB),
   queueStore: SciLLM.createIndexedDbSyncQueue(indexedDB),
+  workspaceAssetStore: articleWorkspaceStore,
   sourceId: 'extension'
 });
 // Created before portable startup probe, so restoration cannot race router construction.
@@ -994,7 +1081,7 @@ const llmRouter = SciLLM.createBackgroundRouter({
   settingsMutationBarrier,
   storageArea: chrome.storage.local,
   sessionStorageArea: chrome.storage.session,
-  fetchImpl: providerFetch,
+  fetchImpl: outboundPrivacy.guardFetch(providerFetch),
   nativeClient: codexNativeClient,
   harnessClient: harnessNativeClient,
   cacheStore: analysisCache,
@@ -1009,7 +1096,10 @@ const llmRouter = SciLLM.createBackgroundRouter({
 });
 const semanticFindService = SciLLM.createSemanticFindService({
   runtimeExtensionId: chrome.runtime.id,
-  runRequest: (message, context) => llmRouter.handle(message, context),
+  runRequest: (message, context) => llmRouter.handle(message, { ...context,
+    onSemanticUsage: event => recordTokenUsageProgress(message, { tab: { url: context.senderUrl } },
+      { ...event, phase: 'provider_telemetry', featureId: 'semantic_find' }, {})
+  }),
   sendProgress: (target, payload) => chrome.tabs.sendMessage(
     target.tabId,
     payload,
@@ -1063,6 +1153,7 @@ function getRuntimeWorkbenchBridge() {
 Promise.resolve().then(() => getRuntimeWorkbenchBridge().scheduleSync()).catch(() => {});
 
 const ttsRouter = SciLLM.createTtsRouter({
+  createRemoteService: source => SciLLM.createTtsService({fetchImpl:outboundPrivacy.guardFetch(fetch,[source])}),
   runtimeExtensionId: chrome.runtime.id,
   loadSettings: () => SciLLM.loadSettings(portableSettingsStorage),
   saveSettings: async settings => {
@@ -1627,7 +1718,7 @@ const LLM_TASK_ID_SET = new Set(SciLLM.LLM_TASK_IDS);
 function allowedTokenUsageTaskIds(message) {
   if (message?.type === 'RADAR_TRANSLATION') return allowedTokenUsageTaskIds(message.request || {});
   if (message?.type === 'RADAR_AI_QUERY') return ['literature_radar_query'];
-  if (message?.type === 'RADAR_AI_SCORE') return ['semantic_find'];
+  if (message?.type === 'RADAR_AI_SCORE' || message?.type === 'LLM_SEMANTIC_FIND') return ['semantic_find'];
   const messageType = String(message?.type || '');
   let branches;
   if (messageType === 'LLM_ANALYZE_DOCUMENT') {
@@ -2537,10 +2628,22 @@ function parseRemoteFigureUrl(value, errorCode = 'FIGURE_INVALID_RESOURCE_URL') 
       code: errorCode
     });
   }
-  url.username = '';
-  url.password = '';
+  if (url.username || url.password) throw Object.assign(new Error('资源地址含登录信息'), {code:errorCode});
   url.hash = '';
   return url;
+}
+
+function resourceAuthority(message, target) {
+  let owner; try { owner = new URL(message.resourceOwnerUrl); } catch { /* standalone public lookup */ }
+  const sameOrigin = Boolean(owner && owner.origin !== 'null' && owner.origin === target.origin);
+  const host = target.hostname.toLowerCase().replace(/\.$/, '');
+  const publicIpv6 = /^\[[23][0-9a-f]{3}:/i.test(host) && !host.startsWith('[2001:db8:');
+  if (target.username || target.password || (!sameOrigin && !publicIpv6 &&
+      (!host.includes('.') || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') ||
+       /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host) || host.startsWith('[')))) {
+    throw Object.assign(new Error('该站点无权代读此资源'), { code: 'FIGURE_RESOURCE_ORIGIN_DENIED' });
+  }
+  return { sameOrigin, partition: sameOrigin ? owner.origin + '/' + (message.resourceOwnerDocument || 'session') : owner?.origin || 'public' };
 }
 
 function figureFetchReferrer(message, resourceUrl) {
@@ -2623,7 +2726,9 @@ async function resolveFigureImageCandidates(message = {}, options = {}) {
       return { ...data, cacheHit: false };
     } finally { deadline.close(); }
   }
-  const cached = figureViewerResolutionCache.get(url.href);
+  const authority = resourceAuthority(message, url);
+  const viewerKey = authority.partition + '\n' + url.href;
+  const cached = figureViewerResolutionCache.get(viewerKey);
   if (cached && Date.now() - cached.capturedAt < 30 * 60 * 1000) {
     return { ...cached.data, cacheHit: true };
   }
@@ -2631,9 +2736,9 @@ async function resolveFigureImageCandidates(message = {}, options = {}) {
   try {
     const response = await fetch(url.href, {
       method: 'GET',
-      redirect: 'follow',
+      redirect: 'error',
       cache: 'no-store',
-      credentials: 'include',
+      credentials: authority.sameOrigin ? 'include' : 'omit',
       headers: {
         Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=.9,text/html;q=.8'
       },
@@ -2674,7 +2779,7 @@ async function resolveFigureImageCandidates(message = {}, options = {}) {
       sourceUrl: response.url || url.href,
       contentType
     };
-    figureViewerResolutionCache.set(url.href, { capturedAt: Date.now(), data });
+    figureViewerResolutionCache.set(viewerKey, { capturedAt: Date.now(), data });
     if (figureViewerResolutionCache.size > 100) {
       figureViewerResolutionCache.delete(figureViewerResolutionCache.keys().next().value);
     }
@@ -2789,6 +2894,7 @@ async function waitForExportImageCache(promise, signal) {
 }
 
 async function runBackgroundExportResource(message, sender) {
+  message = { ...message, resourceOwnerUrl: String(sender?.url || ''), resourceOwnerDocument: String(sender?.documentId || '') };
   const record = scopedBackgroundExport(message, sender);
   const resourceId = String(message.resourceId || '');
   if (record && (!/^[a-zA-Z0-9:._-]{1,160}$/.test(resourceId) ||
@@ -2840,6 +2946,15 @@ async function runBackgroundZoteroExport(message, sender) {
   finally { if (record) record.active--; }
 }
 
+function publicWebMediaPreviewLifetime(headers, now = Date.now()) {
+  const rules = headers.get('cache-control') || '';
+  if (/\b(?:private|no-store|no-cache)\b/i.test(rules)) return 0;
+  const maxAge = /(?:^|,)\s*max-age\s*=\s*"?(\d+)"?(?=\s*(?:,|$))/i.exec(rules);
+  const expires = Date.parse(headers.get('expires') || '');
+  if (maxAge) return Math.min(60000, Math.max(0, (Number(maxAge[1]) - Number(headers.get('age') || 0)) * 1000)) || 0;
+  return Number.isFinite(expires) ? Math.max(0, Math.min(60000, expires - now)) : 60000;
+}
+
 async function fetchExportImageResourceUncached(message = {}, options = {}) {
   const rawUrl = String(message.url || '').trim();
   let url;
@@ -2864,15 +2979,23 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
   const deadline = exportResourceDeadline(options.signal, 45000);
   if (options.signal?.aborted) { deadline.close(); throw exportAbortError(); }
   try {
-    const response = await fetch(url.href, {
+    const authority = resourceAuthority(message,url);
+    const request = credentials => fetch(url.href, {
       method: 'GET',
-      redirect: message.requireExactSource === true ? 'error' : 'follow',
+      redirect: 'error',
       cache: 'no-store',
-      credentials: 'include',
+      credentials,
       referrer: referrer || undefined,
       referrerPolicy: 'strict-origin-when-cross-origin',
       signal: deadline.signal
     });
+    let response = await request('omit');
+    let privateResponse = false;
+    if (authority.sameOrigin && [401,403].includes(response.status)) {
+      await response.body?.cancel();
+      response = await request('include');
+      privateResponse = true;
+    }
     if (message.requireExactSource === true && response.url !== url.href) {
       throw Object.assign(new Error('Figure tile source changed'), { code: 'EXPORT_IMAGE_FETCH_FAILED' });
     }
@@ -2892,9 +3015,11 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
       await response.body?.cancel?.();
       throw Object.assign(new Error('TIFF_MIME'), {code:'TIFF_MIME'});
     }
-    const bytes = message.tiffOnly === true || /^image\/tiff?$/.test(contentType)
-      ? await SciLLM.readBoundedTiffSourceBody(response, deadline.signal)
-      : new Uint8Array(await response.arrayBuffer());
+    const preview = message.webMediaPreview === true;
+    const bytes = preview ? await SciLLM.readBoundedBytes(response, 2 * 1024 * 1024, 'EXPORT_IMAGE_TOO_LARGE') :
+      message.tiffOnly === true || /^image\/tiff?$/.test(contentType)
+        ? await SciLLM.readBoundedTiffSourceBody(response, deadline.signal)
+        : await SciLLM.readBoundedBytes(response, 40 * 1024 * 1024, 'EXPORT_IMAGE_TOO_LARGE');
     if (!bytes.length || bytes.length > 40 * 1024 * 1024) {
       throw Object.assign(new Error('单张高清图为空或超过 40 MB'), {
         code: 'EXPORT_IMAGE_TOO_LARGE'
@@ -2902,6 +3027,9 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
     }
     return {
       dataUrl: `data:${contentType};base64,${bytesToBase64(bytes)}`,
+      privateResponse:privateResponse || /\b(?:private|no-store)\b/i.test(response.headers.get('cache-control') || ''),
+      publicPreviewLifetimeMs: preview && !authority.sameOrigin && !privateResponse
+        ? publicWebMediaPreviewLifetime(response.headers) : 0,
       contentType,
       byteLength: bytes.length,
       httpStatus: response.status,
@@ -2928,12 +3056,13 @@ async function fetchExportSnapshotResource(message = {}, options = {}) {
     throw Object.assign(new Error('Unsupported snapshot resource'), { code: 'EXPORT_RESOURCE_TYPE' });
   }
   const url = parseRemoteFigureUrl(message.url, 'EXPORT_INVALID_RESOURCE_URL');
+  resourceAuthority(message, url);
   const limit = (kind === 'stylesheet' ? 2 : 8) * 1024 * 1024;
   const deadline = exportResourceDeadline(options.signal, 15000);
   if (options.signal?.aborted) { deadline.close(); throw exportAbortError(); }
   try {
     const response = await fetch(url.href, {
-      method: 'GET', credentials: 'omit', redirect: 'follow',
+      method: 'GET', credentials: 'omit', redirect: 'error',
       referrerPolicy: 'no-referrer', signal: deadline.signal
     });
     if (!response.ok) throw Object.assign(new Error('Snapshot resource download failed'), {
@@ -2993,6 +3122,8 @@ async function fetchExportSnapshotResource(message = {}, options = {}) {
 async function fetchExportImageResource(message = {}, options = {}) {
   if (options.signal?.aborted) throw exportAbortError();
   const url = parseRemoteFigureUrl(message.url, 'EXPORT_INVALID_IMAGE_URL');
+  const {partition, sameOrigin} = resourceAuthority(message,url);
+  const anonymous = sameOrigin ? url.origin : partition;
   const cacheMode = message.requireExactSource !== true && ['read-only', 'read-write'].includes(message.cacheMode)
     ? message.cacheMode : 'none';
   const cacheOnly = message.cacheMode === 'read-only';
@@ -3005,7 +3136,8 @@ async function fetchExportImageResource(message = {}, options = {}) {
   };
   if (cacheMode !== 'none') {
     try {
-      const cached = await waitForExportImageCache(figureImageCache.get(url.href), options.signal);
+      const cached = await waitForExportImageCache(figureImageCache.get(url.href,anonymous), options.signal) ||
+        (partition !== anonymous && await waitForExportImageCache(figureImageCache.get(url.href,partition),options.signal));
       const bytes = cached?.bytes instanceof Uint8Array
         ? cached.bytes : new Uint8Array(cached?.bytes || []);
       if (options.signal?.aborted) throw exportAbortError();
@@ -3041,9 +3173,10 @@ async function fetchExportImageResource(message = {}, options = {}) {
       bytes[index] = binary.charCodeAt(index);
     }
     try {
-      await waitForExportImageCache(figureImageCache.put({ requestedSourceUrl: url.href,
+      const scope = data.privateResponse ? partition : anonymous;
+      await waitForExportImageCache(figureImageCache.put({ partition:scope, requestedSourceUrl: url.href,
         sourceUrl: data.sourceUrl || url.href, contentType: data.contentType, httpStatus: data.httpStatus, bytes }), options.signal);
-      const readback = await waitForExportImageCache(figureImageCache.get(url.href), options.signal);
+      const readback = await waitForExportImageCache(figureImageCache.get(url.href,scope), options.signal);
       const savedBytes = readback?.bytes instanceof Uint8Array ? readback.bytes : new Uint8Array(readback?.bytes || []);
       if (readback?.sourceUrl === (data.sourceUrl || url.href) && readback?.contentType === data.contentType &&
           savedBytes.length === bytes.length && savedBytes.every((value, index) => value === bytes[index]))
@@ -3056,11 +3189,13 @@ async function fetchExportImageResource(message = {}, options = {}) {
 
 async function relayPdfFromPublisherTab(message = {}, sender = {}) {
   const senderUrl = String(sender?.url || '');
-  if (!SciLLM.isPdfReaderUrl(senderUrl)) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.documentId || !Number.isInteger(sender.tab?.id) ||
+      senderUrl.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('pdf-reader.html')) {
     throw Object.assign(new Error('PDF_RELAY_UNTRUSTED_SENDER'), {
       code: 'PDF_RELAY_UNTRUSTED_SENDER'
     });
   }
+  await outboundPrivacy.assertSources([senderUrl,message.sourceUrl,message.expectedParentUrl]);
   const sourceTabId = Number(message.sourceTabId);
   if (!Number.isInteger(sourceTabId) || sourceTabId < 0) {
     throw Object.assign(new Error('PDF_RELAY_SOURCE_TAB_REQUIRED'), {
@@ -3077,7 +3212,7 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
       code: 'PDF_RELAY_INVALID_URL'
     });
   }
-  if (sourceUrl.protocol !== 'https:' || uploadUrl.protocol !== 'https:') {
+  if (sourceUrl.protocol !== 'https:' || !SciLLM.isMineruUploadUrl(uploadUrl.href)) {
     throw Object.assign(new Error('PDF_RELAY_HTTPS_REQUIRED'), {
       code: 'PDF_RELAY_HTTPS_REQUIRED'
     });
@@ -3120,7 +3255,7 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
           method: 'GET',
           credentials: 'include',
           cache: 'no-store',
-          redirect: 'follow'
+          redirect: 'error'
         });
         if (!sourceResponse.ok) {
           return fail('PDF_RELAY_SOURCE_HTTP', { status: sourceResponse.status });
@@ -3129,7 +3264,18 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
         if (announcedSize > byteLimit) {
           return fail('PDF_RELAY_FILE_TOO_LARGE', { size: announcedSize });
         }
-        const bytes = await sourceResponse.arrayBuffer();
+        const reader = sourceResponse.body?.getReader();
+        if (!reader) return fail('PDF_RELAY_SOURCE_EMPTY');
+        const chunks = []; let size = 0;
+        try {
+          while (true) {
+            const part = await reader.read(); if (part.done) break;
+            size += part.value.byteLength;
+            if (size > byteLimit) { await reader.cancel(); return fail('PDF_RELAY_FILE_TOO_LARGE', { size }); }
+            chunks.push(part.value);
+          }
+        } finally { reader.releaseLock(); }
+        const bytes = await new Blob(chunks).arrayBuffer();
         if (!bytes.byteLength || bytes.byteLength > byteLimit) {
           return fail(
             bytes.byteLength ? 'PDF_RELAY_FILE_TOO_LARGE' : 'PDF_RELAY_EMPTY_FILE',
@@ -3144,7 +3290,7 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
           });
         }
         const uploadResponse = await fetch(signedUploadUrl, {
-          method: 'PUT',
+          method: 'PUT', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
           body: bytes
         });
         if (!uploadResponse.ok) {
@@ -3195,6 +3341,23 @@ const standaloneSemanticFind = SciLLM.createSemanticFindLauncher({
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (['BREVESS_OUTBOUND_PERMISSION','BREVESS_WORKBENCH_AGENT_DISPATCH','BREVESS_ARTICLE_AGENT_DISPATCH'].includes(message?.type)) {
+    return handleOutboundPermission(message,sender,sendResponse);
+  }
+  if (message?.type === 'GENERATE_PDF_NAVIGATION_OUTLINE') {
+    if (sender.id !== chrome.runtime.id || String(sender.url || '').split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) {
+      sendResponse({success:false, error:'请从 BREVESS 侧栏发起大纲生成'}); return false;
+    }
+    const job = (async () => {
+      const tab = await chrome.tabs.get(message.tabId);
+      if (tab.url !== message.url || !tab.url.startsWith(chrome.runtime.getURL('pdf-reader.html') + '?')) throw Error('PDF 页面已切换');
+      const task = await llmRouter.createWebReadingTask({profileId: message.profileId,sources:[tab.url]});
+      return BrevessNavigationOutline.generate(message, task);
+    })();
+    SciLLM.keepAliveUntil(job, chrome).then(rows => sendResponse({success:true, rows}),
+      error => sendResponse({success:false, error:error.message || 'PDF 大纲生成失败'}));
+    return true;
+  }
   if (message?.type === 'BREVESS_AGENT_MANAGER') {
     return agentConnectionManager.onMessage(message, sender, sendResponse);
   }
@@ -3539,7 +3702,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return false;
     }
-    handleToolbarAction(tab, panelOpen, snapshot.documentId)
+    handleToolbarAction(tab, panelOpen, snapshot.documentId, snapshot.nativePdf)
       .then(data => sendResponse({ success: true, data: { opened: true, ...data } }))
       .catch(error => sendResponse({
         success: false,
@@ -3583,7 +3746,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         error.code = 'SIDE_PANEL_UNSUPPORTED_TAB';
         throw error;
       }
-      const settings = await SciLLM.loadSettings(portableSettingsStorage);
+      const nativePdf = await SciLLM.isBrowserPdfTab(chrome, tab);
       let freshTab = await chrome.tabs.get(tabId);
       let freshUrl = SciLLM.normalizeTabDocumentUrl(freshTab?.url || freshTab?.pendingUrl);
       if (!freshUrl) {
@@ -3600,14 +3763,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         throw error;
       }
       tab = freshTab;
-      const recognized = Boolean(SciLLM.parseOfflineArticleReaderUrl(currentUrl, chrome.runtime.getURL(''))) || SciLLM.isLikelyPdfUrl(currentUrl, tab.title) ||
-        (await BrevessReadingFocusController.preview(tab)).type === 'paper';
-      if (!recognized && message.confirmedNonLiterature !== true) {
+      if (message.confirmedNonLiterature !== true && !nativePdf &&
+          !SciLLM.parseOfflineArticleReaderUrl(currentUrl, chrome.runtime.getURL('')) &&
+          (await BrevessReadingFocusController.preview(tab)).type !== 'paper') {
         const error = new Error('请先确认是否在此网页开启研读侧栏。');
         error.code = 'SIDE_PANEL_CONFIRMATION_REQUIRED';
         throw error;
       }
-      return activateTabFromOpenSidePanel(tab);
+      return activateTabFromOpenSidePanel(tab, nativePdf);
     }).then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({
         success: false,
@@ -3646,6 +3809,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'ABBREVIATION_MEMORY_MERGE') {
     mergeGlobalAbbreviationEntries(message.entries, {
       incrementSupport: message.incrementSupport === true,
+      replaceTermFields: message.replaceTermFields === true,
       importedAt: new Date().toISOString()
     }).then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({
@@ -3767,7 +3931,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'FIGURE_RESOLVE_IMAGE_CANDIDATES') {
-    SciLLM.keepAliveUntil(resolveFigureImageCandidates(message), chrome)
+    SciLLM.keepAliveUntil(resolveFigureImageCandidates({ ...message, resourceOwnerUrl: sender.url, resourceOwnerDocument: sender.documentId }), chrome)
       .then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({
         success: false,
@@ -3823,17 +3987,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // RADAR-001: rebuild alarms on worker activation and resume due literature checks.
-BrevessRadar.installRadarBackground({ keepAlive: task => SciLLM.keepAliveUntil(task, chrome) });
+BrevessRadar.installRadarBackground({ fetch:async (url,options) => {await outboundPrivacy.assertSources([String(url)]);return fetch(url,options);}, keepAlive: task => SciLLM.keepAliveUntil(task, chrome) });
 BrevessSharingBackground.install(chrome);
 
 importScripts('core/reading-focus-model.js','core/reading-focus-classifier.js','core/reading-focus-background.js','core/web-reading-core.js','core/web-reading-background.js','core/page-storage-policy.js','core/workspace-storage.js');
 const BrevessExperimentSharedStore=BrevessWebReading.createStore({store:articleWorkspaceStore,workspaceApi:SciLLM,directorySync});
-const BrevessWebReadingController=BrevessWebReading.createWebController({browser:chrome,core:BrevessWebReading,focus:BrevessReadingFocusController,persistence:BrevessExperimentSharedStore,createTask:()=>llmRouter.createWebReadingTask(),deletePaper:(m,tab)=>BrevessWorkspaceStorage.deletePaper({browser:chrome,store:articleWorkspaceStore,directory:directorySync,documentStore,api:SciLLM,coordinate:coordinateOpenArticleWorkspaceTabs},m,tab)});
+const BrevessWebReadingController=BrevessWebReading.createWebController({browser:chrome,core:BrevessWebReading,focus:BrevessReadingFocusController,persistence:BrevessExperimentSharedStore,createTask:options=>llmRouter.createWebReadingTask(options),deletePaper:(m,tab)=>BrevessWorkspaceStorage.deletePaper({browser:chrome,store:articleWorkspaceStore,directory:directorySync,documentStore,api:SciLLM,coordinate:coordinateOpenArticleWorkspaceTabs},m,tab)});
 BrevessWebReadingController.register();
 
 importScripts('web-filters-general/schema.js','web-filters-general/model.js','web-filters-general/background.js','web-filters-general/research.js','web-filters-general/pdf-research-source.js','web-filters-general/multitab.js','web-filters-general/ux-context.js','web-filters-general/ux-background.js','web-filters-general/reading-modules.js','web-filters-general/reading-pubmed.js','web-filters-general/reading-background.js','web-filters-general/generalization.js');
 globalThis.WFGUX_CONTENT_FILES=['schema.js','engine.js','reading-modules.js','reading-pubmed.js','reading-page.js','ux-page.js','ux-entry.js'].map(f=>'web-filters-general/'+f);
-const BrevessGeneralBroker=WFGBackground.install({browser:chrome,createTask:()=>llmRouter.createWebReadingTask()});
+const BrevessGeneralBroker=WFGBackground.install({browser:chrome,createTask:options=>llmRouter.createWebReadingTask(options)});
 const BrevessMultiController=WFGMulti.install({browser:chrome,broker:BrevessGeneralBroker,persistence:BrevessExperimentSharedStore,core:BrevessWebReading,store:articleWorkspaceStore,classify:async tab=>(await BrevessReadingFocusController.preview(tab)).type,createTask:options=>llmRouter.createWebReadingTask(options)});
 const BrevessUXController=WFGUX.install({browser:chrome,broker:BrevessGeneralBroker,multi:BrevessMultiController,createTask:options=>llmRouter.createWebReadingTask(options)});
 globalThis.BrevessReadingModulesController=WFGReadingBackground.install({browser:chrome,getLegacy:()=>BrevessUXController.legacy});

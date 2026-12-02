@@ -86,6 +86,7 @@ test('explicit viewer acquisition also prefers the saved original before publish
     document:{baseURI:pageUrl},activeSavedArticleDocument:()=>null,SciLLM:{...viewer,collectFigureImageCandidates:()=>[originalUrl]},
     resolveFigureImageSources:()=>{throw Error('publisher lookup must not run');},selectBestFigureImageResource:()=>{throw Error('network must not run');}
   });
+  vm.runInContext(functionSource(source,'readStoredOriginalForFigure'),context);
   vm.runInContext(functionSource(source,'loadSharedFigureOriginalResource'),context);
   const result=await context.loadSharedFigureOriginalResource(figure);
   assert.equal(result.resource.workspaceStored,true);assert.deepEqual(result.resource.bytes,bytes);
@@ -130,4 +131,45 @@ test('legacy originals migrate even when the publisher already displays the same
   vm.runInContext(functionSource(source,'restoreSavedFigureOriginalDisplays'),context);
   await context.restoreSavedFigureOriginalDisplays();
   assert.equal(writes.length,1);assert.equal(writes[0][2].dataUrl,dataUrl);
+});
+
+test('small Figure previews share publisher lookups and discard a result after navigation', async () => {
+  const page = 'https://www.jci.org/articles/view/165523', link = page + '/figure/1';
+  const thumbnail = 'https://images.example/small/JCI165523.f1.gif';
+  const original = 'https://images.example/medium/JCI165523.f1.jpg';
+  const image = {isConnected:true, currentSrc:thumbnail, naturalWidth:99, naturalHeight:71,
+    getAttribute: () => null, closest: selector => selector === 'a[href]' ? {href:link} : null};
+  const figure = {figureId:'figure-1', figureLabel:'Figure 1', imageElements:[image]};
+  const location = new URL(page);
+  let requests = 0, release;
+  const context = vm.createContext({URL, TextDecoder, AbortSignal, location, document:{baseURI:page},
+    addEventListener() {}, findFigureAnalysisTarget: () => figure,
+    SciLLM:{...viewer, hasOwnedFigureViewerLink:() => true},
+    fetch: async (url, options) => {
+      assert.equal(url, link);
+      assert.equal(options.mode, 'same-origin');
+      requests++;
+      await new Promise(resolve => { release = resolve; });
+      return {ok:true, url:link, headers:new Headers({'Content-Type':'text/html'})};
+    },
+    readBoundedFigureImageBody: async () => new TextEncoder().encode(
+      '<img title="Figure 1" src="' + original + '"><img title="Figure 2" src="https://images.example/another.f2.jpg">'),
+    Image: class { naturalWidth = 700; naturalHeight = 500; async decode() {} }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../extension/core/web-panel-reader.js'), 'utf8'), context);
+  const upgrade = () => context.SciLLM.webPanelReader.upgradeThumbnailPreview('figure-1');
+  const first = upgrade(), second = upgrade();
+  assert.equal(requests, 1);
+  release();
+  assert.equal((await first).dataUrl, original);
+  assert.equal(await second, await first);
+  assert.equal(await upgrade(), await first);
+  assert.equal(requests, 1);
+
+  location.pathname += '/other';
+  const pending = upgrade();
+  assert.equal(requests, 2);
+  location.pathname += '/newer';
+  release();
+  assert.equal(await pending, null);
 });

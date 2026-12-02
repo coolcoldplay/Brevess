@@ -1579,7 +1579,7 @@
       await options.forget(); tested = false; render(await options.status());
     });
     if (options.revoke) button('撤回写入权限', advancedActions, async () => { await options.revoke(); render(await options.status()); });
-    if (options.pair) {
+    if (options.pair && doc.location?.protocol === 'chrome-extension:' && doc.location.host === globalThis.chrome?.runtime?.id) {
       const manual = add('div', '', advancedBody, 'agent-manual');
       const manualLabel = add('label', '手动配对', manual, 'agent-label'); manualLabel.htmlFor = 'agentPairingLink';
       const input = add('input', '', manual); input.id = 'agentPairingLink'; input.type = 'password'; input.autocomplete = 'off'; input.placeholder = '粘贴本机配对链接';

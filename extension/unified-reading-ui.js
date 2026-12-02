@@ -35,6 +35,8 @@
  }
  function structuredSnapshot(){return legacy?.snapshot?.kind==='conversation'||legacy?.snapshot?.outlineKind==='feed';}
  let live = null;
+ let refreshTimer = null, refreshAt = Infinity;
+ let legacyReadFailures = 0;
  const firstDocument = new WeakMap();
  async function sameLoadedDocument(owner) {
   const expected = firstDocument.get(owner);
@@ -52,7 +54,7 @@
   const state = currentLive(), el = $('articleOutlineLoading');
   if (!el) return;
   const busy = Boolean(state && (state.busy || !state.owner.activated && !state.retryAfter));
-  const text = busy ? (state.rows?.length ? '页面正在更新，大纲会自动同步…' : '正在读取大纲…') : '';
+  const text = busy ? (state.rows?.length ? '已激活 · 正在同步大纲…' : '正在读取大纲…') : '';
   if (el.hidden === busy) el.hidden = !busy;
   const localized = text ? t(text) : '';
   if (el.textContent !== localized) el.textContent = localized;
@@ -84,12 +86,16 @@
   if (!owner?.tabId || owner.pdfMode || owner.offlineMode || !/^(https?|file):/.test(owner.url) || /\.pdf(?:[?#]|$)/i.test(owner.url)) {
    updateOutlineStatus(); return;
   }
-  const state = live = {owner, busy:true, rows:null, revision:'', dirty:false, port:null};
+  const state = live = {owner, busy:true, rows:null, revision:'', dirty:false, port:null,
+   reconnects: previous?.owner === owner ? previous.reconnects : 0};
   updateOutlineStatus();
   function detached() {
    if (live !== state) return;
-   state.port = null; state.rows = null; state.busy = false; state.retryAfter = Date.now()+900;
+   state.port = null; state.rows = null; state.busy = false;
+   const delay = state.reconnects < 3 ? 900 * 2 ** state.reconnects++ : Infinity;
+   state.retryAfter = Date.now() + delay;
    updateOutlineStatus(); renderArticleNavigationTree(currentWorkspaceSnapshot);
+   if (Number.isFinite(delay)) scheduleRefresh(delay);
   }
   (async()=>{
    const target = {tabId:owner.tabId,frameIds:[0]};
@@ -101,13 +107,14 @@
    port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;detached();});
    port.onMessage.addListener(m=>{
     if (currentLive() !== state || pageUrl(m.sourceUrl)!==pageUrl(owner.url)) return;
-    if (m.type==='unsupported') { state.busy=false;updateOutlineStatus();return; }
+    if (m.type==='unsupported') { state.reconnects=0;state.busy=false;updateOutlineStatus();return; }
     if (m.type==='position') {
      if (state.kind==='conversation' && !filterOutline(currentWorkspaceSnapshot)) {lastPosition='web:'+m.id;mark();}
      return;
     }
     if (m.type==='located') { if(!m.found)locationError(Error('当前网页未找到原位置')); return; }
     if (m.type!=='outline') return;
+    state.reconnects=0;
     const previous=state.rows;
     if (Array.isArray(m.outline)) {
      state.dirty=Boolean(state.revision) || state.dirty;
@@ -210,17 +217,59 @@
  async function refresh(){
   if(typeof activePanelTabContext==='undefined')return;
   watch(activePanelTabContext);
-  if(loading||!activePanelTabContext.activated)return;
+  if(loading||!activePanelTabContext.activated||activePanelTabContext.pdfMode||activePanelTabContext.offlineMode)return;
   conversationStatus();
   const context=activePanelTabContext,key=context.key,documentKey=key+'|'+(typeof manualAnnotationState==='object'?manualAnnotationState.contentWorldNonce:'');if(current?.documentKey===documentKey){renderLegacy();if(currentLive()?.rows)return;conversationOutline();if(structuredSnapshot()&&Date.now()-outlineRefreshAt>3000){loading=true;outlineRefreshAt=Date.now();try{const r=await call('READ');if(current?.documentKey===documentKey&&!r.paper){legacy.snapshot=r.snapshot;legacy.context=r.context;conversationOutline();}}catch(_){}finally{loading=false;}}return;}
   const ticket=++epoch;loading=true;clearLegacy();lastPosition=null;mark();
   try{const tab=await chrome.tabs.get(context.tabId);if(ticket!==epoch||activePanelTabContext.key!==key)return;current={key,documentKey,tabId:tab.id,windowId:tab.windowId,url:tab.url};const result=await call('READ');if(activePanelTabContext.key!==key){current=null;return;}if(!result.paper){legacy=result;renderLegacy();conversationOutline();}}
-  catch(_){current=null;}finally{loading=false;}
+  catch(_){current=null;legacyReadFailures++;}finally{loading=false;}
+ }
+ function scheduleRefresh(delay=0) {
+  const due = Date.now()+delay;
+  if (refreshTimer !== null && refreshAt <= due) return;
+  clearTimeout(refreshTimer);
+  refreshAt=due;
+  refreshTimer=setTimeout(async()=>{
+   refreshTimer=null;refreshAt=Infinity;
+   if (loading || typeof activePanelTabContext==='undefined') return;
+   const owner=activePanelTabContext;
+   await refresh();
+   if (owner!==activePanelTabContext) { scheduleRefresh(); return; }
+   if (!owner?.activated || owner.pdfMode || owner.offlineMode) return;
+   if (current) {
+    legacyReadFailures=0;
+    if (current.documentKey!==documentOwner()) { scheduleRefresh(); return; }
+   }
+   if (!current && legacyReadFailures>0 && legacyReadFailures<3) {
+    scheduleRefresh(900*2**(legacyReadFailures-1));
+   } else if (!currentLive()?.rows && structuredSnapshot()) {
+    // Feeds without a live outline still need to renew the page observer lease.
+    scheduleRefresh(55000);
+   }
+  },delay);
+ }
+ function bind(owner) {
+  legacyReadFailures=0;
+  watch(owner);
+  scheduleRefresh();
  }
  function locationError(e){if($('articleNavigationFocusStatus')){$('articleNavigationFocusStatus').hidden=false;$('articleNavigationFocusStatus').textContent=e.message;}}
- globalThis.BrevessUnifiedReading={watch,sameLoadedDocument,liveVersion,acceptVersion,liveLocate,projectOutline,locate:ref=>call('LOCATE',{context:legacy?.context,ref}).then(r=>{if(!r.found)throw Error(r.reason||'当前网页未找到原位置');}).catch(locationError),locateFilter:async(ref,sectionId)=>{const owner=documentOwner();try{if(!filterOutline(currentWorkspaceSnapshot))throw Error('滤镜大纲已更新，请重新选择');const r=await globalThis.BrevessUnifiedComposer?.locateOutline(ref);if(!r?.located)throw Error('当前网页未找到原位置');if(owner===documentOwner()&&filterOutline(currentWorkspaceSnapshot)){lastPosition=sectionId;mark();}}catch(e){locationError(e);}}};
+ globalThis.BrevessUnifiedReading={watch:bind,scheduleRefresh,sameLoadedDocument,liveVersion,acceptVersion,liveLocate,projectOutline,locate:ref=>call('LOCATE',{context:legacy?.context,ref}).then(r=>{if(!r.found)throw Error(r.reason||'当前网页未找到原位置');}).catch(locationError),locateFilter:async(ref,sectionId)=>{const owner=documentOwner();try{if(!filterOutline(currentWorkspaceSnapshot))throw Error('滤镜大纲已更新，请重新选择');const r=await globalThis.BrevessUnifiedComposer?.locateOutline(ref);if(!r?.located)throw Error('当前网页未找到原位置');if(owner===documentOwner()&&filterOutline(currentWorkspaceSnapshot)){lastPosition=sectionId;mark();}}catch(e){locationError(e);}}};
  document.addEventListener('brevess:temporary-outline',event=>{const value=event.detail;if(value&&value.tabId!==activePanelTabContext?.tabId)return;const owner=documentOwner(),signature=owner+'|'+JSON.stringify(value);if(signature===temporarySignature)return;const snapshot=typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot,wasFiltered=filterOutline(snapshot);if(!wasFiltered)preFilterStatus=$('articleNavigationStatus')?.textContent||'';temporarySignature=signature;temporaryOwner=owner;temporaryOutline=value;if(lastPosition?.startsWith('filter:'))lastPosition=null;if(snapshot){const projected=filterOutline(snapshot);if(projected?.reading)lastPosition=projected.currentSectionId;renderArticleNavigationTree(snapshot);if(wasFiltered&&!projected&&/^(滤镜|阅读)大纲/.test($('articleNavigationStatus')?.textContent||''))$('articleNavigationStatus').textContent=preFilterStatus;conversationStatus();mark();}});
  chrome.runtime.onMessage.addListener((m,s)=>{if(filterOutline(typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot))return false;if(m?.type==='BREVESS_UNIFIED_READING_POSITION'&&!structuredSnapshot()&&s?.id===chrome.runtime.id&&s.tab?.id===activePanelTabContext?.tabId&&String(s.tab.url||'').split('#')[0]===String(m.url||'').split('#')[0]){lastPosition=m.sectionId;mark();}if(m?.type==='BREVESS_WEB_READING_EVENT'&&m.position&&structuredSnapshot()&&m.tabId===current?.tabId){lastPosition='web:'+m.currentId;legacy.snapshot.currentId=m.currentId;mark();}return false;});
- function init(){const tree=$('articleNavigationTree');if(tree)new MutationObserver(()=>{mark();conversationStatus();}).observe(tree,{childList:true,subtree:true});setInterval(refresh,900);void refresh();}
+ function init(){
+  const tree=$('articleNavigationTree');
+  if(tree)new MutationObserver(()=>{mark();conversationStatus();}).observe(tree,{childList:true,subtree:true});
+  chrome.runtime.onMessage.addListener(m=>{
+   if(m?.type==='BREVESS_WEB_READING_EVENT' && m.changed && m.tabId===current?.tabId &&
+      !currentLive()?.rows && structuredSnapshot()) scheduleRefresh(Math.max(0,3001-(Date.now()-outlineRefreshAt)));
+  });
+  $('refreshArticleNavigation')?.addEventListener('click',()=>{
+   if(live?.retryAfter){live.reconnects=0;live.retryAfter=1;}
+   legacyReadFailures=0;scheduleRefresh();
+  });
+  window.addEventListener('pagehide',()=>clearTimeout(refreshTimer),{once:true});
+  scheduleRefresh();
+ }
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
 })();

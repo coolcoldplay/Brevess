@@ -69,7 +69,7 @@
       dismiss.setAttribute('aria-label','关闭');head.append(el('strong', '', '选择网页或 PDF'),dismiss);
       const search = el('input'); search.type = 'search'; search.placeholder = '搜索已打开的标签页'; search.setAttribute('aria-label', search.placeholder);
       const rows = el('div', 'brevess-compare-rows');
-      const hint = el('small', '', '最多 6 篇 · 提问时可写“网页 1”和“网页 2”');
+      const hint = el('small', '', '最多 6 篇。模型会分批读取所选网页的正文来查找证据。仅勾选可发送的来源。');
       function list() {
         rows.replaceChildren();
         for (const tab of tabs.filter(t => (t.title + ' ' + t.url).toLowerCase().includes(search.value.toLowerCase()))) {

@@ -13,7 +13,7 @@ async function state(tab){
  if(!tab||!S.permitted(tab.url))throw Error('PAGE_NOT_PERMITTED');
  const frames=await b.webNavigation.getAllFrames({tabId:tab.id})||[],documentId=frames.find(f=>f.frameId===0)?.documentId||'';
  let st=states.get(tab.id);
- if(st&&(st.url!==tab.url||(documentId&&st.documentId&&documentId!==st.documentId))){st.epoch++;abandonPending(st);multi.cancel?.(st.runOwner,st.tabId);states.delete(tab.id);st=null;}
+ if(st&&(st.url!==tab.url||(documentId&&documentId!==st.documentId))){st.epoch++;abandonPending(st);multi.cancel?.(st.runOwner,st.tabId);states.delete(tab.id);st=null;}
  if(!st){st={tabId:tab.id,windowId:tab.windowId,documentId,documentKey:crypto.randomUUID(),adjusting:false,url:tab.url,title:tab.title||S.safeURL(tab.url),sourceIds:[tab.id],targets:[],referenceIds:[],plan:null,preview:false,saved:false,feedback:null,undo:[],epoch:0,busy:false,turns:[]};states.set(tab.id,st);}else if(tab.title)st.title=tab.title;return st;
 }
 async function assertStateCurrent(st){
@@ -21,7 +21,7 @@ async function assertStateCurrent(st){
  const frames=await b.webNavigation.getAllFrames({tabId:st.tabId})||[],documentId=frames.find(f=>f.frameId===0)?.documentId||'';
  if(states.get(st.tabId)!==st||tab.url!==st.url||(st.documentId&&documentId&&st.documentId!==documentId))throw Error('PAGE_CHANGED');
 }
-function view(st){const u=new URL(st.url),range='当前网页路径 '+u.pathname+(g.WFGReadingModules.pageQuery(st.url)?' · 文献 id='+g.WFGReadingModules.pageQuery(st.url).id:'（查询参数可变）')+'；相似网页须补充样例验证';return {generalization:generalization.summary(st.windowId),adjustmentMode:st.adjustmentMode||'display',hasAuxiliarySources:!!st.hasAuxiliarySources,adjusting:!!st.adjusting,saveScopeLabel:range,tabId:st.tabId,documentKey:st.documentKey,navigationUrl:st.url,url:S.safeURL(st.url),title:st.title,sourceIds:st.sourceIds,targets:st.targets,referenceIds:st.referenceIds,plan:st.plan,preview:st.preview,saved:st.saved,automaticModuleView:!!st.automaticModuleView,saveConfirmation:st.pendingSave?{token:st.pendingSave.token,scopeLabel:st.pendingSave.scopeLabel,scopeUrl:st.pendingSave.scopeUrl,replaces:st.pendingSave.competing.length}:null,layoutReview:st.preview&&!st.saved&&st.layoutReview?.plan===st.plan?st.layoutReview.label:'',sampleReady:!!st.sampleEvidence&&st.feedback?.every(f=>f.verified),feedback:st.feedback,busy:st.busy,turns:st.turns,canUndo:!!st.undo.length,scopeLabel:st.scopeLabel||'',notice:st.notice||st.readingNotice||''};}
+function view(st){const u=new URL(st.url),range='当前网页路径 '+u.pathname+(g.WFGReadingModules.pageQuery(st.url)?' · 文献 id='+g.WFGReadingModules.pageQuery(st.url).id:'（查询参数可变）')+'；相似网页须补充样例验证';return {generalization:generalization.summary(st.windowId),adjustmentMode:st.adjustmentMode||'display',hasAuxiliarySources:!!st.hasAuxiliarySources,adjusting:!!st.adjusting,saveScopeLabel:range,tabId:st.tabId,documentKey:st.documentKey,browserDocumentId:st.documentId,navigationUrl:st.url,url:S.safeURL(st.url),title:st.title,sourceIds:st.sourceIds,targets:st.targets,referenceIds:st.referenceIds,plan:st.plan,preview:st.preview,saved:st.saved,automaticModuleView:!!st.automaticModuleView,saveConfirmation:st.pendingSave?{token:st.pendingSave.token,scopeLabel:st.pendingSave.scopeLabel,scopeUrl:st.pendingSave.scopeUrl,replaces:st.pendingSave.competing.length}:null,layoutReview:st.preview&&!st.saved&&st.layoutReview?.plan===st.plan?st.layoutReview.label:'',sampleReady:!!st.sampleEvidence&&st.feedback?.every(f=>f.verified),feedback:st.feedback,busy:st.busy,turns:st.turns,canUndo:!!st.undo.length,scopeLabel:st.scopeLabel||'',notice:st.notice||st.readingNotice||''};}
 function abandonPending(st){st.busy=false;st.turns=st.turns.map(t=>t.status==='pending'?{...t,status:'cancelled',error:'QUESTION_CANCELLED'}:t);}
 function publish(st){if(states.get(st.tabId)!==st)return;void b.runtime.sendMessage({type:'WFG_UX_STATE',state:view(st)}).catch(()=>{});}
 async function snapshot(st){if((await b.tabs.get(st.tabId)).url!==st.url)throw Error('PAGE_CHANGED');await ensure(await b.tabs.get(st.tabId));const o=await broker.overview(st.tabId);if(!o.frames.some(f=>f.frameId===0&&f.ok))throw Error('PAGE_UNAVAILABLE');return o;}
@@ -49,7 +49,7 @@ async function capturePlanTargets(st){
 }
 async function captureSampleEvidence(st){
  st.sampleEvidence=null;
- if(!st.plan?.operations.length||st.plan.operations.length>16||st.plan.operations.some(op=>!['style','hide','replaceColor'].includes(op.type)||op.target.frame!=='top'||op.target.roots.length))return;
+ if(!st.plan?.operations.length||st.plan.operations.length>16||st.plan.operations.some(op=>!['style','hide','replaceColor','outline'].includes(op.type)||op.target.frame!=='top'||op.target.roots.length))return;
  const frame=(await snapshot(st)).frames.find(f=>f.ok&&f.frameId===0);if(!frame)return;
  const proof=await broker.rpc(st.tabId,0,'TOOL',{tool:'planTargets',args:{session:frame.data.session,targets:st.plan.operations.map(op=>op.target)}});
  st.sampleEvidence={session:frame.data.session,groups:proof.groups};
@@ -134,13 +134,15 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
   module.match.hosts=[baseUrl.hostname];module.match.pathPrefixes=[selectedUrl.pathname];module.match.pathMode=module.rules.operations.some(op=>op.type==='pubmedAbstracts')?'pubmed-results':'exact';const identity=g.WFGReadingModules.pageQuery(st.url);if(identity)module.match.queryEquals=identity;else delete module.match.queryEquals;M.validate(module);
   if(similar){
    const prefix=new URL('.',baseUrl).pathname;
-   if(extraction||prefix==='/'||!module.rules.required.length||!module.rules.roots.length||
-      module.rules.operations.some(op=>!['style','hide','replaceColor'].includes(op.type)||op.target.frame!=='top'||op.target.roots.length||/:(?:nth-|first-|last-)/i.test(op.target.selector)))throw Error('GENERALIZE_STRUCTURE_REQUIRED');
+   const outlineOnly=module.rules.operations.length>0&&module.rules.operations.every(op=>op.type==='outline'&&op.placement==='sidebar');
+   if(outlineOnly&&!module.rules.required.length)module.rules.required=[module.rules.operations[0].target.selector];
+   if((prefix==='/'&&!outlineOnly)||!module.rules.required.length||!module.rules.roots.length||
+      module.rules.operations.some(op=>!['style','hide','replaceColor','outline'].includes(op.type)||op.target.frame!=='top'||op.target.roots.length||/:(?:nth-|first-|last-)/i.test(op.target.selector)))throw Error('GENERALIZE_STRUCTURE_REQUIRED');
    const candidates=(await b.tabs.query({windowId:st.windowId})).filter(t=>{
     if(!S.permitted(t.url))return false;const u=new URL(t.url);
     return u.origin===baseUrl.origin&&u.pathname!==baseUrl.pathname&&new URL('.',u).pathname===prefix;
    });
-   module.match.pathPrefixes=[prefix];module.match.pathMode='any';delete module.match.queryEquals;
+   module.match.pathPrefixes=[prefix];module.match.pathMode=outlineOnly?'structure-prefix':'any';delete module.match.queryEquals;
    let peer=null;
    for(const tab of candidates.slice(0,6)){
     try{
@@ -157,7 +159,7 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
   }
   pending.kind='module';pending.value=module;pending.generation=store.generation;
   pending.competing=store.entries.filter(e=>e.enabled&&!e.builtinId&&e.module.id!==module.id&&e.module.rules.kind==='extract'&&e.module.rules.pageType===module.rules.pageType&&((module.rules.operations||[]).some(op=>op.extraction)?M.matches(e.module,st.url):M.matchKey(e.module.match)===M.matchKey(module.match))).map(e=>e.module.id);
-  pending.scopeLabel=(module.rules.operations||[]).some(op=>op.type==='outline'&&op.extraction)?module.match.hosts.join(', ')+' · 路径 '+new URL(st.url).pathname+'（查询参数可变），匹配已核验条目结构':module.match.pathMode==='pubmed-results'?'PubMed 检索结果页（更换检索式、翻页）':module.match.hosts.join(', ')+' · 同类正文结构';
+  pending.scopeLabel=pending.peer?new URL(pending.scopeUrl).host+new URL(pending.scopeUrl).pathname+' · 已验证的同类网页结构':(module.rules.operations||[]).some(op=>op.type==='outline'&&op.extraction)?module.match.hosts.join(', ')+' · 路径 '+new URL(st.url).pathname+'（查询参数可变），匹配已核验条目结构':module.match.pathMode==='pubmed-results'?'PubMed 检索结果页（更换检索式、翻页）':module.match.hosts.join(', ')+' · 同类正文结构';
  }else{
   const u=new URL(st.url),pubmed=u.origin==='https://pubmed.ncbi.nlm.nih.gov'&&u.pathname==='/'&&(u.searchParams.has('term')||u.searchParams.has('page'));
   const plan=S.validate({...st.plan,scope:await S.scope(st.url,pubmed?'pubmed-results':'route')}),store=await repo.read();

@@ -42,6 +42,36 @@
 @media (prefers-color-scheme: dark) {
     [data-sci-plugin-ui].sci-bilingual-source-tip { color: #e8eaed; background: #292a2d; border-color: #55575d; }
 }
+[data-sci-plugin-ui].sci-selection-source-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483645;
+    pointer-events: none;
+}
+.sci-selection-source-overlay > i {
+    position: absolute;
+    box-sizing: border-box;
+    background: rgba(255, 211, 96, .4);
+    border-bottom: 2px solid #a66e21;
+}
+.sci-translation-citation-end { white-space: nowrap; }
+::highlight(brevess-pinned-paragraph) {
+    background-color: rgba(72, 119, 149, .13);
+}
+.pdf-native-text-layer ::highlight(brevess-pinned-paragraph) {
+    color: transparent;
+}
+@media (prefers-color-scheme: dark) {
+    ::highlight(brevess-pinned-paragraph) { background-color: rgba(155, 192, 216, .17); }
+}
+@media (forced-colors: active) {
+    ::highlight(brevess-pinned-paragraph) { text-decoration: dotted underline GrayText; }
+}
+.pdf-native-text-layer ::highlight(brevess-bilingual-pair) {
+    color: transparent;
+    background-color: rgba(255, 200, 65, .4);
+    text-decoration: none;
+}
 ::highlight(brevess-bilingual-pair) {
     background-color: #ffe29a;
     color: #282114;
@@ -112,3 +142,9 @@
         border-inline-start-color: light-dark(#d1d5db, #565e68);
     }
 }
+
+[data-sci-plugin-ui]:is(.sci-bilingual-translation,.sci-bilingual-source-tip) :is(sup,sub) {
+    font-size: .74em; line-height: 0; position: static;
+}
+[data-sci-plugin-ui]:is(.sci-bilingual-translation,.sci-bilingual-source-tip) sup { vertical-align: super; }
+[data-sci-plugin-ui]:is(.sci-bilingual-translation,.sci-bilingual-source-tip) sub { vertical-align: sub; }

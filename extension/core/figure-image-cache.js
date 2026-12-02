@@ -57,8 +57,9 @@
     );
     const maxEntries = Math.max(20, Number(options.maxEntries) || DEFAULT_MAX_ENTRIES);
 
-    async function get(sourceUrl) {
-      const cacheKey = normalizeFigureImageCacheKey(sourceUrl);
+    async function get(sourceUrl, partition = '') {
+      const urlKey = normalizeFigureImageCacheKey(sourceUrl);
+      const cacheKey = partition && urlKey ? partition + '\n' + urlKey : urlKey;
       if (!cacheKey) return null;
       return shared.runUserDataTransaction(
         indexedDbRef,
@@ -70,7 +71,8 @@
           if (!record) return null;
           record.lastAccessedAt = Date.now();
           store.put(record);
-          return record;
+          // IndexedDB owns the partitioned key. Consumers verify the public URL receipt.
+          return partition ? {...record,cacheKey:urlKey} : record;
         }
       );
     }
@@ -111,9 +113,8 @@
     }
 
     async function put(input = {}) {
-      const cacheKey = normalizeFigureImageCacheKey(
-        input.cacheKey || input.requestedSourceUrl || input.sourceUrl
-      );
+      const urlKey = normalizeFigureImageCacheKey(input.cacheKey || input.requestedSourceUrl || input.sourceUrl);
+      const cacheKey = input.partition && urlKey ? input.partition + '\n' + urlKey : urlKey;
       const bytes = input.bytes instanceof Uint8Array
         ? input.bytes : new Uint8Array(input.bytes || []);
       if (!cacheKey || !bytes.length) return null;
@@ -139,7 +140,7 @@
         }
       );
       await prune();
-      return record;
+      return input.partition ? {...record,cacheKey:urlKey} : record;
     }
 
     async function clear() {

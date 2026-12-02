@@ -52,7 +52,7 @@
     "build:public": "node scripts/build-public-test-release.mjs"
   },
   "devDependencies": {
-    "mermaid": "^11.12.2",
+    "mermaid": "12.4.1",
     "pdfjs-dist": "^5.4.624",
     "playwright": "^1.61.1",
     "postject": "^1.0.0-alpha.6"

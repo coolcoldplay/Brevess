@@ -40,7 +40,7 @@
       if(m.command==='GENERATE'){
         if(runs.has(tabId))throw Error('MODEL_BUSY');const controller=new AbortController();runs.set(tabId,controller);const timeout=setTimeout(()=>controller.abort(),180000);try{
           const scope=await S.scope(url),tool=(n,a)=>toolkit(tabId,url,n,a);let selected=null;if(m.selected){if(Object.keys(m.selected).some(k=>!['frameId','session','id'].includes(k)))throw Error('SELECTION_INVALID');selected=await tool('inspect',m.selected);}const args={scope,previous:m.previous?S.validate(m.previous):null,tool};let result;
-          if(m.mode==='simulation')result=await M.example(args);else if(m.mode==='configured')result=await M.run({...args,selected,createTask,question:m.question,feedback:m.feedback,signal:controller.signal});else throw Error('MODEL_MODE_INVALID');
+          if(m.mode==='simulation')result=await M.example(args);else if(m.mode==='configured')result=await M.run({...args,selected,createTask:async options=>createTask({...options,sources:[url,...(await frameList(tabId)).map(frame=>frame.url)]}),question:m.question,feedback:m.feedback,signal:controller.signal});else throw Error('MODEL_MODE_INVALID');
           if(controller.signal.aborted)throw Error('MODEL_CANCELLED');await guard(tabId,url);return result;
         }finally{clearTimeout(timeout);runs.delete(tabId);}
       }

@@ -7,7 +7,7 @@ const PaperFusion=(()=>{
   const glyphBox=(p,m,box)=>p.anchor&&[
     box[0]+p.anchor[0]/m.w*(box[2]-box[0]),box[1]+p.anchor[1]/m.h*(box[3]-box[1]),
     box[0]+(p.anchor[0]+p.anchor[2])/m.w*(box[2]-box[0]),box[1]+(p.anchor[1]+p.anchor[3])/m.h*(box[3]-box[1])];
-  async function analyze(doc,rec,pages,alive=()=>true){
+  async function analyze(doc,rec,pages,alive=()=>true,analyzeRaster=PanelEngine.analyze){
     const evidence=rec.evidence,original=rec.box.slice(),meta=pages[rec.page-1];
     const expected=evidence?.expected.join('')||'',run=evidence?.run||'';
     const issues=[],changes=[];let best,initial;
@@ -18,7 +18,7 @@ const PaperFusion=(()=>{
         if(!alive())throw Error('已取消');
         const h=PaperPDF.hints(meta,box,source);
         const detached=rec.resolution&&rec.captionPage!==rec.page?(rec.panelRun||''):'';
-        const model=PanelEngine.analyze(source,h.letters,h.words,captionRun||detached,{captionCandidates:!!captionRun,diagnostics:true,neutralGlyphs,plate});
+        const model=await analyzeRaster(source,h.letters,h.words,captionRun||detached,{captionCandidates:!!captionRun,diagnostics:true,neutralGlyphs,plate});
         return {source,model,box,captionRun,scale,neutralGlyphs,plate};
       }catch(error){dispose(source);throw error;}
     }

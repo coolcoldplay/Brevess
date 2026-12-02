@@ -44,7 +44,9 @@
     else if(r18SiteInfo(snapshot.sourceUrl || snapshot.url).feed) { type='nonpaper'; reason='当前是动态信息流'; }
     else if (snapshot.blocked || !snapshot.readable) reason = '当前页面无法读取论文结构';
     else if (snapshot.searchPage) { type = 'nonpaper'; reason = '当前是搜索或文献列表页'; }
-    else if ((bodyCount >= 3 && chars >= 600) || (bodyCount >= 2 && (kinds.has('abstract') || kinds.has('references') || evidence) && chars >= 600) ||
+    else if (snapshot.articleRoute || (meta.title && meta.author && (meta.doi || meta.journal))) {
+      type = 'paper'; reason = snapshot.articleRoute ? '已识别期刊或预印本的论文地址' : '已识别论文题名、作者与出版信息';
+    } else if ((bodyCount >= 3 && chars >= 600) || (bodyCount >= 2 && (kinds.has('abstract') || kinds.has('references') || evidence) && chars >= 600) ||
         (evidence && chars >= 120 && (kinds.has('abstract') || bodyCount >= 1 || meta.scholarly)) ||
         (kinds.has('abstract') && kinds.has('references') && chars >= 800)) {
       type = 'paper'; reason = evidence ? '论文结构与文献信息相符' : '识别到相互对应的论文章节';
@@ -67,7 +69,7 @@
     const headings = Array.from(main.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],.section-title,.article-section-title')).filter(headingEligible).slice(0, 80);
     const outline = headings.map(h => ({ title: (h.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 220), level: Number(h.getAttribute('aria-level') || h.tagName.slice(1)) || 2 })).filter(h => h.title);
     let textChars = 0;
-    for (const p of Array.from(main.querySelectorAll('p,[role="paragraph"]')).slice(0, 160)) { if (eligible(p)) textChars += Math.min(3000, (p.textContent || '').trim().length); if (textChars > 24000) break; }
+    for (const p of Array.from(main.querySelectorAll('p,[role="paragraph"],.Paragraph,.para')).slice(0, 160)) { if (eligible(p)) textChars += Math.min(3000, (p.textContent || '').trim().length); if (textChars > 24000) break; }
     const metaValue = name => document.querySelector('meta[name="' + name + '"]')?.content?.trim().slice(0, 600) || '';
     const meta = { title: metaValue('citation_title'), author: metaValue('citation_author'), doi: metaValue('citation_doi') || metaValue('dc.identifier'), journal: metaValue('citation_journal_title'), scholarly: false };
     const visit = (x, depth = 0) => {

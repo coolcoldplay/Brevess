@@ -193,7 +193,7 @@
       return { success: false, error: safeError(cancelledError()) };
     }
 
-    async function start(message, owner) {
+    async function start(message, owner, sender) {
       const validated = validateFindRequest(message);
       const key = ownerKey(owner);
       const previous = activeByOwner.get(key);
@@ -230,6 +230,7 @@
       };
       try {
         const response = await runRequest(validated, {
+          senderUrl: sender.url, senderTabId: owner.tabId,
           semanticFindSignal: record.controller.signal,
           onSemanticFindProgress
         });
@@ -264,7 +265,7 @@
         if (!owner) throw serviceError(
           'SEMANTIC_FIND_OWNER_UNAVAILABLE', 'Semantic find requires a trusted document owner'
         );
-        if (message?.type === 'LLM_SEMANTIC_FIND') return await start(message, owner);
+        if (message?.type === 'LLM_SEMANTIC_FIND') return await start(message, owner, sender);
         if (message?.type === 'LLM_SEMANTIC_FIND_CANCEL') return cancel(message, owner);
         throw serviceError('SEMANTIC_FIND_INVALID_REQUEST', 'Unknown semantic find message');
       } catch (error) {

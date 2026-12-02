@@ -64,7 +64,7 @@ that folder manually only if you also want to erase the local bridge data.
 
 - PDFFigures2 0.1.0, pinned commit
   `3d7ad46753d4a315cccd1c2bcab398380e88c534`, Apache-2.0.
-- Eclipse Temurin JRE 8u492-b09, GPL-2.0 with the Classpath Exception.
+- Eclipse Temurin JRE 8u514-b01, GPL-2.0 with the Classpath Exception.
 
 Their license and notice files are included beside the corresponding files.
 

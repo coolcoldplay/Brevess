@@ -26,7 +26,11 @@
     [/^实际检索式：(.+)$/u,m=>'Effective query: '+m[1]]
   ]);
   const R = globalThis.BrevessRadar, $ = id => document.getElementById(id), T=value=>globalThis.SciLLM?.translateInterfaceText?.(value)||value;
-  const store = R.createRadarStore(), adapters=R.createRadarAdapters(), adapter=adapters.pubmed, service = R.createRadarService({ store, adapters });
+  const store = R.createRadarStore(), adapters=R.createRadarAdapters({fetch:async (url,options)=>{
+    const permission=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[String(url)]});
+    if (!permission?.allowed) throw Object.assign(new Error('隐私设置已禁止向此数据库检索。'),{code:'OUTBOUND_DENIED'});
+    return fetch(url,options);
+  }}), adapter=adapters.pubmed, service = R.createRadarService({ store, adapters });
   for(const [id,source] of Object.entries(R.RADAR_SOURCES))$('source').append(new Option(source.name+(source.preprint?' · '+T('预印本'):source.credential?' · API Key':''),id));
   let enrichment;
   let state, selected = null, revisionNumber = null, filter = 'new', limit = 40, editing = null, lastRender = '', background = false;
@@ -132,16 +136,32 @@
       if (paper.doi) { const doi = element('a', '', 'DOI ↗'); doi.href = 'https://doi.org/' + encodeURIComponent(paper.doi); doi.target = '_blank'; doi.rel = 'noopener noreferrer'; links.append(doi); }
       const read = element('button', '', paper.read ? '标为未读' : '标为已读'); read.type = 'button';
       read.addEventListener('click', () => safe(async () => { await store.markRead(radar.id, revision.number, [paper.id], !paper.read); await refresh(true); }));
-      if(window.parent!==window && typeof window.parent.BrevessProjectReadingQueue?.add==='function'){
-        const add=element('button','','加入课题待读');add.type='button';
-        add.addEventListener('click',()=>safe(async()=>{
-          add.disabled=true;
-          try{const name=await window.parent.BrevessProjectReadingQueue.add(radar.id,revision.number,paper.id,enrichment.scoreFor(paper)?.score);
-            notice('已加入「'+name+'」的课题待读');add.textContent='已加入课题';}
-          finally{add.disabled=false;}
-        }));
-        links.append(add);
-      }
+      const add=element('button','','加入课题待读');add.type='button';links.append(add);
+      add.addEventListener('click',()=>safe(async()=>{
+        const queue=window.parent!==window && window.parent.BrevessProjectReadingQueue;
+        add.disabled=true;
+        try{
+          if(!queue){
+            const tab=await chrome.tabs.create({url:'about:blank',active:false});
+            const key='brevess:radar-queue:'+tab.id;
+            try{
+              await chrome.storage.session.set({[key]:{radar:radar.id,revision:revision.number,paper:paper.id,score:enrichment.scoreFor(paper)?.score??null}});
+              await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL('workbench/index.html#library'),active:true});
+            }catch(error){
+              await chrome.storage.session.remove(key);
+              await chrome.tabs.remove(tab.id).catch(()=>{});
+              throw error;
+            }
+            return;
+          }
+          const saved=await queue.add(radar.id,revision.number,paper.id,enrichment.scoreFor(paper)?.score);
+          if(!saved)return;
+          notice('已加入「'+saved.name+'」的课题待读');
+          let view=links.querySelector('[data-open-queued-paper]');
+          if(!view){view=element('button','','在文献总库查看');view.type='button';view.dataset.openQueuedPaper='';links.append(view);}
+          view.onclick=()=>safe(()=>queue.show(saved));
+        } finally{add.disabled=false;}
+      }));
       footer.append(links, read); article.append(footer); enrichment.decorate(article, paper); feed.append(article);
     }
     $('load-more').hidden = articles.length <= limit;

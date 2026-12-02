@@ -629,12 +629,15 @@ function bindEvents() {
   document.getElementById('exportCorpusCsv').addEventListener('click', () => exportCorpus('csv'));
   document.getElementById('distillRules').addEventListener('click', distillRules);
   document.getElementById('saveCustomCategory').addEventListener('click', saveCustomCategory);
-  document.getElementById('addCustomCategory').addEventListener('click', () => {
+  function openCategoryForm(fromMode) {
+    if (fromMode || document.body.dataset.modeRuleEditor) document.body.dataset.modeRuleEditor = 'create';
     activateSettingsPage('categories');
-    const card = document.getElementById('customCategoryCard');
-    card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => document.getElementById('customCategoryName')?.focus(), 220);
-  });
+    document.getElementById('customCategoryStatus').textContent = '';
+    document.getElementById('customCategoryName').focus({ preventScroll: true });
+    document.getElementById('customCategoryCard').scrollIntoView({ block: 'start' });
+  }
+  document.getElementById('addCustomCategory').addEventListener('click', () => openCategoryForm(false));
+  document.getElementById('addRuleFromMode').addEventListener('click', () => openCategoryForm(true));
   document.getElementById('chooseUserDataDirectory').addEventListener('click', chooseUserDataDirectory);
   document.getElementById('bindNativeDirectory').addEventListener('click', bindNativeDirectory);
   document.getElementById('checkNativeDirectory').addEventListener('click', refreshNativeDirectoryStatus);
@@ -1188,6 +1191,10 @@ function activateSettingsPage(page, { updateHash = true, animate = true } = {}) 
   const nextIndex = SETTINGS_PAGE_ORDER.indexOf(nextPage);
   document.body.dataset.settingsDirection =
     nextIndex < previousIndex ? 'backward' : 'forward';
+  if (nextPage !== 'categories' && document.body.dataset.modeRuleEditor) {
+    delete document.body.dataset.modeRuleEditor;
+    if (nextPage === 'modes') renderAnalysisModeEditor();
+  }
   activeSettingsPage = nextPage;
   if (nextPage === 'workbench') globalThis.SciLLM?.mountResearchWorkbenchSettings?.();
   syncSettingsPageVisibility({ animate });
@@ -1436,10 +1443,12 @@ function leaveOnboardingLayout() {
 }
 
 function hasConfiguredApiProfile() {
-  return profileEntries().some(([, profile]) =>
-    String(profile?.config?.model || '').trim() &&
-      (['codex-local', 'deepseek-harness'].includes(profile?.providerId) || profile?.config?.hasApiKey === true)
-  );
+  return profileEntries().some(([, profile]) => isOverviewProfileConfigured(profile));
+}
+
+function isOverviewProfileConfigured(profile) {
+  return Boolean(String(profile?.config?.model || '').trim() &&
+    (['codex-local', 'deepseek-harness'].includes(profile.providerId) || profile.config.hasApiKey === true));
 }
 
 function hasUsableApiConfiguration() {
@@ -1469,27 +1478,27 @@ function setSetupRowState(rowId, stateName) {
 function renderSettingsOverview() {
   const apiConfigured = hasConfiguredApiProfile();
   const consentGranted = state?.settings?.consentGranted === true;
-  const directoryConfigured = Boolean(userDataUi.lastStatus?.directoryName);
+  const directory = userDataUi.lastStatus;
+  const directoryConfigured = Boolean(directory?.directoryName);
+  const directoryReady = directoryConfigured && directory.permission === 'granted';
+  const verified = apiConfigured && consentGranted && hasVerifiedApiProfile();
   const onboardingSteps = onboardingUi.state?.steps || {};
-  const apiState = apiConfigured ? 'completed' : (onboardingSteps.api || 'pending');
-  const storageState = directoryConfigured
+  const apiState = apiConfigured ? 'completed' : (onboardingSteps.api === 'skipped' ? 'skipped' : 'pending');
+  const storageState = directoryReady
     ? 'completed'
-    : (onboardingSteps.storage || 'pending');
+    : (!directoryConfigured && onboardingSteps.storage === 'skipped' ? 'skipped' : 'pending');
 
-  document.getElementById('overviewModelState').textContent = apiConfigured
-    ? '已配置' : '仅本地功能';
-  document.getElementById('overviewStorageState').textContent = directoryConfigured
-    ? '已连接' : '浏览器本地';
   document.getElementById('overviewConsentState').textContent = consentGranted
     ? '已同意' : '未启用 LLM';
   document.getElementById('setupApiState').textContent = apiConfigured
     ? '已配置' : (apiState === 'skipped' ? '已跳过' : '待配置');
   document.getElementById('setupStorageState').textContent = directoryConfigured
-    ? '已选择' : (storageState === 'skipped' ? '已跳过' : '可选');
+    ? permissionLabel(directory.permission) : (storageState === 'skipped' ? '已跳过' : '可选');
   document.getElementById('setupConsentState').textContent = consentGranted
     ? '已确认' : (apiConfigured ? '待确认' : '启用 AI 时确认');
+  document.getElementById('onboardingProgress').classList.toggle('is-ready', !apiConfigured || verified);
   document.getElementById('onboardingProgress').textContent = apiConfigured && consentGranted
-    ? (hasVerifiedApiProfile() ? '基础连接已验证' : '连接已配置，待验证') : '可直接阅读';
+    ? (verified ? '基础连接已验证' : '连接已配置，待验证') : '可直接阅读';
   document.getElementById('settingsNavModelState').textContent = apiConfigured
     ? '已配置' : '待配置';
   document.getElementById('settingsNavStorageState').textContent = directoryConfigured
@@ -1501,15 +1510,16 @@ function renderSettingsOverview() {
   document.getElementById('overviewHighlightMode').textContent =
     document.getElementById('analysisMode')?.value === 'llm' ? 'LLM 精确模式' : '规则模式';
 
-  const currentProfile = profileEntries().find(([profileId]) =>
-    profileId === (selectedProfileId || state?.settings?.globalProfileId)
-  )?.[1];
+  const profiles = profileEntries();
+  const defaultProfile = profileById(state?.settings?.globalProfileId);
+  const currentProfile = isOverviewProfileConfigured(defaultProfile) ? defaultProfile :
+    profiles.find(([, profile]) => isOverviewProfileConfigured(profile))?.[1] || defaultProfile;
   document.getElementById('overviewCurrentModel').textContent = currentProfile
     ? `${apiConfigured ? '已配置' : '已选择（未连接）'} · ${currentProfile.name || currentProfile.providerId} · ${currentProfile.config?.model || '未选模型'}`
     : '仅本地功能';
 
   setOverviewCardState('overviewModelCard', apiConfigured);
-  setOverviewCardState('overviewStorageCard', directoryConfigured);
+  setOverviewCardState('overviewStorageCard', !directoryConfigured || directoryReady);
   setOverviewCardState('overviewConsentCard', consentGranted);
   setSetupRowState('setupApiRow', apiState);
   setSetupRowState('setupStorageRow', storageState);
@@ -1522,9 +1532,11 @@ function renderSettingsOverview() {
     ? '查看目录' : '选择目录';
   document.getElementById('overviewModelState').textContent = currentProfile
     ? (apiConfigured ? '已配置 · ' : '已选择 · ') + (currentProfile.name || currentProfile.providerId) + ' · ' + (currentProfile.config?.model || '未选模型') : '仅本地功能';
-  document.getElementById('overviewStorageState').textContent = directoryConfigured ? userDataUi.lastStatus.directoryName : '浏览器本地';
+  document.getElementById('overviewStorageState').textContent = directoryConfigured
+    ? [directory.directoryName, directoryReady ? '' : permissionLabel(directory.permission)].filter(Boolean).join(' · ')
+    : '浏览器本地';
   document.getElementById('setupApiRow').hidden = apiConfigured && !onboardingUi.active;
-  document.getElementById('setupStorageRow').hidden = directoryConfigured && !onboardingUi.active;
+  document.getElementById('setupStorageRow').hidden = directoryReady && !onboardingUi.active;
   document.getElementById('setupConsentRow').hidden = consentGranted && !onboardingUi.active;
   const pendingRows = ['setupApiRow','setupStorageRow','setupConsentRow'].some(id=>!document.getElementById(id).hidden);
   document.getElementById('onboardingGuide').hidden = !pendingRows && !onboardingUi.active;
@@ -4048,6 +4060,14 @@ function renderDeletedBuiltInCategories() {
 }
 
 async function saveCustomCategory() {
+  const status = document.getElementById('customCategoryStatus');
+  const report = (message, type) => {
+    status.className = 'status show ' + type;
+    status.textContent = interfaceText(message);
+  };
+  const modeId = document.body.dataset.modeRuleEditor === 'create' ? selectedAnalysisModeId : '';
+  const save = document.getElementById('saveCustomCategory');
+  if (save.disabled) return;
   const category = {
     name: document.getElementById('customCategoryName').value.trim(),
     definition: document.getElementById('customCategoryDefinition').value.trim(),
@@ -4068,19 +4088,32 @@ async function saveCustomCategory() {
     persistence: document.getElementById('customCategoryPersistence').value
   };
   if (!category.name || !category.definition) {
-    showStatus('请填写自定义类别的名称和识别定义。', 'error');
+    report('请填写自定义类别的名称和识别定义。', 'error');
     return;
   }
+  save.disabled = true;
   try {
-    applyState(await callBackground({ type: 'LLM_SAVE_CUSTOM_CATEGORY', category }));
+    const updated = await callBackground({ type: 'LLM_SAVE_CUSTOM_CATEGORY', category, addToCurrentView: !modeId });
+    applyState(updated);
     ['customCategoryName', 'customCategoryDefinition', 'customCategoryDecisionQuestion',
       'customCategoryInclude', 'customCategoryExclude', 'customCategoryPositive',
       'customCategoryNegative',
       'customCategoryRequiredSlots', 'customCategoryAllowedQuoteRoles']
       .forEach(id => { document.getElementById(id).value = ''; });
-    showStatus('自定义识别类别已添加，并已默认勾选。', 'success');
+    const mode = analysisModeEditorModes.find(item => item.id === modeId);
+    if (mode && updated.createdCategoryId) {
+      mode.categoryIds.push(updated.createdCategoryId);
+      analysisModeEditorDirty = true;
+      renderAnalysisModeEditor();
+      if (document.body.dataset.modeRuleEditor === 'create') activateSettingsPage('modes');
+      showAnalysisModeStatus('已创建类别规则；保存阅读场景后参与分析。', 'success');
+    } else {
+      report('自定义识别类别已添加，并已默认勾选。', 'success');
+    }
   } catch (error) {
-    showStatus(`添加类别失败：${friendlyError(error)}`, 'error');
+    report(`添加类别失败：${friendlyError(error)}`, 'error');
+  } finally {
+    save.disabled = false;
   }
 }
 
@@ -5101,26 +5134,26 @@ function renderAnalysisModeList() {
     name.textContent = mode.name || interfaceText('未命名场景');
     name.dataset.i18nIgnore = '';
     const count = document.createElement('small');
-    count.textContent = `${interfaceText(isBuiltInAnalysisMode(mode.id) ? '内置' : '自定义')} · ` +
-      interfaceText(`${mode.categoryIds?.length || 0} 个类别 · ${mode.id}`);
+    count.textContent = interfaceText(isBuiltInAnalysisMode(mode.id) ? '内置' : '自定义') + ' · ' +
+      interfaceText(`${mode.categoryIds?.length || 0} 个类别`);
     button.append(name, count);
     list.appendChild(button);
   });
 }
 
 function handleAnalysisModeListKeydown(event) {
-  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
   const buttons = [...event.currentTarget.querySelectorAll('[data-analysis-mode-id]')];
   if (!buttons.length) return;
   event.preventDefault();
   const currentIndex = Math.max(0, buttons.indexOf(document.activeElement));
   const nextIndex = event.key === 'Home' ? 0
     : event.key === 'End' ? buttons.length - 1
-      : event.key === 'ArrowUp'
+      : ['ArrowUp', 'ArrowLeft'].includes(event.key)
         ? (currentIndex - 1 + buttons.length) % buttons.length
         : (currentIndex + 1) % buttons.length;
-  buttons[nextIndex].focus();
   buttons[nextIndex].click();
+  event.currentTarget.querySelector('[aria-selected="true"]')?.focus();
 }
 
 function renderDeletedBuiltInAnalysisModes() {
@@ -5184,7 +5217,20 @@ function renderAnalysisModeCategoryList(mode) {
       const name = document.createElement('span');
       name.textContent = category.name || category.categoryId;
       label.append(checkbox, marker, name);
-      list.appendChild(label);
+      const row = document.createElement('div');
+      row.className = 'analysis-mode-rule';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'mode-rule-edit';
+      edit.textContent = interfaceText('编辑');
+      edit.setAttribute('aria-label', edit.textContent + ' · ' + name.textContent);
+      edit.addEventListener('click', () => {
+        document.body.dataset.modeRuleEditor = 'edit';
+        activateSettingsPage('categories');
+        selectCategory(category.categoryId, edit);
+      });
+      row.append(label, edit);
+      list.append(row);
     });
   updateAnalysisModeCategoryCount();
 }

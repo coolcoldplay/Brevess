@@ -8,6 +8,71 @@ const registry = require('../extension/providers/provider-registry.js');
 const content = fs.readFileSync(require.resolve('../extension/content.js'), 'utf8');
 const popup = fs.readFileSync(require.resolve('../extension/popup.js'), 'utf8');
 
+test('one Han character opens notes even when the previous pinned selection was translating', () => {
+  const policy = vm.runInNewContext('(' + functionSource(content, 'manualSelectionOpeningPolicy') + ')');
+  for (const text of ['BREVESS 免费开源', 'a中b', '漢', '𠮷', '液(liquid)', 'PDF 結果 2026']) {
+    for (const language of ['zh-CN', 'en-US']) {
+      const state = policy({text, readOnly:true, pendingAnnotation:true}, language, 'translation', false);
+      assert.equal(state.mode, 'note');
+      assert.equal(state.translationAllowed, false);
+    }
+  }
+  assert.equal(policy({text:'Evidence'}, 'zh-CN').mode, 'translation');
+  assert.equal(policy({text:'Evidence'}, 'en-US').mode, 'note');
+  assert.equal(policy({text:'Evidence'}, 'zh-CN', 'note').mode, 'note');
+  assert.equal(policy({text:'Evidence', translationSelection:true, translationText:'证据'}, 'zh-CN', 'translation').mode, 'note');
+});
+
+test('reindexing a partly remounted page keeps a valid editor and retires a stale selection', async () => {
+  const url = 'https://example.org/article';
+  let frozen = 0;
+  const ctx = {
+    manualPreparedHref:url, currentManualDocument:{documentId:'doc'},
+    currentManualBlocks:[{element:{isConnected:true}}, {element:{isConnected:false}}],
+    currentManualSelectionUi:{canMutate:() => true}, manualPrepareSequence:0,
+    articleWorkspaceLifecycleGeneration:1, articleStructureChangeSequence:2,
+    activeLibraryHtmlDocument:() => null, activeNativePdfStructure:() => null,
+    manualPageRestoreHint:null, manualUiLifecycle:{beginDocument() {}},
+    getManualDocumentInputAndBlocks:() => ({input:{paragraphs:[]},blocks:[]}),
+    freezeManualDocumentInteraction() { frozen++; }
+  };
+  vm.runInNewContext(functionSource(content, 'prepareManualDocumentFresh'), ctx);
+  await ctx.prepareManualDocumentFresh(url);
+  assert.equal(frozen, 0, 'a different paragraph was replaced');
+  ctx.currentManualSelectionUi.canMutate = () => false;
+  await ctx.prepareManualDocumentFresh(url);
+  assert.equal(frozen, 1, 'the selection itself lost its anchor');
+  ctx.currentManualSelectionUi.canMutate = () => true;
+  await ctx.prepareManualDocumentFresh('https://example.org/other');
+  assert.equal(frozen, 2, 'the user navigated to another page');
+});
+
+test('focusing the note editor on release preserves the completed drag and the next outside click dismisses it', () => {
+  const origin = {}, note = {}, range = {startContainer:origin, endContainer:origin, startOffset:1, endOffset:4};
+  range.cloneRange = () => ({...range});
+  const selection = {rangeCount:1, isCollapsed:false, getRangeAt:() => range};
+  const doc = {getSelection:() => selection, activeElement:null};
+  let dismissed = 0, recovered = 0;
+  const surface = {current:() => true, restoreAfterLegacyClick() { recovered++; doc.activeElement = note; }};
+  const ctx = {document:doc, takingOverReadingDocument:true, currentManualSelectionUi:surface, currentManualSelection:{selectionRange:range},
+    manualPointerSelecting:true, manualSelectionTimer:null, manualSelectionPointerCompletion:null,
+    manualPointerGesture:{target:origin, mayInspect:true, timeStamp:10, pointerId:1}, clearTimeout() {},
+    isManualSelectionUiTarget:() => false, isInsideManualTransientUi:el => el === note,
+    inspectManualSelection() { doc.activeElement = note; selection.isCollapsed = true; },
+    manualClosest:() => null, isManualSelectionDismissalClick:() => false, manualSelectionDismissalGesture:null,
+    dismissManualSelectionFromOutside() { dismissed++; return true; }};
+  vm.runInNewContext(['handleManualPointerUp', 'handleManualOutsideClick'].map(f => functionSource(content, f)).join('\n'), ctx);
+  const event = {isTrusted:true, button:0, pointerId:1, target:origin, detail:1, timeStamp:20};
+  ctx.handleManualPointerUp({...event, type:'pointerup'});
+  doc.activeElement = null; // An invalidated reader removed the focused editor on click.
+  ctx.handleManualOutsideClick({...event, type:'click', timeStamp:22});
+  assert.equal(dismissed, 0);
+  assert.equal(recovered, 1);
+  ctx.handleManualOutsideClick({...event, type:'click', timeStamp:100});
+  assert.equal(dismissed, 1);
+  assert.equal(recovered, 1);
+});
+
 test('provider menu keeps Grok out of the domestic group and preserves configured values', () => {
   class Element {
     children = [];
@@ -48,7 +113,7 @@ test('Back/Forward cache restores selection listeners once after each teardown',
   const doc = new Target(), win = new Target();
   doc.getSelection = () => null;
   let selections = 0;
-  const ctx = { document: doc, window: win, scheduleManualSelectionInspection() {},
+  const ctx = { document: doc, window: win, takingOverReadingDocument:false, scheduleManualSelectionInspection() {},
     handleManualPointerUp() { selections++; } };
   for (const name of ['handleManualPointerDown', 'handleManualSelectionChange', 'handleManualKeyDown',
     'handleManualOutsideClick', 'handleNativePdfAnnotationActivate', 'handleManualViewportChange']) ctx[name] = () => {};
@@ -71,6 +136,12 @@ test('Back/Forward cache restores selection listeners once after each teardown',
     doc.dispatchEvent(new Event('pointerup'));
     assert.equal(selections, i);
   }
+  ctx.manualUiLifecycle.disable();
+  ctx.takingOverReadingDocument = true;
+  ctx.initializeManualAnnotationUi();
+  assert.equal(doc.listeners.get('pointerup')?.size || 0, 0);
+  win.dispatchEvent(new Event('pointerup'));
+  assert.equal(selections, 4);
   ctx.manualUiLifecycle.disable();
 });
 

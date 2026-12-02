@@ -5,6 +5,90 @@ const vm = require('node:vm');
 const { functionSource } = require('./helpers/r28-full07-source');
 const source = fs.readFileSync(require.resolve('../extension/popup.js'), 'utf8');
 
+test('Escape dismisses the foreground figure UI and preserves the pinned translator underneath', () => {
+  const script = fs.readFileSync(require.resolve('../extension/content.js'), 'utf8');
+  const surface = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
+  let closed = 0;
+  const ctx = vm.createContext({gallery:{open:true}, preview:null,
+    hidePreview() {ctx.preview = null;}, closeManualTransientUi() {closed++;}});
+  ctx.BrevessArticleFigures = {handleEscape:vm.runInContext('(' +
+    functionSource(surface.replace(/^ +function /gm, 'function '), 'handleEscape') + ')', ctx)};
+  const keydown = vm.runInContext('(' + functionSource(script, 'handleManualKeyDown') + ')', ctx);
+  const event = {key:'Escape', preventDefault() {this.prevented = true;}, stopPropagation() {}};
+  keydown(event);
+  assert.equal(closed, 0);
+  assert.equal(event.prevented, undefined);
+  ctx.gallery.open = false;
+  ctx.preview = {};
+  keydown(event);
+  assert.equal(ctx.preview, null);
+  assert.equal(event.prevented, true);
+  assert.equal(closed, 0);
+  keydown(event);
+  assert.equal(closed, 1);
+});
+
+test('hovering an original plate ignores letterboxing and cropped-out parts of a panel', () => {
+  const source = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
+  const hit = vm.runInNewContext('(' + functionSource(source.replace(/^ +function /gm, 'function '), 'hoveredPanel') + ')');
+  const image = {naturalWidth:200,naturalHeight:100,getBoundingClientRect:()=>({left:10,top:0,width:200,height:200})};
+  const full = {label:'B',rect:{x:0,y:0,width:1,height:1}};
+  const inner = {label:'A',rect:{x:0,y:0,width:.5,height:.5},mask:{width:100,height:50,
+    cuts:[{x:0,y:0,width:.1,height:.1}],hidden:[[20,10,40,30]]}};
+  const at = (x,y) => hit(image,[full,inner],{clientX:x,clientY:y})?.label;
+  assert.equal(at(20,20),undefined);
+  assert.equal(at(20,70),'A');
+  assert.equal(at(12,52),'B');
+  assert.equal(at(40,65),'B');
+});
+
+test('Figure preview detects a pinned window including its native title bar at page zoom', () => {
+  const surface = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
+  const source = surface.replace(/^ +function /gm, 'function ');
+  const origin = functionSource(source, 'articleScreenOrigin');
+  const overlap = functionSource(source, 'overFloatingWindow');
+  const overlaps = vm.runInNewContext(origin + '\n(' + overlap + ')', {
+    articleRect: {left:240, right:410, top:20, bottom:180},
+    window: {screenX:-600, screenY:90, outerWidth:1150, outerHeight:890},
+    innerWidth:390, innerHeight:400, sidebarWidth:360, sidebarScreenLeft:180,
+    devicePixelRatio:3, sidebarPixelRatio:1.5
+  });
+  const floating = {screenX:-100, screenY:198, outerWidth:320, outerHeight:30,
+    brevessSourceScreenPoint: {x:40, y:40, offsetX:85, offsetY:165}};
+  assert.equal(overlaps(floating), true);
+  assert.equal(overlaps({...floating, screenX:230}), false);
+  assert.equal(overlaps({...floating, screenY:540}), false);
+  assert.equal(overlaps({...floating, brevessSourceScreenPoint:null}), true);
+  assert.equal(overlaps({...floating, screenX:230, brevessSourceScreenPoint:null}), false);
+  assert.equal(overlaps({...floating, screenX:230, brevessSourceScreenPoint:{x:0,y:0,offsetX:800,offsetY:700}}), false);
+});
+
+test('whole Figure chat attachments retain a single original and include every page of a continued figure', async () => {
+  const surface = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
+  const draws = [];
+  const context = {fillRect() {}, scale() {}, drawImage(img,x,y) {draws.push([img.src,x,y]);}};
+  const canvas = {getContext:() => context};
+  const original = 'data:image/png;base64,iVBORw0KGgo=';
+  const env = vm.createContext({
+    addEventListener() {}, SciLLM: require('../extension/core/article-chat-attachments.js'),
+    document:{createElement:() => canvas}, figureDataUrlBytes:url => Buffer.from(url.split(',')[1],'base64').length,
+    Image: class {async decode() {this.naturalWidth=120; this.naturalHeight=80;}},
+    encodeFigureImageVariant:() => ({dataUrl:original, mediaType:'image/png'})
+  });
+  new vm.Script(surface).runInContext(env);
+  const read = env.BrevessArticleFigures.readWholeFigureAttachment;
+  const single = await read('figure-1', {preview:async () => ({name:'Fig 1',images:[{dataUrl:original}]})}, 'doc');
+  assert.equal(single.dataUrl, original);
+  assert.equal(single.attachmentId, 'figure:doc:figure-1');
+  assert.equal(draws.length, 0);
+  const parts = {pages:[4,5], images:[{dataUrl:'front'},{dataUrl:'continued'}]};
+  const continued = await read('figure-2', {attachmentImages:async () => parts}, 'doc');
+  assert.deepEqual(draws, [['front',0,0],['continued',0,88]]);
+  assert.deepEqual([canvas.width,canvas.height], [120,168]);
+  assert.equal(continued.pages, parts.pages);
+  assert.notEqual(continued.attachmentId, single.attachmentId);
+});
+
 test('Extended Data and supplemental figures retain distinct labels and source titles', () => {
   const h = load(['compactFigureDisplayNumber', 'figureSummaryPresentation', 'figureSourceCaption'], {
     SciLLM: require('../extension/core/figure-extractor.js')

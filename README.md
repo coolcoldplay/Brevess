@@ -3,7 +3,7 @@
 <p align="center"><strong>Brevity · Evidence · Essence</strong></p>
 <p align="center">面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。</p>
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
-<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.2-r27-reader-r23.2"><strong>1.0.2 · r23.2</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
+<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.2-r27-reader-r23.19.9"><strong>1.0.2 · r23.19.9</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
 读论文时，划线、看图、问答和记笔记往往分散在不同工具里，关掉网页后很难再串回自己的课题。BREVESS 把**单篇精读**和**课题整理**放在同一套浏览器流程里：先在侧栏把单篇论文拆透，保存后的标注、图解和笔记会直接进入本地工作台，供后续梳理假说、规划组图时复用，每一条都能跳回原文核对。
 
@@ -107,14 +107,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 
 ## 五、安装预览版
 
-1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.2-r27-reader-r23.2/Brevess-v1.0.2-r23.2-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
+1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.2-r27-reader-r23.19.9/Brevess-v1.0.2-r23.19.9-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
 2. 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 3. 点击工具栏中的 BREVESS 图标 →「开始配置」：
    - **用模型 API**：粘贴 DeepSeek API Key，确认发送给服务商的数据范围，点击「测试连接并完成」（其余模型可在设置页继续添加）。
    - **连本机应用**：点击「连接本机应用」，按界面指引对接已安装的客户端。
    - **先手动阅读**：点击「暂不配置，先手动阅读」，保存文件夹和模型配置都可以稍后再设。
 
-> **关于 r23.2 公开预览版**：简化了首次配置流程，连接暂时中断时可保留输入并重试；本机应用设置内置 WorkBuddy、DeepSeek Harness、Codex 和 Google Antigravity 的连接指引，并区分模型列表与实际问答的验证结果。当前浏览器 ZIP 不包含可选的本机伴侣二进制。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.2-r27-reader-r23.2)与[完整使用教程](docs/使用教程.md)。
+> **r23.19.9 公开预览版**修复了切换或重新激活网页后侧栏可能不显示已完成回答的问题。用原图解读 PDF 时，若需要核对图像页，确认后会继续当前解读。多行图注也能完整参与原图定位。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.2-r27-reader-r23.19.9)与[完整使用教程](docs/使用教程.md)。
 
 ---
 

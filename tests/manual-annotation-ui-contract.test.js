@@ -87,7 +87,7 @@ test('manual selection reacts immediately to mouse, pointer, and touch completio
   assert.match(manualSection, /type: 'touchend'/);
   assert.match(manualSection, /restoreManualAnnotations\([^)]+\);(?:\s*void refreshLocalCrossFormatNotes\(\)\.catch\(\(\) => \{\}\);)?\s*scheduleManualSelectionInspection\(0\)/);
   assert.match(manualSection, /function handleManualPointerUp[\s\S]*inspectManualSelection\(event\)/);
-  assert.match(manualSection, /handleManualSelectionChange[\s\S]*scheduleManualSelectionInspection\(16\)/);
+  assert.match(manualSection, /handleManualSelectionChange[\s\S]*scheduleManualSelectionInspection\(0\)/);
   assert.doesNotMatch(manualSection, /setTimeout\([\s\S]{0,120}prepareManualDocument\(\)[\s\S]{0,80}950/);
 });
 
@@ -351,7 +351,27 @@ test('manual toolbar refresh replaces stale categories without rebuilding histor
   assert.doesNotMatch(modeChange, /showManualSelectionToolbar/);
   assert.doesNotMatch(modeChange, /sendManualMessage|askArticleWithLLM/);
   assert.match(manualSection, /changes\?\.sciLlmSettingsV2[\s\S]*refreshManualAnalysisSettings/);
-  assert.match(manualSection, /window\.innerHeight - height - 8/);
+});
+
+test('selection popup fits the visible viewport and shrinks only the axes crossing an edge', () => {
+  const ctx={window:{innerWidth:900,innerHeight:680,visualViewport:{width:500,height:340,offsetLeft:30,offsetTop:20}},
+    document:{documentElement:{clientWidth:900}},manualEdgeSizes:new WeakMap()};
+  const script=read('content.js');
+  for (const name of ['manualVisibleViewport','fitSelectionAxis','fitDraggedSelection','positionManualFloating'])
+    vm.runInNewContext(functionSource(script,name),ctx);
+  const toolbar={ownerDocument:ctx.document,isConnected:true,dataset:{},style:{},
+    getBoundingClientRect:()=>({width:350,height:235})};
+  ctx.positionManualFloating(toolbar,{left:490,right:510,top:305,bottom:330});
+  assert.equal(toolbar.style.left,'172px');
+  assert.equal(toolbar.style.top,'62px');
+  const saved={width:350,height:235,cssWidth:'350px',cssHeight:'235px'};
+  ctx.fitDraggedSelection(toolbar,400,265,saved);
+  assert.deepEqual(toolbar.style,{left:'312px',top:'236px',width:'210px',height:'116px'});
+  ctx.fitDraggedSelection(toolbar,-30,8,saved);
+  assert.deepEqual(toolbar.style,{left:'38px',top:'28px',width:'282px',height:'215px'});
+  ctx.fitDraggedSelection(toolbar,80,60,saved);
+  assert.equal(toolbar.style.width,'350px');assert.equal(toolbar.style.height,'235px');
+  assert.equal(ctx.manualEdgeSizes.has(toolbar),false);
 });
 
 test('retired categories never enter selection or edit candidates', () => {
@@ -399,7 +419,7 @@ test('content script supports safe manual editing, unified overlap feedback, and
   assert.match(manualSection, /range\.intersectsNode/);
   assert.match(manualSection, /isContentEditable/);
   assert.match(manualSection, /sci-manual-unresolved-note/);
-  assert.match(manualSection, /visibleNote\.textContent\s*=\s*annotation\.note/);
+  assert.match(manualSection, /visibleNote\.textContent\s*=.*location\.protocol\) \? annotation\.note : '含私密备注'/);
 });
 
 test('manual preparation reuses a connected document and isolates a fresh SPA extraction', () => {

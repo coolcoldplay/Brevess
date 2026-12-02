@@ -198,6 +198,7 @@
   function fallbackTitleLines(page, sectionFonts) {
     const output = [];
     const lines = pageLines(page);
+    const captionMembers = captionRowMembers(lines);
     const validRect = rect => rect && [rect.left, rect.top, rect.right, rect.bottom]
       .every(Number.isFinite) && rect.right > rect.left && rect.bottom > rect.top;
     for (let index = 0; index < lines.length; index += 1) {
@@ -211,7 +212,16 @@
         adjacentTitleRow(before, rect) && adjacentTitleRow(rect, next.rect);
       const sameStyle = previous && ((styled && line.fontName === previous.fontName) || symbolBridge) &&
         Math.abs(fontSize - (Number(previous.fontSize) || 0)) <= Math.max(0.2, fontSize * 0.05);
-      let adjacent = false;
+      // A raised ionic charge can be a separate PDF text run between two
+      // lines of the same heading. Preserve the surrounding font and baseline.
+      const baseSize = Number(previous?.fontSize) || 0;
+      const raisedCharge = validRect(before) && validRect(rect) && baseSize > 0 &&
+        fontSize >= baseSize * 0.4 && fontSize <= baseSize * 0.85 &&
+        /^[0-9]{0,3}[+−-]$/u.test(line.text.trim()) && /\p{L}$/u.test(previous.text.trim()) &&
+        Math.abs(rect.left - before.right) <= baseSize * 0.22 &&
+        rect.top <= before.top + baseSize * 0.25 && rect.bottom >= before.top &&
+        rect.bottom < before.bottom - baseSize * 0.12;
+      let adjacent = raisedCharge;
       if (sameStyle && validRect(before) && validRect(rect)) {
         const height = Math.min(before.bottom - before.top, rect.bottom - rect.top);
         const overlap = Math.min(before.bottom, rect.bottom) - Math.max(before.top, rect.top);
@@ -222,18 +232,25 @@
           Math.abs(rect.left - previous.rect.left) <= Math.max(3, height * 0.3));
       }
       const combined = previous ? page.text.slice(previous.start, line.end) : '';
-      if (adjacent && previous.memberCount < 4 && canonical(combined).length <= 180 &&
+      if (adjacent && previous.captionMember === captionMembers.has(line) && previous.memberCount < 4 && canonical(combined).length <= 180 &&
           !isKnownSectionHeading(previous.text) && !/[.!?。！？]$/u.test(canonical(previous.text)) &&
           /^\s*$/u.test(page.text.slice(previous.end, line.start))) {
+        if (raisedCharge) {
+          const raised = [...line.text.trim()].map(char => char === '+' ? '⁺' :
+            char === '-' || char === '−' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(char)]).join('');
+          previous.displayTitle = (previous.displayTitle || canonical(previous.text)).trimEnd() + raised;
+        } else if (previous.displayTitle) {
+          previous.displayTitle += page.text.slice(previous.end, line.end).replace(/\s+/gu, ' ');
+        }
         previous.text = combined;
         previous.end = line.end;
         previous.rect = { left: Math.min(previous.rect.left, rect.left),
           top: Math.min(previous.rect.top, rect.top), right: Math.max(previous.rect.right, rect.right),
           bottom: Math.max(previous.rect.bottom, rect.bottom) };
         previous.quadPoints = null;
-        previous.lastRect = rect;
+        previous.lastRect = raisedCharge ? {...before, right: Math.max(before.right, rect.right)} : rect;
         previous.memberCount += 1;
-      } else output.push({ ...line, memberCount: 1, lastRect: rect });
+      } else output.push({ ...line, memberCount: 1, lastRect: rect, captionMember: captionMembers.has(line) });
     }
     return output;
   }
@@ -273,11 +290,31 @@
           right: Math.max(before.right, rect.right), bottom: Math.max(before.bottom, rect.bottom) };
       } else rows.push({ lines: [line], rect: valid ? { ...rect } : null });
     }
+    let caption = null;
     for (const row of rows) {
       const value = canonical(row.lines.map(line => line.text).join(' '));
-      if (/^(?:(?:fig(?:ure)?|table|supplementary\s+(?:fig(?:ure)?|table))\b|图|表)/iu.test(value)) {
+      const rect = row.rect;
+      const labelled = /^(?:(?:fig(?:ure)?|table|supplementary\s+(?:fig(?:ure)?|table))\b|图|表)/iu.test(value);
+      if (labelled) {
         for (const line of row.lines) excluded.add(line);
+        // Prose can start with “Figure 1 shows…”. Follow subsequent rows
+        // only from a numbered caption label with its own delimiter.
+        const anchor = /^(?:(?:supplementary\s+)?(?:fig(?:ure)?\.?|table)|图|表)\s*(?:S\s*)?(?:\d+|[IVX]+|[一二三四五六七八九十]+)\s*[.:：|–—]/iu.test(value);
+        caption = rect && anchor ? { first: rect, previous: rect, fonts: row.lines } : null;
+        continue;
       }
+      if (!caption || !rect) { caption = null; continue; }
+      const height = caption.previous.bottom - caption.previous.top;
+      const gap = rect.top - caption.previous.bottom;
+      const sameColumn = Math.abs(rect.left - caption.first.left) <= height * 1.5 &&
+        rect.right <= Math.max(caption.first.right, caption.previous.right) + height * 1.5;
+      const sameType = row.lines.some(line => line.fontName && caption.fonts.some(previous =>
+        line.fontName === previous.fontName && Math.abs(line.fontSize - previous.fontSize) <= height * 0.08));
+      if (sameColumn && sameType && gap >= -height * 0.2 && gap <= height * 0.5 &&
+          !isKnownSectionHeading(value)) {
+        for (const line of row.lines) excluded.add(line);
+        caption.previous = rect;
+      } else caption = null;
     }
     return excluded;
   }
@@ -530,7 +567,6 @@
     const sectionFonts = inferSectionFonts(pages);
     for (const page of pages) {
       const lines = fallbackTitleLines(page, sectionFonts);
-      const captionMembers = captionRowMembers(lines);
       const fontSizes = lines.map(line => Number(line.fontSize)).filter(value => value > 0)
         .sort((left, right) => left - right);
       const bodySize = fontSizes.length ? fontSizes[Math.floor((fontSizes.length - 1) / 2)] : 10;
@@ -540,8 +576,9 @@
         const line = lines[index];
         const value = canonical(line.text);
         const sectionFont = sectionFonts.has(String(line.fontName || ''));
-        if (captionMembers.has(line) || isFurniture(line, page, repeatedFurniture) ||
-            isNegativeHeading(line.text, sectionFont && line.memberCount > 1 ? 180 : 76)) continue;
+        const coverTitle = page.pageNumber === 1 && line.fontSize >= largestFont * 0.95 && line.fontSize >= bodySize * 1.3;
+        if (line.captionMember || isFurniture(line, page, repeatedFurniture) ||
+            isNegativeHeading(line.text, (sectionFont || coverTitle) && line.memberCount > 1 ? 180 : 76)) continue;
         if (page.pageNumber === 1 && abstractIndex > index && abstractIndex >= 0 &&
             Number(line.fontSize) < largestFont * 0.95 && !isKnownSectionHeading(value)) continue;
         const numbered = /^(?:\d+(?:\.\d+)*|[IVXLC]+)[.)]?\s+\p{L}/iu.test(value) &&
@@ -580,6 +617,7 @@
           headingId: `pdf-heading:${documentHash}:${revision}:${page.pageNumber}:${line.start}:${line.end}`,
           pageNumber: page.pageNumber, rawText: page.text.slice(line.start, line.end),
           normalizedText: value, start: line.start, end: line.end,
+          ...(line.displayTitle ? {displayTitle: line.displayTitle} : {}),
           level: headingLevel(value, sectionFont && !known && value !== value.toUpperCase() ? 3 : 2), confidence: Number(confidence.toFixed(3)),
           source: 'inferred', range: { pageNumber: page.pageNumber,
             start: line.start, end: line.end },

@@ -9,7 +9,7 @@
       if (!reader) {
         catalog = root.BrevessLibraryCatalog.createLibraryCatalogStore();
         reader = root.BrevessWorkbenchLibrary.createCatalogLibraryReader({
-          adapter: {queryLibrary: queryLocal}, catalogStore: catalog,
+          adapter: {queryLibrary: queryLocal}, catalogStore: catalog,projectStore:root.SciLLM.createResearchWorkbenchStore(),
           importStore: root.BrevessWorkbenchLibraryImport.createLibraryImportStore(),
           radarStore: root.BrevessRadar.createRadarStore()
         });

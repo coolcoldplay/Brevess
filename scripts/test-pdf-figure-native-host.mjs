@@ -22,7 +22,11 @@ const child = spawn(
   useExecutable ? [] : [hostPath],
   {
     cwd: projectRoot,
-    env: { ...process.env, LOCALAPPDATA: testStateRoot },
+    env: {
+      ...process.env,
+      LOCALAPPDATA: testStateRoot,
+      BREVESS_NATIVE_STATE_DIR: join(testStateRoot, 'BrevessCodexBridge')
+    },
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true
   }
@@ -101,6 +105,10 @@ async function extract(pdfBytes) {
     type: 'pdf.figure.extract.commit', requestId: 'commit', taskId
   }, ['pdf.figure.extract.result', 'pdf.figure.extract.error'], 10 * 60 * 1000);
   if (!result.figures?.length) throw new Error('No whole Figures were extracted');
+  const localFields = ['renderURL', 'imagePath', 'imageFile'];
+  if (result.figures.some(figure => localFields.some(key => Object.hasOwn(figure, key)))) {
+    throw new Error('The native Figure reply included a private filesystem field');
+  }
   const first = result.figures[0];
   const imageParts = [];
   for (let offset = 0; offset < first.byteLength;) {
@@ -121,7 +129,7 @@ async function extract(pdfBytes) {
     figureCount: result.figures.length,
     labels: result.figures.map(figure => `${figure.figType} ${figure.name}`),
     firstImageBytes: image.length,
-    noLocalPathLeak: !JSON.stringify(result).includes(projectRoot)
+    noLocalPathLeak: ![projectRoot, testStateRoot].some(dir => JSON.stringify(result).includes(dir))
   };
 }
 

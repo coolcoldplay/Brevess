@@ -116,22 +116,17 @@ test('reads each exact task policy instead of a legacy route category', () => {
   assert.deepEqual(panel.effectiveReasoning, { enabled: false, effort: 'auto' });
 });
 
-test('falls back to global when a requested text profile is missing', () => {
+test('keeps a missing explicitly chosen recipient from falling back to global', () => {
   const { resolveTaskProfile } = require('../extension/core/task-profile-router.js');
   const settings = settingsFixture();
   settings.taskPolicies.document_highlight = policy({
     mode: 'profile', profileId: 'profile_deleted'
   });
 
-  const routed = resolveTaskProfile(settings, 'document_highlight');
-
-  assert.equal(routed.requestedProfileId, 'profile_deleted');
-  assert.equal(routed.effectiveProfileId, 'profile_global');
-  assert.equal(routed.fallbackReason, 'PROFILE_MISSING');
-  assert.equal(routed.capabilityMode, 'text');
+  assert.throws(() => resolveTaskProfile(settings, 'document_highlight'), {code:'NO_USABLE_PROFILE'});
 });
 
-test('falls back to global when a requested text profile is unavailable', () => {
+test('keeps an unavailable explicitly chosen recipient from falling back to global', () => {
   const { resolveTaskProfile } = require('../extension/core/task-profile-router.js');
   const settings = settingsFixture();
   settings.taskPolicies.document_highlight = policy({
@@ -139,10 +134,7 @@ test('falls back to global when a requested text profile is unavailable', () => 
   });
   settings.profiles.profile_vision.config.apiKey = '';
 
-  const routed = resolveTaskProfile(settings, 'document_highlight');
-
-  assert.equal(routed.effectiveProfileId, 'profile_global');
-  assert.equal(routed.fallbackReason, 'PROFILE_UNAVAILABLE');
+  assert.throws(() => resolveTaskProfile(settings, 'document_highlight'), {code:'NO_USABLE_PROFILE'});
 });
 
 test('treats a malformed but present requested profile as unavailable', () => {
@@ -153,10 +145,7 @@ test('treats a malformed but present requested profile as unavailable', () => {
   });
   settings.profiles.profile_vision = null;
 
-  const routed = resolveTaskProfile(settings, 'document_highlight');
-
-  assert.equal(routed.effectiveProfileId, 'profile_global');
-  assert.equal(routed.fallbackReason, 'PROFILE_UNAVAILABLE');
+  assert.throws(() => resolveTaskProfile(settings, 'document_highlight'), {code:'NO_USABLE_PROFILE'});
 });
 
 test('routes every Figure task to caption text for a text model without a fallback toggle', () => {

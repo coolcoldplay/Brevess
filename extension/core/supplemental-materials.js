@@ -330,6 +330,13 @@
     };
   }
 
+  function plosSupplementalFileType(label) {
+    // Legacy PLOS labels prefix the extension with a decimal file size, e.g. "(6.62 MB TIF)".
+    const match = /^\((?:\d+(?:\.\d+)?\s+(?:[KMGT]i?)?B\s+)?(tiff?|pdf|docx?|xlsx?|csv|tsv|zip)\)$/i.exec(compactText(label));
+    const type = match?.[1].toLowerCase() || '';
+    return type === 'tif' ? 'tiff' : type;
+  }
+
   function publisherSupplementalRepositoryNavigation(anchor, url, baseUrl, documentLike) {
     try {
     const doi = nativeTiffArticleDoi(baseUrl);
@@ -356,12 +363,12 @@
       if (links.length !== 1 || types.length !== 1) return null;
       const sourceUrl = normalizeSupplementalUrl(links[0].getAttribute('href'), baseUrl), source = new URL(sourceUrl);
       const materialId = source.searchParams.get('id') || '';
-      const format = compactText(types[0].textContent).match(/^\((DOCX?|TIFF?|XLSX?)\)$/i)?.[1]?.toLowerCase();
+      const format = plosSupplementalFileType(types[0].textContent);
       if (source.origin !== new URL(baseUrl).origin || source.pathname !== new URL(baseUrl).pathname + '/file' ||
           source.searchParams.getAll('id').length !== 1 || source.searchParams.getAll('type').length !== 1 ||
           source.searchParams.get('type') !== 'supplementary' || !materialId.startsWith(doi+'.s') ||
-          !/^\d+$/.test(materialId.slice(doi.length+2)) || !format || files.has(materialId)) return null;
-      files.set(materialId,{sourceUrl,format:format.replace(/^tif$/,'tiff')});
+          !/^\d+$/.test(materialId.slice(doi.length+2)) || !['doc','docx','tiff','xls','xlsx'].includes(format) || files.has(materialId)) return null;
+      files.set(materialId,{sourceUrl,format});
     }
     const current = files.get('10.1371/journal.' + visible[1]);
     if (files.size !== Number(displayed[2]) || !current || current.format !== visible[2].toLowerCase().replace(/^tif$/,'tiff')) return null;
@@ -401,7 +408,7 @@
       const titleLinks = titles.length === 1 ? [...titles[0].querySelectorAll('a[href]')] : [];
       if (types.length === 1 && titleLinks.length === 1 &&
           normalizeSupplementalUrl(titleLinks[0].getAttribute('href'), baseUrl) === url) {
-        format = compactText(types[0].textContent).match(/^\((tiff?|pdf|docx?|xlsx?|csv|tsv|zip)\)$/i)?.[1]?.toLowerCase() || format;
+        format = plosSupplementalFileType(types[0].textContent) || format;
       }
     }
     const fileOwner = anchor.closest?.('.SupplementalDataV4__file');
@@ -1498,7 +1505,7 @@
       const titles=Array.from(owner.querySelectorAll('h3.siTitle')||[]);
       const captions=Array.from(owner.querySelectorAll('p.preSiDOI')||[]);
       const types=Array.from(owner.querySelectorAll('p.postSiDOI')||[]);
-      if(titles.length!==1||captions.length>1||types.length!==1||!/^\(TIFF?\)$/i.test(text(types[0].textContent,20)))continue;
+      if(titles.length!==1||captions.length>1||types.length!==1||plosSupplementalFileType(types[0].textContent)!=='tiff')continue;
       if([...titles,...captions,...types].some(node=>node.closest?.('.supplementary-material')!==owner))continue;
       const links=Array.from(titles[0].querySelectorAll('a[href]')||[]);
       if(links.length!==1)continue;

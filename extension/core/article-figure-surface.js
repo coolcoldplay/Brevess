@@ -3,28 +3,72 @@
   if (globalThis.BrevessArticleFigures) return;
   let preview, gallery, closeTimer;
   const page = () => location.href.split('#')[0];
+  const askButton = '<button type="button" class="image-action" data-ask aria-label="带图提问" title="带图提问">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4Z"/><path d="m6.5 13 3.2-3.3 2.7 2.7 2-2 2.6 2.6"/><circle cx="15.4" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg></button>';
+  const reviewButton = '<button type="button" class="image-action" data-review aria-label="核对原图" title="核对原图">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.4" cy="10.4" r="6.7"/><path d="m15.4 15.4 5.1 5.1M6.9 12l2.5-2.6 2.2 2.1 1.8-1.9"/></svg></button>';
   function surface(tag, css, html) {
     const host = document.createElement('div');
     host.dataset.sciPluginUi = 'true';
     host.setAttribute('data-brevess-figure-surface', tag);
-    const shadow = host.attachShadow({ mode: 'closed' }),
-      sheet = new CSSStyleSheet();
-    sheet.replaceSync(
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const rules =
       ':host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}button{background:transparent;border:0;border-radius:5px;padding:6px 9px}button:hover{background:var(--bv-hover,#ededed)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--bv-focus,#286aa1)}button:disabled{opacity:.4}' +
-        css + ' [data-close]{color:var(--bv-text,#202020);background:transparent;border:0;font:18px/1 system-ui;padding:4px;width:26px;height:26px} [data-close]:hover{color:var(--bv-red,#bd2927);background:transparent} footer form button[type="submit"]{order:1;margin-left:auto}'
-    );
-    shadow.adoptedStyleSheets = [sheet];
+        css + ' button.image-action{display:inline-grid;place-items:center;width:32px;height:32px;flex:none;padding:5px}' +
+        ' .image-action svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}' +
+        ' [data-close]{color:var(--bv-text,#202020);background:transparent;border:0;font:18px/1 system-ui;padding:4px;width:26px;height:26px} [data-close]:hover{color:var(--bv-red,#bd2927);background:transparent} footer form button[type="submit"]{order:1;margin-left:auto}';
+    const sheets = new WeakMap();
+    function mount(doc) {
+      let sheet = sheets.get(doc);
+      if (!sheet) {
+        sheet = new doc.defaultView.CSSStyleSheet();
+        sheet.replaceSync(rules);
+        sheets.set(doc, sheet);
+      }
+      doc.documentElement.append(host);
+      shadow.adoptedStyleSheets = [sheet];
+    }
     const template = document.createElement('template');
     template.innerHTML = html;
     shadow.append(template.content.cloneNode(true));
-    document.documentElement.append(host);
-    return { host, root: shadow, el: (selector) => shadow.querySelector(selector) };
+    if (globalThis.SciLLM?.getInterfaceLanguage?.() === 'en') {
+      for (const button of shadow.querySelectorAll('.image-action')) {
+        const label = globalThis.SciLLM.translateInterfaceText?.(button.title, 'en') || button.title;
+        button.title = label;
+        button.setAttribute('aria-label', label);
+      }
+    }
+    mount(document);
+    return { host, root: shadow, mount, el: (selector) => shadow.querySelector(selector) };
   }
   const base = 'color-scheme:light dark;font:14px/1.45 system-ui,sans-serif;color:var(--bv-text,#202124);background:var(--bv-surface,white);';
+  // object-fit:contain can letterbox the plate, especially after a resize.
+  function hoveredPanel(image, regions, event) {
+    const box = image.getBoundingClientRect();
+    const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+    const w = image.naturalWidth * scale, h = image.naturalHeight * scale;
+    if (!(w > 0 && h > 0)) return null;
+    const x = (event.clientX - box.left - (box.width - w) / 2) / w;
+    const y = (event.clientY - box.top - (box.height - h) / 2) / h;
+    const contains = (rect, px, py) => px >= rect.x && px <= rect.x + rect.width &&
+      py >= rect.y && py <= rect.y + rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    let match;
+    for (const region of regions) {
+      const {rect, mask} = region;
+      if (!rect || !rect.width || !rect.height || !contains(rect,x,y)) continue;
+      const px = (x-rect.x)/rect.width, py = (y-rect.y)/rect.height;
+      if (mask?.cuts?.some(cut => contains(cut,px,py))) continue;
+      const mx = px*mask?.width, my = py*mask?.height;
+      if (mask?.hidden?.some(([l,t,r,b]) => mx>=l && mx<r && my>=t && my<b)) continue;
+      if (!match || rect.width*rect.height < match.rect.width*match.rect.height) match = region;
+    }
+    return match;
+  }
   function hidePreview(token, soft = false) {
     if (!preview || (token && preview.token !== token)) return;
     clearTimeout(closeTimer);
-    if (soft && (preview.hovered || preview.focused || preview.dragging)) return;
+    if (soft && (preview.hovered || preview.focused || preview.dragging || preview.detailActive)) return;
     const old = preview;
     if (soft) {
       closeTimer = setTimeout(() => hidePreview(old.token), 300);
@@ -34,17 +78,30 @@
     old.dispose?.();
     old.host.remove();
   }
-  async function showPreview({ token, figureId, label, anchor = 0.5, size }, reader, onAction, canReview) {
+  async function showPreview({ token, figureId, label, anchor = 0.5, size, sidebarPixelRatio,
+    sidebarWidth = 0, sidebarScreenLeft, catalogSequence }, reader, onAction, canReview) {
+    if (preview && preview.token === token && preview.owner === page()) {
+      clearTimeout(closeTimer);
+      return;
+    }
     hidePreview();
     const v = surface(
       'preview',
       `aside{${base}position:fixed;inset:auto 8px auto auto;margin:0;padding:10px;max-width:calc(100vw - 16px);width:min(440px,53vw);max-height:90vh;overflow:auto;border:1px solid var(--bv-line,#d5d7d9);border-radius:10px;box-shadow:0 6px 22px #0002}strong{font-size:14px}p{margin:6px 0;font-size:12px;max-height:6em;overflow:auto}section{display:grid;gap:4px}img{display:block;width:100%;max-height:53vh;object-fit:contain}aside:popover-open{display:flex;flex-direction:column}
         aside[data-sized] section{flex:1;min-height:0;grid-auto-rows:minmax(0,1fr)}
         aside[data-sized] img{height:100%;max-height:none;min-height:0}
-        strong,p,footer{flex:none}footer{display:flex;align-items:center;justify-content:flex-end}
+        aside[data-foreground]{inset:var(--sci-window-top,0px) auto auto var(--sci-window-left,0px)!important;width:var(--sci-window-width,100vw)!important;height:var(--sci-window-height,100vh)!important;max-width:100vw;max-height:100vh!important;overflow:hidden}
+        aside[data-foreground]:popover-open{display:grid;grid-template: auto minmax(0,1fr) auto / minmax(0,1fr) auto;gap:3px 6px;padding:6px}
+        aside[data-foreground] section{grid-area:2/1/3/3;min-height:0;grid-auto-rows:minmax(0,1fr)}
+        aside[data-foreground] img{height:100%;max-height:100%;min-height:0}
+        aside[data-foreground] p{grid-area:3/1/4/3;margin:0;max-height:min(14vh,4.2em);overflow:auto}
+        aside[data-foreground] footer{grid-area:1/2}
+        aside[data-foreground] [data-resize]{display:none}
+        aside[data-foreground] strong{grid-area:1/1;align-self:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        strong,p,footer{flex:none}footer{display:flex;align-items:center;justify-content:flex-end;gap:3px}
         [data-resize]{margin-right:auto;width:24px;height:24px;padding:4px;touch-action:none;user-select:none;cursor:nesw-resize;color:var(--bv-muted,#555);flex:none}
         [data-resize] svg{display:block;pointer-events:none}`,
-      '<aside popover="manual" aria-label="图像预览"><strong></strong><section></section><p role="status">正在读取原图…</p><footer><button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button><button data-ask>带图提问</button><button data-review>核对原图</button></footer></aside>'
+      '<aside popover="manual" aria-label="图像预览"><strong></strong><section></section><p role="status">正在读取原图…</p><footer><button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>' + askButton + reviewButton + '</footer></aside>'
     );
     Object.assign(v, { token, owner: page() });
     preview = v;
@@ -55,13 +112,13 @@
     const grip = v.el('[data-resize]');
     let preferred = size && Number.isFinite(size.width) && Number.isFinite(size.height) ? size : null;
     let drag = null;
+    let articleRect, floating, poll = 0, obscuredToolbar, closingWindow;
     const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
     const fit = (width, height) => ({
       width: Math.round(clamp(width, 190, Math.max(1, innerWidth - 16))),
       height: Math.round(clamp(height, 150, Math.max(1, innerHeight - 12)))
     });
-    function place() {
-      if (preview !== v) return;
+    function placeOnArticle() {
       if (preferred) {
         const fitted = fit(preferred.width, preferred.height);
         card.dataset.sized = '';
@@ -74,6 +131,213 @@
       }
       const top = drag ? drag.top : anchor * innerHeight - card.offsetHeight / 2;
       card.style.top = clamp(top, 6, innerHeight - card.offsetHeight - 6) + 'px';
+      articleRect = card.getBoundingClientRect();
+    }
+    function articleScreenOrigin(pip) {
+      // CSS top layers only order elements within one document. Compare in
+      // desktop coordinates, including the native window's title bar.
+      const point = pip.brevessSourceScreenPoint;
+      const scale = devicePixelRatio / (Number(sidebarPixelRatio) || pip.devicePixelRatio || 1);
+      const chromeWidth = Math.max(0, window.outerWidth - innerWidth * scale);
+      const border = Math.max(0, Math.min(12, (chromeWidth - sidebarWidth) / 2));
+      const rightDock = window.screenX + border, leftDock = window.screenX + chromeWidth - border;
+      const observedX = point && window.screenX + point.offsetX - point.x * scale;
+      const observedY = point && window.screenY + point.offsetY - point.y * scale;
+      const sideAtLeft = Number.isFinite(sidebarScreenLeft) ?
+        Math.abs(sidebarScreenLeft - window.screenX) < 48 :
+        Number.isFinite(observedX) && Math.abs(observedX - leftDock) < Math.abs(observedX - rightDock);
+      const expectedX = sideAtLeft ? leftDock : rightDock;
+      const expectedY = window.screenY + Math.max(0, window.outerHeight - innerHeight * scale) - border;
+      // Keyboard pinning has no pointer reference. Discard stale input coordinates
+      // after moving/resizing the browser or entering it from a native window.
+      const x = Number.isFinite(observedX) && Math.abs(observedX - expectedX) < 32 ? observedX : expectedX;
+      const y = Number.isFinite(observedY) && Math.abs(observedY - expectedY) < 32 ? observedY : expectedY;
+      return {x,y,scale};
+    }
+    function overFloatingWindow(pip, rect = articleRect) {
+      if (!rect) return true;
+      const {x,y,scale} = articleScreenOrigin(pip);
+      return x + rect.right * scale > pip.screenX - 2 &&
+        x + rect.left * scale < pip.screenX + pip.outerWidth + 2 &&
+        y + rect.bottom * scale > pip.screenY - 2 &&
+        y + rect.top * scale < pip.screenY + pip.outerHeight + 2;
+    }
+    function restoreToolbar() {
+      if (obscuredToolbar) obscuredToolbar.inert = false;
+      obscuredToolbar = null;
+    }
+    function watchFloating(pip) {
+      if (pip === floating) return;
+      clearInterval(poll);
+      floating?.removeEventListener('pagehide', onWindowClose);
+      floating?.document.removeEventListener('toggle', onTopLayerChange, true);
+      floating = pip;
+      if (!pip) return;
+      pip.addEventListener('pagehide', onWindowClose, {once:true});
+      pip.document.addEventListener('toggle', onTopLayerChange, true);
+      // A native title-bar drag has no window move event.
+      poll = setInterval(stackPreview, 100);
+    }
+    function onWindowClose() {
+      closingWindow = floating;
+      watchFloating(null);
+      stackPreview();
+    }
+    function stackPreview() {
+      if (preview !== v || drag) return;
+      const win = window.documentPictureInPicture?.window;
+      const toolbar = win && win !== closingWindow && !win.closed &&
+        win.document.querySelector('#sci-manual-toolbar[data-pinned="true"][data-detached]');
+      watchFloating(toolbar ? win : null);
+      const foreground = !!toolbar && overFloatingWindow(win);
+      const doc = foreground ? win.document : document;
+      if (v.host.ownerDocument === doc) { placeDetail(); return; }
+      if (card.matches(':popover-open')) card.hidePopover();
+      v.hovered = v.focused = false;
+      restoreToolbar();
+      v.mount(doc);
+      card.toggleAttribute('data-foreground', foreground);
+      if (foreground && !toolbar.inert) { toolbar.inert = true; obscuredToolbar = toolbar; }
+      card.showPopover();
+      if (!foreground) placeOnArticle();
+      placeDetail();
+    }
+    function place() {
+      if (preview !== v) return;
+      if (v.host.ownerDocument === document) placeOnArticle();
+      stackPreview();
+      placeDetail();
+    }
+    function onTopLayerChange(event) {
+      const other = event.target;
+      if (event.newState !== 'open' || other === card || other === v.host || other === detail?.host || other === detailCard ||
+          other.ownerDocument !== card.ownerDocument || !other.matches?.(':popover-open,dialog[open]') ||
+          !card.matches(':popover-open')) return;
+      const focused = v.root.activeElement;
+      card.hidePopover();
+      card.showPopover();
+      focused?.focus({preventScroll:true});
+    }
+    let detail, detailCard, detailTimer, detailRequest, detailInside = false;
+    function clearDetail() {
+      clearTimeout(detailTimer);
+      detailRequest = null;
+      detailInside = v.detailActive = false;
+      if (detailCard?.matches(':popover-open')) detailCard.hidePopover();
+      detail?.host.remove();
+      detail = detailCard = null;
+      if (card.ownerDocument === document) restoreToolbar();
+    }
+    function leaveDetailSoon() {
+      clearTimeout(detailTimer);
+      detailTimer = setTimeout(() => {
+        if (!detailInside && !detail?.root.activeElement) clearDetail();
+      }, 240);
+    }
+    function placeDetail() {
+      if (!detailCard) return;
+      // A pinned translation window can host the parent preview. Its panel
+      // still opens in the article viewport immediately to its physical left.
+      const rect = card.getBoundingClientRect();
+      const win = card.ownerDocument.defaultView;
+      let left = rect.left, top = rect.top;
+      if (win !== window) {
+        const origin = articleScreenOrigin(win);
+        left = (win.screenX - origin.x) / origin.scale + rect.left;
+        top = (win.screenY + win.outerHeight - win.innerHeight - origin.y) / origin.scale + rect.top;
+      }
+      const sideSpace = left - 12;
+      const preferredWidth = Math.min(440,innerWidth-12,sideSpace >= 160 ? sideSpace : innerWidth*.52);
+      const targetLeft = Math.max(5,Math.min(innerWidth-preferredWidth-5,left-preferredWidth-6));
+      const height = detailCard.offsetHeight || 80;
+      const targetTop = Math.max(4,Math.min(innerHeight-height-4,top));
+      const covered = floating && win === window && overFloatingWindow(floating,{
+        left:targetLeft, right:targetLeft+preferredWidth, top:targetTop, bottom:targetTop+height
+      });
+      const doc = covered ? floating.document : win !== window && sideSpace < 160 ? win.document : document;
+      if (doc === document && win === window) restoreToolbar();
+      if (doc !== document && !obscuredToolbar) {
+        const toolbar = doc.querySelector('#sci-manual-toolbar[data-pinned="true"][data-detached]');
+        if (toolbar && !toolbar.inert) { toolbar.inert = true; obscuredToolbar = toolbar; }
+      }
+      if (detail.host.ownerDocument !== doc) {
+        if (detailCard.matches(':popover-open')) detailCard.hidePopover();
+        detail.mount(doc);
+      }
+      detailCard.toggleAttribute('data-foreground', doc !== document);
+      const vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
+      const width = Math.max(1, doc === document ? preferredWidth : Math.min(440,vw-12,covered ? vw : vw*.52));
+      detailCard.style.width = width+'px';
+      detailCard.style.left = (doc === document ? targetLeft : 5)+'px';
+      if (!detailCard.matches(':popover-open')) detailCard.showPopover();
+      detailCard.style.top = Math.max(4,Math.min(vh-detailCard.offsetHeight-4,doc === document ? top : 6))+'px';
+    }
+    function openDetail(panel, index) {
+      clearTimeout(detailTimer);
+      if (detailRequest?.label === panel.label && detailRequest.index === index) return;
+      const job = detailRequest = {label:panel.label,index};
+      if (!detail) {
+        detail = surface('panel-detail',
+          `aside{${base}position:fixed;inset:auto;margin:0;padding:10px;border:1px solid var(--bv-line,#d5d7d9);border-radius:10px;box-shadow:0 6px 22px #0002;max-height:90vh;overflow:auto}
+           img{display:block;width:100%;max-height:53vh;object-fit:contain}p{font-size:12px;margin:6px 0;max-height:6em;overflow:auto}footer{display:flex;justify-content:flex-end;gap:3px}
+           aside[data-foreground]:popover-open{display:grid;grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) auto;gap:3px 6px;padding:6px;height:calc(100vh - 12px);max-height:100vh;overflow:hidden}
+           aside[data-foreground] strong{grid-area:1/1;align-self:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+           aside[data-foreground] footer{grid-area:1/2}
+           aside[data-foreground] img{grid-area:2/1/3/3;height:100%;max-height:100%;min-height:0}
+           aside[data-foreground] p{grid-area:3/1/4/3;margin:0;max-height:min(14vh,4.2em)}`,
+          '<aside popover="manual" aria-label="Panel 预览"><strong></strong><img hidden><p role="status"></p><footer>'+askButton+reviewButton+'</footer></aside>');
+        detailCard = detail.el('aside');
+        detailCard.onpointerenter = detailCard.onfocusin = () => {
+          detailInside = v.detailActive = true;
+          clearTimeout(detailTimer); clearTimeout(closeTimer);
+        };
+        function depart(e) {
+          if (detailCard.contains(e.relatedTarget)) return;
+          detailInside = v.detailActive = detailCard.matches(':hover') || !!detail.root.activeElement;
+          if (!v.detailActive) { leaveDetailSoon(); hidePreview(token,true); }
+        }
+        detailCard.onpointerleave = detailCard.onfocusout = depart;
+        detail.el('[data-review]').hidden = !canReview || catalogSequence !== undefined;
+        detail.el('[data-ask]').hidden = catalogSequence !== undefined;
+        for (const kind of ['ask','review']) detail.el('[data-'+kind+']').onclick = () => {
+          if (detailRequest) onAction(kind,undefined,detailRequest.label,detailRequest.index);
+          hidePreview(token);
+        };
+      }
+      const image = detail.el('img'), status = detail.el('p'), askPanel = detail.el('[data-ask]');
+      detail.el('strong').textContent = v.el('strong').textContent.split(' · ')[0]+' · '+job.label;
+      askPanel.disabled = image.hidden = true;
+      status.textContent = '正在读取 Panel…';
+      placeDetail();
+      reader.picture(figureId,job.label,780,index).then(data => {
+        if (preview !== v || detailRequest !== job || v.owner !== page()) return;
+        detail.el('strong').textContent = [data.name,job.label,data.page && '第 '+data.page+' 页'].filter(Boolean).join(' · ');
+        status.textContent = [data.caption || data.legend,data.needsReview && '建议核对边界'].filter(Boolean).join(' · ');
+        image.alt = detail.el('strong').textContent;
+        image.onload = placeDetail;
+        image.src = data.dataUrl;
+        askPanel.disabled = image.hidden = false;
+        placeDetail();
+      }).catch(error => { if (detailRequest === job) { status.textContent = error.message; placeDetail(); } });
+    }
+    function bindPlate(img, item) {
+      if (!Number.isInteger(item.panelIndex)) return;
+      let regions = item.panelRegions, point, pending;
+      function move(event) {
+        point = {clientX:event.clientX, clientY:event.clientY};
+        if (!regions) {
+          if (!pending && reader.panelRegions) pending = reader.panelRegions(figureId,item.panelIndex)
+            .then(found => { regions = found; if (point && preview === v) move(point); })
+            .catch(() => { pending = null; });
+          return;
+        }
+        const panel = hoveredPanel(img,regions,point);
+        if (panel) openDetail(panel,item.panelIndex);
+        else leaveDetailSoon();
+      }
+      img.addEventListener('pointermove',move);
+      img.addEventListener('pointerenter',move);
+      img.addEventListener('pointerleave',() => { point=null; leaveDetailSoon(); });
     }
     function commit() {
       if (preferred) onAction('resize', preferred);
@@ -116,7 +380,26 @@
       commit();
     };
     addEventListener('resize', place);
-    v.dispose = () => removeEventListener('resize', place);
+    document.addEventListener('toggle', onTopLayerChange, true);
+    document.addEventListener('brevess:pinned-reader-window', place);
+    const showPreparation = () => {
+      const status = reader.preparationStatus?.();
+      if (status?.phase === 'scanning') caption.textContent = '正在定位 PDF 中的 Figure 与 Panel…';
+      if (status?.phase === 'figures') caption.textContent = '正在准备图像预览（' + status.finished + ' / ' + status.total + '）…';
+    };
+    if (reader.preparationStatus) {
+      showPreparation();
+      document.addEventListener('brevess:pdf-figure-preparation',showPreparation);
+    }
+    v.dispose = () => {
+      clearDetail();
+      watchFloating(null);
+      restoreToolbar();
+      removeEventListener('resize', place);
+      document.removeEventListener('toggle', onTopLayerChange, true);
+      document.removeEventListener('brevess:pinned-reader-window', place);
+      document.removeEventListener('brevess:pdf-figure-preparation',showPreparation);
+    };
     card.showPopover();
     v.el('strong').textContent = [figureId, label].filter(Boolean).join(' · ');
     place();
@@ -139,9 +422,9 @@
     card.onkeydown = (e) => {
       if (e.key === 'Escape') hidePreview(token);
     };
-    ask.hidden = !label;
     ask.disabled = true;
-    review.hidden = !canReview;
+    ask.hidden = catalogSequence !== undefined;
+    review.hidden = !canReview || catalogSequence !== undefined;
     review.onclick = () => {
       onAction('review');
       hidePreview(token);
@@ -179,8 +462,18 @@
         };
         img.src = item.dataUrl;
         v.el('section').append(img);
-        if (!label && !item.original && images.length === 1) {
-          reader.restorePreviewOriginal?.(figureId).then(async original => {
+        if (!label) bindPlate(img,item);
+        if (!label && images.length === 1 && reader.restorePreviewOriginal) {
+          const restored = item.original ? Promise.resolve(item) : reader.restorePreviewOriginal(figureId).catch(() => null);
+          restored.then(async original => {
+            if ((!original || Math.max(original.width, original.height) <= 192) && reader.upgradeThumbnailPreview && current()) {
+              await img.decode();
+              if (current() && Math.max(img.naturalWidth, img.naturalHeight) <= 192) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+                if (!current()) return;
+                original = await reader.upgradeThumbnailPreview(figureId).catch(() => null) || original;
+              }
+            }
             if (!original || !current() || img.src === original.dataUrl) return;
             const decoded = new Image();
             decoded.src = original.dataUrl;
@@ -196,9 +489,56 @@
         caption.textContent = e.message;
         place();
       }
-    }
+    } finally { document.removeEventListener('brevess:pdf-figure-preparation',showPreparation); }
   }
-  async function openGallery({ figureId, label }, reader, onAsk) {
+  async function readWholeFigureAttachment(figureId, reader, documentId) {
+    const edge = 1600;
+    const figure = await (reader.attachmentImages || reader.preview)(figureId, edge);
+    const images = figure.images || [];
+    if (!images.length) throw Error('这幅 Figure 没有可附加的图片');
+    const first = images[0].dataUrl;
+    const type = /^data:(image\/(?:png|jpeg|webp));base64,/i.exec(first)?.[1];
+    let image;
+    if (images.length === 1 && type && figureDataUrlBytes(first) <= SciLLM.ARTICLE_CHAT_ATTACHMENT_LIMITS.maxImageBytes) {
+      image = {dataUrl:first, mediaType:type};
+    } else {
+      const decoded = await Promise.all(images.map(async part => {
+        const img = new Image();
+        img.src = part.dataUrl;
+        await img.decode();
+        return img;
+      }));
+      // Preserve publication order and every part in a single attachment.
+      const columns = figure.pages?.length > 1 ? 1 : Math.ceil(Math.sqrt(decoded.length));
+      const widths = Array(columns).fill(0), heights = Array(Math.ceil(decoded.length / columns)).fill(0);
+      decoded.forEach((img, i) => {
+        widths[i % columns] = Math.max(widths[i % columns], img.naturalWidth);
+        const row = Math.floor(i / columns);
+        heights[row] = Math.max(heights[row], img.naturalHeight);
+      });
+      const offsets = sizes => {
+        const result = [0];
+        for (const size of sizes) result.push(result.at(-1) + size + 8);
+        return result;
+      };
+      const x = offsets(widths), y = offsets(heights);
+      const width = x.at(-1) - 8, height = y.at(-1) - 8;
+      const scale = Math.min(1, edge / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(width * scale));
+      canvas.height = Math.max(1, Math.ceil(height * scale));
+      const ctx = canvas.getContext('2d', {alpha:false});
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(scale, scale);
+      decoded.forEach((img, i) => ctx.drawImage(img, x[i % columns], y[Math.floor(i / columns)]));
+      image = encodeFigureImageVariant(canvas, edge);
+    }
+    return {...image, name:figure.name || figureId, caption:figure.caption || '',
+      pages:figure.pages, attachmentId:'figure:' + [documentId, figureId].map(value =>
+        String(value).replace(/[^\w.-]/g, '_').slice(0, 72)).join(':')};
+  }
+  async function openGallery({ figureId, label, index: requestedIndex }, reader, onAsk) {
     hidePreview();
     gallery?.close();
     const v = surface(
@@ -220,7 +560,7 @@
       footer{border-top:1px solid var(--bv-line,#ddd)}footer p{margin:0;flex:1;min-width:9em;font-size:12px}nav{padding:0;gap:2px;flex-wrap:nowrap}header{gap:clamp(3px,1vw,14px)}@media(max-width:420px){header{padding:5px;gap:3px}header button{padding-inline:3px}header select{max-width:24vw}}nav output{min-width:3em;text-align:center}
       @media(max-width:520px){main{grid-template-columns:minmax(0,1fr) 83px}aside img{height:44px}}
     `,
-      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-region hidden></span><span data-gesture hidden></span></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button><button data-ask>带图提问</button></div><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
+      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-region hidden></span><span data-gesture hidden></span></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button>' + askButton + '</div><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
     );
     const dialog = v.el('dialog'),
       stage = v.el('[data-stage]'),
@@ -485,7 +825,7 @@
     figures.value = String(
       Math.max(
         0,
-        items.findIndex((i) => i.figureId === figureId && (!i.direct || i.direct === label))
+        items.findIndex((i) => i.figureId === figureId && (Number.isInteger(requestedIndex) ? i.index === requestedIndex : !i.direct || i.direct === label))
       )
     );
     void load(label);
@@ -494,5 +834,15 @@
     hidePreview();
     gallery?.close();
   });
-  globalThis.BrevessArticleFigures = { showPreview, hidePreview, openGallery };
+  function handleEscape(event) {
+    if (preview) {
+      hidePreview();
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+    // The browser dismisses the modal. Keep the pinned reader open underneath.
+    return gallery?.open === true;
+  }
+  globalThis.BrevessArticleFigures = { showPreview, hidePreview, openGallery, readWholeFigureAttachment, handleEscape };
 })();

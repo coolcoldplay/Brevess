@@ -37,7 +37,9 @@ test('workspace identity uses normalized canonical URL, aliases, and content has
     contentHash: 'b'.repeat(64),
     title: 'Changed title'
   });
-  assert.equal(same.workspaceId, workspace.workspaceId);
+  assert.notEqual(same.workspaceId, workspace.workspaceId);
+  const tracked = await createArticleWorkspaceIdentity({canonicalUrl:'https://example.org/paper/one?utm_medium=mail'});
+  assert.equal(tracked.workspaceId, workspace.workspaceId);
   assert.notEqual(same.revision, workspace.revision);
 });
 

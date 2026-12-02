@@ -57,7 +57,7 @@
         document.documentElement.append(notice);
         failureNotice = notice;
     }
-    document.addEventListener('keydown', event => {if(globalThis.BrevessInputTools?.isEditingEvent(event))return;
+    document.addEventListener('keydown', event => {if (!event.isTrusted || globalThis.BrevessInputTools?.isEditingEvent(event)) return;
         if (event.target?.closest?.('#brevess-mechanism-drawing-host')) return;
         if (event.key === 'Escape') failureNotice?.remove();
         // Once loaded, the reader owns key handling, including Enter and Escape.

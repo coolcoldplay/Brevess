@@ -1610,6 +1610,7 @@ class PdfFigureTaskStore {
     const result = { ...(raw || {}) };
     delete result.imagePath;
     delete result.imageFile;
+    delete result.renderURL;
     return {
       ...result,
       imageId,

@@ -1,9 +1,11 @@
-/* Only loaded by the extension-owned PDF reader. The editor and its second
- * PDF worker exist on demand. An indexed paper needs neither for a preview. */
+/* Prepare each opened PDF once. Persist geometry; keep hover-sized images only
+ * for the current reader. High-resolution export still renders from the PDF. */
 (() => {
   const store = SciLLM.PdfPanelEvidence;
   const workerHost = document.getElementById('pdfPanelWorkerHost');
   const bridge = () => globalThis.__brevessPdfReaderBridge;
+  const figureEdge = 920, panelEdge = 780;
+  const maxPreviewBytes = 24 * 1024 * 1024;
   let session = null;
   function identity() {
     const native = globalThis.__brevessNativePdfDocument;
@@ -17,57 +19,208 @@
   function current(owner) {
     if (!matches(owner)) throw new Error('PDF 已切换，请在当前论文重试');
   }
-  function dispose(entry) {
-    if (!entry) return;
-    if (!entry.done) entry.cancel?.();
-    entry.frame.remove();
-    if (session === entry) session = null;
+  function report(entry, phase, figureId = '') {
+    if (entry !== session) return;
+    entry.status = {documentHash:entry.owner.hash, phase, figureId, finished:entry.finished.size, total:entry.total};
+    document.dispatchEvent(new CustomEvent('brevess:pdf-figure-preparation', {detail:entry.status}));
   }
-  async function start(owner, preferred) {
-    current(owner);
-    if (session && matches(session.owner)) {
-      if (session.preferred === preferred) return session.ready;
-      await session.ready;
-      return start(owner,preferred);
+  function dispose() {
+    const entry = session;
+    if (!entry) return;
+    session = null;
+    entry.controller.abort();
+    entry.frame?.remove();
+    entry.cache.clear();
+    for (const pending of entry.waiting.values()) pending.resolve();
+    entry.waiting.clear();
+  }
+  function previewKey(row, label) {
+    return JSON.stringify([row.key, row.edit, label]);
+  }
+  function remember(entry, key, image) {
+    if (entry !== session || entry.cache.has(key)) return;
+    entry.cache.set(key, image);
+    entry.bytes += image.dataUrl.length;
+    while (entry.bytes > maxPreviewBytes) {
+      const oldest = entry.cache.keys().next().value;
+      entry.bytes -= entry.cache.get(oldest).dataUrl.length;
+      entry.cache.delete(oldest);
     }
-    dispose(session);
+  }
+  function cached(owner, row, label) {
+    const entry = session;
+    if (!entry || !matches(owner) || !matches(entry.owner)) return;
+    const key = previewKey(row,label), image = entry.cache.get(key);
+    if (image) {
+      entry.cache.delete(key);
+      entry.cache.set(key,image);
+    }
+    return image;
+  }
+  function keepRaster(entry, row, plate) {
+    current(entry.owner);
+    const full = store.pageRect([0,0,1,1],row.figureBox,[1,1],row.pageSize);
+    if (!full) return;
+    const canvas = document.createElement('canvas');
+    try {
+      const keep = (label, rect, edge, mask) => {
+        const w = rect.width * plate.width, h = rect.height * plate.height;
+        const scale = Math.min(1,edge/Math.max(w,h));
+        canvas.width = Math.max(1,Math.round(w*scale));
+        canvas.height = Math.max(1,Math.round(h*scale));
+        const context = canvas.getContext('2d');
+        context.drawImage(plate,rect.x*plate.width,rect.y*plate.height,w,h,0,0,canvas.width,canvas.height);
+        store.paintMask(context,mask,canvas.width,canvas.height);
+        const dataUrl = canvas.toDataURL('image/webp',.92);
+        remember(entry,previewKey(row,label),{documentHash:entry.owner.hash,dataUrl,mediaType:'image/webp',
+          width:canvas.width,height:canvas.height});
+      };
+      keep('',{x:0,y:0,width:1,height:1},figureEdge);
+      for (const panel of row.panels) {
+        const bounds=store.relative(panel.rect,full);
+        if (panel.rect.x>=full.x-1e-6 && panel.rect.y>=full.y-1e-6 &&
+            bounds.x+bounds.width<=1.000001 && bounds.y+bounds.height<=1.000001)
+          keep(panel.label,bounds,panelEdge,panel.mask);
+      }
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
+  }
+  function finishFigure(entry, id) {
+    if (session !== entry) return;
+    entry.finished.add(id);
+    entry.waiting.get(id)?.resolve();
+    entry.waiting.delete(id);
+    report(entry,'figures',id);
+  }
+  async function warmSaved(entry, rows) {
+    for (const row of rows) {
+      if (session !== entry) return;
+      const full = store.pageRect([0,0,1,1],row.figureBox,[1,1],row.pageSize);
+      if (!full) continue;
+      if (['',...row.panels.map(p=>p.label)].every(label=>entry.cache.has(previewKey(row,label)))) continue;
+      // The geometry survives closing the tab. One native paint supplies the
+      // entire figure and its panels, including manually corrected boundaries.
+      const image = await renderArtwork(entry.owner,row,full,1600);
+      const plate = new Image();
+      plate.src = image.dataUrl;
+      await plate.decode();
+      if (session !== entry) return;
+      plate.width = plate.naturalWidth; plate.height = plate.naturalHeight;
+      keepRaster(entry,row,plate);
+      for (const panel of row.panels) {
+        if (!entry.cache.has(previewKey(row,panel.label))) {
+          const crop = await renderArtwork(entry.owner,row,panel.rect,panelEdge,panel.mask);
+          remember(entry,previewKey(row,panel.label),crop);
+        }
+      }
+    }
+  }
+  async function extract(entry, catalog) {
+    const {owner, controller} = entry;
     const frame = document.createElement('iframe');
-    frame.title = 'Figure 与 Panel 裁图编辑器';
+    frame.title = '正在本机提取 Figure 与 Panel';
     const loaded = new Promise((resolve,reject) => {
-      frame.onload = () => resolve();
-      frame.onerror = () => reject(new Error('Panel 编辑器加载失败'));
+      frame.onload = resolve;
+      frame.onerror = () => reject(Error('Panel 提取器加载失败'));
     });
     frame.src = chrome.runtime.getURL('vendor/panel-extract/reader.html');
-    const entry = {frame,owner,preferred,done:false};
-    const cancelled = new Promise((_,reject) => {
-      entry.cancel = () => reject(new Error('提取已取消'));
-    });
-    session = entry;
+    entry.frame = frame;
     workerHost.append(frame);
-    const indexing = (async () => {
-      const [bytes] = await Promise.all([bridge().getBytes(),loaded]);
+    const aborted = new Promise((resolve,reject) => {
+      controller.signal.addEventListener('abort', () => reject(Error('PDF 已切换')), {once:true});
+    });
+    try {
+      const run = async () => {
+        await loaded;
+        current(owner);
+        const source = bridge().command('getPanelSource',owner.hash,owner.generation);
+        if (!source || session !== entry) throw Error('PDF 原页尚未就绪');
+        return frame.contentWindow.BrevessPanelFrame.prepare(source,{
+          hash:owner.hash, priorRecords:new Map(catalog.figures.map(row=>[row.key,row])),
+          nextFigure:() => entry.preferred,
+          onPlan: total => {entry.total=total; report(entry,'figures');},
+          onRaster: (row,source) => keepRaster(entry,row,source),
+          onFigure: id => finishFigure(entry,id)
+        });
+      };
+      return await Promise.race([run(), aborted]);
+    } finally {
+      frame.remove();
+      entry.frame = null;
+    }
+  }
+  function prepare(owner = identity()) {
+    if (!owner.hash || !bridge()?.panelCropReady) return;
+    if (session && matches(session.owner)) return session;
+    dispose();
+    const entry = {owner, controller:new AbortController(), cache:new Map(), bytes:0,
+      finished:new Set(), waiting:new Map(), preferred:'', total:0, status:null, ended:false};
+    session = entry;
+    report(entry,'scanning');
+    const prepareGeometry = async () => {
       current(owner);
-      if (session !== entry) throw new Error('提取已取消');
-      const api = frame.contentWindow.BrevessPanelFrame;
-      if (!api) throw new Error('Panel 编辑器未就绪');
-      const title = (bridge().title || '论文').replace(/\.pdf$/i,'');
-      await api.load(new File([bytes],title + '.pdf',{type:'application/pdf'}),owner.hash,preferred,true);
-      current(owner);
-      if (session !== entry) throw new Error('提取已取消');
       const catalog = await store.read(owner.hash);
       current(owner);
+      if (session !== entry) return;
+      let complete = catalog.complete;
+      if (!complete) ({complete} = await extract(entry,catalog));
+      current(owner);
+      if (session !== entry) return;
+      const indexed = complete && catalog.complete ? catalog : await store.read(owner.hash);
+      if (session !== entry) return;
       const live = globalThis.__brevessNativePdfFigures;
-      if (live?.documentHash === owner.hash) {
-        store.applyArtworkPages(live.figures,catalog,owner.hash);
+      if (live?.documentHash === owner.hash && !catalog.complete) {
+        store.applyArtworkPages(live.figures,indexed,owner.hash);
         document.dispatchEvent(new CustomEvent('brevess:pdf-figure-inventory-ready',{detail:{
           documentHash:owner.hash,documentGeneration:owner.generation,sourceRevision:live.sourceRevision,figureCount:live.figures.length}}));
       }
-      entry.done = true;
-      dispose(entry);
-      return entry;
-    })();
-    entry.ready = Promise.race([indexing,cancelled]).catch(e => { dispose(entry); throw e; });
-    return entry.ready;
+      return {catalog, complete};
+    };
+    // Identical reader tabs share durable geometry and cannot start duplicate scans.
+    const geometry = navigator.locks.request('brevess-pdf-artwork-'+owner.hash,
+      {signal:entry.controller.signal}, prepareGeometry);
+    entry.ready = geometry.then(async result => {
+      if (!result || session !== entry) return;
+      const {catalog,complete} = result;
+      const ids = new Set(catalog.figures.map(r=>r.figureId).filter(Boolean));
+      entry.total = Math.max(ids.size,entry.total);
+      let allReady=complete;
+      while (ids.size && session === entry) {
+        const id = ids.has(entry.preferred) ? entry.preferred : ids.values().next().value;
+        ids.delete(id);
+        try { await warmSaved(entry,artworkRows(catalog,id)); } catch { allReady=false; }
+        finishFigure(entry,id);
+      }
+      report(entry,allReady ? 'complete' : 'partial');
+    }).catch(error => {
+      if (session === entry) {entry.error=error; report(entry,'partial');}
+    }).finally(() => {
+      entry.ended = true;
+      for (const pending of entry.waiting.values()) pending.resolve();
+      entry.waiting.clear();
+    });
+    return entry;
+  }
+  async function waitForFigure(owner,id) {
+    let entry = prepare(owner);
+    if (entry?.ended && entry.status?.phase === 'partial') {
+      dispose();
+      entry = prepare(owner);
+    }
+    if (!entry) throw Error('PDF 原页尚未就绪');
+    if (!entry.ended && !entry.finished.has(id)) {
+      entry.preferred = id;
+      let pending=entry.waiting.get(id);
+      if (!pending) {
+        pending={};
+        pending.promise=new Promise(resolve=>{pending.resolve=resolve;});
+        entry.waiting.set(id,pending);
+      }
+      await pending.promise;
+    }
+    current(owner);
+    if (entry.error) throw entry.error;
   }
   function open(figureId = '', label = '', onAsk) {
     return globalThis.BrevessArticleFigures.openGallery({figureId,label},galleryReader(),onAsk);
@@ -76,8 +229,8 @@
     current(owner);
     let catalog = await store.read(owner.hash);
     let found = select(catalog);
-    if (!found && !catalog.complete && extract) {
-      await start(owner,figureId);
+    if (!catalog.complete && extract && (!found || (session && !session.ended && !session.finished.has(figureId)))) {
+      await waitForFigure(owner,figureId);
       catalog = await store.read(owner.hash);
       found = select(catalog);
     }
@@ -135,7 +288,11 @@
     for (const row of rows) {
       const rect = store.pageRect([0,0,1,1], row.figureBox, [1,1], row.pageSize);
       if (!rect) throw Error('这幅 Figure 的原图边界需要核对');
-      images.push(await renderArtwork(owner, row, rect, Math.ceil(maxEdge / Math.sqrt(rows.length))));
+      const warm = maxEdge <= figureEdge && cached(owner,row,'');
+      const image = warm || await renderArtwork(owner,row,rect,Math.ceil(maxEdge / Math.sqrt(rows.length)));
+      images.push({...image, panelIndex:images.length, panelRegions:row.panels.map(panel => ({
+        label:panel.label, rect:store.relative(panel.rect,rect), mask:panel.mask
+      }))});
     }
     return {name:rows[0].name, caption:rows[0].title, pages:[...new Set(rows.map(row => row.page))], images};
   }
@@ -149,7 +306,8 @@
     } else hit=await lookup(figureId,label);
     if (!hit) throw new Error('未找到唯一对应的 Panel，可打开原页补选或校正');
     const {row,panel} = hit;
-    const image = await renderArtwork(owner, row, panel.rect, edge, panel.mask);
+    const image = (edge === panelEdge && cached(owner,row,panel.label)) ||
+      await renderArtwork(owner, row, panel.rect, edge, panel.mask);
     return {...image,figureId,label:panel.label,page:row.page,name:row.name,title:row.title,
       attachmentId:store.attachmentId(owner.hash,figureId,panel.label),
       caption:panel.authorText,legend:panel.legend,needsReview:panel.needsReview,ambiguous:panel.ambiguous};
@@ -203,7 +361,7 @@
       // Keep PDF rasterization sequential and bounded to the selected plate.
       for (const panel of row.panels) {
         const thumb=await renderArtwork(owner,row,panel.rect,180,panel.mask);
-        panels.push({label:panel.label,rect:store.relative(panel.rect,full),cuts:panel.mask?.cuts || [],
+        panels.push({label:panel.label,rect:store.relative(panel.rect,full),mask:panel.mask,
           thumb:thumb.dataUrl,caption:panel.authorText,needsReview:panel.needsReview});
       }
       return {figureId:id,index,width,height,panels,expected:panels.map(p=>p.label),fingerprint:fingerprint(row)};
@@ -225,9 +383,9 @@
     return {list,labels,inspect,drawOriginal,picture:(...args)=>{current(owner);return picture(...args);}};
   }
   document.getElementById('pdfReaderPanels').addEventListener('click',() => open());
-  document.addEventListener('brevess:native-pdf-ready',() => {
-    if (session && !matches(session.owner)) dispose(session);
-  });
-  addEventListener('pagehide',() => dispose(session),{once:true});
-  globalThis.__brevessPdfPanels = {open,lookup,picture,preview,artworkAnchor,galleryReader};
+  document.addEventListener('brevess:pdf-panel-renderer-ready',() => prepare());
+  document.addEventListener('brevess:pdf-source-changing',dispose);
+  addEventListener('pagehide',dispose,{once:true});
+  globalThis.__brevessPdfPanels = {open,lookup,picture,preview,artworkAnchor,galleryReader,
+    preparationStatus: () => session?.status};
 })();

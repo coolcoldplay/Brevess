@@ -294,50 +294,12 @@ function sendError(response, error) {
   sendJson(response, Number(error?.status) || 500, { ok: false, error: value });
 }
 
-function connectPage({ url, extensionId, scopes, bridge, tokenSource, language = 'zh-CN' }) {
+function connectPage({extensionId,language}) {
   const english = String(language).startsWith('en');
-  const ui = (zh, en) => english ? en : zh;
-  const languageLink = value => { const target = new URL(url); target.searchParams.set('lang', value); return target.href; };
-  const workbench = extensionId
-    ? `chrome-extension://${extensionId}/workbench/index.html?mcpServer=${encodeURIComponent(new URL(url).origin)}&mcpToken=${encodeURIComponent(new URL(url).searchParams.get('token') || '')}`
-    : '';
-  const escaped = value => String(value).replace(/[&<>"']/gu, char => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  }[char]));
-  const json = JSON.stringify({ url, extensionId, scopes, bridge, tokenSource }, null, 2);
-  return `<!doctype html>
-<html lang="${english ? 'en' : 'zh-CN'}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${ui('BREVESS MCP 连接', 'BREVESS MCP connection')}</title>
-<style>
-body{font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:880px;margin:32px auto;padding:0 20px;color:#202020;background:#fff}
-main{background:#fff;border:1px solid #d5d5d5;padding:24px}
-code,pre{background:#f3f3f3}code{padding:2px 5px}pre{padding:14px;overflow:auto;font-size:13px}
-a.button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:32px;background:#fff;color:#202020;border:1px solid #d5d5d5;padding:6px 10px;line-height:18px;text-decoration:none;margin:8px 0}
-a.button:hover{background:#ededed;border-color:#202020}a.button:focus-visible{outline:2px solid #202020;outline-offset:3px}
-.muted{color:#666}.warn{background:#fff7e5;border-left:4px solid #d89a20;padding:10px 14px}
-@media(max-width:480px){body{margin:16px auto;padding:0 12px}main{padding:16px}a.button{max-width:100%;text-align:center}}
-</style>
-</head>
-<body><main>
-<h1>BREVESS MCP</h1>
-<nav aria-label="${ui('语言', 'Language')}"><a href="${escaped(languageLink('en'))}" lang="en">English</a> · <a href="${escaped(languageLink('zh-CN'))}" lang="zh-CN">简体中文</a></nav>
-<p>${ui('本机 MCP endpoint：', 'Local MCP endpoint:')}<code>${escaped(url.replace(/\/connect.*$/u, ''))}</code></p>
-<p>Scope：<strong>${escaped(scopes.join(', '))}</strong></p>
-${workbench ? `<p><a class="button" href="${escaped(workbench)}">${ui('打开课题工作台并配对 MCP', 'Open the workbench and pair MCP')}</a></p>` : `<p class="warn">${ui('未能从 manifest 推导扩展 ID。安装扩展后，从 Workbench 页面使用下方参数手动连接。', 'The extension ID could not be derived from the manifest. Install the extension, then connect manually from the workbench using the parameters below.')}</p>`}
-<p class="muted">${ui('连接页含短时本机 token，不会上传。请勿把此 URL 发给其他设备。Workbench 页需要保持打开；关闭后，写操作会返回', 'This page contains a temporary local token that is not uploaded. Do not send this URL to other devices. Keep the workbench open; when it closes, write operations return')} <code>BRIDGE_UNAVAILABLE</code>${ui('，不会静默重试。', ' without retrying silently.')}</p>
-<h2>${ui('当前状态', 'Current status')}</h2><pre>${escaped(json)}</pre>
-<h2>${ui('Bridge 参数', 'Bridge parameters')}</h2>
-<pre>mcpServer=${escaped(url.replace(/\/connect.*$/u, ''))}
-mcpToken=${escaped(new URL(url).searchParams.get('token') || '')}</pre>
-<p class="muted">${ui('Token 文件：', 'Token file:')}<code>${escaped(tokenSource)}</code></p>
-</main></body></html>`;
+  const link = /^[a-p]{32}$/.test(extensionId || '') ? 'chrome-extension://' + extensionId + '/workbench/index.html' : '';
+  const label = english ? 'Open BREVESS connection settings to pair through the local companion. For a standalone server, enter its loopback address and its private token separately in extension settings. The server terminal identifies the token file.' : '打开 BREVESS 扩展的连接管理，通过本机配套完成配对。单独启动服务时，在扩展的手动配对中分别填写本机服务地址和令牌。服务终端列出令牌文件的位置。';
+  return '<!doctype html><html><meta charset="utf-8"><title>BREVESS MCP</title><h1>BREVESS MCP</h1><p>' + label + '</p>' +
+    (link ? '<a href="' + link + '">BREVESS Workbench</a>' : '') + '</html>';
 }
 
 function namespaceProxyMessage(message, clientId, restore = false) {
@@ -369,6 +331,10 @@ function createHttpServer(options) {
   const server = http.createServer(async (request, response) => {
     if (process.env.BREVESS_MCP_DEBUG === '1') {
       process.stderr.write(`[mcp-http] ${request.method} ${(request.url || '/').split('?')[0]}\n`);
+    }
+    const port = request.socket.localPort;
+    if (!['127.0.0.1','localhost','[::1]'].some(host => request.headers.host === host + ':' + port)) {
+      sendJson(response, 403, { error:'invalid_host' }); return;
     }
     if (!applyCors(request, response, extensionIds)) return;
     if (request.method === 'OPTIONS') {
@@ -402,6 +368,7 @@ function createHttpServer(options) {
         return;
       }
       if ((request.method === 'GET' || request.method === 'POST') && requestUrl.pathname === '/health') {
+        try { hub.authorize(bearerToken(request)); } catch { sendJson(response, 200, {ok:true,server:{name:SERVER_NAME,version:SERVER_VERSION}}); return; }
         sendJson(response, 200, {
           ok: true,
           server: { name: SERVER_NAME, version: SERVER_VERSION },
@@ -413,21 +380,7 @@ function createHttpServer(options) {
         return;
       }
       if (request.method === 'GET' && requestUrl.pathname === '/connect') {
-        const supplied = requestUrl.searchParams.get('token') || '';
-        try {
-          hub.authorize(supplied);
-        } catch (error) {
-          sendJson(response, 401, { ok: false, error: publicError(error) });
-          return;
-        }
-        const html = connectPage({
-          url: `${base}/connect?token=${encodeURIComponent(token)}`,
-          extensionId,
-          scopes: allowWrite ? ['read', 'write'] : ['read'],
-          bridge: hub.status(),
-          tokenSource: connectPagePath,
-          language: requestUrl.searchParams.get('lang') || (/^en\b/i.test(String(request.headers['accept-language'] || '')) ? 'en' : 'zh-CN')
-        });
+        const html = connectPage({url:base+'/connect',extensionId,language:requestUrl.searchParams.get('lang') || 'zh-CN'});
         response.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
@@ -516,7 +469,7 @@ function createHttpServer(options) {
         return;
       }
       if (request.method === 'GET' && requestUrl.pathname === '/sse') {
-        const supplied = requestUrl.searchParams.get('token') || bearerToken(request);
+        const supplied = bearerToken(request);
         hub.authorize(supplied);
         const sessionId = crypto.randomUUID();
         response.writeHead(200, {
@@ -672,7 +625,6 @@ async function start(options = {}) {
   port = typeof address === 'object' && address ? address.port : port;
   baseUrl = `http://${parsed.host}:${port}`;
   const tokenlessConnectUrl = `${baseUrl}/connect`;
-  const connectUrl = `${tokenlessConnectUrl}?token=${encodeURIComponent(tokenState.token)}`;
   hub.connectUrl = tokenlessConnectUrl;
   protocol.connectUrl = tokenlessConnectUrl;
   process.stderr.write([
@@ -680,7 +632,7 @@ async function start(options = {}) {
     `[${SERVER_NAME}] scopes ${parsed.allowWrite ? 'read,write' : 'read'}`,
     `[${SERVER_NAME}] bridge protocol ${BRIDGE_PROTOCOL_VERSION}`,
     `[${SERVER_NAME}] token file ${tokenState.source}`,
-    `[${SERVER_NAME}] connect ${tokenlessConnectUrl} (pair through the local companion)`,
+    `[${SERVER_NAME}] connect ${tokenlessConnectUrl} (pair in extension settings with the local companion or the separate token)`,
     parsed.transport === 'http' ? '' : `[${SERVER_NAME}] stdio ready`,
     ''
   ].filter(Boolean).join('\n'));

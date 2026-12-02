@@ -1,0 +1,10 @@
+.library-classification { width:min(430px,calc(100% - 24px)); max-height:calc(100dvh - 28px); box-sizing:border-box; padding:18px; border:1px solid var(--bv-line,#d5d8d9); border-radius:12px; background:var(--bv-surface,#fff); color:var(--bv-ink,#222); font:14px/1.45 system-ui; overflow:auto }
+.library-classification::backdrop { background:#17212d55 }
+.library-classification h2 { margin:0 0 10px; font-size:18px }.library-classification h3 { margin:15px 0 6px; font-size:14px }
+.library-classification input[type=search] { width:100%; padding:7px 9px; border:1px solid #cdd1d3; border-radius:6px; background:inherit; color:inherit }
+.classification-options { display:flex; flex-wrap:wrap; align-content:start; gap:5px; padding:6px 1px; max-height:150px; overflow:auto }
+.library-classification button { font:inherit; cursor:pointer; color:inherit; background:inherit; border:1px solid #cdd1d3; padding:5px 9px; border-radius:6px }
+.classification-options button { font-size:13px }.classification-options small { margin-left:4px; opacity:.7; font-size:10px }
+.library-classification button[aria-pressed=true],.library-classification button.primary { background:#25282a; color:#fff; border-color:#25282a }
+.classification-title { overflow-wrap:anywhere; margin:0 0 8px; max-height:4em; overflow:auto }.classification-status,.classification-title { font-size:12px; color:var(--bv-muted,#616a72) }
+.classification-page { display:flex; align-items:center; gap:6px }.library-classification footer { position:static; display:flex; justify-content:flex-end; gap:8px; padding:8px 0 0; height:auto; background:inherit; border:0 }

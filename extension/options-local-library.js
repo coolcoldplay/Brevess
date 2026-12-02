@@ -61,7 +61,7 @@
     const heading = element('div', 'local-library__heading'), copy = element('div');
     copy.append(element('h3', '', '本机阅读资料与缩略词'), element('p', '', '文献搜索、标签与附件请到文献总库。这里保留本机阅读资料概况与全局缩略词管理。'));
     const actions = element('div', 'local-library__heading-actions');
-    const add = button('新增缩略词', 'button secondary compact-button', () => openAbbreviationEditor(root)); add.dataset.libraryAdd = '';
+    const add = button('新增词条', 'button secondary compact-button', () => openAbbreviationEditor(root)); add.dataset.libraryAdd = '';
     actions.append(workbenchLink(), add, button('刷新', 'button quiet compact-button', () => load(root))); heading.append(copy, actions);
     const tabs = element('div', 'local-library__tabs'); tabs.setAttribute('role', 'tablist');
     for (const [kind, label] of [['articles', '本机阅读资料'], ['abbreviations', '全局缩略词']]) {
@@ -119,12 +119,11 @@
     editor.replaceChildren();
     editor.hidden = false;
     const form = element('form', 'local-library__editor-form');
-    const title = element('h4', '', item ? `编辑 ${item.abbreviation}` : '新增缩略词');
+    const title = element('h4', '', item ? `编辑 ${item.abbreviation || item.fullName}` : '新增词条');
     const abbreviationLabel = element('label');
-    abbreviationLabel.append(element('span', '', '缩写'));
+    abbreviationLabel.append(element('span', '', '缩写（可选）'));
     const abbreviation = element('input');
     abbreviation.name = 'abbreviation';
-    abbreviation.required = true;
     abbreviation.maxLength = 30;
     abbreviation.value = item?.abbreviation || '';
     abbreviation.disabled = Boolean(item);
@@ -138,12 +137,18 @@
     fullName.value = item?.fullName || '';
     fullNameLabel.append(fullName);
     const meaningLabel = element('label');
-    meaningLabel.append(element('span', '', '中文释义（可选）'));
+    meaningLabel.append(element('span', '', '中文全称'));
     const meaning = element('input');
     meaning.name = 'meaningZh';
     meaning.maxLength = 240;
     meaning.value = item?.meaningZh || '';
     meaningLabel.append(meaning);
+    const definitionLabel = element('label');
+    definitionLabel.append(element('span', '', '含义'));
+    const definition = element('textarea');
+    definition.name = 'definitionZh'; definition.rows = 2; definition.maxLength = 1000;
+    definition.value = item?.definitionZh || '';
+    definitionLabel.append(definition);
     const hiddenLabel = element('label', 'local-library__visibility-choice');
     const hidden = element('input');
     hidden.type = 'checkbox';
@@ -159,7 +164,7 @@
     const save = element('button', 'button primary compact-button', item ? '保存修改' : '添加');
     save.type = 'submit';
     actions.append(save);
-    form.append(title, abbreviationLabel, fullNameLabel, meaningLabel, hiddenLabel, error, actions);
+    form.append(title, abbreviationLabel, fullNameLabel, meaningLabel, definitionLabel, hiddenLabel, error, actions);
     form.addEventListener('submit', async event => {
       event.preventDefault();
       save.disabled = true;
@@ -167,11 +172,11 @@
       try {
         await mutateAbbreviation(item ? {
           action: 'update', entryId: item.id,
-          fullName: fullName.value, meaningZh: meaning.value,
+          fullName: fullName.value, meaningZh: meaning.value, definitionZh: definition.value,
           hiddenFromReading: hidden.checked
         } : {
           action: 'create', abbreviation: abbreviation.value,
-          fullName: fullName.value, meaningZh: meaning.value,
+          fullName: fullName.value, meaningZh: meaning.value, definitionZh: definition.value,
           hiddenFromReading: hidden.checked
         });
         editor.hidden = true;
@@ -184,7 +189,7 @@
       }
     });
     editor.append(form);
-    (item ? fullName : abbreviation).focus();
+    fullName.focus();
   }
 
   function renderAbbreviations(container, items) {
@@ -203,7 +208,7 @@
     const body = element('tbody');
     items.forEach(item => {
       const itemRow = element('tr');
-      itemRow.append(userElement('td', 'local-library__abbr', item.abbreviation));
+      itemRow.append(userElement('td', 'local-library__abbr', item.abbreviation || '—'));
       itemRow.append(userElement('td', 'local-library__full-name', item.fullName));
       itemRow.append(userElement('td', 'local-library__meaning', item.meaningZh || '—'));
       itemRow.append(element('td', 'local-library__date', date(item.firstImportedAt)));
@@ -213,7 +218,7 @@
       const visibility = element('input');
       visibility.type = 'checkbox';
       visibility.checked = item.hiddenFromReading !== true;
-      visibility.setAttribute('aria-label', `${item.abbreviation} 在阅读文献时显示`);
+      visibility.setAttribute('aria-label', `${item.abbreviation || item.fullName} 在阅读文献时显示`);
       visibility.addEventListener('change', async () => {
         visibility.disabled = true;
         try {
@@ -300,7 +305,7 @@
       manage.append(button('编辑', 'button quiet compact-button', () =>
         openAbbreviationEditor(root, item)));
       manage.append(button('删除', 'button quiet compact-button', async () => {
-        if (!globalThis.confirm(text(`从全局词库删除 ${item.abbreviation}？`))) return;
+        if (!globalThis.confirm(text(`从全局词库删除 ${item.abbreviation || item.fullName}？`))) return;
         try {
           await mutateAbbreviation({ action: 'delete', entryId: item.id });
           await load(root);

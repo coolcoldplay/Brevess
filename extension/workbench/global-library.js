@@ -44,6 +44,14 @@
     if (docs.some(doc => doc.hasOfflineSnapshot === true && doc.offlineSnapshotStatus === 'complete')) return 'complete';
     return docs.some(doc => doc.workspaceId) ? 'partial' : 'missing';
   }
+  function radarBibliography(paper, source) {
+    const records=[paper,...(paper.sourceRecords||[])];
+    const pmid=records.map(r=>(r.source||source)==='pubmed'?r.id:r.pmid||/^epmc:MED:(\d+)$/u.exec(r.id||'')?.[1]).find(id=>/^\d+$/u.test(id||''))||'';
+    return {title:paper.title,authors:authorText(paper.authors),journal:paper.journal||'',
+      publicationDate:paper.publicationDate||paper.createdDay||'', doi:records.find(r=>r.doi)?.doi||'',pmid:String(pmid),
+      abstract:paper.abstract||(paper.abstractSections||[]).map(s=>[s.label,s.text].filter(Boolean).join(' ')).filter(Boolean).join('\n'),
+      url:source==='pubmed'?`https://pubmed.ncbi.nlm.nih.gov/${paper.id}/`:paper.url||''};
+  }
   function radarReadPapers(state) {
     const result = [];
     for (const radar of Array.isArray(state?.radars) ? state.radars : []) {
@@ -55,15 +63,9 @@
           kind: 'radar',
           sourceKind: 'radar',
           stableId: doiKey(paper.doi) || pmidFrom(paper.id) || titleKey(paper.title),
-          pmid: radar.source==='pubmed'?paper.id:'',
-          title: paper.title || `PMID ${paper.id}`,
-          authors: authorText(paper.authors),
-          journal: paper.journal || '',
-          publicationDate: paper.publicationDate || paper.createdDay || '',
+          ...radarBibliography(paper,paper.source||radar.source),
+          queueSourceId:'reading-queue:'+encodeURIComponent((paper.source||radar.source)+':'+paper.id),
           year: String(paper.publicationDate || paper.createdDay || '').slice(0, 4),
-          doi: paper.doi || '',
-          abstract: paper.abstract || '',
-          url: radar.source==='pubmed'?`https://pubmed.ncbi.nlm.nih.gov/${paper.id}/`:paper.url,
           radarId: radar.id,
           radarRevision: revision.number,
           radarRead: true,
@@ -183,6 +185,7 @@
     authorText,
     localStatus,
     radarReadPapers,
+    radarBibliography,
     mergeGlobalLibrary,
     filterEntries,
     createGlobalLibraryReader

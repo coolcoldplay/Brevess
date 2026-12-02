@@ -34,7 +34,7 @@ if(m.command==='READING_OUTLINE_DEFAULT'){if(!reading)throw Error('READING_UNAVA
 if(m.command==='READING_VIEW'){if(!reading)throw Error('READING_UNAVAILABLE');return reading.setOriginalView(m.original,m.session);}
 if(m.command==='READING_LOCATE_SOURCE')return reading.locateSource(m.ref,m.quote);if(m.command==='READING_SELECTION')return reading?.selection()||null;if(m.command==='READING_VALIDATE_PLAN')return reading.validatePlan(m.plan,{reusable:m.reusable!==false});if(m.command==='READING_VALIDATE_MODULE')return reading.validateModule(m.module);if(m.command==='GENERALIZATION_STATUS')return {session:engine.session(),plan:engine.previewPlan(),verified:engine.status()?.verified===true};if(m.command==='READING_SNAPSHOT')return reading?.snapshot()||{groups:[]};if(m.command==='READING_SOURCE')return reading.source(m.ref);if(m.command==='READING_LOCATE')return reading.locate(m.ref);if(m.command==='READING_RELOAD'){engine.undo();reading?.setPreview(false);page.clear();return send('PAGE_CHANGED').then(()=>reloadReading()).then(()=>send('AUTO'));}
 if(m.command==='NORMALIZE_PLAN'){if(m.session!==engine.session())throw Error('DOCUMENT_CHANGED');return engine.normalizePlan(m.plan);}
-if(m.command==='UX_OUTLINE')return engine.outlineProjection();if(m.command==='UX_OUTLINE_LOCATE')return engine.locateOutline(m.ref);
+if(m.command==='UX_HEADING_GROUPS')return engine.headingGroups();if(m.command==='UX_OUTLINE')return engine.outlineProjection();if(m.command==='UX_OUTLINE_LOCATE')return engine.locateOutline(m.ref);
 if(m.command==='TOOL')return engine.query(m.tool,m.args);
 if(m.command==='UX_PICK')return page.pick();if(m.command==='UX_FINISH_PICK')return page.finishPick();
 if(m.command==='UX_TARGETS')return page.setTargets(m.targets||[]);

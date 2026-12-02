@@ -301,3 +301,10 @@ button.wfg-send-running::after { content:'';position:absolute;inset:3px;border:2
 .wfg-script-card details { margin:6px 0; }
 
 #articleChatForm:has([data-filter-editing=true]) :is([data-compare-sources], [data-compare-status], #articleChatContextScopes, [data-add-sources]) { display:none; }
+
+#navigationOutlinePreview { margin: 6px 0; padding: 8px; border: 1px solid var(--swiss-line, #ddd); border-radius: 6px; }
+.wfg-outline-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.wfg-outline-preview-tree { max-height: 220px; overflow: auto; }
+.wfg-outline-preview-tree ul { margin: 3px 0; padding-inline-start: 14px; list-style: none; }
+.wfg-outline-preview-tree > ul { padding-inline-start: 0; }
+.wfg-outline-preview-tree button { text-align: start; }

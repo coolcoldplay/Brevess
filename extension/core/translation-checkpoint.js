@@ -12,7 +12,8 @@
   }
   function stableBinding(value) {
     const url = navigationIdentity(value?.pageUrl || value?.navigationIdentity || value?.url);
-    if (!/^https?:\/\//u.test(url)) return null;
+    const pdf = /^brevess-pdf:sha256:([a-f0-9]{64})$/iu.exec(url);
+    if (!/^https?:\/\//u.test(url) && !(pdf && pdf[1] === String(value?.documentHash || '').replace(/^sha256:/iu,''))) return null;
     return { url, ...(typeof value?.documentHash === 'string' && value.documentHash
       ? { documentHash: value.documentHash } : {}) };
   }
@@ -35,15 +36,19 @@
     if (!Array.isArray(value) || value.length > 2000 || JSON.stringify(value).length > 200000) throw error('TRANSLATION_INVALID_REQUEST');
     let end = 0;
     return value.flatMap(item => {
-      if (!item || Object.keys(item).some(key => !['sourceStart','sourceEnd','text','displayText'].includes(key)) ||
+      if (!item || Object.keys(item).some(key => !['sourceStart','sourceEnd','text','displayText','script'].includes(key)) ||
           !Number.isSafeInteger(item.sourceStart) || item.sourceStart < end || !Number.isSafeInteger(item.sourceEnd) ||
           item.sourceEnd <= item.sourceStart || item.sourceEnd > sourceText.length ||
           typeof item.text !== 'string' || item.text !== sourceText.slice(item.sourceStart, item.sourceEnd) ||
-          typeof item.displayText !== 'string') throw error('TRANSLATION_INVALID_REQUEST');
+          typeof item.displayText !== 'string' || (item.script !== undefined && !['sup','sub'].includes(item.script))) throw error('TRANSLATION_INVALID_REQUEST');
       end = item.sourceEnd;
       const displayText = item.displayText.trim();
-      return !displayText || displayText === item.text ? [] : [{sourceStart:item.sourceStart, sourceEnd:item.sourceEnd, text:item.text, displayText}];
+      return !displayText || (!item.script && displayText === item.text) ? [] : [{sourceStart:item.sourceStart, sourceEnd:item.sourceEnd, text:item.text, displayText, ...(item.script ? {script:item.script} : {})}];
     });
+  }
+  function terminalCitation(source, span) {
+    return span?.script === 'sup' && /\d/u.test(span.text.normalize('NFKC')) && /^[\d\s,;，；–—\-\[\]]+$/u.test(span.text.normalize('NFKC')) &&
+      /[.!?。！？]["'”’)]?\s*$/u.test(source.slice(Math.max(0, span.sourceStart - 16), span.sourceStart));
   }
   function sliceScientificContext(sourceText, value, start, end) {
     return normalizeScientificContext(sourceText, value).flatMap(item => {
@@ -92,7 +97,7 @@
       const { key, documentBinding } = await keyFor(binding, engineSignature);
       const saved = (await storage.get(key))?.[key];
       if (!saved) return { version: VERSION, documentBinding, engineSignature, revision: 0, translations: [] };
-      if (saved.version !== VERSION || JSON.stringify(saved.documentBinding) !== JSON.stringify(documentBinding) || saved.engineSignature !== engineSignature) {
+      if (saved.version !== VERSION || JSON.stringify(stableBinding(saved.documentBinding)) !== JSON.stringify(documentBinding) || saved.engineSignature !== engineSignature) {
         throw error('TRANSLATION_CHECKPOINT_IDENTITY_MISMATCH');
       }
       return { version: VERSION, documentBinding, engineSignature, revision: Number(saved.revision) || 0,
@@ -101,7 +106,7 @@
     function write(binding, engineSignature, incoming, { expectedRevision } = {}) { return serialize(async () => {
       const { key, documentBinding } = await keyFor(binding, engineSignature);
       const saved = (await storage.get(key))?.[key];
-      if (saved && (saved.version !== VERSION || JSON.stringify(saved.documentBinding) !== JSON.stringify(documentBinding) || saved.engineSignature !== engineSignature)) {
+      if (saved && (saved.version !== VERSION || JSON.stringify(stableBinding(saved.documentBinding)) !== JSON.stringify(documentBinding) || saved.engineSignature !== engineSignature)) {
         throw error('TRANSLATION_CHECKPOINT_IDENTITY_MISMATCH');
       }
       if (expectedRevision !== undefined && expectedRevision !== (Number(saved?.revision) || 0)) throw error('TRANSLATION_CHECKPOINT_REVISION_STALE');
@@ -125,5 +130,5 @@
     }); }
     return { read, write };
   }
-  return { VERSION, LOCAL_SIGNATURE, stableBinding, sourceKey, normalizeEntry, createStore, normalizeScientificContext, sliceScientificContext };
+  return { VERSION, LOCAL_SIGNATURE, stableBinding, sourceKey, normalizeEntry, createStore, terminalCitation, normalizeScientificContext, sliceScientificContext };
 });

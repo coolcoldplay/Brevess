@@ -48,10 +48,10 @@
     const scope=selectScope(s,request),question=String(request.question||'').trim();
     if(!question||question.length>8000)fail('WEB_QUESTION_REQUIRED');
     const maximum=Math.max(1000,Math.min(120000,Number(request.maxCharacters)||18000));
-    const header=JSON.stringify({kind:s.kind,title:s.title,sourceUrl:s.sourceUrl,scope:request.scope,question,loadedOnly:true});
+    const header=JSON.stringify({kind:s.kind,scope:request.scope,question,loadedOnly:true});
     const terms=question.toLocaleLowerCase().split(/[\s，。？！,.?!]+/).filter(t=>t.length>1);
     const ranked=scope.blocks.map((b,i)=>({b,i,score:terms.reduce((n,t)=>n+(b.text.toLocaleLowerCase().includes(t)?1:0),0)})).sort((a,b)=>b.score-a.score||a.i-b.i);
-    const eligibleHistory=(request.history||[]).filter(t=>(!t.status||t.status==='complete')&&String(t.answer||t.text||'').trim()&&t.sourceUrl===s.sourceUrl&&t.sourceRevision===s.revision&&
+    const eligibleHistory=(request.scope === 'page' ? request.history||[] : []).filter(t=>(!t.status||t.status==='complete')&&String(t.answer||t.text||'').trim()&&t.sourceUrl===s.sourceUrl&&t.sourceRevision===s.revision&&
       Array.isArray(t.sources)&&t.sources.every(ref=>scope.blocks.some(b=>b.id===ref.id&&(b.sourceText||b.text)===(ref.sourceText||ref.text))));
     const history=[];let historySize=0;
     for(const turn of eligibleHistory.slice(-12).reverse()){

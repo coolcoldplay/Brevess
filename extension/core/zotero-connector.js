@@ -88,7 +88,7 @@
         const response = await fetchImpl(`${baseUrl}${endpoint}`, {
           method: data === undefined ? 'GET' : 'POST', headers,
           body,
-          cache: 'no-store', signal: controller.signal
+          cache: 'no-store', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal
         });
         const responseBody = await readResponse(response);
         if (!response.ok) throw zoteroError('ZOTERO_IMPORT_FAILED',
@@ -115,12 +115,12 @@
 
   async function selectedZoteroTarget(options = {}) {
     const response = await requestZotero('getSelectedCollection', {
-      switchToReadableLibrary: true
+      switchToReadableLibrary: false
     }, options);
     const value = response.body && typeof response.body === 'object'
       ? response.body : {};
     const target = value.id ? `C${Number(value.id)}` : `L${Number(value.libraryID)}`;
-    if (!/^[CL]\d+$/.test(target) || value.libraryEditable === false) {
+    if (!/^[CL]\d+$/.test(target) || value.libraryEditable === false || value.editable === false) {
       throw zoteroError('ZOTERO_LIBRARY_READ_ONLY', 'The selected Zotero library is read-only');
     }
     if (value.filesEditable === false) {
@@ -132,6 +132,7 @@
     return {
       target,
       libraryID: Number(value.libraryID) || 0,
+      targets: Array.isArray(value.targets) ? value.targets : [],
       libraryName: String(value.libraryName || ''),
       collectionID: value.id === null ? null : Number(value.id),
       collectionName: String(value.name || ''),
@@ -167,7 +168,22 @@
         utf8Bytes(chatNoteHtml) > MAX_NOTE_BYTES || utf8Bytes(readingNoteHtml) > MAX_NOTE_BYTES) {
       throw zoteroError('ZOTERO_NOTE_TOO_LARGE', 'A Zotero child note exceeds 8 MB');
     }
+    const metadata = input.article || {};
+    const article = { title, url: parsed.href };
+    for (const field of ['publicationTitle', 'date', 'volume', 'issue', 'pages', 'ISSN']) {
+      if (metadata[field]) article[field] = String(metadata[field]).trim().slice(0, 1000);
+    }
+    const doi = String(metadata.DOI || input.doi || '').trim().replace(/^doi:\s*/i, '')
+      .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
+    if (/^10\.\d{4,9}\/[^\s<>]+$/i.test(doi)) article.DOI = doi;
+    article.creators = (Array.isArray(metadata.authors) ? metadata.authors : []).slice(0, 400)
+      .map(name => String(name).trim().slice(0, 300)).filter(Boolean).map(name => {
+        const comma = name.indexOf(',');
+        if (comma > 0) return { creatorType: 'author', lastName: name.slice(0, comma).trim(), firstName: name.slice(comma + 1).trim() };
+        return { creatorType: 'author', name };
+      });
     return {
+      article,
       title,
       url: parsed.href,
       snapshotContent,
@@ -193,6 +209,7 @@
       const digest = await subtle.digest('SHA-256', new TextEncoder().encode(value[key]));
       parts.push(Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''));
     }
+    parts.push(JSON.stringify(value.article));
     return parts.join(':');
   }
 
@@ -222,17 +239,33 @@
       state.sessionID = randomSessionId();
       const requestOptions = { ...options, zoteroVersion: ping.version || target.zoteroVersion || options.zoteroVersion };
       const itemKey = `sci-reader-item-${state.sessionID}`;
-      await phase('items', postStarted => requestZotero('saveItems', {
-        sessionID: state.sessionID, uri: value.url,
-        items: [{ id: itemKey, itemType: 'webpage', title: value.title, url: value.url,
-          accessDate: new Date().toISOString(), tags: [{ tag: 'Brevess' }, { tag: '增强网页快照' }], notes }]
-      }, { ...requestOptions, [POST_START]: postStarted }), 'itemState');
-      await phase('snapshot', postStarted => requestZotero('saveSingleFile', {
-        sessionID: state.sessionID, items: [{ id: itemKey }], snapshotContent: value.snapshotContent,
-        url: value.url, title: `${value.title} — Brevess 增强快照`
-      }, { ...requestOptions, [POST_START]: postStarted }), 'snapshotState');
+      let receipt = {};
+      if (value.article.DOI) {
+        const local = globalThis.BrevessZoteroLocal || (typeof require === 'function' && require('./zotero-local-api.js'));
+        state.stage = 'items'; emit('items', 'started');
+        receipt = await local.save({ target, article:value.article, snapshotContent:value.snapshotContent,
+          notes:notes.map(entry => entry.note), options:requestOptions,
+          checkTarget:async () => {
+            const current = await selectedZoteroTarget(requestOptions);
+            if (current.target !== target.target || current.libraryID !== target.libraryID) throw Error('Zotero 目标合集已切换，请重试。');
+          },
+          started:() => {state.itemState='unknown';},
+          metadataSaved:count => {state.itemState='confirmed';state.notesAttached=count;state.stage='snapshot';emit('snapshot','started');}
+        });
+        state.snapshotState='confirmed'; emit('snapshot','completed');
+      } else {
+        await phase('items', postStarted => requestZotero('saveItems', {
+          sessionID: state.sessionID, uri: value.url,
+          items: [{ id: itemKey, itemType: 'journalArticle', ...value.article,
+            accessDate: new Date().toISOString(), tags: [{ tag: 'Brevess' }, { tag: '增强网页快照' }], notes }]
+        }, { ...requestOptions, [POST_START]: postStarted }), 'itemState');
+        await phase('snapshot', postStarted => requestZotero('saveSingleFile', {
+          sessionID: state.sessionID, items: [{ id: itemKey }], snapshotContent: value.snapshotContent,
+          url: value.url, title: `${value.title} — Brevess 增强快照`
+        }, { ...requestOptions, [POST_START]: postStarted }), 'snapshotState');
+      }
       state.stage = 'complete'; emit('complete', 'completed');
-      return { imported: true, ...state, zoteroVersion: ping.version || target.zoteroVersion,
+      return { imported: true, reused: Boolean(receipt.reused), parentKey: receipt.parentKey, attachmentKey: receipt.attachmentKey, ...state, zoteroVersion: ping.version || target.zoteroVersion,
         target: target.target, libraryName: target.libraryName, collectionName: target.collectionName,
         snapshotAttached: true, noteAttached: notes.length > 0, notesAttached: notes.length,
         figureNoteAttached: Boolean(value.figureNoteHtml), chatNoteAttached: Boolean(value.chatNoteHtml), readingNoteAttached: Boolean(value.readingNoteHtml) };
@@ -251,7 +284,7 @@
     if (!operationId) return performEnhancedSnapshotSave(value, options, '');
     const existing = operations.get(operationId);
     if (existing) {
-      if (existing.title !== value.title || existing.url !== value.url || (existing.input &&
+      if (existing.title !== value.title || existing.url !== value.url || (existing.input && JSON.stringify(existing.input.article) !== JSON.stringify(value.article)) || (existing.input &&
           ['snapshotContent', 'figureNoteHtml', 'chatNoteHtml', 'readingNoteHtml'].some(key => existing.input[key] !== value[key])) ||
           (!existing.input && await payloadIdentity(value) !== await existing.identity)) {
         throw zoteroError('ZOTERO_OPERATION_CONFLICT', 'A Zotero operation cannot be reused for different material', { retrySafe: false, operationId });

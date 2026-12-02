@@ -29,6 +29,27 @@ const {
 } = require('../extension/core/article-extractor.js');
 const { extractArticleFigures } = require('../extension/core/figure-extractor.js');
 
+test('Frontiers figure owners accept F1 and fig1 while rejecting mismatched ordinals', () => {
+  const { articleCaptionSource } = require('../extension/core/article-extractor.js');
+  const legend = { tagName: 'FIGCAPTION', textContent: 'Example chart caption.',
+    ownerDocument: { location: { hostname: 'www.frontiersin.org' } },
+    closest: selector => selector === '.ArticleFigure' ? owner : null };
+  const title = { textContent: 'Figure 1' };
+  const image = { getAttribute: () => 'Figure 1' };
+  const owner = { id: 'F1', querySelectorAll: selector =>
+    ({ '.ArticleFigure__title': [title], figcaption: [legend], img: [image] }[selector] || []) };
+  for (const id of ['F1', 'fig1']) {
+    owner.id = id;
+    const caption = articleCaptionSource(legend);
+    assert.equal(caption.sourceIdentity, id);
+    assert.equal(caption.text, 'Figure 1 Example chart caption.');
+  }
+  for (const id of ['fig2', 'sidebar-fig1', 'fig1a']) {
+    owner.id = id;
+    assert.equal(articleCaptionSource(legend), null);
+  }
+});
+
 test('rejects a title-complete outline that captures only a small fraction of the article body', () => {
   const headings = ['Abstract', 'Introduction', 'Results', 'Discussion', 'Methods'];
   const outlineRecords = headings.flatMap((title, index) => [{

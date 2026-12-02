@@ -132,8 +132,9 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
             for (const mark of group) {
               mark.style.setProperty('--sci-manual-color', pastelColor(color));
               const label = row.source.categorySnapshot?.name || row.source.categoryName || row.source.categoryId || '';
-              mark.title = row.text || label;
-              mark.setAttribute('aria-label', [label,row.text || row.source.quote].filter(Boolean).join(' · '));
+              const privateReader = /^(chrome|moz)-extension:$/.test(doc.location?.protocol || '');
+              mark.title = privateReader ? row.text || label : 'BREVESS';
+              mark.setAttribute('aria-label', privateReader ? [label,row.text || row.source.quote].filter(Boolean).join(' · ') : 'BREVESS');
             }
           } else if (registry && win.Highlight) {
             if (!colors.has(color)) colors.set(color, []);

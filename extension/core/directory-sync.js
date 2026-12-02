@@ -669,6 +669,7 @@
   function createDirectorySync({
     handleStore = createMemoryDirectoryHandleStore(),
     queueStore = createMemorySyncQueue(),
+    workspaceAssetStore,
     sourceId = 'extension',
     assetImporter = async () => ({ imported: false, reason: 'unsupported' }),
     bundleExporter = async () => ({ schemaVersion: 1 }),
@@ -1318,6 +1319,37 @@
         enqueueWorkspaceAssetNow(workspaceInput, relativePath, input, metadata));
     }
 
+    // Record the source reference without touching the optional filesystem.
+    // A worker restart, missing permission or failed disk read leaves it pending.
+    async function deferWorkspaceAsset(workspace, relativePath) {
+      const location = workspaceAssetPath(workspace, relativePath);
+      if (!workspaceAssetStore?.getAsset || !workspaceAssetStore?.getWorkspace) fail('WORKSPACE_STORE_UNAVAILABLE');
+      await queueStore.put({
+        type: 'workspace-mirror',
+        relativePath: location.rootPath + '/.pending-mirror/' + location.assetPath,
+        workspaceId: location.manifest.workspaceId,
+        workspaceGeneration: location.manifest.workspaceGeneration,
+        assetPath: location.assetPath
+      });
+    }
+
+    function materializeWorkspaceMirror(item) {
+      return serializeWorkspaceMutation(async () => {
+        if ((await queueStore.get(item.relativePath))?.queueRevision !== item.queueRevision) return;
+        const workspace = await workspaceAssetStore.getWorkspace(item.workspaceId);
+        if (workspace && !workspace.deletionPending && workspace.workspaceGeneration === item.workspaceGeneration) {
+          const asset = await workspaceAssetStore.getAsset(workspace.workspaceId, item.assetPath);
+          if (asset && asset.workspaceGeneration === workspace.workspaceGeneration) {
+            await enqueueWorkspaceAssetNow(workspace, item.assetPath, asset.content, {
+              revision: asset.revision, contentHash: asset.contentHash, updatedAt: asset.updatedAt,
+              advanceFromDirectory: true, workspaceGeneration: workspace.workspaceGeneration
+            });
+          }
+        }
+        await queueStore.remove(item.relativePath, item.queueRevision);
+      });
+    }
+
     async function readWorkspaceAsset(workspaceInput, relativePath) {
       const location = workspaceAssetPath(workspaceInput, relativePath);
       const result = await readJson(location.fullPath);
@@ -1753,8 +1785,25 @@
         result.pendingCount = (await queueStore.getAll()).length;
         return result;
       }
-      const items = await queueStore.getAll();
+      let items = await queueStore.getAll();
+      const mirrors = items.filter(item => item.type === 'workspace-mirror');
+      for (const item of mirrors) {
+        try {
+          await materializeWorkspaceMirror(item);
+        } catch (error) {
+          result.failed = 1;
+          Object.assign(result, await recordFailure(error, item.assetPath));
+          result.errorCode = result.code;
+          result.errorName = result.name;
+          result.pendingCount = (await queueStore.getAll()).length;
+          return result;
+        }
+      }
+      // Include the asset, manifest and index enqueued during materialization.
+      // A newer intent belongs to the next pass and must never be written as a file.
+      if (mirrors.length) items = await queueStore.getAll();
       for (const item of items) {
+        if (item.type === 'workspace-mirror') continue;
         try {
           const guardedArchive = typeof queueStore.withCurrentArchive === 'function' && queuedArticleArchive(item);
           const preserveArchiveConflict = async () => {
@@ -2236,6 +2285,7 @@
       // reader has not selected a directory for its optional disk copy.
       readCommittedArticleArchive: identity => readQueuedOrDiskJson(shared.articleArchiveRelativePath(identity)),
       enqueueWorkspaceAsset,
+      deferWorkspaceAsset,
       clearWebReadingBackup,
       removeSelectedWorkspaceFiles,
       enqueueWorkspaceBinary,
@@ -2246,7 +2296,7 @@
       listWorkspaceManifests,
       rebuildIndex,
       rebuildWorkspaceIndex,
-      cancelWorkspaceQueue,
+      cancelWorkspaceQueue: workspace => serializeWorkspaceMutation(() => cancelWorkspaceQueue(workspace)),
       removeWorkspaceTree,
       exportBundle
     };

@@ -1,46 +1,46 @@
-param(
-  [switch]$Force
-)
+param([switch]$Force)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$runtimeRoot = Join-Path $projectRoot 'extension/native-host\runtime'
-$archive = Join-Path $projectRoot 'tmp\OpenJDK8U-jre_x64_windows_hotspot_8u492b09.zip'
-$staging = Join-Path $projectRoot 'tmp\temurin-jre-package'
-$uri = 'https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u492-b09/OpenJDK8U-jre_x64_windows_hotspot_8u492b09.zip'
-$expectedHash = 'bb25b002556afc7ef158cd95ec6270dddb3eecba69acdd7abb9d28b2e9ff0f5e'
-$java = Join-Path $runtimeRoot 'bin\java.exe'
-
-if ((Test-Path -LiteralPath $java -PathType Leaf) -and -not $Force) {
-  Write-Output $runtimeRoot
-  exit 0
-}
-New-Item -ItemType Directory -Path (Split-Path -Parent $archive) -Force | Out-Null
-if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-  Invoke-WebRequest -Uri $uri -OutFile $archive -UseBasicParsing
-}
-$actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualHash -ne $expectedHash) {
-  throw "Temurin archive checksum mismatch: $actualHash"
-}
-if (Test-Path -LiteralPath $staging) {
-  $resolvedStaging = [System.IO.Path]::GetFullPath($staging)
-  $resolvedTmp = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'tmp'))
-  if (-not $resolvedStaging.StartsWith($resolvedTmp.TrimEnd('\') + '\')) {
-    throw 'Temurin staging path escaped the project tmp directory.'
+$hostRoot = Join-Path $projectRoot 'extension/native-host'
+$metadata = Get-Content -Raw (Join-Path $hostRoot 'runtime-version.json') | ConvertFrom-Json
+$tmp = Join-Path $projectRoot 'tmp'
+$runtime = Join-Path $hostRoot 'runtime'
+$archive = Join-Path $tmp $metadata.archive
+$uri = ($metadata.source -replace '/tag/', '/download/') + '/' + $metadata.archive
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+$guard = [IO.File]::Open((Join-Path $tmp 'temurin-stage.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+$staging = Join-Path $tmp ("temurin-jre-" + [Guid]::NewGuid())
+$backup = Join-Path $tmp ("previous-temurin-jre-" + [Guid]::NewGuid())
+try {
+  if ($Force -or -not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+    $download = "$archive.download"
+    try {
+      Invoke-WebRequest -Uri $uri -OutFile $download -UseBasicParsing
+      if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $metadata.archiveSha256) {
+        throw 'Downloaded Temurin archive checksum mismatch.'
+      }
+      Move-Item -LiteralPath $download -Destination $archive -Force
+    } finally { if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download } }
   }
-  Remove-Item -LiteralPath $staging -Recurse -Force
-}
-Expand-Archive -LiteralPath $archive -DestinationPath $staging
-$source = Get-ChildItem -LiteralPath $staging -Directory | Select-Object -First 1
-if (-not $source) { throw 'Temurin archive did not contain a runtime directory.' }
-if (Test-Path -LiteralPath $runtimeRoot) {
-  $resolvedRuntime = [System.IO.Path]::GetFullPath($runtimeRoot)
-  $resolvedHost = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'extension/native-host'))
-  if (-not $resolvedRuntime.StartsWith($resolvedHost.TrimEnd('\') + '\')) {
-    throw 'Temurin runtime target escaped the native-host directory.'
+  if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $metadata.archiveSha256) {
+    throw 'Cached Temurin archive checksum mismatch.'
   }
-  Remove-Item -LiteralPath $runtimeRoot -Recurse -Force
+  # Stage from the verified archive even when an older java.exe is already present.
+  Expand-Archive -LiteralPath $archive -DestinationPath $staging
+  $sources = @(Get-ChildItem -LiteralPath $staging -Directory)
+  if ($sources.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $sources[0].FullName 'bin/java.exe') -PathType Leaf)) {
+    throw 'The verified archive did not contain the expected Windows JRE.'
+  }
+  if (Test-Path -LiteralPath $runtime) { Move-Item -LiteralPath $runtime -Destination $backup }
+  try { Move-Item -LiteralPath $sources[0].FullName -Destination $runtime }
+  catch {
+    if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $runtime }
+    throw
+  }
+  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+} finally {
+  if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+  $guard.Dispose()
 }
-Move-Item -LiteralPath $source.FullName -Destination $runtimeRoot
-Write-Output $runtimeRoot
+Write-Output $runtime

@@ -68,6 +68,26 @@
       }
     })();
   });
+  const opening = new Set();
+  async function runOwned(msg, sender, popup) {
+    if (!operations.has(msg.op) || popup) return native(msg.op,msg.args||{});
+    const id = msg.args?.id;
+    if (!sender.documentId || typeof id !== 'string' || !/^[a-z0-9_.:-]{1,140}$/i.test(id)) throw Error('PPT_SENDER_INVALID');
+    const key = 'brevess.presentation.owner.' + id;
+    const owner = {tab:sender.tab.id, doc:sender.documentId};
+    const openingTask = msg.op === 'open';
+    if (opening.has(id)) throw Error('PPT_OWNER_CONFLICT');
+    if (openingTask) opening.add(id);
+    try {
+      const existing = (await chrome.storage.session.get(key))[key];
+      if (openingTask ? existing : !existing || existing.tab !== owner.tab || existing.doc !== owner.doc) throw Error('PPT_OWNER_CONFLICT');
+      if (['open','image','publish'].includes(msg.op)) await globalThis.SciLLM?.outboundPrivacy?.assertSources(sender.url);
+      if (openingTask) await chrome.storage.session.set({[key]:owner});
+      const reply = await native(msg.op,msg.args||{});
+      if ((openingTask && !reply?.success) || (msg.op === 'cancel' && reply?.success)) await chrome.storage.session.remove(key);
+      return reply;
+    } finally { if (openingTask) opening.delete(id); }
+  }
   chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
     if(msg?.type!==name)return;
     const popup=sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL('popup.html');
@@ -77,7 +97,7 @@
     if(sender.id!==chrome.runtime.id||!allowed){
       respond({success:false,error:'PPT_SENDER_INVALID'});return;
     }
-    native(msg.op,msg.args||{}).then(respond,e=>respond({success:false,error:e.message}));
+    runOwned(msg,sender,popup).then(respond,e=>respond({success:false,error:e.message}));
     return true;
   });
 })();

@@ -13,7 +13,7 @@
     'TTS_HTTP', 'TTS_REDIRECT', 'TTS_RESPONSE_TYPE', 'TTS_RESPONSE_SIZE', 'TTS_VOICES', 'TTS_COMPATIBILITY', 'TTS_BROWSER_ONLY']);
   const error = code => Object.assign(new Error(code), { code });
   function createTtsRouter({ runtimeExtensionId, loadSettings, saveSettings,
-    service = shared.createTtsService() }) {
+    service = shared.createTtsService(), createRemoteService }) {
     const active = new Map();
     const documents = new Map();
     const retiredTabs = new Set();
@@ -75,7 +75,14 @@
       if (message.type === 'TTS_GET_PUBLIC_SETTINGS') {
         const settings = await loadSettings();
         assertCurrent(origin);
-        return shared.getTtsPublicSettings(shared.resolveTtsSettings(settings));
+        const result = shared.getTtsPublicSettings(shared.resolveTtsSettings(settings));
+        if (result.mode === 'local') return result;
+        try {
+          await shared.outboundPrivacy?.assertSources(sender.url);
+          if (message.automatic && shared.outboundPrivacy && !await shared.outboundPrivacy.onlineSpeechAllowed(sender.url)) return {...result,mode:'browser',localOnly:true};
+        }
+        catch { return { ...result, mode:'browser', localOnly:true }; }
+        return result;
       }
       if (['TTS_GET_SETTINGS', 'TTS_SAVE_SETTINGS', 'TTS_LIST_VOICES'].includes(message.type) && !origin.options) {
         throw error('TTS_FORBIDDEN');
@@ -117,12 +124,17 @@
         const settings = shared.resolveTtsSettings(await loadSettings());
         check(entry);
         if (settings.mode === 'browser') throw error('TTS_BROWSER_ONLY');
+        if (settings.mode !== 'local' && shared.outboundPrivacy) {
+          await shared.outboundPrivacy.assertSources(sender.url);
+          if (message.automatic && !await shared.outboundPrivacy.onlineSpeechAllowed(sender.url)) throw error('TTS_AUTOPLAY_DISABLED');
+        }
         if (message.type === 'TTS_SYNTHESIZE' && message.automatic === true && !settings.autoPlay) {
           throw error('TTS_AUTOPLAY_DISABLED');
         }
+        const transport = settings.mode !== 'local' && createRemoteService ? createRemoteService(sender.url) : service;
         const result = message.type === 'TTS_LIST_VOICES'
-          ? await service.listVoices({ settings, signal: entry.controller.signal })
-          : await service.synthesize({ text: message.text, language: message.language },
+          ? await transport.listVoices({ settings, signal: entry.controller.signal })
+          : await transport.synthesize({ text: message.text, language: message.language },
             { settings, signal: entry.controller.signal });
         check(entry);
         return result;

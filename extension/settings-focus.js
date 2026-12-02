@@ -92,7 +92,8 @@ Panel 追问	Panel follow-ups
     filter: '<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
     folder: '<path d="M3 7V4h6l3 3h9v13H3z"/>',
     shield: '<path d="m12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7zM8 12l3 3 5-6"/>',
-    gear: '<path d="m9 3-1 3-3 1-1 3 2 2-1 3 2 3 3-1 2 3 3-1 1-3 3-1 1-3-2-2 1-3-2-3-3 1-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    gear: '<path d="M10.3 2.5h3.4l.6 2.3 1.3.6 2.1-1.2 2.4 2.4-1.2 2.1.6 1.3 2.3.6V14l-2.3.6-.6 1.3 1.2 2.1-2.4 2.4-2.1-1.2-1.3.6-.6 2.3h-3.4l-.6-2.3-1.3-.6-2.1 1.2-2.4-2.4 1.2-2.1-.6-1.3-2.3-.6v-3.4l2.3-.6.6-1.3-1.2-2.1 2.4-2.4 2.1 1.2 1.3-.6z"/><circle cx="12" cy="12.3" r="3.2"/>',
+    quick: '<path d="M13.5 2.5 4.8 13h6.4l-.7 8.5L19.2 11h-6.4z"/>',
     search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
     arrow: '<path d="m9 5 7 7-7 7"/>',
     plus: '<path d="M12 4v16M4 12h16"/>',
@@ -201,7 +202,7 @@ Panel 追问	Panel follow-ups
     const results = element('div', 'focus-search-results'); results.id = 'focus-search-results'; results.hidden = true; oldRail.append(results);
     const nav = element('nav', 'focus-nav'); nav.setAttribute('aria-label', '设置分类');
     const quickSetup = button('', () => { void globalThis.BrevessQuickSetup?.open().catch(() => {}); });
-    quickSetup.innerHTML = icon('gear'); quickSetup.append(element('span', '', '快速配置'));
+    quickSetup.innerHTML = icon('quick'); quickSetup.append(element('span', '', '快速配置'));
     quickSetup.id = 'openQuickSetup'; nav.append(quickSetup);
     for (const [id, label, name] of navigation) {
       const b = button('', () => {}); b.dataset.settingsNav = id; b.innerHTML = icon(name);

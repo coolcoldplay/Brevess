@@ -5,7 +5,7 @@ function route({question='',adjustmentMode='display',contextScope={},webSearch={
  const mode=webSearch?.mode??'off';
  if(!['off','on','deep','auto'].includes(mode))throw Error('WEB_SEARCH_MODE_INVALID');
  const scoped=['sectionIds','sectionTitles','scopes'].some(k=>Array.isArray(contextScope?.[k])&&contextScope[k].length>0);
- if(adjusting&&outlineIntent(question)){if(scoped)throw Error('ORIGINAL_CONTEXT_COMBINATION_UNSUPPORTED');return {kind:'outline',webSearch:{mode:'off',enabled:false},contextScope};}
+ if(adjusting&&(adjustmentMode==='outline'||outlineIntent(question))){if(scoped)throw Error('ORIGINAL_CONTEXT_COMBINATION_UNSUPPORTED');return {kind:'outline',webSearch:{mode:'off',enabled:false},contextScope};}
  if(adjusting){if(scoped)throw Error('ORIGINAL_CONTEXT_COMBINATION_UNSUPPORTED');return {kind:'display',webSearch:{mode:'off',enabled:false},contextScope};}
  if(sourceIds.length<=1&&(!hasAuxiliarySources||scoped||mode!=='off'))return {kind:'original',scoped,webSearch:{mode,enabled:['on','deep'].includes(mode)},contextScope};
  if(scoped||mode!=='off')throw Error('ORIGINAL_CONTEXT_COMBINATION_UNSUPPORTED');

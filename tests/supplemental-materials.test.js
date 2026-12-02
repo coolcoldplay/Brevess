@@ -29,6 +29,32 @@ const {
 const fingerprint = character => `sha256:${character.repeat(64)}`;
 const importedAt = '2026-08-03T00:00:00.000Z';
 
+test('legacy PLOS file sizes identify DOI-bound TIFF figures without promoting other files', () => {
+  const { discoverNativeTiffFigures } = require('../extension/core/supplemental-materials.js');
+  const article = 'https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1000808';
+  const material = '10.1371/journal.pcbi.1000808.s001';
+  const link = { textContent: 'Figure S1.', getAttribute: () => 'article/file?type=supplementary&id=' + material };
+  const owned = textContent => ({ textContent, closest: sel => sel === '.supplementary-material' ? owner : null });
+  const title = { ...owned(link.textContent), querySelectorAll: () => [link] };
+  const caption = owned('An independently captioned result.');
+  const type = owned('');
+  const marker = { id: 'pcbi.1000808.s001' };
+  const owner = { querySelector: () => marker, querySelectorAll: selector =>
+    ({ 'h3.siTitle': [title], 'p.preSiDOI': [caption], 'p.postSiDOI': [type] }[selector] || []) };
+  const read = () => discoverNativeTiffFigures({ querySelectorAll: () => [owner] }, article);
+  for (const label of ['(TIF)', '(6.62 MB TIF)', '(128 KB TIFF)', '(2.5 MiB tif)']) {
+    type.textContent = label;
+    assert.deepEqual(read().map(f => f.figureId), ['figure-s1'], label);
+  }
+  for (const label of ['(6.62 MB DOC)', '(6.62 MB PDF)', '(7 MB JPG)', '(broken TIF)', '(6.62 MB TIF) extra']) {
+    type.textContent = label;
+    assert.deepEqual(read(), [], label);
+  }
+  type.textContent = '(6.62 MB TIF)';
+  marker.id = 'pcbi.1000808.s002';
+  assert.deepEqual(read(), []);
+});
+
 test('assigns manual supplemental Figures the next stable sequential label', () => {
   assert.equal(nextSupplementalFigureLabel([]), 'Figure S1');
   assert.equal(nextSupplementalFigureLabel([

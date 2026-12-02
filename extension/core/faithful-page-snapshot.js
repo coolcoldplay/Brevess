@@ -27,7 +27,13 @@
     try { const url = new URL(String(raw || '').trim(), base); return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : ''; } catch (_) { return ''; }
   }
   function publicUrl(raw) {
-    try { const url = new URL(raw); return /^https?:$/.test(url.protocol) ? `${url.origin}${url.pathname}` : ''; } catch (_) { return ''; }
+    try {
+      const url = new URL(raw);
+      if (!/^https?:$/.test(url.protocol)) return '';
+      const doi = url.searchParams.get('id');
+      if (url.hostname === 'journals.plos.org' && /\/article$/.test(url.pathname) && /^10\.1371\/journal\.[a-z0-9.]+$/i.test(doi || '')) return 'https://doi.org/' + doi;
+      return url.origin + url.pathname;
+    } catch { return ''; }
   }
   function safeDataUrl(value, kind) {
     const type = kind === 'font' ? '(?:font\/(?:woff2?|ttf|otf)|application\/(?:font-woff|x-font-woff|vnd.ms-fontobject|x-font-ttf|x-font-opentype))' : 'image\/(?:avif|gif|jpe?g|png|webp|bmp|tiff?)';
@@ -262,10 +268,10 @@
           if (SVG_ATTRS.has(name)) { const reference = decodeCss(value).match(/^url\(\s*['"]?#([a-z0-9_.:-]+)['"]?\s*\)$/i); if (reference) svgReferences.add(reference[1]); }
         } else if ((name === 'href' || name === 'xlink:href') && ['a', 'area', 'use', 'mpath', 'textpath'].includes(tag)) {
           if (/^#[^\s]*$/.test(value)) { clone.setAttribute(attribute.name, value); if (tag !== 'a' && tag !== 'area') svgReferences.add(value.slice(1)); }
-          else if (['a', 'area'].includes(tag)) { const url = remoteUrl(value, capture.baseUrl); if (url) { clone.setAttribute(attribute.name, url); clone.setAttribute('rel', 'noopener noreferrer'); } }
+          else if (['a', 'area'].includes(tag)) { const url = remoteUrl(value, capture.baseUrl); if (url) { clone.setAttribute(attribute.name, publicUrl(url)); clone.setAttribute('rel', 'noopener noreferrer'); } }
           else if (value) warn(capture.report, 'An external SVG definition could not be embedded; its referenced graphic may be incomplete.');
         } else if (name === 'cite' && ['q', 'blockquote'].includes(tag)) {
-          const url = remoteUrl(value, capture.baseUrl); if (url) clone.setAttribute(name, url);
+          const url = remoteUrl(value, capture.baseUrl); if (url) clone.setAttribute(name, publicUrl(url));
         } else if (/^(?:data-|aria-)/.test(name)) lostState = true;
       }
       // Do not copy arbitrary data attributes (which may contain credentials).
@@ -482,7 +488,7 @@
       section.appendChild(textElement('blockquote', annotation.quote || match?.node.textContent || text('原句未提供')));
       const body = textElement('p', annotation.note); body.setAttribute('style', 'white-space:pre-wrap!important'); section.appendChild(body);
       const back = textElement('a', text(match ? '返回高亮原句' : '打开论文原网页'));
-      if (match || capture.documentUrl) { back.setAttribute('href', match ? `#${match.anchor}` : capture.documentUrl); section.appendChild(back); }
+      if (match || capture.documentUrl) { back.setAttribute('href', match ? `#${match.anchor}` : publicUrl(capture.documentUrl)); section.appendChild(back); }
       if (match) {
         const link = output.createElement('a'); link.setAttribute('href', `#${noteId}`);
         link.setAttribute('class', 'brevess-static-note-link');
@@ -912,5 +918,5 @@
     } catch (_) { return false; }
   }
   return { captureFaithfulPageSnapshot, collectFaithfulSnapshotResources, serializeFaithfulPageSnapshot, exportFaithfulPageSnapshot, shouldReplaceOfflineSnapshot,
-    FAITHFUL_SNAPSHOT_LIMITS: LIMITS, FAITHFUL_SNAPSHOT_CSP: CSP };
+    publicArticleShareUrl:publicUrl, FAITHFUL_SNAPSHOT_LIMITS: LIMITS, FAITHFUL_SNAPSHOT_CSP: CSP };
 });

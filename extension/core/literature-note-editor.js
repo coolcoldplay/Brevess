@@ -4,6 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const COLORS = Object.freeze({ black: '黑色', red: '红色', orange: '橙色', green: '绿色', blue: '蓝色', purple: '紫色' });
+  const literatureNoteColors = Object.freeze({ black:'#242424', red:'#b42318', orange:'#995700', green:'#216e39', blue:'#175cd3', purple:'#6938a8' });
   const ERRORS = Object.freeze({
     NOTE_TEXT_TOO_LONG: '格式标记会超过 12000 字符，已保留原文。',
     NOTE_SELECTION_INVALID: '选区边界无效，请重新选择完整文字；原文已保留。',
@@ -31,7 +32,6 @@
         table: 'M3 4h18v16H3zM3 10h18M11 4v16',
         image: 'M3 4h18v16H3zM4 16l5-6 4 4 3-3 5 5M16 8h.01',
         citation: 'M9 6H3v6h5c0 3-2 5-5 6M20 6h-6v6h5c0 3-2 5-5 6',
-        remove: 'm6 6 12 12M18 6 6 18',
         rowAbove: 'M3 13h18v7H3zM9 6h6M12 3v6',
         rowBelow: 'M3 4h18v7H3zM9 18h6M12 15v6',
         rowDelete: 'M3 4h18v6H3zM6 17h12',
@@ -50,6 +50,66 @@
       shape.setAttribute('stroke', 'currentColor'); shape.setAttribute('stroke-width', name === 'bullet' ? '2.4' : '1.8');
       shape.setAttribute('stroke-linecap', 'round'); shape.setAttribute('stroke-linejoin', 'round');
       svg.appendChild(shape); return svg;
+  }
+
+  function createLiteratureNoteColorPicker(doc, {on, capture, apply, translate}) {
+    const box = doc.createElement('span'), trigger = doc.createElement('button'), menu = doc.createElement('div');
+    box.className = 'literature-note-color-picker';
+    trigger.type = 'button';
+    trigger.className = 'literature-note-editor-color-label';
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.title = translate('设置选中文字颜色');
+    const glyph = createLiteratureNoteFormatIcon(doc, 'color');
+    trigger.appendChild(glyph);
+    menu.className = 'literature-note-color-menu';
+    menu.setAttribute('popover','auto');
+    menu.setAttribute('role','menu');
+    menu.setAttribute('aria-label', translate('文字颜色'));
+    box.appendChild(trigger); box.appendChild(menu);
+    const options = new Map();
+    function select(key) {
+      if (glyph.dataset.noteInk===key) return;
+      glyph.dataset.noteInk = key;
+      trigger.setAttribute('aria-label', trigger.title + ' · ' + translate(COLORS[key]));
+      for (const [name, item] of options) item.setAttribute('aria-checked', String(name === key));
+    }
+    for (const [key, label] of Object.entries(COLORS)) {
+      const option = doc.createElement('button'), swatch = doc.createElement('span');
+      option.type = 'button'; option.tabIndex = -1;
+      option.setAttribute('role','menuitemradio');
+      option.dataset.noteColor = key;
+      swatch.className = 'note-color-swatch'; swatch.dataset.noteInk = key;
+      swatch.setAttribute('aria-hidden', 'true');
+      option.appendChild(swatch); option.appendChild(doc.createTextNode(translate(label)));
+      on(option, 'mousedown', event => event.preventDefault());
+      on(option, 'click', () => { menu.hidePopover(); select(key); apply(key); });
+      options.set(key, option); menu.appendChild(option);
+    }
+    function open() {
+      if (menu.matches(':popover-open')) { menu.hidePopover(); return; }
+      capture();
+      menu.showPopover();
+      const rect = trigger.getBoundingClientRect(), win = doc.defaultView;
+      menu.style.left = Math.max(4, Math.min(rect.left, win.innerWidth - menu.offsetWidth - 4)) + 'px';
+      menu.style.top = (rect.bottom + menu.offsetHeight + 4 <= win.innerHeight ? rect.bottom + 3 : Math.max(4, rect.top - menu.offsetHeight - 3)) + 'px';
+      options.get(glyph.dataset.noteInk).focus({preventScroll:true});
+    }
+    on(trigger, 'mousedown', event => { capture(); event.preventDefault(); });
+    on(trigger, 'click', open);
+    on(trigger, 'keydown', event => { if (event.key === 'ArrowDown') {event.preventDefault(); open();} });
+    on(menu, 'toggle', () => trigger.setAttribute('aria-expanded',String(menu.matches(':popover-open'))));
+    on(menu, 'keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); menu.hidePopover(); trigger.focus(); return; }
+      if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const items = [...options.values()], index = items.indexOf(doc.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+        (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+      items[next].focus({preventScroll:true});
+    });
+    select('black');
+    return {box, trigger, select};
   }
 
   function attachLiteratureNoteEditor({ textarea, translate = value => value, initialPreview = false, showToggle = true, fieldAction, renderMedia } = {}) {
@@ -127,20 +187,8 @@
       on(button, 'click', () => apply(action));
       toolbar.appendChild(button); formatButtons.push(button);
     }
-    const colorLabel = make('label', 'literature-note-editor-color-label');
-    colorLabel.appendChild(icon('color'));
-    colorLabel.setAttribute('title', t('设置选中文字颜色'));
-    const color = make('select', 'literature-note-editor-color');
-    color.setAttribute('aria-label', t('设置选中文字颜色'));
-    color.style.maxWidth = '100%';
-    const placeholder = make('option', '', '设置选中文字颜色'); placeholder.value = ''; color.appendChild(placeholder);
-    for (const [value, label] of Object.entries(COLORS)) {
-      const option = make('option', '', label); option.value = value; color.appendChild(option);
-    }
-    on(color, 'mousedown', capture);
-    on(color, 'focus', () => { if (selection?.value !== textarea.value) capture(); });
-    on(color, 'change', () => { const value = color.value; color.value = ''; if (value) apply('color', value); });
-    colorLabel.appendChild(color); toolbar.appendChild(colorLabel);
+    const color = createLiteratureNoteColorPicker(doc,{on, capture, translate:t, apply:key=>apply('color',key)});
+    toolbar.appendChild(color.box);
     const toggle = make('button', 'literature-note-editor-toggle');
     toggle.type = 'button'; toggle.setAttribute('aria-label', t('切换笔记编辑或预览')); toggle.setAttribute('aria-pressed', 'false');
     on(toggle, 'mousedown', capture);
@@ -181,7 +229,7 @@
       element.dataset.previewing = String(previewing);
       const disabled = textarea.disabled || textarea.readOnly || composing || previewing || typeof api().formatLiteratureNoteSelection !== 'function';
       for (const button of formatButtons) button.disabled = Boolean(disabled);
-      color.disabled = Boolean(disabled);
+      color.trigger.disabled = Boolean(disabled);
       toggle.disabled = composing;
       toggle.replaceChildren(icon(previewing ? 'edit' : 'preview'));
       toggle.setAttribute('title', t(previewing ? '编辑笔记' : '预览笔记'));
@@ -301,5 +349,5 @@
       element.remove();
     } };
   }
-  return { attachLiteratureNoteEditor, createLiteratureNoteFormatIcon };
+  return { attachLiteratureNoteEditor, createLiteratureNoteFormatIcon, createLiteratureNoteColorPicker, literatureNoteColors };
 });

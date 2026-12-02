@@ -400,6 +400,8 @@
         adapter: { buildCorpus, collectAdditionalCorpus, isCurrent, isHitCurrent, paint, focus, confirm, clear },
         document, window,
         sendMessage: message => chrome.runtime.sendMessage(message),
+        mayContinue: () => SciLLM.confirmPageModelAction('semantic_find','continuous','',false),
+        authorize: (scope,count) => SciLLM.confirmPageModelAction('semantic_find',scope,'查找词和当前页面的 '+count+' 个句段'+(scope==='continuous'?'，包括本次查找期间新增的文字':'，仅限提交时的内容')),
         openSettings: () => chrome.runtime.sendMessage({ type: 'SEMANTIC_FIND_OPEN_SETTINGS' })
     });
 

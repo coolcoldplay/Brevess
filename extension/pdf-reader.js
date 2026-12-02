@@ -652,6 +652,94 @@
     }
   }
 
+  // Render an accessible companion column from the same PDF.js document as the
+  // canvas. Only pages near the bilingual viewport need a text projection.
+  let bilingualPane = null;
+  function closePdfBilingual() {
+    bilingualPane?.observer.disconnect();
+    bilingualPane?.article.remove();
+    document.getElementById('pdfOriginalViewer')?.classList.remove('pdf-bilingual-open');
+    bilingualPane = null;
+  }
+  function openPdfBilingual() {
+    const native = globalThis.__brevessNativePdfDocument;
+    const hash = native?.structure?.documentHash, generation = native?.documentGeneration;
+    if (!hash || !native.pageCount || !state.nativeReader?.readPageTextContent) return null;
+    if (bilingualPane?.hash === hash && bilingualPane.generation === generation) return bilingualPane.article;
+    closePdfBilingual();
+    const article = document.createElement('article');
+    article.className = 'pdf-bilingual-reading'; article.dataset.brevessPdfBilingual = '';
+    article.setAttribute('aria-label',t('PDF 双语阅读'));
+    const viewer = document.getElementById('pdfOriginalViewer');
+    viewer.append(article); viewer.classList.add('pdf-bilingual-open');
+    const isCurrent = () => bilingualPane?.article === article &&
+      globalThis.__brevessNativePdfDocument?.documentGeneration === generation &&
+      globalThis.__brevessNativePdfDocument?.structure?.documentHash === hash;
+    const pending = new WeakMap(), paragraphText = new WeakMap();
+    function fill(section) {
+      if (!pending.has(section)) pending.set(section,loadSection(section).finally(() => pending.delete(section)));
+      return pending.get(section);
+    }
+    async function loadSection(section) {
+      if (!isCurrent() || section.dataset.loaded) return;
+      section.dataset.loaded = 'loading';
+      try {
+        const page = await state.nativeReader.readPageTextContent(Number(section.dataset.page),{translationColors:true});
+        if (!isCurrent() || page.documentGeneration !== generation || page.documentHash !== hash) return;
+        const paragraphs = SciLLM.pdfTranslationPageParagraphs(page.textContent);
+        const fragment = document.createDocumentFragment(), source = globalThis.BrevessTranslationSource;
+        paragraphs.forEach(({text,scientificContext,appearance,origin},i) => {
+          const p = document.createElement('p'); p.id = 'pdf-' + hash + '-' + section.dataset.page + '-' + (i+1);
+          source.paintScientific(p,source.sourceNotation(text,scientificContext),scientificContext,appearance);
+          paragraphText.set(p,{text,origin});
+          fragment.append(p);
+        });
+        section.append(fragment); section.dataset.loaded = 'true';
+        if (!paragraphs.length) section.append(t('本页没有可提取的文字。'));
+      } catch (_) {
+        if (!isCurrent()) return;
+        delete section.dataset.loaded;
+        const retry = document.createElement('button'); retry.textContent = t('重新读取本页文字');
+        retry.onclick = () => { retry.remove(); void fill(section); }; section.append(retry);
+      }
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) if (entry.isIntersecting) {observer.unobserve(entry.target); void fill(entry.target);}
+    },{root:article,rootMargin:'600px 0px'});
+    bilingualPane = {hash,generation,article,observer,fill,paragraphText};
+    const current = Math.max(1,Math.min(native.pageCount, Number(document.getElementById('pdfReaderPageNumber')?.value) || 1));
+    for (let page = 1; page <= native.pageCount; page++) {
+      const section = document.createElement('section'); section.dataset.page = String(page);
+      const label = document.createElement('div'); label.className = 'pdf-bilingual-page-label';
+      label.textContent = t('第 {page} 页').replace('{page}',String(page)); section.append(label); article.append(section);
+      observer.observe(section);
+    }
+    const start = article.children[current-1]; article.scrollTop = start.offsetTop - article.firstElementChild.offsetTop;
+    void fill(start);
+    return article;
+  }
+  async function openPdfBilingualParagraph(span) {
+    const page = span.closest('.pdf-native-page')?.dataset.pdfPageNumber;
+    const passage = SciLLM.readPdfTranslationParagraph(span);
+    if (!page || !passage?.text || !openPdfBilingual()) return null;
+    const pane=bilingualPane, section=pane.article.children[Number(page)-1];
+    if (!section) return null;
+    await pane.fill(section);
+    if (pane!==bilingualPane) return null;
+    const candidates=[...section.querySelectorAll('p')].filter(p=>{
+      const entry=pane.paragraphText.get(p);
+      return entry?.origin?.[0]===passage.origin[0] && entry.origin[1]===passage.origin[1] &&
+        (entry.text===passage.text || entry.text.includes(passage.text));
+    });
+    if (candidates.length!==1) return null;
+    const target=candidates[0];
+    pane.article.scrollTop += target.getBoundingClientRect().top-pane.article.getBoundingClientRect().top-20;
+    return target;
+  }
+  globalThis.__brevessPdfBilingualReading = {open:openPdfBilingual, close:closePdfBilingual, openParagraph:openPdfBilingualParagraph};
+  document.addEventListener('brevess:pdf-source-changing', () => {
+    if (bilingualPane) void globalThis.__brevessBilingualTranslation?.setEnabled(false);
+  });
   async function handoffToInlineTranslationPage() {
     if (state.translationHandoffStarted) return false;
     const article = element('pdfReaderArticle');
@@ -1042,7 +1130,7 @@
     // bytes without adding that header.
     const bytes = await source.file.arrayBuffer();
     source.assertCurrent();
-    const response = await fetch(uploadUrl, { method: 'PUT', body: bytes });
+    const response = await fetch(uploadUrl, { method: 'PUT', body: bytes, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
     source.assertCurrent();
     if (!response.ok) throw new Error(`PDF_UPLOAD_HTTP_${response.status}`);
   }
@@ -1056,6 +1144,9 @@
   }
 
   async function uploadPdfSource(uploadUrl, source = capturePdfParseSource()) {
+    if (!SciLLM.isMineruUploadUrl(uploadUrl)) throw new Error('MinerU 返回了未授权的上传地址，文件未发送。');
+    const privacy = await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[source.source,sourceUrl]});
+    if (!privacy?.allowed) throw Object.assign(new Error('隐私设置已禁止上传此 PDF。'), {code:'OUTBOUND_DENIED'});
     source.assertCurrent();
     if (source.file instanceof Blob) {
       await uploadLocalFile(uploadUrl, source);
@@ -1273,7 +1364,9 @@
           state.localFileBytes || await state.localFile.arrayBuffer()
         );
       } else if (sourceUrl) {
-        const response = await fetch(sourceUrl, {
+        const tab = await chrome.tabs.getCurrent().catch(() => null);
+        const handoff = await SciLLM.readBrowserPdfHandoff(tab?.id, sourceUrl).catch(() => null);
+        const response = handoff ? new Response(handoff) : await fetch(sourceUrl, {
           method: 'GET',
           credentials: 'include',
           cache: 'no-store',
@@ -2588,7 +2681,11 @@
     } catch (error) {
       document.documentElement.dataset.pdfWorkspaceIndexError = String(error?.message || 'PDF_CACHE_RESTORE_FAILED');
       element('pdfReaderControl').dataset.state = 'error';
-      setProgress(6, '解析缓存未能恢复。若原页未显示，请检查文件或密码后重新加载；也可重试增强识别。', '缓存恢复未完成');
+      if (/^PDF_FIGURE_SOURCE_HTTP_(?:401|403)$/.test(error?.message || '')) {
+        setProgress(6, '请在出版社已打开的 PDF 标签页点击 BREVESS，选择「打开 PDF 阅读侧栏」。', '需要从原 PDF 标签页打开');
+      } else {
+        setProgress(6, '解析缓存未能恢复。若原页未显示，请检查文件或密码后重新加载；也可重试增强识别。', '缓存恢复未完成');
+      }
       showReaderActions({ retry: true, settings: true });
       return true;
     }
@@ -2989,6 +3086,9 @@
       await importLocalSupplementalPdfSource();
       return;
     }
+    const privacy = await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[sourceUrl]});
+    if (!privacy?.allowed) { setPdfEnhancementState('failed'); setProgress(0,'隐私设置已禁止上传此 PDF，原页仍可阅读。'); return; }
+    if (!globalThis.confirm('增强解析会将整份 PDF 和文件名上传至 MinerU 及其文件存储服务。继续上传？')) return;
     state.parsedPageBindingCleanup?.();
     const runId = ++state.runId;
     state.nativeFigureAbortController?.abort?.();
@@ -3406,6 +3506,10 @@
       return nativeBridgeController.onReady(api);
     },
     onState(next) {
+      if (bilingualPane && next?.documentGeneration && next.documentGeneration !== bilingualPane.generation) {
+        globalThis.__brevessBilingualTranslation?.setEnabled(false);
+        closePdfBilingual();
+      }
       nativeBridgeController.onState(next);
     },
     onMetadata(metadata) {

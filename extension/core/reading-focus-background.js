@@ -79,12 +79,16 @@
           snapshot = results[0]?.result || snapshot;
         } catch (_) {}
       }
-      const value = model.classify(snapshot);
+      const value = model.classify({ ...snapshot, articleRoute: globalThis.SciLLM?.classifyLiteratureUrl?.(tab.url).recognized === true });
+      // Sparse non-article pages (e.g. an image gallery) still support web media.
+      // Incomplete or blocked documents should never supply a whole-page image inventory.
+      value.webMediaEligible = snapshot.readable === true && !snapshot.blocked &&
+        !snapshot.meta?.doi && !snapshot.meta?.title && !snapshot.meta?.scholarly && tab.status !== 'loading';
       const doi=String(snapshot.meta?.doi||'').trim().toLowerCase(); if (/^10\.\d{4,9}\//.test(doi)) value.doi=doi;
       // The preview is ephemeral. It contains heading text, never persisted browsing history.
       // A shell is not evidence of a finished ordinary webpage. Classify
       // again when the body arrives during this navigation.
-      if (tab.status !== 'loading' && (snapshot.textChars || snapshot.meta?.doi || snapshot.meta?.scholarly)) {
+      if (value.type !== 'unknown' && tab.status !== 'loading' && (snapshot.textChars || snapshot.meta?.doi || snapshot.meta?.scholarly)) {
         previews.set(tab.id, { key, at: now(), value });
       }
       while (previews.size > 12) previews.delete(previews.keys().next().value);
@@ -174,7 +178,7 @@
         if(message?.type==='BREVESS_READING_SOURCE_KIND'){
           if(sender?.id!==browser.runtime.id||!sender.tab||Number(sender.frameId||0)!==0)return false;
           const originalUrl=sender.tab.url;
-          preview(sender.tab).then(async value=>{const live=await browser.tabs.get(sender.tab.id);if(live.url!==originalUrl)throw Error('SOURCE_CHANGED');respond({success:true,pageType:value.type});}).catch(e=>respond({success:false,error:e.message}));return true;
+          preview(sender.tab).then(async value=>{const live=await browser.tabs.get(sender.tab.id);if(live.url!==originalUrl)throw Error('SOURCE_CHANGED');respond({success:true,pageType:value.type,webMediaEligible:value.webMediaEligible,loading:sender.tab.status==='loading' || live.status==='loading'});}).catch(e=>respond({success:false,error:e.message}));return true;
         }
         if (message?.type !== 'BREVESS_READING_FOCUS') return false;
         handle(message, sender).then(data => respond({ success: true, data }), error => respond({ success: false, error: String(error.message) })); return true;

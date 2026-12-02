@@ -317,6 +317,7 @@
       url,
       ...(structure.readingContentType==='web'||isKnownVideoWebWorkspace(workspace,structure,byPath,url)?{contentType:'web',webKind:'article'}:{}),
       sourceKind: byPath.has('pdf/document.json') || /\.pdf(?:$|[?#])/iu.test(url) ? 'pdf' : 'html',
+      ...(/^[a-f0-9]{64}$/.test(structure.documentHash || pdf.originalDocumentHash || '') ? {documentHash:structure.documentHash || pdf.originalDocumentHash} : {}),
       ...articleDoi(workspace),
       createdAt: text(workspace?.createdAt, 100),
       updatedAt: text(workspace?.updatedAt, 100),
@@ -393,7 +394,7 @@
   function countKnownTerms(sources, abbreviations) {
     const totals = new Map();
     const unique = [...new Map((Array.isArray(abbreviations) ? abbreviations : [])
-      .map(item => text(item, 40)).filter(Boolean)
+      .map(item => text(item, 240)).filter(Boolean)
       .map(item => [item.toLocaleLowerCase(), item])).values()]
       .sort((left, right) => right.length - left.length);
     for (let start = 0; start < unique.length; start += 200) {
@@ -433,13 +434,13 @@
         article.sources
           .filter(source => source.scope === 'fulltext' || source.scope === 'caption')
           .map(source => source.text),
-        memory.entries.map(entry => entry.abbreviation)
+        memory.entries.map(entry => entry.abbreviation || entry.fullName)
       )
     ]));
     const abbreviations = memory.entries.map((entry, index) => {
       const occurrences = articles.flatMap(article => {
         const count = countsByArticle.get(article.workspaceId)
-          ?.get(text(entry.abbreviation, 40).toLocaleLowerCase()) || 0;
+          ?.get(text(entry.abbreviation || entry.fullName, 240).toLocaleLowerCase()) || 0;
         return count ? [{ workspaceId: article.workspaceId, title: article.title,
           url: article.url, count }] : [];
       });
@@ -545,6 +546,7 @@
       title: article.title,
       url: article.url,
       sourceKind: article.sourceKind,
+      ...(article.documentHash ? {documentHash:article.documentHash} : {}),
       contentType: article.contentType||'literature',
       hasSavedWebContent: article.hasSavedWebContent===true,
       ...(article.crossPageSession?{crossPageSession:true}:{}),

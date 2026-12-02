@@ -1,0 +1,226 @@
+diff --git a/build.sbt b/build.sbt
+--- a/build.sbt
++++ b/build.sbt
+@@ -21,13 +21,10 @@
+   scmInfo := Some(ScmInfo(
+     url("https://github.com/allenai/pdffigures2"),
+     "https://github.com/allenai/pdffigures2.git")),
+-  bintrayPackage := s"${organization.value}:${name.value}_${scalaBinaryVersion.value}",
+-  bintrayOrganization := Some("allenai"),
+-  bintrayRepository := "maven",
+   libraryDependencies ++= Seq(
+     "io.spray" %% "spray-json" % "1.3.6",
+     "com.github.scopt" %% "scopt" % "4.1.0",
+-    "ch.qos.logback" % "logback-classic" % "1.2.11",
++    "org.slf4j" % "slf4j-jdk14" % "1.7.36",
+     "org.slf4j" % "jcl-over-slf4j" % "1.7.36",
+     "org.apache.pdfbox" % "pdfbox" % "2.0.26",
+     "org.apache.pdfbox" % "fontbox" % "2.0.26",
+@@ -40,9 +37,9 @@
+ //    "com.levigo.jbig2" % "levigo-jbig2-imageio" % "2.0", // For handling jbig2 images
+ 
+     // So PDFBox can parse security enabled but still readable PDFs
+-    "org.bouncycastle" % "bcprov-jdk18on" % "1.71",
+-    "org.bouncycastle" % "bcmail-jdk18on" % "1.71",
+-    "org.bouncycastle" % "bcpkix-jdk18on" % "1.71",
++    "org.bouncycastle" % "bcprov-jdk18on" % "1.87",
++    "org.bouncycastle" % "bcmail-jdk18on" % "1.87",
++    "org.bouncycastle" % "bcpkix-jdk18on" % "1.87",
+ 
+     "org.scalatest" %% "scalatest" % "3.2.13" % Test
+   ),
+@@ -65,6 +62,7 @@
+ assembly / assemblyOutputPath := file("pdffigures2.jar")
+ 
+ assembly / assemblyMergeStrategy := {
++  case "META-INF/versions/9/OSGI-INF/MANIFEST.MF" => MergeStrategy.discard
+   case x if x.endsWith("module-info.class") => MergeStrategy.discard
+   case PathList("org", "apache", "commons", xs @ _*) => MergeStrategy.first
+   case x =>
+diff --git a/project/plugins.sbt b/project/plugins.sbt
+--- a/project/plugins.sbt
++++ b/project/plugins.sbt
+@@ -1,5 +1 @@
+ addSbtPlugin("com.eed3si9n" % "sbt-assembly" % "1.2.0")
+-
+-addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.4.6")
+-
+-addSbtPlugin("org.foundweekends" % "sbt-bintray" % "0.6.1")
+diff --git a/src/main/resources/logback.xml b/src/main/resources/logback.xml
+--- a/src/main/resources/logback.xml
++++ /dev/null
+@@ -1,16 +0,0 @@
+-<configuration>
+-
+-    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+-        <encoder>
+-            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+-        </encoder>
+-    </appender>
+-
+-    // PDFBox and FontBox are extremely verbose so for STOUT keep them quiet
+-    <logger name="org.apache.pdfbox" level="ERROR"/>
+-    <logger name="org.apache.fontbox" level="ERROR"/>
+-
+-    <root level="debug">
+-        <appender-ref ref="STDOUT" />
+-    </root>
+-</configuration>
+\ No newline at end of file
+diff --git a/src/main/scala/org/allenai/pdffigures2/FigureExtractorBatchCli.scala b/src/main/scala/org/allenai/pdffigures2/FigureExtractorBatchCli.scala
+--- a/src/main/scala/org/allenai/pdffigures2/FigureExtractorBatchCli.scala
++++ b/src/main/scala/org/allenai/pdffigures2/FigureExtractorBatchCli.scala
+@@ -3,11 +3,10 @@
+ import java.io.File
+ import java.util.concurrent.atomic.AtomicInteger
+ 
+-import ch.qos.logback.classic.{ Level, Logger }
++import java.util.logging.{ Level, Logger }
+ import org.allenai.pdffigures2.FigureExtractor.DocumentWithSavedFigures
+ import org.allenai.pdffigures2.JsonProtocol._
+ import org.apache.pdfbox.pdmodel.PDDocument
+-import org.slf4j.LoggerFactory
+ 
+ import scala.collection.parallel.ForkJoinTaskSupport
+ 
+@@ -289,10 +288,12 @@
+ 
+   def run(config: CliConfigBatch): Unit = {
+     val startTime = System.nanoTime()
+-    if (!config.debugLogging) {
+-      val root = LoggerFactory.getLogger("root").asInstanceOf[Logger]
+-      root.setLevel(Level.INFO)
+-    }
++    val level = if (config.debugLogging) Level.FINE else Level.INFO
++    val root = Logger.getLogger("")
++    root.setLevel(level)
++    root.getHandlers.foreach(_.setLevel(level))
++    Logger.getLogger("org.apache.pdfbox").setLevel(Level.SEVERE)
++    Logger.getLogger("org.apache.fontbox").setLevel(Level.SEVERE)
+     val results = if (config.threads == 1) {
+       config.inputFiles.zipWithIndex.map {
+         case (inputFile, fileNum) =>
+diff --git a/src/main/scala/org/allenai/pdffigures2/Logging.scala b/src/main/scala/org/allenai/pdffigures2/Logging.scala
+--- a/src/main/scala/org/allenai/pdffigures2/Logging.scala
++++ b/src/main/scala/org/allenai/pdffigures2/Logging.scala
+@@ -2,12 +2,6 @@
+ 
+ // Copied org.allenai.common.Logging (https://github.com/allenai/common)
+ 
+-import ch.qos.logback.classic.Level
+-import ch.qos.logback.classic.encoder.PatternLayoutEncoder
+-import ch.qos.logback.classic.html.HTMLLayout
+-import ch.qos.logback.classic.spi.ILoggingEvent
+-import ch.qos.logback.core._
+-import ch.qos.logback.core.encoder.{ Encoder, LayoutWrappingEncoder }
+ import org.slf4j.LoggerFactory
+ 
+ /** This trait is meant to be mixed into a class to provide logging and logging configuration.
+@@ -57,105 +51,4 @@
+       }
+   }
+ 
+-  /** Simple logback configuration.
+-   * Hopefully this will be discoverable by just typing <code>loggerConfig.[TAB]</code>
+-   *
+-   * Examples:
+-   * format: OFF
+-   * {{{
+-   * loggerConfig.Logger("org.apache.spark").setLevel(Level.WARN)
+-   *
+-   * loggerConfig.Logger().addAppender(
+-   *   loggerConfig.newPatternLayoutEncoder("%-5level [%thread]: %message%n"),
+-   *   loggerConfig.newConsoleAppender
+-   * )
+-   * }}}
+-   * format: ON
+-   */
+-  object loggerConfig {
+-    case class Logger(loggerName: String = org.slf4j.Logger.ROOT_LOGGER_NAME) {
+-      private val logger: ch.qos.logback.classic.Logger =
+-        LoggerFactory.getLogger(loggerName).asInstanceOf[ch.qos.logback.classic.Logger]
+-
+-      /** Resets the logger. */
+-      def reset(): Logger = {
+-        logger.getLoggerContext.reset()
+-        this
+-      }
+-
+-      /** Simple log level setting. Example:
+-       * <code>
+-       * loggerConfig.Logger("org.apache.spark").setLevel(Level.WARN)
+-       * </code>
+-       */
+-      def setLevel(level: Level): Logger = {
+-        logger.setLevel(level)
+-        this
+-      }
+-
+-      /** Simple log appender creation. Example:
+-       * <code>
+-       * loggerConfig.Logger()
+-       *   .addAppender(
+-       *     loggerConfig.newPatternLayoutEncoder("%-5level [%thread]: %message%n"),
+-       *     loggerConfig.newConsoleAppender)
+-       *   .addAppender(
+-       *     loggerConfig.newHtmlLayoutEncoder("%relative%thread%level%logger%msg"),
+-       *     loggerConfig.newFileAppender("./log.html"))
+-       * </code>
+-       */
+-      def addAppender(
+-                       encoder: Encoder[ILoggingEvent],
+-                       appender: OutputStreamAppender[ILoggingEvent]
+-                     ): Logger = {
+-        val loggerContext = logger.getLoggerContext
+-        encoder.setContext(loggerContext)
+-        encoder.start()
+-        appender.setContext(loggerContext)
+-        appender.setEncoder(encoder)
+-        appender.start()
+-        logger.addAppender(appender)
+-        this
+-      }
+-    }
+-
+-    def newPatternLayoutEncoder(pattern: String): Encoder[ILoggingEvent] = {
+-      val encoder = new PatternLayoutEncoder()
+-      encoder.setPattern(pattern)
+-      encoder
+-    }
+-
+-    def newHtmlLayoutEncoder(pattern: String): Encoder[ILoggingEvent] = {
+-      new LayoutWrappingEncoder[ILoggingEvent] {
+-        private val htmlLayout = new HTMLLayout()
+-        htmlLayout.setPattern(pattern)
+-        super.setLayout(htmlLayout)
+-
+-        override def setLayout(layout: Layout[ILoggingEvent]) = {
+-          throw new Exception("Layout set via Logging.logger.config.htmlLayoutEncoder")
+-        }
+-
+-        override def setContext(loggerContext: Context) = {
+-          htmlLayout.setContext(loggerContext)
+-          super.setContext(loggerContext)
+-        }
+-
+-        override def start() = {
+-          htmlLayout.start()
+-          super.start()
+-        }
+-      }
+-    }
+-
+-    def newConsoleAppender(): OutputStreamAppender[ILoggingEvent] = {
+-      new ConsoleAppender[ILoggingEvent]()
+-    }
+-
+-    def newFileAppender(fileName: String): OutputStreamAppender[ILoggingEvent] = {
+-      val appender = new FileAppender[ILoggingEvent]()
+-      appender.setAppend(false)
+-      appender.setFile(fileName)
+-      appender
+-    }
+-  }
+-}
+\ No newline at end of file
++}

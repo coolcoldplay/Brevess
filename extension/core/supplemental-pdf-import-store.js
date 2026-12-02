@@ -103,26 +103,44 @@
     const token = normalizeSupplementalPdfImportToken(options.token) || createToken(
       options.cryptoApi
     );
-    const now = Date.now();
-    const database = await openDatabase(options.indexedDb);
+    await saveTemporaryPdfRecord({
+      token, blob:file, name:String(file.name || 'supplement.pdf').slice(0, 500),
+      type:String(file.type || 'application/pdf').slice(0, 100), size:file.size
+    }, options);
+    return token;
+  }
+
+  async function saveTemporaryPdfRecord(record, options = {}) {
+    const now = Date.now(), database = await openDatabase(options.indexedDb);
     try {
       await deleteExpiredRecords(database, now);
       const transaction = database.transaction(STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      store.put({
-        token,
-        blob: file,
-        name: String(file.name || 'supplement.pdf').slice(0, 500),
-        type: String(file.type || 'application/pdf').slice(0, 100),
-        size: file.size,
-        createdAt: now,
-        expiresAt: now + MAX_AGE_MS
-      });
-      await transactionDone(transaction);
-      return token;
-    } finally {
-      database.close();
-    }
+      const completed = transactionDone(transaction);
+      transaction.objectStore(STORE_NAME).put({...record, createdAt:now, expiresAt:now + MAX_AGE_MS});
+      await completed;
+    } finally { database.close(); }
+  }
+
+  // A tab-scoped handoff is independent of user-saved PDF attachments.
+  // Its key contains a colon and cannot be consumed by the supplemental import token API.
+  function browserPdfKey(tabId) {
+    return Number.isInteger(tabId) && tabId >= 0 ? 'viewer:' + tabId : '';
+  }
+
+  async function saveBrowserPdfHandoff(tabId, source, blob, options = {}) {
+    const token = browserPdfKey(tabId);
+    if (!token || !source || !(blob instanceof Blob) || !blob.size) throw importError('PDF_SOURCE_INVALID');
+    await saveTemporaryPdfRecord({token, source, blob}, options);
+  }
+
+  async function readBrowserPdfHandoff(tabId, source, options = {}) {
+    const key = browserPdfKey(tabId);
+    if (!key || !source) return null;
+    const db = await openDatabase(options.indexedDb);
+    try {
+      const row = await requestResult(db.transaction(STORE_NAME).objectStore(STORE_NAME).get(key));
+      return row?.source === source && row.expiresAt > Date.now() ? row.blob : null;
+    } finally { db.close(); }
   }
 
   async function consumeSupplementalPdfImportSession(value, options = {}) {
@@ -153,6 +171,15 @@
   async function discardSupplementalPdfImportSession(value, options = {}) {
     const token = normalizeSupplementalPdfImportToken(value);
     if (!token) return false;
+    return discardTemporaryPdfRecord(token, options);
+  }
+
+  async function discardBrowserPdfHandoff(tabId, options = {}) {
+    const key = browserPdfKey(tabId);
+    return key ? discardTemporaryPdfRecord(key, options) : false;
+  }
+
+  async function discardTemporaryPdfRecord(token, options) {
     const database = await openDatabase(options.indexedDb);
     try {
       const transaction = database.transaction(STORE_NAME, 'readwrite');
@@ -174,6 +201,7 @@
     saveSupplementalPdfImportSession,
     consumeSupplementalPdfImportSession,
     discardSupplementalPdfImportSession,
+    saveBrowserPdfHandoff, readBrowserPdfHandoff, discardBrowserPdfHandoff,
     cleanupExpiredSupplementalPdfImports
   };
 });

@@ -176,9 +176,12 @@
     return encodeFigureImageVariant(source,edge,{...panel.rect,reliable:true},true,panel.mask);
   }
   const viewedPreviews = new Map();
+  const thumbnailLookups = new WeakMap();
+  const pendingTiffPreviews = new Map();
   let previewBytes = 0;
   const previewKey = figure => JSON.stringify([currentPage(), figure.figureId, figure.sourceMaterialId,
     figure.sourceFingerprint, figure.imageAssetPath, figure.nativeTiffSource?.sourceUrl,
+    figure.nativeTiffSource ? figure.caption : undefined,
     Array.from(figure.imageElements || [], el => [SciLLM.figureOriginalDisplaySourceIdentity(el), el.closest?.('a[href]')?.href])]);
   function forgetOriginal(key) {
     const entry = viewedPreviews.get(key);
@@ -187,7 +190,10 @@
     previewBytes -= entry.size;
     if (entry.blob) URL.revokeObjectURL(entry.picture.dataUrl);
   }
-  addEventListener('pagehide', () => { for (const key of viewedPreviews.keys()) forgetOriginal(key); });
+  addEventListener('pagehide', () => {
+    pendingTiffPreviews.clear();
+    for (const key of viewedPreviews.keys()) forgetOriginal(key);
+  });
   function rememberOriginal(figure, {blob, url, width, height, sourceUrl}) {
     if (!width || !height || (!blob && !/^https?:\/\//i.test(url))) return;
     const key = previewKey(figure);
@@ -204,6 +210,77 @@
     const source = el.getAttribute('data-supp-info-image') || el.currentSrc || el.getAttribute('data-src') ||
       el.getAttribute('data-lazy-src') || el.getAttribute('src');
     return source && SciLLM.safeFigureSource(source,document.baseURI);
+  }
+  function tableFigureImage(table, edge) {
+    // Paint a text-based table at its actual cell and line positions. No page
+    // markup, event handlers or remote resources are copied into the preview.
+    const box = table.getBoundingClientRect();
+    if (!box.width || !box.height) throw Error('请展开原页的表格图后查看');
+    const cells = Array.from(table.querySelectorAll('th,td'));
+    if (cells.length > 600 || table.textContent.length > 16000)
+      throw Error('表格图较大，点击图号可定位到原页查看');
+    const scale = Math.min(2, edge / Math.max(box.width, box.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(box.width * scale));
+    canvas.height = Math.max(1, Math.ceil(box.height * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, box.width, box.height);
+    ctx.translate(-box.left, -box.top);
+    const range = document.createRange();
+    for (const cell of cells) {
+      const rect = cell.getBoundingClientRect(), style = getComputedStyle(cell);
+      for (const node of [table, cell.parentElement, cell]) {
+        ctx.fillStyle = getComputedStyle(node).backgroundColor;
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      }
+      const borders = [
+        ['Top', rect.x, rect.y, rect.width, 0],
+        ['Bottom', rect.x, rect.bottom, rect.width, 0],
+        ['Left', rect.x, rect.y, 0, rect.height],
+        ['Right', rect.right, rect.y, 0, rect.height]
+      ];
+      for (const [side, x, y, w, h] of borders) {
+        const stroke = parseFloat(style['border' + side + 'Width']);
+        if (!stroke) continue;
+        ctx.fillStyle = style['border' + side + 'Color'];
+        ctx.fillRect(x - (side === 'Right' ? stroke : 0), y - (side === 'Bottom' ? stroke : 0), w || stroke, h || stroke);
+      }
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      for (let node; (node = walker.nextNode());) {
+        const textStyle = getComputedStyle(node.parentElement);
+        if (textStyle.visibility !== 'visible') continue;
+        ctx.font = [textStyle.fontStyle, textStyle.fontWeight, textStyle.fontSize, textStyle.fontFamily].join(' ');
+        ctx.fillStyle = textStyle.color;
+        ctx.textBaseline = 'middle';
+        function paint(start, end) {
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          const lines = range.getClientRects();
+          if (lines.length > 1 && end - start > 1) {
+            const mid = start + Math.floor((end - start) / 2);
+            paint(start, mid);
+            paint(mid, end);
+          } else if (lines[0]?.width) {
+            const r = lines[0];
+            ctx.fillText(node.data.slice(start, end), r.left, r.top + r.height / 2, r.width);
+          }
+        }
+        if (node.length && node.data.trim()) paint(0, node.length);
+      }
+    }
+    return {dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height};
+  }
+
+  function typesetFigurePictures(figure, edge) {
+    return (figure.mediaElements || []).filter(el => el.isConnected).flatMap(el => {
+      if (el.tagName === 'TABLE') return [tableFigureImage(el, edge)];
+      if (el.tagName !== 'OBJECT' || el.type !== 'image/svg+xml') return [];
+      const url = SciLLM.safeFigureSource(el.getAttribute('data'), document.baseURI);
+      // Use image decoding, never an active object/document in the preview.
+      return /^https?:\/\//i.test(url) ? [{dataUrl: url, original: true}] : [];
+    });
   }
   function blobOriginal(figure,resource) {
     if (!resource?.bytes?.length) return null;
@@ -249,6 +326,66 @@
     if (!scope.current() || key !== previewKey(figure)) return null;
     return viewedPreviews.get(key)?.picture || blobOriginal(figure,resource);
   }
+  async function upgradeThumbnailPreview(figureId) {
+    const figure = findFigureAnalysisTarget(figureId), [image] = sources(figure);
+    if (!image || figure.imageElements.length !== 1 || !image.naturalWidth ||
+        Math.max(image.naturalWidth, image.naturalHeight) > 192 ||
+        !SciLLM.hasOwnedFigureViewerLink(image, figure.element, figure, figure.caption)) return null;
+    const key = previewKey(figure);
+    const previous = thumbnailLookups.get(image);
+    if (previous?.key === key && Date.now() - previous.started < 30000)
+      return previous.pending || viewedPreviews.get(key)?.picture || null;
+    const lookup = {key, started: Date.now()};
+    thumbnailLookups.set(image, lookup);
+    lookup.pending = (async () => {
+      const signal = AbortSignal.timeout(6500), link = image.closest('a[href]').href;
+      // Fetch the publisher's own figure page with its normal document origin.
+      // Some publishers deny the same HTML request from an extension worker.
+      const response = await fetch(link, {mode:'same-origin', redirect:'error', signal});
+      if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') || '')) return null;
+      const bytes = await readBoundedFigureImageBody(response, 1024 * 1024, {signal});
+      const candidates = SciLLM.extractFigureImageCandidatesFromHtml(new TextDecoder().decode(bytes), response.url);
+      const source = linkedThumbnail(image);
+      const origins = new Set([location.origin, new URL(source).origin]);
+      const matched = SciLLM.matchFigureViewerCandidates(candidates, {
+        imageSources:[source], figureLabel:figure.figureLabel, baseUrl:response.url
+      }).filter(url => url !== source && /^https?:\/\//i.test(url) && origins.has(new URL(url).origin));
+      const area = image.naturalWidth * image.naturalHeight;
+      for (const url of matched.slice(0, 3)) {
+        if (signal.aborted || !image.isConnected || key !== previewKey(figure)) return null;
+        const decoded = new Image(), cancel = () => decoded.removeAttribute('src');
+        signal.addEventListener('abort', cancel, {once:true});
+        try {
+          decoded.src = url;
+          await decoded.decode();
+          if (!signal.aborted && image.isConnected && key === previewKey(figure) &&
+              decoded.naturalWidth * decoded.naturalHeight > area)
+            return rememberOriginal(figure,{url, width:decoded.naturalWidth, height:decoded.naturalHeight, sourceUrl:url});
+        } catch (_) { /* Try another publisher-declared candidate. */ }
+        finally { signal.removeEventListener('abort', cancel); }
+      }
+      return null;
+    })();
+    try { return await lookup.pending; } finally { lookup.pending = null; }
+  }
+  async function previewNativeTiff(figure) {
+    const key = previewKey(figure);
+    const pending = pendingTiffPreviews.get(key);
+    if (pending) return pending;
+    const read = (async () => {
+      const image = await ensureNativeTiffFigureImage(figure, {previewOnly:true});
+      const current = findFigureAnalysisTarget(figure.figureId);
+      if (pendingTiffPreviews.get(key) !== read || !current || key !== previewKey(current)) throw Error('当前文献已切换');
+      const base64 = image.dataUrl.slice('data:image/png;base64,'.length);
+      const bytes = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(base64)
+        : Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      return rememberOriginal(figure, {blob:new Blob([bytes], {type:'image/png'}),
+        width:image.width, height:image.height, sourceUrl:image.sourceUrl});
+    })();
+    pendingTiffPreviews.set(key, read);
+    try { return await read; }
+    finally { if (pendingTiffPreviews.get(key) === read) pendingTiffPreviews.delete(key); }
+  }
   async function preview(figureId, requestedEdge = 900) {
     const maxEdge = Math.max(256, Math.min(2400, Number(requestedEdge) || 900));
     const savedPage = typeof activeSavedArticleDocument === 'function' && activeSavedArticleDocument();
@@ -268,16 +405,21 @@
     const figure = findFigureAnalysisTarget(figureId);
     if (!figure) throw Error('当前文献没有这幅 Figure');
     const result = pictures => ({name:figure.figureLabel, caption:figure.title, images:pictures});
-    const elements = Array.from(figure.imageElements || []).filter(el=>el.isConnected);
+    const elements = sources(figure);
     const remembered = viewedPreviews.get(previewKey(figure))?.picture;
-    if (remembered && elements.length <= 1) return result([remembered]);
+    if (remembered && elements.length <= 1) return result([{...remembered, panelIndex:elements.length ? 0 : undefined}]);
+    if (figure.nativeTiffSource) return result([await previewNativeTiff(figure)]);
     if (!figure.sourceExternal && elements.length) {
-      const images = elements.map(el=>{
-        if (remembered && SciLLM.collectFigureImageCandidates(el,document.baseURI).includes(remembered.sourceUrl)) return remembered;
+      const images = elements.map((el,panelIndex)=>{
+        if (remembered && SciLLM.collectFigureImageCandidates(el,document.baseURI).includes(remembered.sourceUrl)) return {...remembered,panelIndex};
         const dataUrl = linkedThumbnail(el);
-        return dataUrl ? {dataUrl,label:directLabel(el)} : null;
+        return dataUrl ? {dataUrl,label:directLabel(el),panelIndex} : null;
       });
       if (images.every(Boolean)) return result(images);
+    }
+    if (!figure.sourceExternal && !elements.length) {
+      const pictures = typesetFigurePictures(figure, maxEdge);
+      if (pictures.length) return result(pictures);
     }
     const saved = figure.sourceExternal ? await preparePersistedFigureImages(figure) : [];
     return result(saved.length ? saved : [await previewLinkedOriginal(figure)]);
@@ -294,12 +436,33 @@
         name:fig.figureLabel,caption:captionFor(fig,label),method:p.method,needsReview:p.needsReview,ambiguous:p.needsReview};
     });
   }
+  async function attachmentImages(id, edge) {
+    const fig = findFigureAnalysisTarget(id);
+    const elements = sources(fig);
+    if (!elements.length || (typeof activeSavedArticleDocument === 'function' && activeSavedArticleDocument()))
+      return preview(id, edge);
+    const images = [];
+    const key = previewKey(fig);
+    const tileEdge = Math.ceil(edge / Math.sqrt(elements.length));
+    for (const element of elements) {
+      images.push(await withSource(fig, element, source => encode(source, {rect: whole}, tileEdge)));
+    }
+    if (previewKey(findFigureAnalysisTarget(id) || {}) !== key) throw Error('网页原图已切换，请重新选择');
+    return {name: fig.figureLabel, caption: fig.caption || fig.title, images};
+  }
   async function drawOriginal(id,index,canvas,stillCurrent) {
     const fig=getFigure(id),img=imageAt(fig,index);
     return withSource(fig,img,source=>{
       if(!stillCurrent())return;
       canvas.width=source.naturalWidth || source.width; canvas.height=source.naturalHeight || source.height;
       canvas.getContext('2d').drawImage(source,0,0);
+    });
+  }
+  async function panelRegions(id,index) {
+    const fig = getFigure(id), img = imageAt(fig,index);
+    return withSource(fig,img,async source => {
+      const data = await describe(fig,img,source);
+      return data.panels.map(p => ({label:p.label, rect:p.rect, mask:p.mask}));
     });
   }
   async function labels(id,index) {
@@ -327,7 +490,7 @@
       }
       return {figureId:id,index,name:fig.figureLabel,fingerprint:data.fingerprint,expected:data.expected,
         width:data.sourceWidth,height:data.sourceHeight,original:encode(source,{rect:whole},1100).dataUrl,
-        panels:data.panels.map(p=>({label:p.label,rect:p.rect,cuts:p.mask?.cuts || [],method:p.method,needsReview:p.needsReview,
+        panels:data.panels.map(p=>({label:p.label,rect:p.rect,mask:p.mask,method:p.method,needsReview:p.needsReview,
           caption:captionFor(fig,p.label),thumb:encode(source,p,260).dataUrl}))};
     });
   }
@@ -345,7 +508,7 @@
     if(!img.isConnected || signature(figure,img)!==sig)return null;
     return data.panels.find(p=>p.label===letter(label) && !p.needsReview) || null;
   }
-  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{list, labels, inspect, picture, preview, rememberOriginal, restorePreviewOriginal,
+  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{list, labels, inspect, panelRegions, picture, preview, attachmentImages, rememberOriginal, restorePreviewOriginal, upgradeThumbnailPreview,
     async fallbackPreviewOriginal(id) { const f=findFigureAnalysisTarget(id);return f && f.imageElements?.length <= 1 ? previewLinkedOriginal(f) : null; }, geometry, warm, drawOriginal,
     resolveSource(figure,label) {
       const img=panelImage(figure,letter(label));

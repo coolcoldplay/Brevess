@@ -132,7 +132,7 @@ test('background loads Zotero integration and content injection loads ZIP helper
   const zoteroBranch = background.slice(zoteroBranchStart, routedBranchStart);
   assert.match(resourceBranch, /keepAliveUntil\(runBackgroundExportResource\(message, sender\), chrome\)/);
   assert.match(resourceBranch, /exportPublicError\(error, 'EXPORT_IMAGE_FETCH_FAILED'\)/);
-  assert.match(legacyBranch, /keepAliveUntil\(resolveFigureImageCandidates\(message\), chrome\)/);
+  assert.match(legacyBranch, /keepAliveUntil\(resolveFigureImageCandidates\(\{ \.\.\.message, resourceOwnerUrl: sender\.url, resourceOwnerDocument: sender\.documentId \}\), chrome\)/);
   assert.doesNotMatch(legacyBranch, /runBackgroundExportResource/);
   assert.match(zoteroBranch, /keepAliveUntil\(runBackgroundZoteroExport\(message, sender\), chrome\)/);
   assert.match(zoteroBranch, /exportPublicError\(error, 'ZOTERO_IMPORT_FAILED'\)/);

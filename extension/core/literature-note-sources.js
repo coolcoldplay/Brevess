@@ -9,7 +9,41 @@
   });
   const LIMITS = LITERATURE_NOTE_SOURCE_LIMITS;
   // Recognition is display-only: canonical HTML/PDF IDs remain unverified.
-  const CURRENT_ID = /^(?:p-|pdf-paragraph:)[0-9a-f]{16}$/;
+  const PARAGRAPH_ID = /^(?:p-|pdf-paragraph:)[0-9a-f]{16}$/;
+  const RANGE_ID = /^((?:p-|pdf-paragraph:)[0-9a-f]{16})@([0-9]{1,8})-([0-9]{1,8})~([a-f0-9]{8})$/;
+  function parseNoteSelectionId(id) {
+    const match = RANGE_ID.exec(id);
+    if (!match || Number(match[3]) <= Number(match[2])) return null;
+    return {paragraphId:match[1], start:Number(match[2]), end:Number(match[3]), digest:match[4]};
+  }
+  function selectionDigest(text) {
+    let value = 2166136261;
+    for (let i=0; i<text.length; i++) value = Math.imul(value ^ text.charCodeAt(i),16777619);
+    return (value >>> 0).toString(16).padStart(8,'0');
+  }
+  function makeNoteSelectionId(paragraphId, text, start, end) {
+    if (!PARAGRAPH_ID.test(paragraphId) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 0 || end > text.length || end > 99999999 || start >= end) return null;
+    return paragraphId+'@'+start+'-'+end+'~'+selectionDigest(text.slice(start,end));
+  }
+  function noteSelectionQuote(range, text) {
+    if (!range || typeof text !== 'string' || range.end > text.length) return '';
+    const quote = text.slice(range.start,range.end);
+    return selectionDigest(quote) === range.digest ? quote : '';
+  }
+  // Keep offsets across DOM text nodes and normalize whitespace that a
+  // publisher may reflow between visits. Offsets are UTF-16 code units.
+  function noteSelectionTextIndex(raw) {
+    const starts = [], ends = [], chunks = [];
+    let lastEnd = 0;
+    for (const word of raw.matchAll(/\S+/gu)) {
+      if (chunks.length) { chunks.push(' '); starts.push(lastEnd); ends.push(word.index); }
+      chunks.push(word[0]);
+      lastEnd = word.index + word[0].length;
+      for (let i=word.index; i<lastEnd; i++) { starts.push(i); ends.push(i+1); }
+    }
+    return {text:chunks.join(''), starts, ends};
+  }
   const fail = code => { throw new Error(code); };
   const budget = () => {
     let work = 0;
@@ -210,7 +244,7 @@
       const body = text.slice(i + 1, end - 1);
       spend(body.length);
       const sourceIds = body.trim().split(/[ \t\r\n]*[、,，][ \t\r\n]*/);
-      if (sourceIds.length && sourceIds.every(id => CURRENT_ID.test(id) || known.has(id))) {
+      if (sourceIds.length && sourceIds.every(id => PARAGRAPH_ID.test(id) || parseNoteSelectionId(id) || known.has(id))) {
         if (sourceIds.length > LIMITS.maxIdsPerGroup || references.length >= LIMITS.maxReferences) {
           fail('NOTE_SOURCE_LIMIT');
         }
@@ -422,6 +456,6 @@
     try { validateProjection(projection, budget()); return projection.displayText; }
     catch (_) { return null; }
   }
-  return { LITERATURE_NOTE_SOURCE_LIMITS, literatureNoteProtectedBlockRanges, createLiteratureNoteSourceNumberRegistry, projectLiteratureNoteSources,
+  return { parseNoteSelectionId, makeNoteSelectionId, noteSelectionQuote, noteSelectionTextIndex, LITERATURE_NOTE_SOURCE_LIMITS, literatureNoteProtectedBlockRanges, createLiteratureNoteSourceNumberRegistry, projectLiteratureNoteSources,
     restoreLiteratureNoteSources, serializeLiteratureNoteSourceProjection };
 });

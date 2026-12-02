@@ -1,10 +1,10 @@
 (() => {
   'use strict';
-  if(globalThis.BrevessWebReadingPage?.version===6)return;
+  if(globalThis.BrevessWebReadingPage?.version===8)return;
   globalThis.BrevessWebReadingPage?.stop();
   // Native annotation marks are interactive wrappers around original text.
   // Their button role must not erase that text from snapshots or anchor reads.
-  const excluded='.bili-dyn-item__footer,.bili-dyn-item__avatar,.bili-dyn-item__ornament,.bili-dyn-item__more,.bili-dyn-card-video__stat,.bili-album__watch,.bili-rich-text__action,.dyn-orig-author__right,nav,aside,footer,form,textarea,input,[contenteditable]:not([contenteditable="false"]),button,[role="button"]:not(mark.sci-manual-highlight):not(mark.sci-llm-highlight):not(.sci-highlight),[role="navigation"],[role="dialog"],[hidden],[aria-hidden="true"],script,style,noscript,.sr-only,.comments,.related-articles,.recommended,.c-article-recommendations,.app-explore-related-subjects,.modal,.article-section__sharers,.asset-viewer-inline,.additional-assets,[data-sci-plugin-ui],[data-sci-translation],[data-wfg-reading-owned],[id^="brevess"],[id^="sci-"]';
+  const excluded='.bili-dyn-item__footer,.bili-dyn-item__avatar,.bili-dyn-item__ornament,.bili-dyn-item__more,.bili-dyn-card-video__stat,.bili-album__watch,.bili-rich-text__action,.dyn-orig-author__right,nav,aside,footer,form,textarea,input,[contenteditable]:not([contenteditable="false"]),button,[role="button"]:not(mark.sci-manual-highlight):not(mark.sci-llm-highlight):not(.sci-highlight),[role="navigation"],[role="dialog"],[hidden],[aria-hidden="true"],script,style,noscript,.sr-only,.comments,.related-articles,.recommended,.mw-editsection,.vector-page-toolbar,.navbox,.c-article-recommendations,.app-explore-related-subjects,.modal,.article-section__sharers,.asset-viewer-inline,.additional-assets,[data-sci-plugin-ui],[data-sci-translation],[data-wfg-reading-owned],[id^="brevess"],[id^="sci-"]';
   const headingSelector='h1,h2,h3,h4,h5,h6,[role="heading"]';
   let dirty=true,cached=null,refs=new Map(),observer=null,lease=null,debounce=null;
   const token=crypto.randomUUID();
@@ -179,7 +179,9 @@
     function body(node,prefix,role,turnId,messageId,parentId){
       const sectionStack=[];let sectionId=parentId||'';
       let nodes=Array.from(node.querySelectorAll(outlineOnly ? headingSelector : headingSelector+',p,li,pre,table,blockquote')).filter(eligible);
+      const plosSections = outlineOnly && scholarly && node.querySelector('#artTitle') && node.querySelector('#figure-carousel-section');
       nodes=nodes.filter(e=>{
+        if (plosSections && (e.id === 'artTitle' || e.closest('#figure-carousel-section'))) return false;
         if(e.closest('pre,table,blockquote')!==e&&e.closest('pre,table,blockquote')&&node.contains(e.closest('pre,table,blockquote')))return false;
         if(e.matches('li')&&e.querySelector('p,li'))return false;
         return true;
@@ -221,7 +223,13 @@
           outline.push({...child,title:label+child.text.replace(/\s+/g,' ').slice(0,140),field:part.field,level:2,parentId:id});blocks.push(child);
         }
       }
-    }else if(main){body(outlineOnly && scholarly ? document.querySelector('article') || main : main,'article','author','','',null);}
+    } else if (main) {
+      // The page title is already in the toolbar. Use the same section root
+      // as the final reading view when MediaWiki exposes its article body.
+      const wiki = outlineOnly && document.querySelector('#mw-content-text .mw-parser-output');
+      const paper = outlineOnly && scholarly && (main.matches('article') ? main : main.querySelector('article'));
+      body(wiki || paper || main,'article','author','','',null);
+    }
     if (outlineOnly) return {...base, map, outline:outline.map(r => ({
       id:r.id, title:r.title.slice(0,1000), text:r.text.slice(0,24000), textTruncated:r.text.length>24000,
       level:r.level, parentId:r.parentId, role:r.role
@@ -266,7 +274,23 @@
   }
   function paint(){const ranges=[],results=[];for(const a of annotations){const matches=anchorMatches(a),found=matches.length===1;if(found)ranges.push(matches[0].range);results.push({id:a.id,found,reason:found?'':matches.length?'原句有多处相同位置，请重新定位':'当前已加载内容中未找到原句'});}if(globalThis.Highlight&&CSS.highlights){let style=document.getElementById('brevess-web-annotations-style');if(!style){style=document.createElement('style');style.id='brevess-web-annotations-style';style.textContent='::highlight(brevess-web-annotations){background:#ffe89b;color:inherit}';document.head.append(style);}CSS.highlights.set('brevess-web-annotations',new Highlight(...ranges));}return results;}
   async function capture(){await read();const selected=selection();if(!selected)throw Error('SELECTION_STALE');return(selected.parts||[selected]).map(part=>{const b=cached.blocks.find(b=>b.id===part.blockId),node=refs.get(part.blockId)?.node,raw=textNodes(node).map(n=>n.data).join(''),index=raw.indexOf(part.text);if(index<0||raw.indexOf(part.text,index+1)>=0)throw Error('WEB_ANCHOR_AMBIGUOUS');return{id:crypto.randomUUID(),sourceUrl:url(),quote:part.text,prefix:raw.slice(Math.max(0,index-48),index),suffix:raw.slice(index+part.text.length,index+part.text.length+48),blockId:part.blockId,domId:node.id||'',messageId:b.messageId||'',note:'',createdAt:new Date().toISOString()};});}
-  async function restore(items){await read();annotations=Array.isArray(items)?items:[];return paint();}
+  async function restore(items){
+    await read();
+    const next = Array.isArray(items) ? items : [];
+    const changed = JSON.stringify(next) !== JSON.stringify(annotations);
+    annotations = next;
+    const result = paint();
+    if (changed) document.dispatchEvent(new Event('brevess:web-annotations-updated'));
+    return result;
+  }
+  function annotationOccurrences() {
+    return annotations.filter(a=>a.sourceUrl===url()).map(a=>({highlightId:'web-anchor:'+a.id,
+      quote:a.quote, note:a.note || '', source:'manual', categoryId:'web_note',categoryName:'网页标注'}));
+  }
+  async function locateAnnotation(id) {
+    const anchor=annotations.find(a=>a.id===id && a.sourceUrl===url());
+    return !!anchor && (await locateAnchor(anchor)).found;
+  }
   async function locateAnchor(anchor){await read();const matches=anchorMatches(anchor);if(matches.length!==1)return{found:false,reason:matches.length?'原句有多处相同位置，请重新定位':'当前已加载内容中未找到原句'};matches[0].node.scrollIntoView({behavior:'smooth',block:'center'});return{found:true};}
   function redactSnapshot(html){if(typeof html!=='string'||html.length>100000000)throw Error('WEB_SNAPSHOT_INVALID');const doc=new DOMParser().parseFromString(html,'text/html');for(const e of doc.querySelectorAll('[data-brevess-export-snapshot-version],.brevess-static-note-link,[data-sci-translation]'))e.remove();for(const e of doc.querySelectorAll('.sci-highlight,.sci-llm-highlight,.sci-manual-highlight,[data-annotation-id]'))e.replaceWith(...e.childNodes);return'<!doctype html>\n'+doc.documentElement.outerHTML;}
   async function read(){if(dirty||cached?.sourceUrl!==url()){cached=collect();dirty=false;if(annotations.length)paint();}renew();return{...cached,selection:selection(),currentId:position()};}
@@ -306,6 +330,7 @@
         port.sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return;
     let map = new Map(), scheduled, quietTimer, closed = false, lastRead = 0, lastChange = 0;
     let textCache = new WeakMap(), began = 0, hydrationTimer;
+    let result, revision, needsOutline = true, hydrating = true;
     let lastUrl = '', lastRevision = '', lastBusy, lastPosition = '', positionFrame;
     const chatStop = 'button[aria-label="停止"],button[aria-label="停止生成"],button[aria-label="Stop" i],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i],[data-testid="stop-button"]';
     const busySelector = 'main[aria-busy="true"],article[aria-busy="true"],[role="main"][aria-busy="true"],[data-message-author-role][aria-busy="true"],[data-testid="stop-button"],[data-is-streaming="true"]';
@@ -314,20 +339,24 @@
       scheduled = null;
       const sourceUrl = url(), site = r18SiteInfo(sourceUrl);
       if (site.feed) { send({type:'unsupported',sourceUrl}); return; }
-      if (sourceUrl !== lastUrl) { lastRevision = ''; lastBusy = undefined; lastUrl = sourceUrl; textCache = new WeakMap(); began = performance.now(); }
-      const result = document.body ? collect(true,textCache) : {outline:[],map:new Map(),kind:site.conversation?'conversation':'article'};
-      map = result.map;
+      if (sourceUrl !== lastUrl) { lastRevision = ''; lastBusy = undefined; lastUrl = sourceUrl; textCache = new WeakMap(); needsOutline = true; began = performance.now(); }
+      if (needsOutline) {
+        result = document.body ? collect(true,textCache) : {outline:[],map:new Map(),kind:site.conversation?'conversation':'article'};
+        map = result.map;
+        revision = hash(JSON.stringify(result.outline.map(r => [r.id,r.title,r.text,r.textTruncated,r.parentId,r.level])));
+        needsOutline = false;
+      }
       lastRead = performance.now();
       const root = document.querySelector('main,[role="main"],article') || document.body;
       const emptyShell = !result.outline.length && (!root || !root.innerText?.trim() ||
         root.querySelector('[role="progressbar"],[data-loading="true"],[data-testid*="skeleton" i]') ||
         site.saved && !root.querySelector('[data-message-author-role],[data-chatgpt-search-unit-key]'));
-      const hydrating = Boolean(emptyShell && lastRead-began<8000);
+      hydrating = Boolean(emptyShell && lastRead-began<8000);
       clearTimeout(hydrationTimer);
       if (hydrating) hydrationTimer=setTimeout(schedule,Math.max(1,8010-(lastRead-began)));
-      const busy = document.readyState !== 'complete' || hydrating || lastRead - lastChange < 380 ||
+      const loading = site.conversation ? document.readyState !== 'complete' : document.readyState === 'loading' && !result.outline.length;
+      const busy = loading || hydrating || (lastChange > 0 && lastRead - lastChange < 380) ||
         [...document.querySelectorAll(site.family==='chatgpt' ? busySelector+','+chatStop : busySelector)].some(e => e.getClientRects().length && !e.closest('[hidden],[aria-hidden="true"],[data-sci-plugin-ui]'));
-      const revision = hash(JSON.stringify(result.outline.map(r => [r.id,r.title,r.text,r.textTruncated,r.parentId,r.level])));
       if (lastRevision !== revision || lastBusy !== busy) {
         send({type:'outline',sourceUrl,documentToken:token,title:document.title,kind:result.kind,revision,busy,
           ...(lastRevision === revision ? {} : {outline:result.outline})});
@@ -339,11 +368,13 @@
       scheduled = setTimeout(publish, Math.max(0, 160 - (performance.now() - lastRead)));
     }
     function changed() {
+      needsOutline = true;
       lastChange = performance.now();
       schedule(); clearTimeout(quietTimer); quietTimer = setTimeout(schedule, 405);
     }
     const watch = new MutationObserver(records => {
       let relevant = false;
+      const site = r18SiteInfo(lastUrl);
       for (const r of records) {
         if (!affectsOutline(r)) continue;
         relevant = true;
@@ -357,13 +388,23 @@
         if (displayOnlyChange(r)) return false;
         const target = r.target.nodeType === 1 ? r.target : r.target.parentElement;
         if (!target) return false;
-        if (r18SiteInfo(lastUrl).family==='chatgpt' &&
+        if (site.family==='chatgpt' &&
             (target.closest(chatStop) || r.attributeName==='aria-label' && target.tagName==='BUTTON' ||
              r.type==='childList' && [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1 && (n.matches(chatStop)||n.querySelector(chatStop))))) return true;
         if (target.closest(excluded) && !(r.type==='attributes' && ['hidden','aria-hidden'].includes(r.attributeName) && !target.parentElement?.closest(excluded))) return target.matches('[data-testid="stop-button"]');
         if (r.type === 'childList' && ![...r.addedNodes,...r.removedNodes].some(n =>
           n.nodeType === 3 || n.nodeType === 1 && (!n.matches(excluded) || n.matches('[data-testid="stop-button"]')))) return false;
-        if (r.type === 'attributes' && !target.matches(headingSelector+',main,article,[role="main"],[data-testid],[data-message-author-role],[data-chatgpt-search-unit-key],[data-is-streaming]') &&
+        // On a document with established headings, body edits have their own
+        // workspace observer. Only changes to heading text, identity, structure
+        // or visibility need an outline traversal.
+        if (!site.conversation && !hydrating && map.size) {
+          if (r.attributeName === 'aria-busy') { schedule(); return false; }
+          if (r.type === 'characterData') return Boolean(target.closest(headingSelector));
+          if (r.type === 'childList' && !target.closest(headingSelector) &&
+              ![...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
+                (node.matches(headingSelector) || node.querySelector(headingSelector)))) return false;
+        }
+        if (r.type === 'attributes' && !target.closest(headingSelector) && !target.matches(headingSelector+',main,article,[role="main"],[data-testid],[data-message-author-role],[data-chatgpt-search-unit-key],[data-is-streaming]') &&
             !target.querySelector(headingSelector+',[data-message-author-role]')) return false;
         const main = document.querySelector('main,[role="main"],article');
         return !main || main.contains(target) || target.contains(main);
@@ -400,8 +441,8 @@
     for (const [target,event,handler] of events) target?.addEventListener(event,handler,{capture:true,passive:true});
     window.addEventListener('pagehide',disconnect,{once:true});
     watch.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
-      attributeFilter:['class','style','hidden','aria-hidden','aria-label','aria-level','role','aria-busy','data-is-streaming','data-message-author-role','data-message-id','data-testid','data-chatgpt-search-unit-key','data-markdown-text-style']});
-    lastChange = performance.now(); publish(); quietTimer = setTimeout(schedule,405);
+      attributeFilter:['id','class','style','hidden','aria-hidden','aria-label','aria-level','role','aria-busy','data-is-streaming','data-message-author-role','data-message-id','data-testid','data-chatgpt-search-unit-key','data-markdown-text-style']});
+    publish();
   }
   if (globalThis.chrome?.runtime?.id) chrome.runtime.onConnect?.addListener(connectOutline);
   // Local tests can call read/locate directly; the real content endpoint only
@@ -413,5 +454,5 @@
   });
   // Pure DOM tests do not have chrome, but still need mutation invalidation.
   if(!globalThis.chrome?.runtime?.id){observer=new MutationObserver(()=>{dirty=true;});observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true});}
-  globalThis.BrevessWebReadingPage={version:6,read,locate,stop,capture,restore,locateAnchor,redactSnapshot,manualSourceRoots};
+  globalThis.BrevessWebReadingPage={version:8,read,locate,stop,capture,restore,locateAnchor,redactSnapshot,manualSourceRoots,annotationOccurrences,locateAnnotation};
 })();

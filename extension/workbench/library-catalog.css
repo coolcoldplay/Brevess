@@ -7,3 +7,8 @@ body.shared-project-mode #directory,body.shared-project-mode #left-split,body.sh
 body.shared-project-mode #agent-panel{display:none!important}
 
 .catalog-table th button{border:0;background:transparent;color:inherit;font:inherit;padding:0;text-align:left;white-space:nowrap}.catalog-table th button:hover{text-decoration:underline}.catalog-pick input{cursor:pointer}
+
+.reference-export-choice { display:flex; align-items:flex-start; gap:10px; padding:12px 10px; border-bottom:1px solid var(--line,#ddd); cursor:pointer }
+.reference-export-choice input { flex:none; margin:3px 0 }
+.reference-export-choice span { display:grid; gap:4px; min-width:0 }
+.reference-export-choice small { color:var(--muted,#626970); line-height:1.5 }

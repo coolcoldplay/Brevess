@@ -43,8 +43,8 @@ body[data-ui-surface='sidebar'] {
   margin-inline: 0;
   scrollbar-gutter: auto;
 }
-#sidePanelApp #articleChatMessages {
-  padding-inline: 0;
+#sidePanelApp .workspace-main > #workspace-chat {
+  padding-inline: clamp(8px, 2.5vw, 14px);
 }
 #sidePanelApp
   .workspace-view
@@ -216,11 +216,13 @@ body[data-ui-surface='sidebar'] {
   display: grid;
   gap: 4px;
 }
-#addAbbreviationForm input {
+#addAbbreviationForm :is(input, textarea) {
+  font: inherit;
   width: 100%;
   padding: 6px;
   box-sizing: border-box;
 }
+#addAbbreviationForm textarea { resize: vertical; }
 #addAbbreviationForm footer {
   display: flex;
   justify-content: flex-end;
@@ -233,6 +235,7 @@ body[data-ui-surface='sidebar'] {
   vertical-align: middle;
   accent-color: var(--bv-focus, #242424);
 }
+#figuresModuleTools[data-reading-catalog] > [inert] { opacity: .45; }
 #sidePanelApp #figureWorkspaceSummary:not([hidden]) {
   position: absolute;
   width: 1px;
@@ -295,12 +298,31 @@ body[data-ui-surface='sidebar'] {
   min-width: 0;
 }
 #sidePanelApp #sidePanelDocumentStatus :is(#notesModuleTools, #highlightsModuleTools) > button { flex-shrink: 0; }
-#sidePanelApp #notesModuleTools .literature-note-template-field { display: flex; min-width: 0; }
+#sidePanelApp #sidePanelDocumentStatus:has(#notesModuleTools:not([hidden])) .side-panel-global-tools { flex: 0 1 auto; min-width: 0; }
+#sidePanelApp #notesModuleTools .literature-note-template-field { display: flex; min-width: 0; margin-inline-start: auto; margin-inline-end: 0; }
+#sidePanelApp #notesModuleTools #literatureNoteTemplateSelect { text-align: start; text-align-last: start; }
 #sidePanelApp #sidePanelDocumentStatus:has(:is(#notesModuleTools,#highlightsModuleTools):not([hidden])) #sidePanelDocumentStatusText {
   flex: 1 0 4.5em;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+@media (max-width: 420px) {
+  #sidePanelApp #sidePanelDocumentStatus:has(#notesModuleTools:not([hidden])) #sidePanelDocumentLabel:has(.side-panel-layout-mode):has(+ #articleOutlineLoading[hidden]) {
+    display: grid;
+    line-height: 14px;
+  }
+  #sidePanelApp #sidePanelDocumentStatus #sidePanelDocumentLabel > span { overflow: hidden; text-overflow: ellipsis; }
+  #sidePanelApp #sidePanelDocumentStatus:has(#notesModuleTools:not([hidden])) .side-panel-layout-divider { display: none; }
+  #sidePanelApp #sidePanelDocumentStatus #literatureNoteTemplateSelect { max-width: clamp(76px, 26vw, 108px); }
+}
+@media (max-width: 350px) {
+  #sidePanelApp #sidePanelDocumentStatus #notesModuleTools .side-panel-tool-button {
+    flex: 0 0 25px;
+    width: 25px;
+    min-width: 25px;
+    padding-inline: 2px;
+  }
 }
 #sidePanelApp #literatureNoteFields :is(textarea,.literature-note-editor-toolbar,.literature-note-editor-preview) {
   border: 1px solid var(--bv-line, #d8dade);
@@ -415,32 +437,17 @@ html[data-brevess-focus="pointer"] #sidePanelApp #articleChatForm .chat-composer
 #sidePanelApp .literature-note-editor-toolbar :is(button,.literature-note-editor-color-label) {
   width:30px; min-width:30px; height:30px; flex:0 0 30px; padding:4px;
 }
-#sidePanelApp .literature-note-editor-toolbar .literature-note-editor-color-label select {
-  width:100%; height:100%; min-width:0; min-height:0; padding:0;
-}
 #sidePanelApp #literatureNoteFields .literature-note-editor-toolbar { gap:8px; padding:3px 0; border:0; background:transparent; }
 #sidePanelApp .literature-note-format-group { display:inline-flex; align-items:center; gap:2px; }
 #sidePanelApp .literature-note-format-group.is-clear { margin-left:auto; }
 #sidePanelApp .literature-note-format-group :is(button,.literature-note-editor-color-label) { border:0; border-radius:5px; background:transparent; box-shadow:none; }
 #sidePanelApp .literature-note-format-group :is(button,.literature-note-editor-color-label):hover { background:var(--bv-hover, #eef0f2); }
 
-#sidePanelApp .literature-note-citation-chip {
-  position:relative; display:inline-flex; vertical-align:baseline; margin-inline:1px;
-}
-#sidePanelApp .literature-note-citation-remove {
-  position:absolute; z-index:1; inset-block-start:-7px; inset-inline-end:-7px;
-  display:grid; place-items:center; width:17px; height:17px; min-width:0; min-height:0;
-  margin:0; padding:2px; border:0; border-radius:50%; color:var(--bv-red, #763733); background:var(--bv-raised, #f5e9e7);
-  opacity:0; pointer-events:none; cursor:pointer;
-}
-#sidePanelApp .literature-note-citation-remove svg { width:12px; height:12px; }
-#sidePanelApp .literature-note-citation-chip:is(:hover,:focus-within) .literature-note-citation-remove {
-  opacity:1; pointer-events:auto;
-}
-@media (hover:none) {
-  #sidePanelApp .literature-note-editor[data-active="true"] .literature-note-citation-remove {
-    position:static; align-self:center; opacity:1; pointer-events:auto;
-  }
+#sidePanelApp .literature-note-inline-sources { display:inline; margin-inline:2px 0; }
+#sidePanelApp [data-note-citation-chip]+[data-note-citation-chip] { margin-inline-start:2px; }
+#sidePanelApp .literature-note-field .literature-note-source-square {
+  min-width:16px; width:auto; height:16px; min-height:16px; padding:0 2px;
+  font-size:10px; font-variant-numeric:tabular-nums; line-height:1; vertical-align:baseline;
 }
 #sidePanelApp .literature-note-rich caption[data-note-editor-ui] {
   caption-side:top; padding:2px 0 4px; text-align:start; user-select:none;

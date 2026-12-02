@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "repository": "https://github.com/allenai/pdffigures2",
   "commit": "3d7ad46753d4a315cccd1c2bcab398380e88c534",
-  "jarSha256": "61b97c6a456b8c993b6c716d0a5f83177dae4521242160f65a51f2ad72459a48",
+  "jarSha256": "180ef6b19aa12dcf03899c5ad3ab2e5e5716667174a78c25cb976c2c2d967237",
+  "securityPatch": "scripts/pdffigures2-security.patch",
+  "logging": "slf4j-jdk14 1.7.36",
+  "bouncyCastle": "1.87",
   "imageIo": {
     "version": "1.4.0",
     "coreSha256": "8ad3c68e9efffb10ac87ff8bc589adf64b04a729c5194c079efd0643607fd72a",

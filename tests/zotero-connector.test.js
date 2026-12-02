@@ -65,7 +65,7 @@ test('enhanced snapshot follows the Zotero Connector session protocol', async ()
   ]);
   assert.equal(calls[0].headers['X-Zotero-Connector-API-Version'], '3');
   assert.equal(calls[2].body.uri, 'https://example.org/article');
-  assert.equal(calls[2].body.items[0].itemType, 'webpage');
+  assert.equal(calls[2].body.items[0].itemType, 'journalArticle');
   assert.deepEqual(
     calls[2].body.items[0].notes.map(note => note.note),
     ['<h1>Brevess：图解</h1>', '<h1>Brevess：全文问答</h1>']

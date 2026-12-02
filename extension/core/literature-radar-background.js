@@ -7,12 +7,12 @@
   'use strict';
   const RADAR_ALARM = 'brevess-literature-radar-tick-v1';
   const installed = new WeakMap();
-  function installRadarBackground({ chromeApi = globalThis.chrome, service, keepAlive = task => task, onError = error => console.warn('[literature-radar]', error.code || error.message) } = {}) {
+  function installRadarBackground({ chromeApi = globalThis.chrome, service, fetch = globalThis.fetch, keepAlive = task => task, onError = error => console.warn('[literature-radar]', error.code || error.message) } = {}) {
     if (!chromeApi?.alarms?.onAlarm) return { available: false, ready: Promise.resolve() };
     if (installed.has(chromeApi)) return installed.get(chromeApi);
     if (!service) {
       const store = m.createRadarStore();
-      service = m.createRadarService({ store, adapters: m.createRadarAdapters() });
+      service = m.createRadarService({ store, adapters: m.createRadarAdapters({fetch}) });
     }
     const tick = () => keepAlive(service.checkDue()).catch(onError);
     const ensure = async () => {

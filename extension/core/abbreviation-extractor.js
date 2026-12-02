@@ -45,6 +45,18 @@
       /^[A-Za-z0-9\u0370-\u03ff][A-Za-z0-9\u0370-\u03ff+./-]*$/.test(abbreviation);
   }
 
+  // Existing acronym keys stay stable. The reserved prefix is impossible in
+  // a valid acronym and preserves punctuation and spaces in distinct full names.
+  function articleTermKey(abbreviation, fullName) {
+    if (abbreviation) return String(abbreviation).startsWith('term:')
+      ? 'term:' + plainScientificText(String(abbreviation).slice(5)).toLowerCase() : abbreviationKey(abbreviation);
+    const name = plainScientificText(fullName).toLowerCase();
+    return name ? 'term:' + name : '';
+  }
+  function validTerm(abbreviation, fullName) {
+    return abbreviation ? isSafeUserAbbreviation(abbreviation) && fullName.length >= 2 &&
+      abbreviationKey(fullName) !== abbreviationKey(abbreviation) : /[\p{Script=Latin}\p{Script=Greek}]/u.test(fullName);
+  }
   function abbreviationPairKey(abbreviation, fullName) {
     return `${abbreviationKey(abbreviation)}\u0000${plainScientificText(fullName).toLowerCase()}`;
   }
@@ -88,9 +100,7 @@
   function normalizeUserAbbreviationEntry(value = {}, defaults = {}) {
     const abbreviation = plainScientificText(value.abbreviation);
     const fullName = plainScientificText(value.fullName).slice(0, 240);
-    if (!isSafeUserAbbreviation(abbreviation) ||
-        fullName.length < 2 ||
-        abbreviationKey(fullName) === abbreviationKey(abbreviation)) {
+    if (!validTerm(abbreviation,fullName)) {
       return null;
     }
     const now = normalizeAbbreviationTimestamp(defaults.now) || new Date().toISOString();
@@ -238,7 +248,10 @@
       const importProvenanceChanged = Boolean(candidateImportedAt &&
         (!existing.firstImportedAt ||
           Date.parse(candidateImportedAt) < Date.parse(existing.firstImportedAt)));
-      const changed = nextSupport !== existing.supportCount ||
+      const clearFields = !entry.abbreviation && options.replaceTermFields === true
+        ? ['meaningZh', 'definitionZh'].filter(field => Object.hasOwn(item, field) && !entry[field] && existing[field])
+        : [];
+      const changed = clearFields.length > 0 || nextSupport !== existing.supportCount ||
         entry.fullName !== existing.fullName ||
         (entry.meaningZh && entry.meaningZh !== existing.meaningZh) ||
         (entry.definitionZh && entry.definitionZh !== existing.definitionZh) ||
@@ -247,6 +260,7 @@
       existing.updatedAt = now;
       if (entry.meaningZh) existing.meaningZh = entry.meaningZh;
       if (entry.definitionZh) existing.definitionZh = entry.definitionZh;
+      for (const field of clearFields) delete existing[field];
       if (item?.hiddenFromReading === true) existing.hiddenFromReading = true;
       if (importProvenanceChanged) {
         existing.firstImportedAt = candidateImportedAt;
@@ -388,12 +402,12 @@
     const manualByKey = new Map();
     (Array.isArray(value?.manualEntries) ? value.manualEntries : []).forEach(item => {
       const entry = normalizeUserAbbreviationEntry(item);
-      const key = entry ? abbreviationKey(entry.abbreviation) : '';
+      const key = entry ? articleTermKey(entry.abbreviation,entry.fullName) : '';
       if (entry && key) manualByKey.set(key, entry);
     });
     const excludedKeys = [...new Set(
       (Array.isArray(value?.excludedKeys) ? value.excludedKeys : [])
-        .map(abbreviationKey)
+        .map(key => articleTermKey(key))
         .filter(Boolean)
     )].slice(0, MAX_ARTICLE_ABBREVIATION_EXCLUSIONS);
     const translationsByKey = new Map();
@@ -404,8 +418,8 @@
       const definitionZh = normalizeAbbreviationDefinition(item?.definitionZh);
       const clearedFields = ['meaningZh', 'definitionZh'].filter(field =>
         Array.isArray(item?.clearedFields) && item.clearedFields.includes(field));
-      const key = abbreviationKey(abbreviation);
-      if (!key || !isSafeUserAbbreviation(abbreviation) || !fullName ||
+      const key = articleTermKey(abbreviation,fullName);
+      if (!key || !validTerm(abbreviation,fullName) || !fullName ||
           (!meaningZh && !definitionZh && !clearedFields.length)) return;
       translationsByKey.set(key, {
         abbreviation,
@@ -435,22 +449,22 @@
       error.code = 'INVALID_ARTICLE_ABBREVIATION';
       throw error;
     }
-    const key = abbreviationKey(entry.abbreviation);
+    const key = articleTermKey(entry.abbreviation,entry.fullName);
     normalized.manualEntries = normalized.manualEntries
-      .filter(item => abbreviationKey(item.abbreviation) !== key);
+      .filter(item => articleTermKey(item.abbreviation,item.fullName) !== key);
     normalized.manualEntries.push(entry);
     normalized.excludedKeys = normalized.excludedKeys.filter(item => item !== key);
     return normalizeArticleAbbreviationState(normalized);
   }
 
-  function excludeArticleAbbreviation(state, abbreviation) {
+  function excludeArticleAbbreviation(state, abbreviation, fullName = '') {
     const normalized = normalizeArticleAbbreviationState(state);
-    const key = abbreviationKey(abbreviation);
+    const key = articleTermKey(abbreviation,fullName);
     if (!key) return normalized;
     normalized.manualEntries = normalized.manualEntries
-      .filter(item => abbreviationKey(item.abbreviation) !== key);
+      .filter(item => articleTermKey(item.abbreviation,item.fullName) !== key);
     normalized.translations = normalized.translations
-      .filter(item => abbreviationKey(item.abbreviation) !== key);
+      .filter(item => articleTermKey(item.abbreviation,item.fullName) !== key);
     normalized.excludedKeys = [...new Set([
       ...normalized.excludedKeys,
       key
@@ -461,15 +475,15 @@
   function updateArticleAbbreviationTranslations(state, values = [], options = {}) {
     const normalized = normalizeArticleAbbreviationState(state);
     const byKey = new Map(normalized.translations.map(item => [
-      abbreviationKey(item.abbreviation),
+      articleTermKey(item.abbreviation,item.fullName),
       item
     ]));
     const now = normalizeAbbreviationTimestamp(options.now) || new Date().toISOString();
     (Array.isArray(values) ? values : []).forEach(item => {
       const abbreviation = plainScientificText(item?.abbreviation);
       const fullName = plainScientificText(item?.fullName).slice(0, 240);
-      const key = abbreviationKey(abbreviation);
-      if (!key || !isSafeUserAbbreviation(abbreviation)) return;
+      const key = articleTermKey(abbreviation,fullName);
+      if (!key || !validTerm(abbreviation,fullName)) return;
       if (!fullName) return;
       const pair = abbreviationPairKey(abbreviation, fullName);
       const old = byKey.get(key);
@@ -733,23 +747,23 @@
     return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function containsLiteralAbbreviation(value, abbreviation) {
+  function containsLiteralAbbreviation(value, abbreviation, ignoreCase = false) {
     const short = plainScientificText(abbreviation);
     if (!short) return false;
     const tokenCharacter = 'A-Za-z0-9\\u0370-\\u03ff';
     const pattern = new RegExp(
       `(^|[^${tokenCharacter}])${escapeRegularExpression(short)}` +
-      `(?=$|[^${tokenCharacter}])`
+      `(?=$|[^${tokenCharacter}])`, ignoreCase ? 'iu' : 'u'
     );
     return pattern.test(plainScientificText(value));
   }
 
-  function locateFirstOccurrence(paragraphs, abbreviation, fallbackIndex) {
+  function locateFirstOccurrence(paragraphs, abbreviation, fallbackIndex, ignoreCase = false) {
     const source = Array.isArray(paragraphs) ? paragraphs : [];
     let sourceIndex = source.findIndex(paragraph =>
       containsLiteralAbbreviation(
         paragraph?.text || paragraph?.displayText || '',
-        abbreviation
+        abbreviation, ignoreCase
       )
     );
     if (sourceIndex < 0) {
@@ -809,12 +823,12 @@
     const articleState = normalizeArticleAbbreviationState(input.articleState);
     const excluded = new Set(articleState.excludedKeys);
     const articleTranslations = new Map(articleState.translations.map(item => [
-      abbreviationKey(item.abbreviation),
+      articleTermKey(item.abbreviation,item.fullName),
       item
     ]));
     const globalByKey = new Map();
     memory.entries.forEach(entry => {
-      const key = abbreviationKey(entry.abbreviation);
+      const key = articleTermKey(entry.abbreviation,entry.fullName);
       if (!globalByKey.has(key)) globalByKey.set(key, []);
       globalByKey.get(key).push(entry);
     });
@@ -824,7 +838,7 @@
 
     automaticEntries.forEach(item => {
       const entry = normalizeUserAbbreviationEntry(item);
-      const key = entry ? abbreviationKey(entry.abbreviation) : '';
+      const key = entry ? articleTermKey(entry.abbreviation,entry.fullName) : '';
       if (!entry || !key || excluded.has(key)) return;
       const globalCandidates = globalByKey.get(key) || [];
       const exactGlobal = globalCandidates.find(candidate =>
@@ -860,7 +874,7 @@
         candidate.hiddenFromReading !== true);
       if (!visibleCandidates.length) return;
       const location = locateFirstOccurrence(
-        paragraphs, visibleCandidates[0]?.abbreviation, -1
+        paragraphs, visibleCandidates[0]?.abbreviation || visibleCandidates[0]?.fullName, -1, !visibleCandidates[0]?.abbreviation
       );
       if (location.sourceIndex < 0) return;
       const selected = visibleCandidates.length === 1
@@ -868,6 +882,7 @@
       if (!selected) return;
       const articleTranslation = articleTranslations.get(key);
       const matchingArticleTranslation = articleTranslation &&
+        (selected.abbreviation || articleTranslation.updatedAt >= selected.updatedAt) &&
         abbreviationPairKey(articleTranslation.abbreviation, articleTranslation.fullName) ===
           abbreviationPairKey(selected.abbreviation, selected.fullName)
         ? articleTranslation : null;
@@ -885,11 +900,15 @@
     });
 
     articleState.manualEntries.forEach(item => {
-      const key = abbreviationKey(item.abbreviation);
+      const key = articleTermKey(item.abbreviation,item.fullName);
       if (!key) return;
-      const location = locateFirstOccurrence(paragraphs, item.abbreviation, -1);
+      const location = locateFirstOccurrence(paragraphs, item.abbreviation || item.fullName, -1, !item.abbreviation);
+      const sharedTerm = !item.abbreviation && globalByKey.get(key)?.[0];
+      const latest = sharedTerm && sharedTerm.updatedAt >= item.updatedAt ? sharedTerm : item;
+      const origin = latest === item ? 'manual' : 'global';
       const articleTranslation = articleTranslations.get(key);
       const matchingArticleTranslation = articleTranslation &&
+        (!sharedTerm || articleTranslation.updatedAt >= sharedTerm.updatedAt) &&
         abbreviationPairKey(articleTranslation.abbreviation, articleTranslation.fullName) ===
           abbreviationPairKey(item.abbreviation, item.fullName)
         ? articleTranslation : null;
@@ -901,17 +920,17 @@
         navigationRevision: item.navigationRevision || location.navigationRevision,
         sourceType: 'manual',
         sourceTypes: ['manual'],
-        meaningZh: fieldValue(matchingArticleTranslation, item, 'meaningZh'),
-        definitionZh: fieldValue(matchingArticleTranslation, item, 'definitionZh'),
-        definitionSource: matchingArticleTranslation?.definitionOrigin || (item.definitionZh ? 'manual' : ''),
+        meaningZh: fieldValue(matchingArticleTranslation, latest, 'meaningZh'),
+        definitionZh: fieldValue(matchingArticleTranslation, latest, 'definitionZh'),
+        definitionSource: matchingArticleTranslation?.definitionOrigin || (latest.definitionZh ? origin : ''),
         meaningSource: matchingArticleTranslation?.origin ||
-          (item.meaningZh ? 'manual' : '')
+          (latest.meaningZh ? origin : '')
       });
     });
 
     const entries = [...composed.values()].sort((left, right) =>
-      left.abbreviation.localeCompare(
-        right.abbreviation,
+      (left.abbreviation || left.fullName).localeCompare(
+        right.abbreviation || right.fullName,
         'en',
         { sensitivity: 'base', numeric: true }
       )
@@ -943,7 +962,7 @@
       .filter(Boolean)
       .slice(0, 500)
       .map(item => ({
-        abbreviation: item.abbreviation,
+        abbreviation: item.abbreviation || articleTermKey('',item.fullName),
         full_name: item.fullName
       }));
     const abbreviations = items.map(item => item.abbreviation);
@@ -998,12 +1017,12 @@
       );
     }
     const expectedByKey = new Map(expected.map(item => [
-      abbreviationKey(item.abbreviation),
+      articleTermKey(item.abbreviation,item.fullName),
       item
     ]));
     const translatedByKey = new Map();
     raw.forEach(item => {
-      const key = abbreviationKey(item?.abbreviation);
+      const key = articleTermKey(item?.abbreviation);
       const meaningZh = normalizeChineseMeaning(item?.meaning_zh);
       if (!key || !expectedByKey.has(key) || !meaningZh || translatedByKey.has(key)) {
         throw invalidAbbreviationTranslationResponse(
@@ -1024,7 +1043,7 @@
       );
     }
     return expected
-      .map(item => translatedByKey.get(abbreviationKey(item.abbreviation)))
+      .map(item => translatedByKey.get(articleTermKey(item.abbreviation,item.fullName)))
       .filter(Boolean);
   }
 
@@ -1039,7 +1058,7 @@
   function compileAbbreviationEnrichmentPrompt(entries, options) {
     const fields = abbreviationEnrichmentFields(options.fields);
     const items = entries.map(item => normalizeUserAbbreviationEntry(item)).filter(Boolean).slice(0, 500)
-      .map(item => ({ abbreviation: item.abbreviation, full_name: item.fullName }));
+      .map(item => ({ abbreviation: item.abbreviation || articleTermKey('',item.fullName), full_name: item.fullName }));
     const names = { meaningZh: 'meaning_zh', definitionZh: 'definition_zh' };
     const properties = { abbreviation: { type: 'string', enum: items.map(item => item.abbreviation) } };
     for (const field of fields) properties[names[field]] = {
@@ -1068,14 +1087,14 @@
   function validateAbbreviationEnrichmentResult(value, entries, options) {
     const fields = abbreviationEnrichmentFields(options.fields);
     const expected = entries.map(item => normalizeUserAbbreviationEntry(item)).filter(Boolean);
-    const byKey = new Map(expected.map(item => [abbreviationKey(item.abbreviation), item]));
+    const byKey = new Map(expected.map(item => [articleTermKey(item.abbreviation,item.fullName), item]));
     const result = new Map(), raw = value?.translations;
     if (!Array.isArray(raw) || (!options.allowPartial && raw.length !== expected.length) ||
         (options.allowPartial && (!raw.length || raw.length > expected.length))) {
       throw invalidAbbreviationTranslationResponse('Abbreviation enrichment count did not match');
     }
     for (const item of raw) {
-      const key = abbreviationKey(item?.abbreviation), entry = byKey.get(key);
+      const key = articleTermKey(item?.abbreviation), entry = byKey.get(key);
       if (!entry || result.has(key)) throw invalidAbbreviationTranslationResponse('Invalid abbreviation coverage');
       const translated = { abbreviation: entry.abbreviation, fullName: entry.fullName, origin: 'llm' };
       for (const field of fields) {
@@ -1091,7 +1110,7 @@
       }
       result.set(key, translated);
     }
-    return expected.map(item => result.get(abbreviationKey(item.abbreviation))).filter(Boolean);
+    return expected.map(item => result.get(articleTermKey(item.abbreviation,item.fullName))).filter(Boolean);
   }
 
   return {
@@ -1100,7 +1119,7 @@
     GLOBAL_ABBREVIATION_SCHEMA_VERSION,
     abbreviationKey,
     isCandidateAbbreviation,
-    isSafeUserAbbreviation,
+    isSafeUserAbbreviation, articleTermKey,
     expansionScore,
     normalizeUserAbbreviationEntry,
     normalizeGlobalAbbreviationMemory,

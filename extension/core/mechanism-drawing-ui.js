@@ -261,7 +261,7 @@
       <div class="md-toolbar" role="toolbar" aria-label="绘图工具"><button type="button" data-action="add-node">＋ 节点</button><button type="button" data-action="select" aria-pressed="true">选择</button><button type="button" data-action="connect" aria-pressed="false">连线</button><button type="button" data-action="pan" aria-pressed="false">平移</button><span class="md-divider"></span><button type="button" data-action="undo" title="撤销 Ctrl+Z">撤销</button><button type="button" data-action="redo" title="重做 Ctrl+Shift+Z">重做</button><span class="md-divider"></span><button type="button" data-action="zoom-out" aria-label="缩小">−</button><output class="md-zoom">100%</output><button type="button" data-action="zoom-in" aria-label="放大">＋</button><button type="button" data-action="fit">适应画布</button><span class="md-toolbar-spacer"></span><button type="button" data-action="story">论证步骤</button><button type="button" data-action="main" aria-pressed="true">当前进度</button><button type="button" data-action="all" aria-pressed="false">全部联系</button><button type="button" data-action="snap-assist" aria-pressed="false" title="移动与缩放时显示对齐预览并吸附">辅助对齐</button><button type="button" data-action="matrix" aria-pressed="true">证据矩阵</button></div>
       <div class="md-story" hidden></div><div class="md-workspace"><div class="md-canvas" tabindex="0" role="application" aria-label="机制图画布：拖动节点；从端口拉线；空白拖动平移；Shift 框选；滚轮缩放"><div class="md-world"><svg class="md-svg" aria-hidden="true"><defs><marker id="md-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L8 4.5 L1 8" fill="none" stroke="context-stroke" stroke-width="1.7"/></marker><marker id="md-stop" markerWidth="8" markerHeight="14" refX="3" refY="7" orient="auto" markerUnits="userSpaceOnUse"><path d="M3 1 L3 13" fill="none" stroke="context-stroke" stroke-width="2.5"/></marker></defs><g class="md-routes"></g><path class="md-connection-preview"/></svg><div class="md-node-layer"></div><div class="md-label-layer"></div><svg class="md-edit-overlay"><g class="md-edit-handles"></g><g class="md-snap-guides"></g><circle class="md-port-target" r="7" hidden/></svg><div class="md-selection-box" hidden></div></div><div class="md-empty" hidden>添加节点，拉线连接，再从右侧解图拖入证据块。</div><details class="md-canvas-help"><summary>操作帮助</summary><p class="md-canvas-hint">拖动节点 · 从端口拉线 · 空白拖动平移；Shift 框选</p></details><div class="md-drop-hint" hidden></div></div><aside class="md-inspector" aria-label="选择项编辑" hidden></aside></div>
       <div class="md-matrix-resizer" role="separator" tabindex="0" aria-label="调整证据矩阵高度" aria-orientation="horizontal" aria-valuemin="96" aria-valuemax="500" aria-valuenow="210"></div><section class="md-matrix"><div class="md-matrix-heading"><strong>证据矩阵</strong><span>列为起点 · 行为终点</span><span class="md-legend" title="可多选；红蓝双色表示同时为充分与必要。相关或未分类为中性颜色。"><i class="md-key-sufficient"></i>充分 <i class="md-key-necessary"></i>必要 <i class="md-key-related"></i>相关</span></div><div class="md-matrix-scroll" tabindex="0" aria-label="节点乘节点证据矩阵"></div></section>
-      <footer class="md-footer"><span class="md-status" role="status" aria-live="polite">图表中的证据名称可点击定位，右键可更改。</span><span class="md-count"></span></footer><div class="md-tooltip" role="tooltip" hidden></div><div class="md-menu" role="menu" aria-label="证据块操作" hidden></div>`;
+      <footer class="md-footer"><span class="md-status" role="status" aria-live="polite">图表中的证据名称可点击定位，右键可更改。</span><span class="md-count"></span></footer><div class="md-tooltip" role="tooltip" tabindex="0" hidden></div><div class="md-menu" role="menu" aria-label="证据块操作" hidden></div>`;
     mount.appendChild(shell);
     const $ = selector => shell.querySelector(selector);
     const canvas = $('.md-canvas'), world = $('.md-world'), inspector = $('.md-inspector');
@@ -680,7 +680,21 @@
       if (binding.unresolved || (!binding.legacy && !sourceFor(binding))) { notify('原证据块暂不可用；可以右键替换或移除这项绑定。', true); return; }
       if (typeof opts.onLocateEvidence === 'function') safeCallback(opts.onLocateEvidence, { contextKey: snapshot.contextKey, figureId: binding.figureId, blockId: binding.blockId, panelIds: list(binding.panelIds), bindingId: binding.id, edgeId: binding.edgeId });
     }
+    let tooltipTimer, tooltipAnchor;
+    function keepTooltip() { win.clearTimeout(tooltipTimer); }
+    function leaveTooltip(event) {
+      const next = event.relatedTarget;
+      if (next && (tooltip.contains(next) || tooltipAnchor?.contains(next))) return;
+      keepTooltip();
+      tooltipTimer = win.setTimeout(() => {
+        if (!tooltip.contains(doc.activeElement)) tooltip.hidden = true;
+      }, 260);
+    }
     function showTooltip(id, element) {
+      keepTooltip();
+      if (tooltipAnchor === element && !tooltip.hidden) return;
+      tooltipAnchor = element;
+      tooltip.scrollTop = 0;
       const binding = bindingById(id); if (!binding) return;
       const match = resolveMechanismDrawingEvidenceSource(snapshot, binding), source = match && match.source || {};
       const archived = match && match.kind === 'archive';
@@ -693,8 +707,8 @@
       if (binding.needsReview) { const review = doc.createElement('p'); review.className = 'md-error'; review.textContent = '联系或原证据已变化，请复核此处证据类型。'; tooltip.appendChild(review); }
       if (binding.legacy) { const legacy = doc.createElement('p'); legacy.className = 'md-help'; legacy.textContent = '既有单 Panel 引用'; tooltip.appendChild(legacy); }
       const rect = element.getBoundingClientRect(), base = shell.getBoundingClientRect();
-      tooltip.style.left = `${clamp(rect.left - base.left, 8, Math.max(8, base.width - 330))}px`;
-      tooltip.style.top = `${clamp(rect.bottom - base.top + 6, 8, Math.max(8, base.height - tooltip.offsetHeight - 8))}px`;
+      tooltip.style.left = `${clamp(rect.left - base.left, 8, Math.max(8, base.width - tooltip.offsetWidth - 8))}px`;
+      tooltip.style.top = `${clamp(rect.bottom + tooltip.offsetHeight + 2 <= base.bottom ? rect.bottom - base.top + 2 : rect.top - base.top - tooltip.offsetHeight - 2, 8, Math.max(8, base.height - tooltip.offsetHeight - 8))}px`;
     }
     function openMenu(id, x, y) {
       const binding = bindingById(id); if (!binding) return;
@@ -973,9 +987,12 @@
     listen(shell, 'input', event => { if (event.target.classList.contains('md-story-range')) setStage(Number(event.target.value), false, false); else if (event.target.classList.contains('md-node-editor')) { editorValue = event.target.value; sizeNodeEditor(event.target); } else if (storyDraft && ['title', 'summary'].includes(event.target.dataset.storyField)) { const stage = storyDraft.stages[storyEditorIndex]; if (stage) stage[event.target.dataset.storyField] = event.target.value; } });
     listen(shell, 'contextmenu', event => { const binding = event.target.closest('[data-binding]'); if (binding) { event.preventDefault(); openMenu(binding.dataset.binding, event.clientX, event.clientY); } });
     listen(shell, 'mouseover', event => { const binding = event.target.closest('[data-binding]'); if (binding) showTooltip(binding.dataset.binding, binding); });
-    listen(shell, 'mouseout', event => { if (event.target.closest('[data-binding]')) tooltip.hidden = true; });
+    listen(shell, 'mouseout', event => { if (event.target.closest('[data-binding]')) leaveTooltip(event); });
     listen(shell, 'focusin', event => { const binding = event.target.closest('[data-binding]'); if (binding) showTooltip(binding.dataset.binding, binding); });
-    listen(shell, 'focusout', event => { tooltip.hidden = true; if (event.target.classList.contains('md-node-editor') && editorNodeId) commitNodeEditor(); });
+    listen(tooltip, 'mouseenter', keepTooltip);
+    listen(tooltip, 'mouseleave', leaveTooltip);
+    listen(tooltip, 'focusin', keepTooltip);
+    listen(shell, 'focusout', event => { if (tooltip.contains(event.target) || event.target.closest('[data-binding]')) leaveTooltip(event); if (event.target.classList.contains('md-node-editor') && editorNodeId) commitNodeEditor(); });
 
     function hitNode(clientX, clientY) {
       const surface = shell.getRootNode();
@@ -1203,7 +1220,7 @@
     }
     function open(next) { if (destroyed) return; shown = true; shell.hidden = false; if (next) update(next); else render(); scheduleInitialFit(); }
     function close() { shown = false; clearNodeEditor(); shell.hidden = true; tooltip.hidden = true; closeMenu(); activePointer = null; connectingFrom = ''; spaceDown = false; }
-    function destroy() { if (destroyed) return; destroyed = true; shown = false; if (fitObserver) fitObserver.disconnect(); if (pendingViewTimer) win.clearTimeout(pendingViewTimer); listeners.splice(0).forEach(remove => remove()); shell.remove(); }
+    function destroy() { if (destroyed) return; destroyed = true; shown = false; keepTooltip(); if (fitObserver) fitObserver.disconnect(); if (pendingViewTimer) win.clearTimeout(pendingViewTimer); listeners.splice(0).forEach(remove => remove()); shell.remove(); }
     function getState() { return { open: shown, contextKey: snapshot.contextKey, sessionId: snapshot.sessionId, revision: snapshot.revision, pending, selectedNodeIds: Array.from(selectedNodes), selectedEdgeId, selectedBindingId, viewport: { ...viewport }, mode: view.mode, activeStageId: scene.stage && scene.stage.id || view.activeStageId, matrixHeight, visibleNodeIds: scene.nodes.map(node => node.id), visibleEdgeIds: scene.edges.map(edge => edge.id), status, error: errorStatus }; }
     return { open, update, close, destroy, getState };
   }

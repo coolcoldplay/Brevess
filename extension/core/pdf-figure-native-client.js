@@ -149,6 +149,17 @@
       );
     }
 
+    // Older companions can attach paths from their private temporary directory.
+    function publicFigureMetadata(figure) {
+      if (!figure || typeof figure !== 'object' ||
+          !('renderURL' in figure || 'imagePath' in figure || 'imageFile' in figure)) return figure;
+      const clean = { ...figure };
+      delete clean.renderURL;
+      delete clean.imagePath;
+      delete clean.imageFile;
+      return clean;
+    }
+
     function handleMessage(message = {}) {
       const id = String(message.requestId || '');
       if (message.type === 'host.error' || message.type === 'pdf.figure.extract.error' ||
@@ -179,7 +190,7 @@
           type: 'result',
           taskId: String(message.taskId || extraction.taskId),
           extractorVersion: String(message.extractorVersion || ''),
-          figures: Array.isArray(message.figures) ? message.figures : [],
+          figures: Array.isArray(message.figures) ? message.figures.map(publicFigureMetadata) : [],
           warnings: Array.isArray(message.warnings) ? message.warnings : []
         });
       } else if (message.type === 'pdf.figure.extract.cancelled') {

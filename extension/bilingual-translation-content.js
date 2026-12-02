@@ -54,7 +54,14 @@
             allowHiddenRoot: element?.matches?.('.full-view-snippet') === true
         }) || {text:readSourceText(element)};
     }
-    function sameScientificContext(a, b) { return JSON.stringify(a || []) === JSON.stringify(b || []); }
+    function sameScientificContext(a, b) {
+        a ||= []; b ||= [];
+        return a.length === b.length && a.every((span,index) => {
+            const other = b[index];
+            return other && span.sourceStart === other.sourceStart && span.sourceEnd === other.sourceEnd &&
+                span.text === other.text && span.displayText === other.displayText && span.script === other.script;
+        });
+    }
     function sourceMatches(record) {
         const source = readSourceProjection(record.element);
         return source.text === record.text && sameScientificContext(source.scientificContext, record.scientificContext);
@@ -64,7 +71,7 @@
         const messages = {
             API_UNAVAILABLE: '当前页面环境没有可用的官方 Translator 接口。请检查浏览器支持与策略；未调用云端服务。',
             LANGUAGE_UNAVAILABLE: '浏览器暂未提供本地英译中资源，请检查模型与浏览器状态。',
-            NATIVE_UNAVAILABLE: '本机翻译模型或服务暂不可用，浏览器未提供具体原因。自动重试后仍失败时，请保存工作并完全退出、重启浏览器；若持续失败，检查并安装浏览器更新后再试。',
+            NATIVE_UNAVAILABLE: '浏览器暂时无法启动本机英译中翻译。',
             MODEL_NOT_READY: '浏览器仍在检查设备或准备本地模型，自动重试后仍未就绪；可继续重试。',
             CAPABILITY_TIMEOUT: '浏览器能力检查超时，可继续重试；原文保持不变。',
             INITIALIZATION_TIMEOUT: '本地模型准备长时间无进展或超过时限，可继续重试。',
@@ -139,6 +146,46 @@
         return encode({ mode, profileId, providerId: profile.providerId, config, policy,
             tokenPolicy: profile.tokenPolicy || {}, consentGranted: settings.consentGranted === true });
     }
+    function localProgressStep(value = {}) {
+        const phase = value.phase;
+        if (phase === 'initializing' && value.retryAttempt > 0)
+            return {stage:'checking', label:`正在复查本机英译中资源（${value.retryAttempt}/${value.retryLimit}）`};
+        if (phase === 'rechecking') return {stage:'checking', label:'正在重新检查英译中语言包的安装状态'};
+        if (phase === 'awaiting-gesture') return {stage:'gesture', label:'等待正文中的划选或按键'};
+        if (phase === 'downloading' && Number.isFinite(value.progress) && value.progress > 0 && value.progress < 1)
+            return {stage:'resources', label:'浏览器正在下载或解包英译中语言资源', ratio:value.progress};
+        if (phase === 'initializing' || phase === 'downloading') {
+            if (value.progress === 1 || value.availability === 'available')
+                return {stage:'loading', label:'正在加载本机英译中模型'};
+            return {stage:'resources', label:'正在请求英译中语言包，等待浏览器返回进度'};
+        }
+        if (phase === 'ready' || phase === 'glossary') return {stage:'glossary', label:'正在匹配本机词库与原文术语'};
+        if (phase === 'queued' || phase === 'translating') {
+            const total = value.totalLength, done = value.sourceEnd;
+            return {stage:'text', label:phase === 'queued' ? '正在等待本机翻译队列' : '正在翻译所选文段',
+                ...(total > 0 && Number.isFinite(done) ? {ratio:Math.min(1,Math.max(0,done/total)), done, total} : {})};
+        }
+        return {stage:'checking', label:'正在检查浏览器的英译中接口和语言包'};
+    }
+
+    // Only measured advances in the same stage contribute to a time estimate.
+    function localProgressClock(now = Date.now) {
+        let stage = '', samples = [];
+        return function measure(step) {
+            const time = now(), ratio = step.ratio, previous = samples.at(-1);
+            if (step.stage !== stage || (Number.isFinite(ratio) && previous && ratio < previous.ratio)) samples = [];
+            stage = step.stage;
+            if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return null;
+            if (!samples.length || ratio > samples.at(-1).ratio) {
+                if (samples.length && time-samples.at(-1).time > 12000) samples = [];
+                samples.push({time,ratio});
+                while (samples.length > 1 && time-samples[0].time > 12000) samples.shift();
+            }
+            const first = samples[0], last = samples.at(-1);
+            if (last.ratio-first.ratio < .03 || last.time-first.time < 1500 || time-last.time > 8000) return null;
+            return Math.ceil((1-ratio)*(last.time-first.time)/(last.ratio-first.ratio)/1000);
+        };
+    }
     function createPageTranslator({ document, window: view = document.defaultView,
         provider: suppliedProvider, createController = view.BrevessBilingualTranslation?.createController } = {}) {
         const pageId = view.crypto?.randomUUID?.() || String(Date.now()) + '-' + Math.random();
@@ -147,7 +194,10 @@
         let state = { enabled: false, active: false, mode: 'off', phase: 'idle', availability: '', progress: 0,
             completed: 0, total: 0, error: '', errorCode: '', errorDetails: null, url, pageId };
         let epoch = 0, serial = 0, initializing = null, destroyed = false;
-        let selectionPreparation = null;
+        let selectionPreparation = null, readerPreparation = null;
+        let readerWarmState = 'idle';
+        const isReaderActive = () => view.__brevessPageToolsReaderActivated === true ||
+            (view.location?.protocol === 'chrome-extension:' && view.location.pathname.endsWith('/pdf-reader.html'));
         let scanTimer = null, publishTimer = null, pruneTimer = null, notice = null;
         let mutationObserver = null, intersectionObserver = null;
         const records = new Map(), elements = new WeakMap(), anchors = new WeakMap(), scans = new Map();
@@ -179,8 +229,12 @@
             try { binding = translationBridge?.capture?.() || view.__brevessLocalTranslationTaskNotifications?.capture?.(); } catch { /* Optional bridge. */ }
             // The always-injected translator owns this nonce before content.js
             // exists. Background still verifies the browser's tab/frame/document.
+            const pdf = view.__brevessPdfBilingualReading && view.__brevessNativePdfDocument;
+            const hash = pdf?.structure?.documentHash;
+            let pageUrl = binding?.pageUrl || url;
+            if (hash && !/^https?:/i.test(pageUrl)) pageUrl = 'brevess-pdf:sha256:' + hash.replace(/^sha256:/i,'');
             return { ...(binding || { documentIdentity: pageId, workspaceLifecycle: standaloneLifecycle }), navigationIdentity: documentIdentity(document.location.href),
-                pageUrl: binding?.pageUrl || url, pageId };
+                pageUrl, pageId, ...(hash ? {documentHash:hash,pdfGeneration:pdf.documentGeneration} : {}) };
         }
         function matchesIdentity(expected, binding = captureBinding()) {
             if (typeof expected === 'string') return documentIdentity(expected) === binding.navigationIdentity;
@@ -196,11 +250,11 @@
             checkpointRevision = key === checkpointRevisionKey ? Math.max(checkpointRevision, revision) : revision;
             checkpointRevisionKey = key;
         }
-        function confirmedEntry(record) {
+        function confirmedEntry(record, userEdit = false) {
             const saved = record.checkpoint;
-            if (!saved || !record.translation?.isConnected) return saved;
+            if (!userEdit || !saved || !record.translation?.isConnected) return saved;
             const displayed = record.translation.textContent;
-            if (record.lastPaintedText !== undefined && displayed !== record.lastPaintedText && displayed !== saved.translatedText && typeof displayed === 'string' && displayed.trim()) {
+            if (record.lastPaintedText !== undefined && displayed !== record.lastPaintedDisplay && displayed !== saved.translatedText && typeof displayed === 'string' && displayed.trim()) {
                 record.checkpoint = { ...saved, translatedText: displayed, manuallyEdited: true };
                 record.persisted = false;
                 if (record.reused) { record.reused = false; reusedCount--; }
@@ -290,7 +344,7 @@
             const saved = await translationBridge.readCheckpoint(binding, signature);
             if (!current(token) || !matchesIdentity(binding) || signature !== engineSignature()) return;
             if (saved?.version !== 1 || saved.engineSignature !== signature ||
-                JSON.stringify(saved.documentBinding) !== JSON.stringify(checkpointApi.stableBinding(binding))) return;
+                JSON.stringify(checkpointApi.stableBinding(saved.documentBinding)) !== JSON.stringify(checkpointApi.stableBinding(binding))) return;
             observeRevision(binding, signature, saved.revision);
             for (const value of saved.translations || []) {
                 const entry = checkpointApi.normalizeEntry(value);
@@ -332,14 +386,14 @@
             for (const element of document.querySelectorAll(CANDIDATE)) {
                 const anchor = sourceAnchor(element);
                 if (!anchor || !element.isConnected) continue;
-                const {text, scientificContext} = readSourceProjection(element), sourceKey = checkpointApi.sourceKey(element);
+                const {text, scientificContext, appearance} = readSourceProjection(element), sourceKey = checkpointApi.sourceKey(element);
                 const entry = entries.get(exportIdentity(sourceKey, text, scientificContext));
                 if (!entry) continue;
                 const existing = elements.get(element);
                 // An explicit history display never overwrites an unsaved/manual edit.
                 if (existing && (confirmedEntry(existing)?.manuallyEdited || existing.persisted === false)) continue;
                 if (existing) forget(existing);
-                const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, sourceKey, epoch,
+                const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, sourceKey, epoch,
                     priority: priority(anchor), foreground: false, translation: null,
                     checkpoint: { ...entry }, persisted: true, reused: !entry.partial || entry.manuallyEdited };
                 if (record.reused) reusedCount++;
@@ -362,7 +416,7 @@
         const isUi = node => Boolean((node?.nodeType === 1 ? node : node?.parentElement)?.closest?.(UI));
         const current = token => !destroyed && state.active && token === epoch && documentIdentity(document.location.href) === url &&
             (!activeDocumentBinding || matchesIdentity(activeDocumentBinding));
-        const getState = () => ({ ...state });
+        const getState = () => ({ ...state, localPreparation:readerWarmState });
         const wallNow = () => view.Date?.now?.() ?? Date.now();
         function beginTask(label) {
             let binding = null;
@@ -466,6 +520,12 @@
             };
             if (messages[code]) return messages[code];
             if (provider?.getState?.().mode && provider.getState().mode !== 'local') return '所选模型翻译失败，已保留有效译文和原文。';
+            if (code === 'NATIVE_UNAVAILABLE') {
+                const diagnostic = provider?.getState?.().diagnostic;
+                const reason = diagnostic?.stage === 'capability' ? '浏览器报告本机英译中资源暂不可用。'
+                    : '本机英译中会话启动失败' + (diagnostic?.name && diagnostic.name !== 'Error' ? `（${diagnostic.name}）` : '') + '。';
+                return reason + (state.mode === 'paragraph' ? '可在原段落再按一次 Alt 重试。' : '可稍后继续翻译。');
+            }
             return localTranslationErrorMessage(error);
         }
         function removeNotice() { notice?.remove(); notice = null; }
@@ -525,20 +585,32 @@
             const diagnostic = provider?.getState?.().diagnostic;
             notice.querySelector('.sci-translation-notice-text').title = diagnostic ? [diagnostic.stage, diagnostic.name, diagnostic.message].filter(Boolean).join(' · ') : '';
             const progress = notice.querySelector('progress');
-            progress.hidden = state.phase !== 'downloading';
-            progress.value = Math.max(0, Math.min(1, Number(state.progress) || 0));
+            const native = provider?.getState?.();
+            const preparing = native?.mode === 'local' && ['checking','initializing','downloading'].includes(state.phase);
+            progress.hidden = !preparing;
+            if (preparing) {
+                const step = localProgressStep({...native, phase:state.phase});
+                notice.querySelector('.sci-translation-notice-text').textContent = step.label +
+                    (Number.isFinite(step.ratio) ? ' · '+Math.floor(step.ratio*100)+'%' : '…');
+                progress.setAttribute('aria-label', step.label);
+                if (Number.isFinite(step.ratio)) progress.value = step.ratio; else progress.removeAttribute('value');
+            }
             const button = notice.querySelector('.sci-translation-initialize');
             button.hidden = state.phase !== 'awaiting-user' || provider?.getState?.().mode === 'local';
             button.textContent = '开启本地翻译';
             const pauseButton = notice.querySelector('.sci-translation-pause');
-            pauseButton.hidden = !state.active;
+            const singleParagraph = state.mode === 'paragraph' && !state.enabled;
+            pauseButton.hidden = !state.active || singleParagraph;
             pauseButton.textContent = state.paused ? '继续翻译' : '暂停翻译';
-            notice.querySelector('.sci-translation-retry').hidden = !state.active || !['error', 'partial'].includes(state.phase) || state.retrying > 0;
+            const retry = notice.querySelector('.sci-translation-retry');
+            retry.hidden = !state.active || !['error', 'partial'].includes(state.phase) || state.retrying > 0;
+            retry.textContent = singleParagraph ? '重试翻译' : '继续未完成翻译';
             const hide = notice.querySelector('.sci-translation-hide');
-            hide.hidden = !records.size;
+            hide.hidden = singleParagraph || !records.size;
             hide.textContent = translationsHidden ? '显示译文' : '隐藏译文';
         }
         function providerState(value = {}) {
+            if (value.phase === 'ready' && isReaderActive() && localProvider?.getState?.().phase === 'ready') readerWarmState = 'ready';
             if (!state.active && ['stopping', 'pending-receipt'].includes(state.phase)) {
                 update({ stopPending: value.stopPending || 0, stopUnknown: value.stopUnknown || 0,
                     phase: value.stopPending > 0 ? 'stopping' : value.stopUnknown > 0 ? 'pending-receipt' : 'stopped' });
@@ -546,6 +618,7 @@
             if (value.engineSignature && !state.configurationStale) lastEngineSignature = value.engineSignature;
             for (const task of selectionTasks) {
                 if (!task.controller.signal.aborted) {
+                    if (value.phase === 'ready' && localProvider?.getState?.().phase === 'ready') task.onNativeReady?.();
                     try { task.onState?.({ ...value }); } catch { /* Display listeners cannot break the provider. */ }
                 }
             }
@@ -577,15 +650,101 @@
             selectionPreparation = null;
             preparation?.abort();
         }
+        function cancelReaderPreparation() {
+            readerPreparation?.abort();
+            readerPreparation = null;
+            readerWarmState = 'idle';
+        }
+        function preloadForReader(event) {
+            if (destroyed || !isReaderActive() || !localProvider || readerPreparation ||
+                ['ready','on-demand','unavailable','disabled'].includes(readerWarmState)) return;
+            if (readerWarmState === 'awaiting-gesture' && !isLocalGesture(event)) return;
+            const controller = new view.AbortController();
+            readerPreparation = controller;
+            readerWarmState = 'checking';
+            const start = async () => {
+                if (!provider?.getState?.().mode) await provider?.availability({signal:controller.signal});
+                if (controller.signal.aborted) return;
+                if (provider?.getState?.().mode !== 'local') { readerWarmState = 'disabled'; return; }
+                readerWarmState = 'preparing';
+                await localProvider.initialize({signal:controller.signal});
+                if (!controller.signal.aborted) readerWarmState = 'ready';
+            };
+            void start().catch(error => {
+                if (!controller.signal.aborted) readerWarmState = error.code === 'USER_ACTIVATION_REQUIRED'
+                    ? 'awaiting-gesture' : ['API_UNAVAILABLE','LANGUAGE_UNAVAILABLE','TRANSLATION_POLICY_BLOCKED','TRANSLATION_CONTEXT_UNAVAILABLE'].includes(error.code)
+                    ? 'unavailable' : 'on-demand';
+            }).finally(() => { if (readerPreparation === controller) readerPreparation = null; });
+        }
+        function isLocalGesture(event) {
+            if (!event?.isTrusted || view.navigator?.userActivation?.isActive !== true) return false;
+            if (event.type === 'keydown') return !event.repeat && !event.isComposing && event.key !== 'Escape';
+            return ['pointerdown','pointerup','click'].includes(event.type) && event.button === 0 && event.isPrimary !== false;
+        }
+        function continueReaderPreparation(event) {
+            if (readerWarmState !== 'awaiting-gesture' || !isLocalGesture(event) ||
+                event.type === 'pointerdown' || (event.type === 'keydown' && (event.shiftKey || event.isComposing)) ||
+                document.activeElement?.closest?.('#sci-manual-toolbar[data-mode="note"]')) return;
+            const selection = document.getSelection?.();
+            if (selection && !selection.isCollapsed && /\p{Script=Han}/u.test(selection.toString())) return;
+            preloadForReader(event);
+        }
+        // Native create() may require transient activation for the first download in this origin.
+        // Use the existing reading gesture and keep the same translation request alive.
+        function waitForSelectionGesture(task, resourcesPending) {
+            const signal = task.controller.signal;
+            return new Promise((resolve, reject) => {
+                const listeners = new view.AbortController();
+                let starting = false, probing = false, poll = null, finished = false;
+                const finish = error => {
+                    if (finished) return;
+                    finished = true;
+                    listeners.abort();
+                    if (poll !== null) view.clearInterval(poll);
+                    signal.removeEventListener('abort', cancel);
+                    delete task.onNativeReady;
+                    if (error) reject(error); else resolve();
+                };
+                const cancel = () => finish(Object.assign(Error('Selection cancelled'), {code:'ABORTED'}));
+                if (signal.aborted) { cancel(); return; }
+                signal.addEventListener('abort', cancel, {once:true});
+                task.onNativeReady = () => finish();
+                const start = async () => {
+                    if (finished || starting) return;
+                    starting = true;
+                    try {
+                        await localProvider.initialize({signal});
+                        finish();
+                    } catch (error) {
+                        if (error.code !== 'USER_ACTIVATION_REQUIRED' || signal.aborted) finish(error);
+                    } finally { starting = false; }
+                };
+                const resume = event => { if (isLocalGesture(event)) void start(); };
+                for (const type of ['pointerdown','pointerup','click','keydown'])
+                    document.addEventListener(type, resume, {capture:true, signal:listeners.signal});
+                if (resourcesPending) {
+                    // The browser's component updater may finish an earlier request independently.
+                    poll = view.setInterval(async () => {
+                        if (finished || starting || probing) return;
+                        probing = true;
+                        try {
+                            if (await localProvider.availability({signal}) === 'available') await start();
+                        } catch { /* A capability probe is advisory; the next reading gesture still works. */ }
+                        finally { probing = false; }
+                    }, 5000);
+                }
+                task.onState?.({phase:'awaiting-gesture'});
+            });
+        }
         function prepareSelection(event) {
             const modelState = localProvider?.getState?.();
-            if (destroyed || selectionPreparation || modelState?.phase === 'ready' || event?.isTrusted !== true ||
-                !['mousedown', 'pointerdown'].includes(event.type) || event.button !== 0 ||
+            if (destroyed || selectionPreparation || provider?.getState?.().mode !== 'local' ||
+                modelState?.phase === 'ready' || event?.isTrusted !== true ||
+                !['mouseup', 'pointerup'].includes(event.type) || event.button !== 0 ||
                 event.isPrimary === false ||
                 event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
                 view.navigator?.userActivation?.isActive !== true ||
-                (modelState?.availability !== 'available' && !(provider?.getState?.().mode === 'local' &&
-                    ['downloadable', 'downloading'].includes(modelState?.availability)))) return;
+                !['available', 'downloadable', 'downloading'].includes(modelState?.availability)) return;
             const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
             if (!target?.closest || target.closest('a,button,input,textarea,select,[role="button"]') ||
                 editable(target) || isUi(target)) return;
@@ -594,12 +753,11 @@
             // Retire this attempt, not a newer gesture's waiter. Cancellation or
             // failure must not exhaust cached-model preparation for the document.
             const settled = () => { if (selectionPreparation === preparation) selectionPreparation = null; };
-            // This synchronous call uses cached availability and retains the real
-            // pointerdown activation even if dragging takes longer than its lease.
+            // The completed selection determines whether this gesture needs a translator.
             try { Promise.resolve(localProvider.initialize({ signal: preparation.signal })).then(settled, settled); }
             catch (_) { releaseSelectionPreparation(); }
         }
-        async function translateSelection(text, { signal, onState, onProgress } = {}) {
+        async function translateSelection(text, { signal, onState, onProgress, scientificContext } = {}) {
             const cancelled = () => Object.assign(new Error('Local selection translation cancelled.'), { code: 'ABORTED' });
             if (destroyed || signal?.aborted) throw cancelled();
             if (typeof text !== 'string' || !text.trim()) {
@@ -619,12 +777,33 @@
             task.controller.signal.addEventListener('abort', rejectAbort, { once: true });
             const run = async () => {
                 // Text-only path: no scan, paragraph expansion, DOM paint, or cloud fallback.
+                onState?.(localProvider.getState?.() || {phase:'checking'});
                 const initialization = localProvider.initialize({ signal: task.controller.signal });
                 // Register this consumer before retiring the pointerdown waiter.
                 releaseSelectionPreparation();
-                await initialization;
+                try { await initialization; }
+                catch (error) {
+                    if (!valid()) throw cancelled();
+                    const pendingPack = ['downloadable','downloading'].includes(localProvider.getState?.().availability);
+                    const transient = ['INITIALIZATION_TIMEOUT','MODEL_NOT_READY'].includes(error.code) ||
+                        (error.code === 'NATIVE_UNAVAILABLE' && pendingPack);
+                    if (transient) {
+                        onState?.({phase:'rechecking'});
+                        const availability = await localProvider.availability({signal:task.controller.signal});
+                        if (!valid()) throw cancelled();
+                        if (availability === 'unavailable') throw error;
+                        try { await localProvider.initialize({signal:task.controller.signal}); }
+                        catch (retryError) {
+                            if (retryError.code !== 'USER_ACTIVATION_REQUIRED') throw retryError;
+                            await waitForSelectionGesture(task, true);
+                        }
+                    } else if (error.code === 'USER_ACTIVATION_REQUIRED') {
+                        await waitForSelectionGesture(task, localProvider.getState?.().availability === 'downloading');
+                    } else { throw error; }
+                }
                 if (!valid()) throw cancelled();
-                const result = await localProvider.translate(text, { signal: task.controller.signal, priority: 0, foreground: true,
+                onState?.({phase:'glossary'});
+                const result = await localProvider.translate(text, { signal: task.controller.signal, priority: 0, foreground: true, scientificContext,
                     onProgress(value) {
                         if (!valid()) return;
                         try { onProgress?.({ ...value }); } catch { /* Optional selection display observer. */ }
@@ -735,6 +914,8 @@
             clearTimeout(pair.leaveTimer);
             pair.tip?.remove();
             pair.tip = null;
+            pair.selectionOverlay?.remove();
+            pair.selectionOverlay = null;
             if (pair.gutter) {
                 pair.record.translation.style.removeProperty('--sci-original-gutter');
                 pair.record.translation.classList.remove('sci-bilingual-with-gutter');
@@ -754,7 +935,8 @@
             tip.dataset.brevessTranslationUi = '';
             tip.lang = 'en'; tip.dir = 'auto'; tip.translate = false;
             tip.setAttribute('role', 'tooltip');
-            tip.textContent = originalText;
+            if (sentenceApi?.paintScientific) sentenceApi.paintScientific(tip,originalText,pair.record.scientificContext);
+            else tip.textContent = originalText;
             if (!tip.textContent.trim()) return;
             pair.tip = tip;
             tip.addEventListener('pointerenter', () => clearTimeout(pair.leaveTimer));
@@ -814,48 +996,78 @@
             readingPair.observer?.disconnect();
             removeSentenceTip(readingPair);
             view.CSS?.highlights?.delete(pairColor);
+            readingPair.record.translation.ownerDocument.defaultView?.CSS?.highlights?.delete(pairColor);
             readingPair = null;
         }
-        function indexSentencePair(record) {
+        function indexSentencePair(record, observe = true) {
             const element = record.translation;
-            const source = readSourceProjection(record.element);
+            const source = record.selectionSource || readSourceProjection(record.element);
             if (source.text !== record.text || !source.segments) return null;
             const text = element.textContent, sourceEnd = record.partial ? record.checkpoint?.sourceEnd : source.text.length;
             if (!text || !sourceEnd) return null;
             // Manual edits may introduce inline elements. Index actual display nodes without replacing them.
-            const walker = document.createTreeWalker(element, 4);
+            const walker = element.ownerDocument.createTreeWalker(element, 4);
             const nodes = new Map();
             let offset = 0, node;
             while ((node = walker.nextNode())) {
                 nodes.set(node, offset); offset += node.length;
             }
             const citations = sentenceApi.citationPeriods(source);
+            const targetCitations = sentenceApi.citationPeriods({text, segments: [...nodes].map(([node, textStart]) =>
+                ({node, textStart, textEnd:textStart + node.length}))});
             let breaks = text === record.lastPaintedText ? record.sentenceBreaks || [] : [];
             if (breaks.length) {
                 const ends = spans => new Set(spans.map(span => span.end));
                 const enEnds = ends(sentenceApi.sentenceRanges(source.text.slice(0, sourceEnd), citations));
-                const zhEnds = ends(sentenceApi.sentenceRanges(text));
+                const zhEnds = ends(sentenceApi.sentenceRanges(text, targetCitations));
                 breaks = breaks.filter(cut => enEnds.has(cut.en) && zhEnds.has(cut.zh));
             }
             let en = 0, zh = 0;
             const matches = [];
             for (const cut of [...breaks, {en: sourceEnd, zh: text.length}]) {
                 if (cut.en <= en || cut.zh <= zh || cut.en > sourceEnd || cut.zh > text.length) continue;
-                for (const match of sentenceApi.alignSentences(source.text.slice(en, cut.en), text.slice(zh, cut.zh), citations, en)) {
+                for (const match of sentenceApi.alignSentences(source.text.slice(en, cut.en), text.slice(zh, cut.zh), citations, en, targetCitations, zh)) {
                     matches.push({start: zh + match.start, end: zh + match.end,
                         sourceStart: en + match.sourceStart, sourceEnd: en + match.sourceEnd,
                         sourceSpans: match.sourceSpans?.map(span => ({start: en + span.start, end: en + span.end}))});
                 }
                 en = cut.en; zh = cut.zh;
             }
-            const observer = view.MutationObserver && new view.MutationObserver(clearSentencePair);
+            const observer = observe && view.MutationObserver ? new view.MutationObserver(clearSentencePair) : null;
             const options = {subtree: true, childList: true, characterData: true};
-            observer?.observe(element, options); observer?.observe(record.element, options);
+            observer?.observe(element, options);
+            if (record.selectionSource) {
+                for (const {node} of source.segments) observer?.observe(node, {characterData:true});
+            } else observer?.observe(record.element, options);
             return {record, nodes, matches, segments: source.segments, observer, active: null};
+        }
+        function sourceRangeForTranslation(range) {
+            const translation = range.startContainer.parentElement?.closest('.sci-bilingual-translation');
+            const record = elements.get(displaySources.get(translation));
+            if (!record || record.translation !== translation || !record.element.isConnected ||
+                !translation.contains(range.endContainer) || !sentenceApi?.alignSentences) return null;
+            const pair = indexSentencePair(record, false);
+            if (!pair?.nodes.has(range.startContainer) || !pair.nodes.has(range.endContainer)) return null;
+            const start = pair.nodes.get(range.startContainer) + range.startOffset;
+            const end = pair.nodes.get(range.endContainer) + range.endOffset;
+            const spans = pair.matches.filter(match => match.start < end && start < match.end)
+                .flatMap(match => match.sourceSpans || [{start:match.sourceStart, end:match.sourceEnd}])
+                .sort((a, b) => a.start - b.start);
+            if (!spans.length) return null;
+            let last = spans[0].end;
+            for (const span of spans.slice(1)) {
+                if (span.start > last && record.text.slice(last, span.start).trim()) return null;
+                last = Math.max(last, span.end);
+            }
+            const ranges = sentenceApi.sourceRanges(document, pair.segments, spans[0].start, last);
+            if (!ranges.length) return null;
+            const result = ranges[0];
+            result.setEnd(ranges.at(-1).endContainer, ranges.at(-1).endOffset);
+            return result;
         }
         function hoverTranslationSentence(record, event) {
             if (event.pointerType === 'touch' || !view.CSS?.highlights || !view.Highlight || !sentenceApi?.alignSentences) return;
-            if (event.buttons || record.translation.isContentEditable || !record.element.isConnected || record.translation.hidden) { clearSentencePair(); return; }
+            if (event.buttons || record.translation.isContentEditable || !record.element.isConnected || record.translation.hidden || record.isCurrent?.() === false) { clearSentencePair(); return; }
             if (readingPair?.record !== record) {
                 clearSentencePair();
                 readingPair = indexSentencePair(record);
@@ -864,12 +1076,13 @@
             if (!pair) return;
             clearTimeout(pair.leaveTimer);
             const x = event.clientX, y = event.clientY;
-            const caret = document.caretPositionFromPoint?.(x, y) || document.caretRangeFromPoint?.(x, y);
+            const targetDoc = record.translation.ownerDocument, targetView = targetDoc.defaultView;
+            const caret = targetDoc.caretPositionFromPoint?.(x, y) || targetDoc.caretRangeFromPoint?.(x, y);
             const node = caret?.offsetNode || caret?.startContainer;
             const offset = caret?.offset ?? caret?.startOffset;
             let match = null;
             if (pair.nodes.has(node)) {
-                const base = pair.nodes.get(node), glyph = document.createRange();
+                const base = pair.nodes.get(node), glyph = targetDoc.createRange();
                 // A caret is a boundary. Check both adjacent glyphs so the last character
                 // and punctuation on a wrapped line still belong to the sentence under the pointer.
                 for (const i of [offset, offset - 1]) {
@@ -882,24 +1095,66 @@
             }
             if (match === pair.active) return;
             view.CSS.highlights.delete(pairColor);
+            if (targetDoc !== document) targetView.CSS.highlights.delete(pairColor);
             removeSentenceTip(pair);
             pair.active = match;
             if (!match) return;
             const sourceSpans = match.sourceSpans || [{start: match.sourceStart, end: match.sourceEnd}];
             const ranges = sourceSpans.flatMap(span => sentenceApi.sourceRanges(document, pair.segments, span.start, span.end));
             if (!ranges.length) return;
+            // The browser paints an active native selection above custom highlights.
+            // Keep the precise source sentence visible when the full passage is still selected.
+            if (record.selectionSource && !document.getSelection()?.isCollapsed) {
+                const selection = document.getSelection();
+                const overlay = document.createElement('div');
+                overlay.className = 'sci-selection-source-overlay';
+                overlay.dataset.sciPluginUi = '';
+                overlay.setAttribute('aria-hidden', 'true');
+                for (const range of ranges) {
+                    if (!selection?.containsNode(range.startContainer, true)) continue;
+                    for (const rect of range.getClientRects()) {
+                        if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= view.innerHeight) continue;
+                        const mark = document.createElement('i');
+                        Object.assign(mark.style, {left:rect.left+'px', top:rect.top+'px', width:rect.width+'px', height:rect.height+'px'});
+                        overlay.appendChild(mark);
+                    }
+                }
+                if (overlay.childElementCount) {
+                    document.documentElement.appendChild(overlay);
+                    pair.selectionOverlay = overlay;
+                }
+            }
             const chineseRanges = [];
             for (const [textNode, base] of pair.nodes) {
                 const left = Math.max(0, match.start - base), right = Math.min(textNode.length, match.end - base);
                 if (right <= left) continue;
-                const range = document.createRange();
-                range.setStart(textNode, left); range.setEnd(textNode, right); ranges.push(range); chineseRanges.push(range);
+                const range = targetDoc.createRange();
+                range.setStart(textNode, left); range.setEnd(textNode, right); chineseRanges.push(range);
             }
             const highlight = new view.Highlight();
             for (const range of ranges) highlight.add(range);
+            if (targetDoc === document) for (const range of chineseRanges) highlight.add(range);
+            else targetView.CSS.highlights.set(pairColor,new targetView.Highlight(...chineseRanges));
             view.CSS.highlights.set(pairColor, highlight);
-            const original = sourceSpans.map(span => record.text.slice(span.start, span.end).trim()).filter(Boolean).join(' ');
+            if (record.selectionSource) return;
+            const original = sourceSpans.map(span => (sentenceApi.sourceNotation?.(record.text,record.scientificContext,span.start,span.end) ?? record.text.slice(span.start, span.end)).trim()).filter(Boolean).join(' ');
             showSentenceTip(pair, original, chineseRanges, event);
+        }
+        function linkSelectionTranslation(translation, source, isCurrent, sourceEnd, sentenceBreaks) {
+            const element = source.element || source.segments?.[0]?.node?.parentElement;
+            if (!element || !source.segments?.length) return;
+            const record = {element, translation, text:source.text, scientificContext:source.scientificContext,
+                selectionSource:source, isCurrent, sentenceBreaks, lastPaintedText:translation.textContent,
+                partial:sourceEnd < source.text.length, checkpoint:{sourceEnd}};
+            const move = event => hoverTranslationSentence(record, event);
+            const clear = () => { if (readingPair?.record === record) clearSentencePair(); };
+            translation.addEventListener('pointermove', move, {passive:true});
+            translation.addEventListener('pointerleave', clear);
+            return () => {
+                clear();
+                translation.removeEventListener('pointermove', move);
+                translation.removeEventListener('pointerleave', clear);
+            };
         }
         function paintTranslation(record, translatedText, { partial = false } = {}) {
             const confirmed = confirmedEntry(record);
@@ -914,9 +1169,9 @@
                 record.translation.setAttribute('lang', 'zh');
                 record.translation.setAttribute('dir', 'auto');
                 record.translation.setAttribute('translate', 'no');
-                record.translation.addEventListener('input', () => {
-                    if (destroyed || record.epoch !== epoch || !checkNavigation() || !sourceMatches(record)) return;
-                    const entry = confirmedEntry(record);
+                record.translation.addEventListener('input', event => {
+                    if (!event.isTrusted || destroyed || record.epoch !== epoch || !checkNavigation() || !sourceMatches(record)) return;
+                    const entry = confirmedEntry(record, true);
                     if (entry?.manuallyEdited) persistRecord(record, entry);
                 });
                 record.translation.addEventListener('pointermove', event => hoverTranslationSentence(record, event), {passive: true});
@@ -938,9 +1193,11 @@
             record.partial = partial;
             if (partial) record.translation.setAttribute('data-sci-translation-partial', '');
             else record.translation.removeAttribute('data-sci-translation-partial');
-            if (record.translation.textContent !== translatedText) {
+            if (record.lastPaintedText !== translatedText || record.translation.textContent !== record.lastPaintedDisplay) {
                 if (readingPair?.record === record) clearSentencePair();
-                record.translation.textContent = translatedText;
+                if (sentenceApi?.paintScientific && !confirmed?.manuallyEdited) sentenceApi.paintScientific(record.translation, translatedText, record.scientificContext, record.appearance);
+                else record.translation.textContent = translatedText;
+                record.lastPaintedDisplay = record.translation.textContent;
             }
             record.lastPaintedText = translatedText;
             record.translation.hidden = translationsHidden;
@@ -1009,6 +1266,7 @@
                 const source = full && readSourceText(full) ? full : container.querySelector('.short-view-snippet');
                 return source === element ? container : null;
             }
+            if (view.__brevessPdfBilingualReading && !element.closest('[data-brevess-pdf-bilingual],#pdfReaderArticle')) return null;
             if (!isSourceCandidate(element) || (!wholePageScope && !explicitlySelected && !element.closest(READING) &&
                 !element.matches('h1,.article-title,.c-article-title,.title-text'))) return null;
             if (element.closest('header') && !element.closest(READING)) return null;
@@ -1071,13 +1329,13 @@
                 if (existing) { forget(existing); queuePublish(); }
                 return;
             }
-            const {text, scientificContext} = readSourceProjection(element);
+            const {text, scientificContext, appearance} = readSourceProjection(element);
             if (text.length < 3 || !/[A-Za-z]{2}/u.test(text)) {
                 if (existing) { forget(existing); queuePublish(); } return;
             }
             if (existing && existing.text === text && sameScientificContext(existing.scientificContext, scientificContext) && existing.anchor === anchor) return;
             if (existing) forget(existing);
-            const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, sourceKey: checkpointApi?.sourceKey(element),
+            const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, sourceKey: checkpointApi?.sourceKey(element),
                 priority: priority(anchor), foreground: selectedSources.has(element), epoch, translation: null };
             if (record.sourceKey) knownSources.set(record.sourceKey, { element, text, scientificContext });
             const nodeCache = cachedResults.get(element);
@@ -1161,6 +1419,12 @@
                 const added = [...(change.addedNodes || [])], removed = [...(change.removedNodes || [])];
                 if (change.type === 'childList' && [...added, ...removed].length &&
                     [...added, ...removed].every(isUi)) continue;
+                if (provider?.getState?.().mode !== 'local') {
+                    // A cloud translation covers the user-requested scan. Later
+                    // page mutations can retire old work but cannot enroll new text.
+                    if (removed.length && pruneTimer === null) pruneTimer = schedule(pruneDetached);
+                    continue;
+                }
                 const parent = change.target.nodeType === 1 ? change.target : change.target.parentElement;
                 // Only changed source candidates and newly added subtrees, not their whole article.
                 const candidate = closestSourceCandidate(parent, '.full-view-snippet,.short-view-snippet');
@@ -1239,7 +1503,12 @@
                     await startController(token);
                 }
             } catch (error) {
-                if (current(token)) { clearAllPending(); update({ phase: 'error', error: errorText(error), errorCode: error?.code || '' }); finishPendingTasks('failed'); }
+                if (current(token)) {
+                    clearAllPending();
+                    const awaiting = error?.code === 'USER_ACTIVATION_REQUIRED';
+                    update({phase:awaiting ? 'awaiting-user' : 'error', error:awaiting ? '' : errorText(error), errorCode:error?.code || ''});
+                    if (!awaiting) finishPendingTasks('failed');
+                }
             } finally { if (epoch === token) { initializing = null; maybeFinishPageTask(); } }
         }
         function dismissNotice() { noticeDismissed = true; removeNotice(); return getState(); }
@@ -1265,6 +1534,9 @@
             if (!checkNavigation()) return getState();
             if (state.configurationStale) return resumeWithSavedSettings();
             noticeDismissed = false;
+            // A capability failure can precede installing the paragraph observer.
+            // A successful retry must also admit later Alt selections.
+            if (!mutationObserver) observe();
             const resumption = {}; resuming = resumption;
             if (state.enabled && !pageTask) pageTask = beginTask('全文翻译');
             update({ paused: false, phase: 'translating', error: '', errorCode: '', errorDetails: null });
@@ -1275,7 +1547,12 @@
             publishEntries();
             for (const record of records.values()) if (retryFailed) clearFailure(record);
             try { await controller?.resume({ retryFailed }); }
-            catch (error) { if (state.active) update({ phase: 'error', error: errorText(error), errorCode: error?.code || '' }); }
+            catch (error) {
+                if (state.active) {
+                    const awaiting = error?.code === 'USER_ACTIVATION_REQUIRED';
+                    update({ phase:awaiting ? 'awaiting-user' : 'error', error:awaiting ? '' : errorText(error), errorCode:error?.code || '' });
+                }
+            }
             finally { if (resuming === resumption) resuming = false; maybeFinishPageTask(); }
             return getState();
         }
@@ -1303,6 +1580,7 @@
             const termsChanged = changes?.sciGlobalAbbreviationMemoryV1 && provider?.getState?.().mode === 'local';
             if (destroyed || areaName !== 'local' || (!change && !termsChanged)) return;
             try { if (!termsChanged && translationSettingsIdentity(change.oldValue) === translationSettingsIdentity(change.newValue)) return; } catch { /* Invalidate unreadable changes conservatively. */ }
+            cancelReaderPreparation();
             lastEngineSignature = engineSignature();
             noticeDismissed = false;
             for (const record of records.values()) confirmedEntry(record);
@@ -1320,7 +1598,7 @@
             // destroyed native session before explicit user continuation.
             if (controller) controller.stop(); else provider?.destroy?.();
             clearAllPending();
-            void primeSavedSettings(); // Route/capability only: no model initialization or text dispatch.
+            void primeSavedSettings().then(() => preloadForReader());
         }
         function resumeWithSavedSettings() {
             if (settingsResumption) return settingsResumption;
@@ -1407,6 +1685,7 @@
                 translations: snapshot.translations.map(entry => ({ ...entry, confirmed: true })) };
         }
         function stop({ preserveTranslations = false } = {}) {
+            cancelReaderPreparation();
             clearSentencePair();
             const retainedProgress = preserveTranslations && scope ? scopeProgress() : null;
             resuming = false;
@@ -1423,6 +1702,7 @@
             // task entries so re-enable cannot restart stale pending work before scanning.
             controller?.setEntries([]);
             mutationObserver?.disconnect(); mutationObserver = null;
+            view.__brevessPdfBilingualReading?.close();
             intersectionObserver?.disconnect(); intersectionObserver = null;
             for (const timer of [scanTimer, publishTimer, pruneTimer]) if (timer !== null) view.clearTimeout(timer);
             scanTimer = publishTimer = pruneTimer = null;
@@ -1493,12 +1773,12 @@
             catch (error) { return Promise.resolve({ error }); }
         }
         function resumeLocalDemand(event) {
-            if (destroyed || !state.active || state.paused || !(state.phase === 'awaiting-user' ||
-                (state.phase === 'error' && ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE', 'CAPABILITY_TIMEOUT', 'USER_ACTIVATION_REQUIRED'].includes(state.errorCode))) ||
+            if (destroyed || !state.active || state.paused || state.phase !== 'awaiting-user' ||
                 event?.isTrusted !== true || event.defaultPrevented ||
                 view.navigator?.userActivation?.isActive !== true || provider?.getState?.().mode !== 'local') return;
             if (event.type === 'pointerdown' && (event.button !== 0 || event.isPrimary === false)) return;
             if (event.type === 'keydown' && (event.repeat || event.isComposing || event.key === 'Escape')) return;
+            if (event.key === 'Alt' && state.mode === 'paragraph') return;
             // Resume a previously requested translation with the browser's real
             // activation. No synthetic events or additional consent dialog.
             if (controller?.getState?.().initializationError) void resume({ retryFailed: true });
@@ -1508,7 +1788,8 @@
             noticeDismissed = false;
             scope = null; resuming = false;
             if (mode === 'page') pageTask = beginTask('全文翻译');
-            if (document.contentType === 'application/pdf' || !/^https?:$/i.test(document.location.protocol)) {
+            const pdfReader = view.__brevessPdfBilingualReading;
+            if (document.contentType === 'application/pdf' || (!/^https?:$/i.test(document.location.protocol) && !pdfReader?.open())) {
                 update({ enabled: false, phase: 'unavailable', error: '本批双语阅读仅支持 HTML 网页。' });
                 finishPendingTasks('failed');
                 return getState();
@@ -1579,6 +1860,15 @@
             checkNavigation();
             if (!sourceAnchor(source, true) || readSourceText(source).length < 3 || !/[A-Za-z]{2}/u.test(readSourceText(source))) return;
             const record = elements.get(source);
+            if (state.active && !state.enabled && provider?.getState?.().mode === 'local' &&
+                ['error','partial','awaiting-user'].includes(state.phase) && (!record?.translation || record.partial)) {
+                hiddenSources.delete(source);
+                selectedSources.add(source);
+                if (!paragraphTasks.has(source)) paragraphTasks.set(source, beginTask('段落翻译'));
+                if (!record) admit(source);
+                void resume({retryFailed:true});
+                return;
+            }
             if (state.active && state.enabled && !hiddenSources.has(source) && !selectedSources.has(source) &&
                 (!record || ['pending', 'translating'].includes(record.entryStatus))) {
                 selectedSources.add(source);
@@ -1606,6 +1896,10 @@
         }
         function hoveredCandidate(target) {
             if (!target?.closest || editable(target) || target.closest(INTERACTIVE) || target.closest(FOREIGN_TRANSLATION)) return null;
+            if (view.__brevessPdfBilingualReading?.openParagraph) {
+                const span=target.closest('.pdf-native-page .textLayer span');
+                if (span && view.SciLLM?.pdfTranslationParagraphKey(span) && !span.closest('[data-pdf-page-furniture]')) return span;
+            }
             const display = target.closest('[data-sci-translation]');
             if (display) return displaySources.get(display) || null;
             if (isUi(target)) return null;
@@ -1623,6 +1917,7 @@
             return source && sourceAnchor(source, true) ? source : null;
         }
         function onPointer(event) { hoverPoint = {x:event.clientX,y:event.clientY}; hoveredSource = hoveredCandidate(event.target); }
+        function rememberPoint(event) { hoverPoint = {x:event.clientX,y:event.clientY}; }
         function refreshHoveredSource() {
             // The adapter may be injected while the pointer is already stationary.
             // Resolve the live hover chain instead of requiring a new pointerover.
@@ -1636,10 +1931,17 @@
             if (event.type === 'blur' || !event.relatedTarget) { clearSentencePair(); hoveredSource = null; hoverPoint = null; resetShortcut(); releaseSelectionPreparation(); }
         }
         function editingEvent(event) {
-            const interactive = target => editable(target) || Boolean(target?.closest?.(INTERACTIVE));
+            const interactive = target => {
+                if (editable(target)) return true;
+                const control=target?.closest?.(INTERACTIVE);
+                // Returning from the floating window gives its pin keyboard
+                // focus. Alt over the paper still belongs to the hovered passage.
+                return Boolean(control && !(hoveredSource && control.matches?.('#sci-manual-toolbar:not([data-pinned="true"]) button')));
+            };
             return interactive(event.target) || interactive(document.activeElement) || event.composedPath?.().some(interactive);
         }
         function onKeyDown(event) {
+            if (!event.isTrusted) return;
             if (event.key === 'Escape' && readingPair) clearSentencePair();
             if (!standaloneTranslationAllowed()) { resetShortcut(); return; }
             if (event.key !== 'Alt') { resetShortcut(); return; }
@@ -1657,6 +1959,7 @@
             });
         }
         function onKeyUp(event) {
+            if (!event.isTrusted) return;
             if (!standaloneTranslationAllowed()) { resetShortcut(); return; }
             if (event.key !== 'Alt') { resetShortcut(); return; }
             refreshHoveredSource();
@@ -1665,7 +1968,9 @@
                 event.ctrlKey || event.metaKey || event.shiftKey || event.getModifierState?.('AltGraph') || editingEvent(event)) return;
             event.preventDefault();
             if (event.isTrusted === true) requestTranslationPersistence();
-            toggleParagraph(source);
+            if (source.closest('.pdf-native-page .textLayer') && view.__brevessPdfBilingualReading?.openParagraph)
+                void view.__brevessPdfBilingualReading.openParagraph(source).then(paragraph => {if (paragraph?.isConnected) toggleParagraph(paragraph);}).catch(()=>{});
+            else toggleParagraph(source);
         }
         function onMessage(message, sender, respond) {
             if (sender?.id && sender.id !== view.chrome?.runtime?.id) return;
@@ -1755,9 +2060,13 @@
         view.addEventListener('popstate', onNavigation);
         view.addEventListener('hashchange', onNavigation);
         view.addEventListener('pagehide', onPageHide);
+        for (const type of ['pointerdown','pointerup','click','keydown'])
+            document.addEventListener?.(type, continueReaderPreparation, true);
+        if (isReaderActive()) preloadForReader();
         document.addEventListener?.('pointerdown', resumeLocalDemand, true);
         document.addEventListener?.('keydown', resumeLocalDemand, true);
         document.addEventListener?.('pointerover', onPointer, true);
+        document.addEventListener?.('pointermove', rememberPoint, {capture:true,passive:true});
         document.addEventListener?.('pointerout', leaveDocument, true);
         document.addEventListener?.('keydown', onKeyDown, true);
         document.addEventListener?.('keyup', onKeyUp, true);
@@ -1782,9 +2091,12 @@
             view.removeEventListener('popstate', onNavigation);
             view.removeEventListener('hashchange', onNavigation);
             view.removeEventListener('pagehide', onPageHide);
+            for (const type of ['pointerdown','pointerup','click','keydown'])
+                document.removeEventListener?.(type, continueReaderPreparation, true);
             document.removeEventListener?.('pointerdown', resumeLocalDemand, true);
             document.removeEventListener?.('keydown', resumeLocalDemand, true);
             document.removeEventListener?.('pointerover', onPointer, true);
+            document.removeEventListener?.('pointermove', rememberPoint, true);
             document.removeEventListener?.('pointerout', leaveDocument, true);
             document.removeEventListener?.('keydown', onKeyDown, true);
             document.removeEventListener?.('keyup', onKeyUp, true);
@@ -1799,7 +2111,7 @@
             captureTranslationSourceMap: () => new Map([...knownSources].filter(([sourceKey, source]) => source.element.isConnected &&
                 checkpointApi?.sourceKey(source.element) === sourceKey && sourceMatches(source))
                 .map(([sourceKey, source]) => [source.element, sourceKey])),
-            translateSelection, prepareSelection, releaseSelectionPreparation, destroy };
+            translateSelection, preloadForReader, linkSelectionTranslation, sourceRangeForTranslation, prepareSelection, releaseSelectionPreparation, destroy };
     }
-    return { createPageTranslator, readSourceText, localTranslationErrorMessage };
+    return { createPageTranslator, readSourceText, localTranslationErrorMessage, localProgressStep, localProgressClock };
 });

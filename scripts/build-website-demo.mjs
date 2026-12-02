@@ -23,6 +23,9 @@ async function include(rel) {
 }
 for(const entry of ['popup.html','workbench/index.html','literature-radar/index.html','table-viewer.html','icons/Brevess-logo.svg','vendor/semantic-icons-r42/vendor/lucide/LICENSE','vendor/semantic-icons-r42/vendor/mdi/LICENSE','vendor/semantic-icons-r42/vendor/mdi/LICENSE-Apache-2.0.txt','vendor/phosphor/LICENSE','LICENSE','THIRD_PARTY_NOTICES.md'])await include(entry);
 for(const entry of ['action-popup.html','content.css','vendor/mermaid/mermaid.min.js','core/sentence-boundary.js','core/abbreviation-extractor.js','core/highlight-distribution.js','semantic-find-controller.js','core/semantic-find.js','semantic-find.css','bilingual-translation.css','core/figure-magnifier.js','core/figure-viewer.js','core/figure-annotations.js','core/figure-annotation-ui.js','core/web-media.js'])await include(entry);
+await include('vendor/mermaid/mermaid.esm.min.mjs');
+await include('vendor/mermaid/LICENSE');
+for (const file of await fs.readdir(path.join(source,'vendor/mermaid/chunks/mermaid.esm.min'))) if (file.endsWith('.mjs')) await include('vendor/mermaid/chunks/mermaid.esm.min/'+file);
 await fs.mkdir(out,{recursive:true});
 for(const [rel,bytes] of files){const dest=path.join(out,rel);await fs.mkdir(path.dirname(dest),{recursive:true});await fs.writeFile(dest,bytes);}
 for(const [entry,adapter] of [['popup.html','native-sidebar.js'],['action-popup.html',null],['workbench/index.html','native-workbench.js'],['literature-radar/index.html','native-radar.js'],['table-viewer.html',null]]) {

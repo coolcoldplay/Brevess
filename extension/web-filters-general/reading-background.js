@@ -11,6 +11,7 @@
    if(!bound||bound.url!==s.url||bound.documentId!==s.documentId||bound.session!==m.session)throw Error('READING_PAGE_CHANGED');
    if(m.command==='CANCEL_ABSTRACTS'){queue.cancel(bound.owner);return true;}
    const u=new URL(s.url);if(u.origin!=='https://pubmed.ncbi.nlm.nih.gov'||u.pathname!=='/'||!(u.searchParams.has('term')||u.searchParams.has('page')))throw Error('PUBMED_RESULTS_REQUIRED');
+   await g.SciLLM?.outboundPrivacy?.assertSources(s.url);
    const xml=await queue.load(m.pmid,bound.owner);if(bindings.get(tab.id)!==bound||(await b.tabs.get(tab.id)).url!==bound.url)throw Error('READING_PAGE_CHANGED');return {xml};
   }
   await settings(s);

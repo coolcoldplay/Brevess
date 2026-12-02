@@ -37,6 +37,7 @@ const BrevessPanelEditor = (() => {
     }
     const saved = await store.put(job.hash,row,manual,rec.edit);
     if (manual) rec.edit = saved.edit;
+    return saved;
   }
   async function save() {
     try {
@@ -47,6 +48,22 @@ const BrevessPanelEditor = (() => {
   function ready() {
     document.getElementById('persistCorrections').onclick = () => save().catch(() => {});
     globalThis.BrevessPanelFrame = {
+      async prepare(source, options) {
+        const worker = new Worker('analysis-worker.js');
+        const analyzeRaster = async (canvas, letters, words, run, settings) => {
+          const bitmap = await createImageBitmap(canvas);
+          return new Promise((resolve, reject) => {
+            worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data);
+            worker.onerror = event => reject(Error(event.message || 'Panel 图像分析器未就绪'));
+            worker.postMessage({bitmap, letters, words, run, options:settings}, [bitmap]);
+          });
+        };
+        try {
+          return await PaperBatch.load({name:'PDF'}, {...options, sharedDocument:source, indexOnly:true, analyzeRaster});
+        } finally {
+          worker.terminate();
+        }
+      },
       async load(file,hash,preferred,indexOnly) {
         const existing = await store.read(hash);
         return PaperBatch.load(file,{hash,preferred,indexOnly,priorRecords:new Map(existing.figures.map(r => [r.key,r]))});

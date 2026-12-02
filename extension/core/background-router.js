@@ -6308,9 +6308,9 @@
       const providerAdapter = shared.createProviderAdapter({
         providerId: route.providerId,
         config: route.config,
-        fetchImpl,
-        nativeClient,
-        harnessClient
+        fetchImpl: fetchImpl?.forSources ? fetchImpl.forSources([context.senderUrl, ...(context.outboundSources || [])]) : fetchImpl,
+        nativeClient:shared.outboundPrivacy?.guardNative(nativeClient,[context.senderUrl,...(context.outboundSources || [])]) ?? nativeClient,
+        harnessClient:shared.outboundPrivacy?.guardNative(harnessClient,[context.senderUrl,...(context.outboundSources || [])]) ?? harnessClient
       });
       function trackProviderInvocation(request = {}) {
         // Pre-dispatch cancellation is not a provider call. Figure dispatch
@@ -6818,7 +6818,7 @@
       return { documentId, documentHash, revision };
     }
 
-    function automaticPaperIdentity(document,documentHash,nativeIdentity,htmlIdentity) {
+    function automaticPaperIdentity(document,documentHash,nativeIdentity,htmlIdentity,context) {
       // Archived HTML must retain its validated source metadata; never infer an
       // article identity from arbitrary archive DOM or from a DOI in body text.
       if(htmlIdentity)return null;
@@ -6837,6 +6837,10 @@
         if(normalized?.status!=='known'||normalized.value!==doi)return null;
         evidence='pdf-own-doi';
       }else{
+        // A DOI on an unknown web origin may be used for explicit linking, never automatic projection.
+        let source; try { source = new URL(context.senderUrl); } catch { return null; }
+        if (source.protocol !== 'https:' || !/(?:^|\.)(?:ncbi\.nlm\.nih\.gov|nature\.com|science\.org|cell\.com|sciencedirect\.com|elifesciences\.org|frontiersin\.org|plos\.org|jci\.org|rupress\.org|wiley\.com|springer\.com|oup\.com|biorxiv\.org|medrxiv\.org|arxiv\.org)$/iu.test(source.hostname) ||
+            source.origin !== new URL(document.canonicalUrl || document.url, source).origin) return null;
         if(!Array.isArray(metadata.doiValues)||!metadata.doiValues.length||metadata.doiValues.length>16||
            !metadata.articleSignal||metadata.doiValues.some(v=>shared.normalizeCrossFormatPaperDoi(v)!==doi))return null;
         evidence='article-meta-doi';
@@ -6917,7 +6921,7 @@
       }
       documentIdsByHash.set(documentHash, documentId);
       const legacyStudyType = settings.studyTypeOverrides?.[documentHash]?.studyType;
-      const verifiedPaper = automaticPaperIdentity(document,documentHash,nativeIdentity,htmlIdentity);
+      const verifiedPaper = automaticPaperIdentity(document,documentHash,nativeIdentity,htmlIdentity,context);
       const paperWorkspace = verifiedPaper && await shared.createArticleWorkspaceIdentity({
         canonicalUrl:document.canonicalUrl || document.url,doi:verifiedPaper.doi});
       const input = {
@@ -15576,7 +15580,7 @@
     }
 
     async function mirrorWorkspaceAssetToDirectory(workspace, asset, {
-      verify = false, expectedDirectoryAsset = undefined
+      verify = false, deferIfOptional = false, expectedDirectoryAsset = undefined
     } = {}) {
       const stableJson = value => {
         if (Array.isArray(value)) return value.map(stableJson);
@@ -15593,6 +15597,14 @@
       };
       if (typeof directorySync?.enqueueWorkspaceAsset !== 'function') return result;
       try {
+        if (!verify && deferIfOptional && typeof directorySync.deferWorkspaceAsset === 'function') {
+          // The local commit is complete. Keep its optional mirror durable without
+          // holding the reader open while a directory handle is slow or offline.
+          await directorySync.deferWorkspaceAsset(workspace, asset.relativePath);
+          result.queued = true;
+          scheduleDirectoryFlush();
+          return result;
+        }
         await directorySync.enqueueWorkspaceAsset(
           workspace, asset.relativePath, asset.content, {
             revision: asset.revision,
@@ -16354,7 +16366,7 @@
           const existing = await articleWorkspaceStore.getWorkspace(message.workspace?.workspaceId);
           if (existing?.deletionPending) throw Object.assign(new Error('WORKSPACE_DELETION_PENDING'), { code: 'WORKSPACE_DELETION_PENDING' });
           if (!existing) return { workspace: { ...publicWorkspace(message.workspace), transient: true } };
-          // An already admitted owner keeps the original source-revision/restore behavior.
+          return { workspace: publicWorkspace(existing) };
         }
         requireArticleWorkspaceStore('ensureWorkspace');
         const workspace = await articleWorkspaceStore.ensureWorkspace(message.workspace, {
@@ -16725,7 +16737,12 @@
           sourceRecord = status.figureSourceWriteReceipt;
           directory.directoryPersisted = status.confirmed === true;
         } else {
-          directory = await mirrorWorkspaceAssetToDirectory(workspace, asset, { verify: message.requireDirectoryPersistence === true });
+          const pdfIndex = isTrustedPdfFigureSender(context) &&
+            ['article/structure.json', 'article/paragraphs.json', 'article/bibliography.json', 'pdf/bibliography.json'].includes(asset.relativePath);
+          directory = await mirrorWorkspaceAssetToDirectory(workspace, asset, {
+            verify: message.requireDirectoryPersistence === true,
+            deferIfOptional: pdfIndex || asset.relativePath === 'figures/workspace-draft.json'
+          });
         }
         return {
           saved: true,
@@ -16945,7 +16962,8 @@
           throw error;
         }
         const directory = await mirrorWorkspaceAssetToDirectory(workspace, asset, {
-          verify: message.requireDirectoryPersistence === true
+          verify: message.requireDirectoryPersistence === true,
+          deferIfOptional: relativePath === 'figures/workspace-draft.json'
         });
         return {
           confirmed: true,
@@ -18179,8 +18197,13 @@
           afterSequence = page.nextSequence;
         }
         const portableTurns = turns.map(publicStoredArticleChatTurn);
+        const reading = message.nativePdfCheckpoint === true;
+        if (reading) requireArticleWorkspaceStore('readNativePdfCheckpointAssets');
+        const checkpoint = reading ? await articleWorkspaceStore.readNativePdfCheckpointAssets(workspace.workspaceId) : null;
+
         return {
           schemaVersion: 1,
+          ...(checkpoint ? { hasSavedResults: checkpoint.hasSavedResults } : {}),
           deletionApprovalCas: articleWorkspaceStore.supportsWorkspaceDeletionApprovalCas === true,
           deletionApprovalSnapshotCas: articleWorkspaceStore.supportsWorkspaceDeletionApprovalSnapshotCas === true,
           deletionApprovalSnapshot: {
@@ -18189,7 +18212,7 @@
           },
           workspace: publicWorkspace(workspace),
           assets: publicWorkspaceAssets(
-            await articleWorkspaceStore.listAssets(workspace.workspaceId)
+            checkpoint?.assets || await articleWorkspaceStore.listAssets(workspace.workspaceId)
           ).map(asset => ({
             relativePath: asset.relativePath,
             content: asset.relativePath === 'chat/index.json'
@@ -19286,24 +19309,26 @@
             .filter(item => item.categoryId !== category.categoryId);
           if (category.persistence === 'one-off') nextSession.push(category);
           else settings.customCategories.push(category);
-          if (!settings.selectedCategoryIds.includes(category.categoryId)) {
-            settings.selectedCategoryIds.push(category.categoryId);
+          if (message.addToCurrentView !== false) {
+            if (!settings.selectedCategoryIds.includes(category.categoryId)) {
+              settings.selectedCategoryIds.push(category.categoryId);
+            }
+            const currentOverride = settings.viewCategoryOverrides[settings.readingViewId] ||= { add: [], remove: [] };
+            const currentMode = settings.analysisModes.find(mode => mode.id === settings.readingViewId);
+            if (currentMode && !currentMode.categoryIds.includes(category.categoryId)) {
+              currentMode.categoryIds.push(category.categoryId);
+            }
+            if (!currentOverride.add.includes(category.categoryId)) {
+              currentOverride.add.push(category.categoryId);
+            }
+            currentOverride.remove = currentOverride.remove
+              .filter(categoryId => categoryId !== category.categoryId);
           }
-          const currentOverride = settings.viewCategoryOverrides[settings.readingViewId] ||= { add: [], remove: [] };
-          const currentMode = settings.analysisModes.find(mode => mode.id === settings.readingViewId);
-          if (currentMode && !currentMode.categoryIds.includes(category.categoryId)) {
-            currentMode.categoryIds.push(category.categoryId);
-          }
-          if (!currentOverride.add.includes(category.categoryId)) {
-            currentOverride.add.push(category.categoryId);
-          }
-          currentOverride.remove = currentOverride.remove
-            .filter(categoryId => categoryId !== category.categoryId);
           if (category.persistence === 'one-off' ||
               sessionCategories.some(item => item.categoryId === category.categoryId)) {
             await saveRouterSessionCategories(nextSession);
           }
-          return publicState(await saveRouterSettings(settings));
+          return { ...(await publicState(await saveRouterSettings(settings))), createdCategoryId: category.categoryId };
         });
       }
 
@@ -19688,24 +19713,32 @@
           throw error;
         }
         const settings = await shared.loadSettings(storageArea);
-        // Semantic find owns a dedicated typed-decision route. It remains
-        // available when the global generative LLM preference is disabled.
+        if (settings.mode !== 'llm' || settings.consentGranted !== true) throw shared.operationError('Model sending is disabled', 'LLM_NOT_READY');
         const task = createTaskAdapter(
           settings,
           resolveLlmTaskId('LLM_SEMANTIC_FIND', 'default'),
-          {}
+          context
         );
         if (typeof task.rawAdapter?.evaluateDecisions !== 'function') {
           const error = new Error('Semantic find requires typed decisions');
           error.code = 'PROVIDER_CAPABILITY_UNAVAILABLE';
           throw error;
         }
+        const initialProfile = shared.resolveTaskProfile(settings, 'semantic_find');
         const sentences = shared.createSemanticFindSentences(message.paragraphs);
         const result = await shared.runSemanticFind({
           query: message.query,
           sentences,
           signal: context.semanticFindSignal,
-          evaluate: request => task.rawAdapter.evaluateDecisions(request),
+          evaluate: async request => {
+            const current = await shared.loadSettings(storageArea);
+            const currentProfile = shared.resolveTaskProfile(current, 'semantic_find');
+            if (current.mode !== 'llm' || current.consentGranted !== true ||
+                currentProfile.profileSignature !== initialProfile.profileSignature || currentProfile.effectiveProfileId !== initialProfile.effectiveProfileId) {
+              throw shared.operationError('Semantic search permission or provider changed', 'LLM_NOT_READY');
+            }
+            return task.rawAdapter.evaluateDecisions({ ...request, onProviderTelemetry: context.onSemanticUsage });
+          },
           onProgress: context.onSemanticFindProgress
         });
         return {
@@ -20048,7 +20081,7 @@
           .slice(0, 500)
           .forEach(item => {
             const entry = shared.normalizeUserAbbreviationEntry(item);
-            const key = entry ? shared.abbreviationKey(entry.abbreviation) : '';
+            const key = entry ? shared.articleTermKey(entry.abbreviation,entry.fullName) : '';
             if (entry && key) byKey.set(key, entry);
           });
         const entries = [...byKey.values()];
@@ -20064,7 +20097,7 @@
         const rememberTranslations = values => {
           values.forEach(item => {
             translationsByKey.set(
-              shared.abbreviationKey(item.abbreviation),
+              shared.articleTermKey(item.abbreviation,item.fullName),
               item
             );
           });
@@ -20094,7 +20127,7 @@
             );
             rememberTranslations(translated);
             const missing = batch.filter(item =>
-              !translationsByKey.has(shared.abbreviationKey(item.abbreviation))
+              !translationsByKey.has(shared.articleTermKey(item.abbreviation,item.fullName))
             );
             if (missing.length) {
               context.onProgress?.({
@@ -20139,7 +20172,7 @@
           await translateBatch(batch);
         }
         const translations = entries.map(item =>
-          translationsByKey.get(shared.abbreviationKey(item.abbreviation))
+          translationsByKey.get(shared.articleTermKey(item.abbreviation,item.fullName))
         ).filter(Boolean);
         context.onProgress?.({
           phase: 'abbreviation_translation',
@@ -20422,6 +20455,17 @@
 
     async function handle(message, context = {}) {
       try {
+        if (shared.outboundPrivacy && /^(?:LLM_(?:ASK|ANALYZE|GENERATE|TRANSLATE|SUMMARIZE|AUTOFILL|SEMANTIC_FIND$)|RADAR_(?:AI|TRANSLATION))/.test(message?.type || '')) {
+          const sources = [context.senderUrl, message.document?.url, message.document?.canonicalUrl, message.documentUrl];
+          const {rules} = await shared.outboundPrivacy.assertSources(sources);
+          context = { ...context, outboundSources:sources };
+          if (rules.minimize && message.type === 'LLM_ASK_ARTICLE') {
+            const named = new Set((shared.articleChatFigureNumbers?.(message.question) || []).map(n => 'figure-' + n));
+            for (const ref of shared.PdfPanelEvidence?.references?.(message.question) || []) named.add(ref.figureId);
+            const images = (message.document?.images || []).filter(image => named.has(image.figureId));
+            message = {...message,history:[],readerInteractions:[],document:{...message.document,images,figureEvidenceContext:null}};
+          }
+        }
         // Radar has its own exact extension-frame + document/content ownership guard.
         // Its operationId must not be mistaken for a Figure operation.
         const ownerGuardRequired = !globalThis.BrevessRadar?.RADAR_AI_TYPES?.includes(message?.type) &&
@@ -20500,9 +20544,10 @@
       return queueTrustedTabRetirement(() => finishTrustedTabRetirement(trusted));
     }
 
-    async function createWebReadingTask({profileId}={}) {
+    async function createWebReadingTask({profileId, sources = []}={}) {
+      await shared.outboundPrivacy?.assertSources(sources);
       const settings=await shared.loadSettings(storageArea);if(profileId){if(!Object.hasOwn(settings.profiles||{},profileId))throw Error('PROFILE_NOT_FOUND');settings.taskPolicies={...settings.taskPolicies,article_chat:{...settings.taskPolicies?.article_chat,mode:'profile',profileId}};}requireLlmReady(settings);
-      const task=createTaskAdapter(settings,'article_chat',{}, {maxTokenLimitRetries:0,maxTruncationRetries:0});
+      const task=createTaskAdapter(settings,'article_chat',{outboundSources:sources}, {maxTokenLimitRetries:0,maxTruncationRetries:0});
       const output=shared.computeOutputTokenBudget('article_chat',{tokenPolicy:task.tokenPolicy,taskRule:task.taskRule==='auto'?null:task.taskRule,adapterCap:task.rawAdapter.maxOutputTokens,contextWindowTokens:task.rawAdapter.contextWindowTokens,reasoningProviderId:task.route.providerId,reasoningEnabled:task.route.effectiveReasoning?.enabled===true,reasoningEffort:task.route.effectiveReasoning?.effort||'auto'});
       const input=shared.computeInputTokenBudget({contextWindowTokens:task.rawAdapter.contextWindowTokens,outputTokens:output.initial,reservedTokens:1024,systemTokens:1024,safetyRatio:.85,taskRule:task.taskRule==='auto'?null:task.taskRule});
       // Conservative UTF-8 byte bound: one byte cannot require more than one text token.

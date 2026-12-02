@@ -343,7 +343,7 @@ const resizeScheduler = globalThis.SciLLM.createPdfNativeResizeScheduler(
   applyAutomaticFitWidthIfIdle, { delay: 100 }
 );
 
-async function outlineDestinationPage(item, sourceDocument = pdfDocument) {
+async function outlineDestinationPage(item, sourceDocument, pageIndices) {
   let destination = item?.dest;
   try {
     if (typeof destination === 'string') {
@@ -358,8 +358,12 @@ async function outlineDestinationPage(item, sourceDocument = pdfDocument) {
   const reference = destination[0];
   let pageNumber = 1;
   try {
-    pageNumber = Number.isInteger(reference)
-      ? reference + 1 : (await sourceDocument.getPageIndex(reference)) + 1;
+    if (Number.isInteger(reference)) pageNumber = reference + 1;
+    else {
+      const key = Number.isInteger(reference?.num) ? reference.num + ':' + (reference.gen || 0) : reference;
+      if (!pageIndices.has(key)) pageIndices.set(key, sourceDocument.getPageIndex(reference));
+      pageNumber = (await pageIndices.get(key)) + 1;
+    }
   } catch (_) {
     return { pageNumber: null, targetTop: null, destinationKind: '' };
   }
@@ -409,18 +413,26 @@ async function outlineDestinationPage(item, sourceDocument = pdfDocument) {
   }
 }
 
-async function normalizeOutline(items, depth = 0, sourceDocument = pdfDocument) {
-  const result = [];
-  for (const item of (Array.isArray(items) ? items : []).slice(0, 800)) {
-    const target = await outlineDestinationPage(item, sourceDocument);
-    result.push({
-      title: String(item?.title || '').normalize('NFKC').trim().slice(0, 500),
-      pageNumber: target.pageNumber, targetTop: target.targetTop,
-      ...(Number.isFinite(target.targetLeft) ? { targetLeft: target.targetLeft } : {}),
-      destinationKind: target.destinationKind, depth,
-      items: await normalizeOutline(item?.items, depth + 1, sourceDocument)
+async function normalizeOutline(items, sourceDocument) {
+  const queue = [], pageIndices = new Map();
+  function tree(entries, depth) {
+    return (Array.isArray(entries) ? entries : []).slice(0, 800).map(item => {
+      const node = {title:String(item?.title || '').normalize('NFKC').trim().slice(0,500), depth};
+      queue.push({item, node});
+      node.items = tree(item?.items, depth + 1);
+      return node;
     });
   }
+  const result = tree(items, 0);
+  // Resolve independent bookmark destinations in parallel, retaining publisher order and nesting.
+  let index = 0;
+  async function resolveNext() {
+    while (index < queue.length) {
+      const {item, node} = queue[index++];
+      Object.assign(node, await outlineDestinationPage(item, sourceDocument, pageIndices));
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(8, queue.length)}, resolveNext));
   return result;
 }
 
@@ -1528,6 +1540,7 @@ async function ensureMountedPageTextLayer(record, token, signal) {
         textContent, textDivs: layer.textDivs,
         textContentItemsStr: layer.textContentItemsStr
       });
+      if (globalThis.SciLLM.bindPdfTextPaint) void readPdfTextColors(record.page,textContent);
       markPdfWhitespaceSelectionLeaves(ownedLayer);
       const furniture = globalThis.SciLLM.markPdfTextLayerFurniture?.(ownedLayer, {
         pageNumber: record.pageNumber,
@@ -2057,7 +2070,17 @@ function currentPdfSemanticFocusRequestMatches(request) {
     samePdfSemanticFocusRequest(request, refreshed);
 }
 
-async function readPageTextContent(pageNumber) {
+const pdfTextColorJobs = new WeakMap();
+function readPdfTextColors(page, content) {
+  if (!pdfTextColorJobs.has(content)) {
+    const job = page.getOperatorList().then(operators =>
+      globalThis.SciLLM.bindPdfTextPaint?.(content,operators,OPS)).catch(() => pdfTextColorJobs.delete(content));
+    pdfTextColorJobs.set(content,job);
+  }
+  return pdfTextColorJobs.get(content);
+}
+
+async function readPageTextContent(pageNumber, {translationColors = false} = {}) {
   const sourceDocument = pdfDocument;
   let normalizedPage = null;
   try { normalizedPage = Number(pageNumber); } catch (_) {}
@@ -2080,6 +2103,7 @@ async function readPageTextContent(pageNumber) {
   const textContent = await loadCurrentPageTextContent(page, normalizedPage, {
     sourceDocument, documentHash, documentGeneration
   });
+  if (translationColors) await readPdfTextColors(page,textContent);
   if (!nativeDocumentMatches(sourceDocument, documentHash, documentGeneration)) {
     throw new Error('PDF_TEXT_DOCUMENT_CHANGED');
   }
@@ -2959,12 +2983,12 @@ function publishNativePdfStructure(outline, pages, phase) {
     maxTextCharacters: MAX_NATIVE_PDF_TEXT_CHARACTERS,
     pageCount: pdfDocument?.numPages || 0
   });
-  let snapshot = incrementalDocument.snapshot(phase);
   for (const page of pages) {
-    snapshot = incrementalDocument.merge(page, phase);
+    incrementalDocument.add(page);
     textBudget.release(page.pageNumber);
     page.text = '';
   }
+  const snapshot = incrementalDocument.snapshot(phase);
   const structure = withOcrProvenance(snapshot.structure);
   const publishedPhase = snapshot.phase;
   globalThis.__brevessNativePdfDocument = createNativePdfDocumentPublication({
@@ -3061,10 +3085,6 @@ async function initializeNativePdf() {
     if (nativeViewerPublishedGeneration !== documentGeneration) viewer.dataset.state = 'loading';
     const bytes = await bridge.getBytes();
     if (!initialization.canCommit()) return { complete: false };
-    const digest = await crypto.subtle.digest('SHA-256', bytes);
-    if (!initialization.canCommit()) return { complete: false };
-    const documentHash = Array.from(new Uint8Array(digest), byte =>
-      byte.toString(16).padStart(2, '0')).join('');
     const sourceLoadingTask = getDocument({
       data: bytes.slice(),
       cMapUrl: chrome.runtime.getURL('vendor/pdfjs/cmaps/'), cMapPacked: true,
@@ -3083,10 +3103,10 @@ async function initializeNativePdf() {
       if (password === null) { void sourceLoadingTask.destroy(); return; }
       updatePassword(password);
     };
-    loadedDocumentHash = documentHash;
-    loadedSourceHash = documentHash;
     loadingTask = sourceLoadingTask;
-    const sourceDocument = await sourceLoadingTask.promise;
+    const [sourceDocument, digest] = await Promise.all([
+      sourceLoadingTask.promise, crypto.subtle.digest('SHA-256', bytes)
+    ]);
     if (!initialization.canCommit()) {
       await globalThis.SciLLM.destroyPdfNativeDocumentResources({
         pdfDocument: sourceDocument, loadingTask: sourceLoadingTask
@@ -3094,27 +3114,44 @@ async function initializeNativePdf() {
       return { complete: false };
     }
     if (loadingTask !== sourceLoadingTask) return { complete: false };
+    const documentHash = Array.from(new Uint8Array(digest), byte =>
+      byte.toString(16).padStart(2, '0')).join('');
+    loadedDocumentHash = documentHash;
+    loadedSourceHash = documentHash;
     pdfDocument = sourceDocument;
-    const metadata = await sourceDocument.getMetadata().catch(() => null);
-    if (!initialization.canCommit()) return { complete: false };
-    publishPdfArticleMetadata(metadata);
-    if (!initialization.canCommit()) return { complete: false };
-    const sourceOutline = await sourceDocument.getOutline()
-      .then(items => normalizeOutline(items, 0, sourceDocument));
-    if (!initialization.canCommit()) return { complete: false };
-    outlineCache = sourceOutline;
-    publishNativePdfStructure(sourceOutline, [], 'outline');
-    const firstPage = await preparePage(1, {
-      sourceDocument, documentHash, documentGeneration, initialization
-    });
+    const readBookmarks = async () => {
+      const outline = await sourceDocument.getOutline().then(items => normalizeOutline(items, sourceDocument)).catch(() => []);
+      if (initialization.canCommit()) {
+        outlineCache = outline;
+        publishNativePdfStructure(outline, [], 'outline');
+      }
+      return outline;
+    };
+    const [sourceOutline, metadata, firstPage] = await Promise.all([
+      readBookmarks(),
+      sourceDocument.getMetadata().catch(() => null),
+      preparePage(1, {sourceDocument, documentHash, documentGeneration, initialization, skipAutoMount:true})
+    ]);
     if (!firstPage || !initialization.canCommit()) return { complete: false };
     publishPdfArticleMetadata(metadata, firstPage);
     if (!initialization.canCommit()) return { complete: false };
+    publishNativePdfStructure(sourceOutline, [firstPage], 'interactive');
+    activatePdfSemanticSidecar(firstPage);
     await updatePageWindow(1, 1);
     if (!initialization.canCommit()) return { complete: false };
-    publishNativePdfStructure(sourceOutline, [firstPage], 'interactive');
     bridge.onReady(Object.freeze({
       activate, deactivate, dispose, replaceDocument,
+      getPanelSource(hash, generation) {
+        const check = () => {
+          if (!nativeDocumentOwnerMatches(sourceDocument, hash, generation)) throw Error('PDF_PANEL_SOURCE_CHANGED');
+        };
+        check();
+        return {
+          numPages: sourceDocument.numPages, fingerprints: sourceDocument.fingerprints,
+          getPage(number) { check(); return sourceDocument.getPage(number); },
+          releasePage(page) { if (!pageRecords.get(page.pageNumber)?.mounted) page.cleanup(); }
+        };
+      },
       setScale, zoomBy, fitWidth, updatePageWindow,
       ensurePageIndexed: ensureNativePdfPageIndexed,
       getPageProjection, readPageTextContent, readPageArtworkHints, renderPageImage, renderPanelCrop, installOcrTextLayer,
@@ -3128,7 +3165,6 @@ async function initializeNativePdf() {
       exportAnnotatedPdf, verifyAnnotatedPdf,
       isSaveContextCurrent, adoptSavedSourceHash
     }));
-    activatePdfSemanticSidecar(firstPage);
     notifyState({ phase: 'first-page-ready' });
     resizeObserver = new ResizeObserver(() => resizeScheduler.schedule());
     resizeObserver.observe(viewer);
@@ -3186,6 +3222,8 @@ globalThis.addEventListener('pointerup', event => {
       event.pointerId !== gesture.pointerId || gesture.generation !== nativeDocumentGeneration ||
       !active || disposed || lifecycle.isTerminal() || !gesture.layer.isConnected ||
       event.target?.closest?.('.pdf-native-text-layer') !== gesture.layer) return;
+  if (globalThis.SciLLM.repairPdfScriptSelection?.(document.getSelection(),gesture.layer,
+    gesture.point,{x:event.clientX,y:event.clientY})) return;
   globalThis.SciLLM.repairPdfSelectionLineEnd?.(document.getSelection(), gesture.layer,
     { x: event.clientX, y: event.clientY }, gesture.point);
 }, true);

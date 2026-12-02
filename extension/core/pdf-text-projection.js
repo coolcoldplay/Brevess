@@ -807,6 +807,73 @@
   const pdfTextLayerSourceItems = new WeakMap();
   const pdfOriginalTextItems = new WeakMap();
   const pdfTextLayerOriginalItems = new WeakMap();
+  const pdfItemColors = new WeakMap(), pdfColorBindings = new WeakMap();
+
+  // The selectable spans in the PDF viewer are transparent. Associate the
+  // painted glyphs with original PDF.js items before applying reading order.
+  function bindPdfTextPaint(content, operators, ops) {
+    if (!operators?.fnArray || !ops) return;
+    const items = pdfOriginalTextItems.get(content)?.map(entry => entry.item) || content.items;
+    const normalized = s => s.normalize('NFKC').replace(/[\s\u00ad\u200b-\u200f\ufeff]/gu,'');
+    const letters = [], ink = [], stack = [];
+    let state = {fill:'#000000',stroke:'#000000',mode:0};
+    for (let i=0;i<operators.fnArray.length;i++) {
+      const op=operators.fnArray[i], args=operators.argsArray[i] || [];
+      if (op===ops.save || op===ops.paintFormXObjectBegin || op===ops.beginGroup) stack.push({...state});
+      else if (op===ops.restore || op===ops.paintFormXObjectEnd || op===ops.endGroup) state=stack.pop() || state;
+      else if (op===ops.setFillRGBColor) state.fill=args[0];
+      else if (op===ops.setStrokeRGBColor) state.stroke=args[0];
+      else if (op===ops.setFillTransparent || op===ops.setFillColorN) state.fill=null;
+      else if (op===ops.setStrokeTransparent || op===ops.setStrokeColorN) state.stroke=null;
+      else if (op===ops.setTextRenderingMode) state.mode=args[0] & 3;
+      else if (op===ops.showText || op===ops.showSpacedText || op===ops.nextLineShowText || op===ops.nextLineSetSpacingShowText) {
+        const glyphs=args.at(-1), color=state.mode===1 ? state.stroke : state.mode===3 ? null : state.fill;
+        if (!Array.isArray(glyphs)) continue;
+        for (const glyph of glyphs) {
+          if (typeof glyph?.unicode !== 'string') continue;
+          const value=normalized(glyph.unicode);
+          letters.push(value);
+          for (let j=0;j<value.length;j++) ink.push(color);
+        }
+      }
+    }
+    const painted=letters.join('');
+    let cursor=0;
+    for (const item of items) {
+      if (!item?.str) continue;
+      const needle=normalized(item.str);
+      if (!needle) continue;
+      // Some documents contain unmappable glyphs or layout-only spaces. Short
+      // repeated labels must not borrow a color from a distant part of the page.
+      const lookahead=needle.length<4 ? 10 : needle.length<9 ? 192 : 4096;
+      const offset=painted.slice(cursor,cursor+needle.length+lookahead).indexOf(needle);
+      if (offset===-1) continue;
+      cursor+=offset;
+      const runs=[];
+      let glyph=cursor, start=0;
+      for (const char of item.str) {
+        const count=normalized(char).length, end=start+char.length;
+        const color=count ? ink[glyph] : runs.at(-1)?.color;
+        if (typeof color==='string' && /^#[0-9a-f]{6}$/iu.test(color)) {
+          const last=runs.at(-1);
+          if (last?.color===color && last.end===start) last.end=end;
+          else runs.push({start,end,color});
+        }
+        glyph+=count; start=end;
+      }
+      if (runs.length) pdfItemColors.set(item,runs);
+      cursor+=needle.length;
+    }
+  }
+  function pdfTextNodeColors(node) {
+    const binding=pdfColorBindings.get(node);
+    if (!binding) return;
+    const {item,start,end}=binding;
+    const runs=pdfItemColors.get(item) || [];
+    if (!start && end===item.str.length) return runs;
+    return runs.filter(run=>run.start<end && start<run.end)
+      .map(run=>({start:Math.max(run.start,start)-start,end:Math.min(run.end,end)-start,color:run.color}));
+  }
 
   function retainPdfOriginalTextContent(ordered, original) {
     if (!ordered || typeof ordered !== 'object') return ordered;
@@ -908,6 +975,201 @@
     return true;
   }
 
+  // Geometry is in unzoomed PDF space. Build column-local lines from glyph runs,
+  // keeping note numbers and exponents with the baseline they visually touch.
+  const translationParagraphBySpan = new WeakMap();
+  function indexPdfTranslationParagraphs(items) {
+    const runs = [], leftEdges = new Map();
+    for (const {sourceItem, span, text} of items) {
+      const m = sourceItem.transform;
+      if (!Array.isArray(m) || !text.trim()) continue;
+      const em = Math.hypot(m[2], m[3]), dx = Math.hypot(m[0], m[1]);
+      if (!em || !dx) continue;
+      const ux = m[0] / dx, uy = m[1] / dx;
+      const x = ux*m[4] + uy*m[5], y = ux*m[5] - uy*m[4];
+      const edge = Math.round(x/2); leftEdges.set(edge,(leftEdges.get(edge) || 0)+1);
+      runs.push({span, sourceItem, text, font:sourceItem.fontName, order:runs.length, x, y, right:x + Math.abs(sourceItem.width), em,
+        angle:Math.round(Math.atan2(uy, ux)*180/Math.PI), script:''});
+    }
+    const near = new Map(), bucket = (angle, y) => angle + '/' + Math.floor(y / 16);
+    for (const run of runs) {
+      const key = bucket(run.angle, run.y);
+      if (!near.has(key)) near.set(key, []);
+      near.get(key).push(run);
+    }
+    for (const run of runs) {
+      const label = run.text.trim();
+      if (label.length > 30 || (/\p{L}/u.test(label) && !/^(?:[\p{L}\d+−–-]{1,3}|max|min|eff)$/u.test(label))) continue;
+      let best, score = Infinity;
+      for (const shift of [-16, 0, 16]) for (const base of near.get(bucket(run.angle, run.y + shift)) || []) {
+        const ratio = run.em / base.em, rise = (run.y - base.y) / base.em;
+        if (ratio < .36 || ratio > .88 || Math.abs(rise) < .12 || Math.abs(rise) > .78) continue;
+        const gap = Math.min(Math.abs(run.x-base.right), Math.abs(base.x-run.right)) / base.em;
+        if (gap > .85 || gap + Math.abs(rise)*.25 >= score) continue;
+        best = base; score = gap + Math.abs(rise)*.25;
+      }
+      if (best) {
+        run.script = run.y > best.y ? 'sup' : 'sub';
+        if (run.span?.dataset) run.span.dataset.brevessScript = run.script;
+        run.baseline = best.y; run.lineEm = best.em;
+      }
+    }
+    runs.sort((a,b) => a.angle - b.angle || (b.baseline ?? b.y) - (a.baseline ?? a.y) || a.x-b.x);
+    const rows = [];
+    for (const run of runs) {
+      let row = rows.at(-1);
+      const y = run.baseline ?? run.y, em = run.lineEm || run.em;
+      if (!row || row.angle !== run.angle || Math.abs(row.y-y) > Math.min(row.em,em)*.27) {
+        row = {y, em, angle:run.angle, runs:[]}; rows.push(row);
+      }
+      row.runs.push(run);
+    }
+    const lines = [];
+    for (const row of rows) {
+      let line;
+      for (const run of row.runs.sort((a,b) => a.x-b.x)) {
+        const em = run.lineEm || run.em, y = run.baseline ?? run.y;
+        const gap = line ? (run.x-line.right)/em : 0;
+        const startsColumn = !run.script && (leftEdges.get(Math.round(run.x/2)) || 0) >= 4 && gap > .76;
+        const differentSize = line && Math.abs(em-line.em) > .12*Math.min(em,line.em);
+        if (!line || gap > 1.32 || startsColumn || (differentSize && gap > .28)) {
+          line = {y, em, angle:row.angle, x:run.x, right:run.right, runs:[]}; lines.push(line);
+        }
+        line.runs.push(run); line.right = Math.max(line.right, run.right);
+      }
+    }
+    const paragraphs = [];
+    let nearbyParagraphs = [];
+    for (const line of lines) {
+      nearbyParagraphs = nearbyParagraphs.filter(group => {
+        const last = group.at(-1);
+        return last.angle === line.angle && last.y-line.y <= 2.5*Math.max(last.em,line.em);
+      });
+      let match;
+      for (let i = nearbyParagraphs.length - 1; i >= 0; i--) {
+        const candidate = nearbyParagraphs[i], last = candidate.at(-1), gap = (last.y-line.y)/line.em;
+        if (last.angle !== line.angle || gap > 2.5) continue;
+        if (gap < .65 || gap > 1.65 || Math.abs(last.em - line.em) > line.em*.16) continue;
+        const indent = (line.x - Math.min(last.x,candidate[0].x)) / line.em;
+        if (indent > 1 || indent < -2.3 || last.right < line.x + line.em*2) continue;
+        const previousEnd = last.runs.at(-1).text.trimEnd();
+        const previousFont = last.runs[0].font;
+        if (previousFont && last.runs.every(run => run.font === previousFont) &&
+            line.runs.every(run => run.font !== previousFont && !run.script) && last.right < line.right - 1.8*line.em) continue;
+        if (/[.!?。！？][”’")\]]?$/u.test(previousEnd) &&
+            (indent > .65 || line.right - last.right > line.em*2.7)) continue;
+        match = candidate; break;
+      }
+      if (!match) { match = []; paragraphs.push(match); nearbyParagraphs.push(match); }
+      match.push(line);
+    }
+    for (const group of paragraphs) for (const line of group)
+      for (const run of line.runs) if (run.span) translationParagraphBySpan.set(run.span, group);
+    return paragraphs;
+  }
+
+  // Some PDFs paint a selectable space over the final raised glyph, causing
+  // Chromium to collapse the drag or put its endpoint on the next line.
+  function repairPdfScriptSelection(selection, layer, from, to) {
+    if (!selection || !layer || !from || !to || Math.hypot(from.x-to.x,from.y-to.y) < 4) return false;
+    const doc = layer.ownerDocument;
+    function endpoint(point) {
+      for (const span of doc.elementsFromPoint(point.x,point.y)) {
+        if (!layer.contains(span) || !translationParagraphBySpan.has(span) || span.firstChild?.nodeType !== 3) continue;
+        const node=span.firstChild, glyph=doc.createRange();
+        // Use the browser caret for ordinary text and glyph boxes for scripts.
+        const caret=doc.caretRangeFromPoint?.(point.x,point.y);
+        if (!span.dataset.brevessScript && caret?.startContainer === node) return {node, offset:caret.startOffset};
+        if (!span.dataset.brevessScript) continue;
+        for (let i=0; i<node.length; i++) {
+          glyph.setStart(node,i); glyph.setEnd(node,i+1);
+          const r=glyph.getBoundingClientRect();
+          if (point.x < r.left-1 || point.x > r.right+1 || point.y < r.top-1 || point.y > r.bottom+1) continue;
+          return {node,offset:i+(point.x >= (r.left+r.right)/2 ? 1 : 0),script:true};
+        }
+      }
+      return null;
+    }
+    const a=endpoint(from), b=endpoint(to);
+    if (!a || !b || !(a.script || b.script)) return false;
+    if (a.node===b.node && a.offset===b.offset) return false;
+    selection.setBaseAndExtent(a.node,a.offset,b.node,b.offset);
+    return true;
+  }
+
+  function readPdfTranslationParagraph(span) {
+    const group = translationParagraphBySpan.get(span);
+    if (!group || !span.isConnected || span.closest('[data-pdf-page-furniture]')) return null;
+    const segments = [];
+    const source = projectPdfTranslationGroup(group, segments);
+    return source.text ? {key:group, element:span, ...source, segments} : null;
+  }
+
+  function projectPdfTranslationGroup(group, segments = null) {
+    let text = '', previous = null;
+    const first=group[0].runs[0];
+    const source = globalThis.BrevessTranslationSource;
+    const scientificContext = [], colors = [], notation = source?.scriptNotation;
+    for (const line of group) {
+      for (const run of line.runs) {
+        if (run.span && (!run.span.isConnected || run.span.closest('[data-pdf-page-furniture]'))) continue;
+        const value = run.text.trim();
+        const joinLine = previous && line !== previous.line;
+        const needsSpace = previous && (joinLine || /^\s/u.test(run.text) || /\s$/u.test(previous.run.text) ||
+          run.x - previous.run.right > .14*line.em);
+        if (joinLine && !previous.run.script && (/\u00ad$/u.test(text) ||
+            (/[a-z]{2}[-‐]$/iu.test(text) && /^[a-z]/u.test(value) && !globalThis.SciLLM?.isPdfCompoundWrapPrefix?.(text)))) {
+          text = text.slice(0, -1);
+          const lastColor = colors.at(-1);
+          if (lastColor && lastColor.end > text.length && --lastColor.end <= lastColor.start) colors.pop();
+          const tail = segments?.at(-1);
+          if (tail && tail.textEnd > text.length) {
+            tail.textEnd--;
+            tail.endOffset--;
+            if (tail.textStart === tail.textEnd) segments.pop();
+          }
+        }
+        else if (needsSpace && !(joinLine && /[\p{L}][-‐]$/u.test(text)) &&
+          !/^[,.;:!?)}\]]/u.test(value) && !(run.script && !joinLine)) text += ' ';
+        const sourceStart = text.length;
+        text += value;
+        const trimStart = run.text.length - run.text.trimStart().length;
+        for (const color of pdfItemColors.get(run.sourceItem) || [])
+          source?.addColor(colors,sourceStart+Math.max(0,color.start-trimStart),
+            sourceStart+Math.min(value.length,color.end-trimStart),color.color);
+        if (segments && run.span) {
+          let pos = 0;
+          for (const {node, text: part} of pdfSourceTextNodes(run.span)) {
+            const start = Math.max(trimStart, pos);
+            const end = Math.min(trimStart + value.length, pos + part.length);
+            if (end > start) segments.push({node, startOffset:start-pos, endOffset:end-pos,
+              textStart:sourceStart+start-trimStart, textEnd:sourceStart+end-trimStart});
+            pos += part.length;
+          }
+        }
+        if (run.script && notation) {
+          const last = scientificContext.at(-1);
+          if (last?.script === run.script && last.sourceEnd === sourceStart) {
+            last.sourceEnd = text.length; last.text = text.slice(last.sourceStart);
+            last.displayText = notation(last.text, last.script);
+          } else scientificContext.push({sourceStart, sourceEnd:text.length, script:run.script, text:value,
+            displayText:notation(value, run.script)});
+        }
+        previous = {line, run};
+      }
+    }
+    globalThis.BrevessTranslationSource?.includeUnicodeScripts(text,scientificContext);
+    const appearance = source?.sourceAppearance(text,colors);
+    return {text, scientificContext, origin:[first.x,first.y], ...(appearance ? {appearance} : {})};
+  }
+
+  function pdfTranslationPageParagraphs(textContent) {
+    const items = (textContent?.items || []).filter(item => typeof item.str === 'string')
+      .map(sourceItem => ({sourceItem, text:sourceItem.str}));
+    const groups = indexPdfTranslationParagraphs(items);
+    return groups.sort((a,b) => a[0].runs[0].order-b[0].runs[0].order).map(group => projectPdfTranslationGroup(group)).filter(p => p.text);
+  }
+
   function bindPdfTextLayerSourceItems(textLayer, source = {}) {
     if (!textLayer || typeof textLayer !== 'object') return false;
     pdfTextLayerSourceItems.set(textLayer, null);
@@ -932,7 +1194,14 @@
         items.push({ span, text: item.str, hasEOL: Boolean(item.hasEOL), nodes, sourceItem: item });
       }
       if (!pdfSourceBindingIsCurrent(textLayer, items)) return false;
+      for (const {sourceItem,nodes} of items) {
+        let start=0;
+        for (const {node,text} of nodes) {
+          pdfColorBindings.set(node,{item:sourceItem,start,end:start+text.length}); start+=text.length;
+        }
+      }
       pdfTextLayerSourceItems.set(textLayer, items);
+      indexPdfTranslationParagraphs(items);
       const originals = pdfOriginalTextItems.get(textContent);
       if (originals) {
         const bindings = new Map(items.map(item => [item.sourceItem, item]));
@@ -1394,7 +1663,8 @@
     createPdfTextSelectionController,
     classifyPdfPageFurnitureSegments,
     createPdfTextProjection,
-    bindPdfTextLayerSourceItems,
+    bindPdfTextLayerSourceItems, bindPdfTextPaint, pdfTextNodeColors, readPdfTranslationParagraph, pdfTranslationPageParagraphs, repairPdfScriptSelection,
+    pdfTranslationParagraphKey: span => !span.closest('[data-pdf-page-furniture]') && translationParagraphBySpan.get(span),
     retainPdfOriginalTextContent,
     readPdfOriginalCrossFormatBlocks,
     createPdfCrossFormatBlockReader,

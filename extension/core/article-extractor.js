@@ -444,8 +444,9 @@
       const legends = queryAllSafely(frontiersOwner, 'figcaption');
       const label = /^Figure\s+(\d+)\s*$/i.exec(canonicalContentText(titles[0]));
       const innerLabel = /^Fig(?:ure)?\.?\s*(\d+)\b/i.exec(canonicalContentText(element));
+      const ownerLabel = /^f(?:ig)?([1-9]\d*)$/i.exec(frontiersOwner.id || '');
       if (titles.length !== 1 || legends.length !== 1 || legends[0] !== element ||
-          !label || String(frontiersOwner.id || '').toLowerCase() !== `f${Number(label[1])}` ||
+          !label || !ownerLabel || Number(ownerLabel[1]) !== Number(label[1]) ||
           (innerLabel && Number(innerLabel[1]) !== Number(label[1])) ||
           !canonicalContentText(element)) return null;
       const images = queryAllSafely(frontiersOwner, 'img');
@@ -752,17 +753,22 @@
         queryAllSafely(root, selector))
     );
     const primaryElements = allElements.filter(element => {
+      // Inline links, spans and SVG paths cannot be reading blocks. On long
+      // publisher pages they vastly outnumber the paragraphs and headings.
+      const semanticHeading = isHeadingElement(element);
+      if (!semanticHeading && !PRIMARY_CONTENT_TAGS.has(element.tagName) &&
+          element.tagName !== 'FIGCAPTION' && !adapterHeadings.has(element) &&
+          !adapterParagraphs.has(element) && !nativeTitles.has(element)) return false;
       if (inOwnedLegend(element)) return false;
       if (nativeTitles.has(element)) return true;
       if (jci && closestSafely(element, '.figure')) return false;
       if (isExcludedContentElement(element, adapter)) return false;
       if (element.tagName === 'FIGCAPTION') return true;
-      if (articleCaptionSource(element)) return true;
       const adapterHeading = adapterHeadings.has(element) &&
         !PRIMARY_CONTENT_TAGS.has(element.tagName) &&
         element.tagName !== 'FIGCAPTION' &&
         !element.querySelector?.(SEMANTIC_HEADING_SELECTOR);
-      const heading = isHeadingElement(element) || adapterHeading;
+      const heading = semanticHeading || adapterHeading;
       if (heading) return !isEphemeralHeadingTitle(canonicalContentText(element));
       if (element.tagName === 'LI' &&
           element.querySelector?.('p,li,[role="paragraph"]')) return false;
@@ -774,11 +780,10 @@
         !isSupplementalMediaParagraphText(canonicalContentText(element));
     });
     const supplementalCandidates = allElements.filter(element => {
-      if (inOwnedLegend(element) || articleCaptionSource(element)) return false;
-      if (jci && closestSafely(element, '.figure')) return false;
       const role = element.getAttribute?.('role');
-      const isTextContainer = UNRECOGNIZED_BLOCK_TAGS.has(element.tagName);
-      if (!isTextContainer && role !== 'paragraph') return false;
+      if (!UNRECOGNIZED_BLOCK_TAGS.has(element.tagName) && role !== 'paragraph') return false;
+      if (nativeTitles.has(element) || inOwnedLegend(element)) return false;
+      if (jci && closestSafely(element, '.figure')) return false;
       if (isExcludedContentElement(element, adapter)) return false;
       if (element.querySelector?.(STRUCTURAL_TEXT_SELECTOR)) return false;
       const text = normalizeTextWithOffsets(canonicalContentText(element)).text;

@@ -146,7 +146,9 @@ test('PDF bytes upload in bounded ordered chunks before extraction starts', asyn
         type: 'pdf.figure.extract.result',
         requestId: message.requestId,
         taskId: message.taskId,
-        figures: [{ imageId: 'image-1', byteLength: 4, sha256: sha256(Buffer.from('test')) }]
+        figures: [{ imageId: 'image-1', byteLength: 4, sha256: sha256(Buffer.from('test')),
+          renderURL: '/synthetic-job/rendered.png', imageFile: '/synthetic-job/rendered.png',
+          imagePath: '/synthetic-job/rendered.png', caption: 'Figure 1.' }]
       });
     }
   });
@@ -172,7 +174,9 @@ test('PDF bytes upload in bounded ordered chunks before extraction starts', asyn
   assert.deepEqual(events.map(event => event.type), [
     'upload_progress', 'upload_progress', 'progress', 'result'
   ]);
-  assert.equal(events.at(-1).figures[0].imageId, 'image-1');
+  assert.deepEqual(events.at(-1).figures[0], {
+    imageId: 'image-1', byteLength: 4, sha256: sha256(Buffer.from('test')), caption: 'Figure 1.'
+  });
 });
 
 test('native Figure image chunks are reassembled and SHA-256 verified', async () => {
@@ -226,7 +230,7 @@ test('native host extracts a PDF, exposes no local paths, and releases leased im
           figType: 'Figure', name: '1', page: 0,
           caption: 'Figure 1. Whole Figure.',
           regionBoundary: { x1: 72, y1: 100, x2: 540, y2: 400 },
-          imagePath
+          imageFile: imagePath, renderURL: imagePath, imagePath
         }]
       };
     }

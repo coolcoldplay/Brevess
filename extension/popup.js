@@ -1990,7 +1990,8 @@ const PopupUiHelpers = (() => {
         state,
         changedFields = [],
         translate = value => value,
-        resize = () => {}
+        resize = () => {},
+        syncValue = (input, value) => { input.value = value; resize(input); }
     }) {
         if (!fields || !changedFields.length) return;
         const inputs = [...fields.querySelectorAll('[data-literature-note-field]')];
@@ -2001,8 +2002,7 @@ const PopupUiHelpers = (() => {
             const input = inputs.find(item =>
                 item.dataset?.literatureNoteField === fieldId);
             if (!input) return;
-            input.value = String(values[fieldId] || '');
-            resize(input);
+            syncValue(input, String(values[fieldId] || ''));
             const status = statuses[fieldId];
             const statusText = input.closest('.literature-note-field')
                 ?.querySelector('.literature-note-field-status');
@@ -3761,6 +3761,7 @@ const paperMetaTaskState = {
     limitations: { running: false, error: '', phase: '', changedFields: 0 }
 };
 const figureExpansionState = new Map();
+const readingFigureExpansionChoices = new Set();
 const figureMetaExpansionState = new Map();
 const figureOverviewExpansionState = new Map();
 const figurePanelExpansionState = new Map();
@@ -3797,8 +3798,10 @@ let figureResultEditorState = {
     result: null,
     saving: false
 };
-const SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT = 40;
+const SIDE_PANEL_NOTIFICATION_LIFETIME = 60 * 60 * 1000;
+let sidePanelNotificationExpiryTimer;
 let sidePanelNotificationHistory = [];
+const pendingNotificationWrites = new Map();
 const HIGHLIGHT_SOURCE_FILTERS = Object.freeze(['regex', 'llm', 'manual']);
 let visibleHighlightSources = new Set(HIGHLIGHT_SOURCE_FILTERS);
 const METHOD_CATEGORY_LABELS = Object.freeze({
@@ -3891,6 +3894,7 @@ let literatureNotePreviewing = false;
 const literatureNoteViewModes = new Map();
 let literatureNoteViewRevision = 0;
 let literatureNoteOpenSequence = 0;
+let literatureNoteRenderedFormKey = '';
 let literatureNoteTemplateSelection = null;
 let literatureNoteTemplateSelectionRevision = 0;
 let literatureNoteTemplateSelectionBase = { templateId: '', updatedAt: 0 };
@@ -3975,7 +3979,7 @@ let readingNavigationPreview = null;
 let activeReadingTicket = null;
 const outlineExpansionState = new Map();
 const outlineExpansionOwners = new WeakMap();
-const pdfContextRecoveryAttempts = new Map();
+let pdfContextRecovery = null;
 let outlineRenderGeneration = 0;
 const navigationTreeRenderState = new WeakMap();
 const navigationViewportState = new WeakMap();
@@ -4435,7 +4439,6 @@ let paragraphSummaryTaskGeneration = 0;
 let workspaceRefreshSequence = 0;
 let articleSourceRefreshPending = null;
 let articleStructureRefreshCoordinator = null;
-let articleStructureRecoveryTimer = null;
 let currentArticleArchiveProbe = null;
 let articlePreparationSequence = 0;
 let articleInitializationState = null;
@@ -4495,8 +4498,8 @@ function bilingualTranslationStatusText(state = {}) {
 function renderBilingualTranslationToggle() {
     const button = document.getElementById('toggleBilingualTranslation');
     if (!button) return;
-    const unsupported = activePanelTabContext.pdfMode || !/^https?:/i.test(activePanelTabContext.url);
-    const label = unsupported ? '本地双语阅读本批仅支持 HTML 网页，不支持 PDF' : bilingualTranslationStatusText(bilingualTranslationState);
+    const unsupported = !activePanelTabContext.pdfMode && !/^https?:/i.test(activePanelTabContext.url);
+    const label = unsupported ? '请打开网页或 Brevess PDF 阅读器使用双语阅读' : bilingualTranslationStatusText(bilingualTranslationState);
     button.title = label + '；双击查看代码和适用网站';
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', String(bilingualTranslationState.enabled === true));
@@ -4513,7 +4516,7 @@ async function refreshBilingualTranslationState() {
     bilingualTranslationPending = false;
     bilingualTranslationState = { enabled: false, phase: 'idle' };
     renderBilingualTranslationToggle();
-    if (!activePanelTabContext.activated || activePanelTabContext.pdfMode || !/^https?:/i.test(context.url)) return;
+    if (!activePanelTabContext.activated || (!activePanelTabContext.pdfMode && !/^https?:/i.test(context.url))) return;
     try {
         const response = await sendTabMessage(context.tabId, { action: 'BREVESS_TRANSLATION_GET_STATE' });
         if (token !== bilingualTranslationRequest || !isCurrentPanelContext(context)) return;
@@ -4523,7 +4526,7 @@ async function refreshBilingualTranslationState() {
 }
 
 async function toggleBilingualTranslation() {
-    if (bilingualTranslationPending || activePanelTabContext.pdfMode || !activePanelTabContext.activated) return;
+    if (bilingualTranslationPending || !activePanelTabContext.activated) return;
     if (bilingualTranslationState.stopPending || bilingualTranslationState.stopUnknown ||
         ['stopping', 'pending-receipt'].includes(bilingualTranslationState.phase)) {
         await confirmBilingualTranslationStop();
@@ -4699,11 +4702,28 @@ function renderPublisherReaderLayoutToggle() {
     button.setAttribute('aria-pressed', String(original));
     button.setAttribute('aria-busy', String(publisherReaderLayoutPending));
     button.disabled = !supported || publisherReaderLayoutPending;
-    const base = button.dataset.layoutStatusBase;
-    const readyText = base && [base, base + ' · 原网页布局', base + ' · 网页滤镜'].includes(button.textContent);
+    const labelElement = document.getElementById('sidePanelDocumentLabel');
+    if (!labelElement) return;
+    const base = t(labelElement.dataset.layoutStatusBase || '');
+    const readyText = base && (labelElement.textContent === base || labelElement.textContent === labelElement.dataset.layoutStatusBase ||
+        labelElement.firstElementChild?.classList.contains('side-panel-status-base'));
     if (currentWorkspaceSnapshot && activePanelTabContext.activated && readyText) {
-        button.textContent = base +
-            (supported ? (original ? ' · 原网页布局' : ' · 网页滤镜') : '');
+        if (!supported) {
+            if (labelElement.textContent !== base) labelElement.textContent = base;
+            return;
+        }
+        const mode = t(original ? '原网页布局' : '网页滤镜');
+        if (labelElement.textContent === base + ' · ' + mode) return;
+        const status = document.createElement('span');
+        status.className = 'side-panel-status-base';
+        status.textContent = base;
+        const divider = document.createElement('span');
+        divider.className = 'side-panel-layout-divider';
+        divider.textContent = ' · ';
+        const layout = document.createElement('span');
+        layout.className = 'side-panel-layout-mode';
+        layout.textContent = mode;
+        labelElement.replaceChildren(status, divider, layout);
     }
 }
 
@@ -4975,19 +4995,14 @@ function notificationSessionStorageKey(panelKey = notificationPanelKey()) {
     return `sci-side-panel-notifications-v1-${tabId}-${(hash >>> 0).toString(16)}`;
 }
 
+const sidePanelNoticeTimeFormats = [false, true].map(withDate =>
+    new Intl.DateTimeFormat('zh-CN', {
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        ...(withDate ? { month: '2-digit', day: '2-digit' } : {})
+    }));
+
 function formatSidePanelNotificationTime(timestamp, includeDate = false) {
-    const date = new Date(Number(timestamp) || Date.now());
-    const options = {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-    };
-    if (includeDate) {
-        options.month = '2-digit';
-        options.day = '2-digit';
-    }
-    return new Intl.DateTimeFormat('zh-CN', options).format(date);
+    return sidePanelNoticeTimeFormats[Number(includeDate)].format(Number(timestamp) || Date.now());
 }
 
 function normalizeTaskNotification(value, prior = null, timestamp = Date.now()) {
@@ -5034,7 +5049,29 @@ function appendNotificationProgress(parent, item) {
     parent.append(bar);
 }
 
+function recentSidePanelNotice(item, now) {
+    const timestamp = Number(item?.timestamp);
+    return Number.isFinite(timestamp) && timestamp > now - SIDE_PANEL_NOTIFICATION_LIFETIME && timestamp <= now;
+}
+
+function isSidePanelError(item) {
+    return item.type === 'error' || item.taskNotice?.status === 'failed';
+}
+
 function renderSidePanelNotificationHistory() {
+    clearTimeout(sidePanelNotificationExpiryTimer);
+    const now = Date.now();
+    const recent = sidePanelNotificationHistory.filter(item => recentSidePanelNotice(item, now));
+    if (recent.length !== sidePanelNotificationHistory.length) {
+        sidePanelNotificationHistory = recent;
+        ++sidePanelNotificationMutationRevision;
+        persistSidePanelNotificationHistory();
+    }
+    if (recent.length) {
+        const oldest = recent.reduce((earliest, item) => Math.min(earliest, item.timestamp), now);
+        sidePanelNotificationExpiryTimer = setTimeout(renderSidePanelNotificationHistory,
+            Math.max(1, oldest + SIDE_PANEL_NOTIFICATION_LIFETIME - now));
+    }
     const center = document.getElementById('sidePanelNotificationCenter');
     const latest = document.getElementById('sidePanelNotificationLatest');
     const time = document.getElementById('sidePanelNotificationTime');
@@ -5047,19 +5084,27 @@ function renderSidePanelNotificationHistory() {
     time.textContent = newest
         ? formatSidePanelNotificationTime(newest.timestamp) : '--:--';
     time.dateTime = newest ? new Date(newest.timestamp).toISOString() : '';
-    center.classList.toggle('has-error', newest?.type === 'error');
-    history.replaceChildren();
+    const bell = document.getElementById('sidePanelNotificationSummary');
+    bell.classList.toggle('has-error', Boolean(newest && isSidePanelError(newest)));
+    if (!newest) bell.classList.remove('has-unread');
+    document.getElementById('copyNotificationErrors').disabled = !recent.some(isSidePanelError);
+    document.getElementById('copyNotificationAll').disabled = !newest;
+    if (!center.open) return;
+    const pinnedToTop = history.scrollTop < 2;
+    const listTop = history.getBoundingClientRect().top;
+    const anchor = !pinnedToTop && [...history.children].find(row => row.getBoundingClientRect().bottom > listTop);
+    const anchorKey = anchor?.dataset?.noticeKey;
+    const anchorOffset = anchor ? anchor.getBoundingClientRect().top - listTop : 0;
+    const rows = document.createDocumentFragment();
     if (!sidePanelNotificationHistory.length) {
-        history.appendChild(createWorkspaceElement(
-            'li', 'side-panel-notification-empty', '还没有通知'
-        ));
+        history.replaceChildren(createWorkspaceElement('li', 'side-panel-notification-empty', t('最近一小时没有通知')));
         return;
     }
     const today = new Date().toDateString();
     sidePanelNotificationHistory.forEach(item => {
         const row = createWorkspaceElement(
             'li',
-            `side-panel-notification-item${item.type === 'error' ? ' is-error' : ''}`
+            `side-panel-notification-item${isSidePanelError(item) ? ' is-error' : ''}`
         );
         const rowTime = document.createElement('time');
         const includeDate = new Date(item.timestamp).toDateString() !== today;
@@ -5068,17 +5113,28 @@ function renderSidePanelNotificationHistory() {
         const body = createWorkspaceElement('span', '', item.message);
         appendNotificationProgress(body, item);
         row.append(rowTime, body);
-        history.appendChild(row);
+        row.dataset.noticeKey = item.taskNotice?.key || item.pdfNoticeKey || JSON.stringify([item.timestamp, item.type, item.message]);
+        rows.append(row);
     });
+    history.replaceChildren(rows);
+    if (pinnedToTop) history.scrollTop = 0;
+    else if (anchorKey) {
+        const retained = [...history.children].find(row => row.dataset.noticeKey === anchorKey);
+        if (retained) history.scrollTop += retained.getBoundingClientRect().top - listTop - anchorOffset;
+    }
 }
 
 function persistSidePanelNotificationHistory() {
     const storageKey = notificationSessionStorageKey();
     if (!storageKey || !chrome.storage?.session) return;
-    void chrome.storage.session.set({
-        [storageKey]: { scope: notificationPanelKey(),
-            items: sidePanelNotificationHistory.map(item => ({ ...item })) }
-    }).catch(() => undefined);
+    const scheduled = pendingNotificationWrites.size > 0;
+    pendingNotificationWrites.set(storageKey, {scope: notificationPanelKey(), items: sidePanelNotificationHistory});
+    if (scheduled) return;
+    queueMicrotask(() => {
+        const records = Object.fromEntries(pendingNotificationWrites);
+        pendingNotificationWrites.clear();
+        void chrome.storage.session.set(records).catch(() => undefined);
+    });
 }
 
 async function loadSidePanelNotificationHistory(panelKey = notificationPanelKey(), isCurrent = () => true) {
@@ -5093,16 +5149,16 @@ async function loadSidePanelNotificationHistory(panelKey = notificationPanelKey(
         // Legacy web history can migrate, but unbound arrays never enter a PDF.
         const items = record?.scope === panelKey && Array.isArray(record.items)
             ? record.items : !activePanelTabContext.pdfMode && Array.isArray(record) ? record : [];
-        const loaded = items.slice(0, SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT)
+        const now = Date.now();
+        const loaded = items.filter(item => recentSidePanelNotice(item, now))
             .map(item => ({
                 message: String(item?.message || '').trim().slice(0, item?.taskNotice ? 2400 : 600),
                 ...(item?.taskNotice ? { taskNotice: normalizeTaskNotification(item.taskNotice, null, Number(item.timestamp) || Date.now()) } : {}),
-                type: item?.type === 'error' ? 'error'
-                    : item?.type === 'success' ? 'success' : 'info',
-                timestamp: Math.max(0, Number(item?.timestamp) || 0) || Date.now(),
+                type: ['error', 'warning', 'success'].includes(item.type) ? item.type : 'info',
+                timestamp: Number(item.timestamp),
                 ...(item?.pdfNoticeKey ? { pdfNoticeKey: String(item.pdfNoticeKey).slice(0, 100) } : {})
             }))
-            .filter(item => item.message);
+            .filter(item => item.message).sort((a, b) => b.timestamp - a.timestamp);
         if (mutationRevision !== sidePanelNotificationMutationRevision) {
             const seen = new Set();
             sidePanelNotificationHistory = [...sidePanelNotificationHistory, ...loaded]
@@ -5112,9 +5168,12 @@ async function loadSidePanelNotificationHistory(panelKey = notificationPanelKey(
                     if (seen.has(key)) return false;
                     seen.add(key);
                     return true;
-                }).slice(0, SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT);
+                });
             persistSidePanelNotificationHistory();
-        } else sidePanelNotificationHistory = loaded;
+        } else {
+            sidePanelNotificationHistory = loaded;
+            if (loaded.length !== items.length) persistSidePanelNotificationHistory();
+        }
         sidePanelNotificationMutationRevision += 1;
         renderSidePanelNotificationHistory();
         return sidePanelNotificationHistory;
@@ -5127,10 +5186,11 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
     const normalizedMessage = String(message || '').normalize('NFKC')
         .replace(/\s+/g, ' ').trim().slice(0, 600);
     if (!normalizedMessage) return null;
-    const normalizedType = type === 'error' ? 'error'
-        : type === 'success' ? 'success' : 'info';
-    const normalizedTimestamp = Math.max(0, Number(timestamp) || 0) || Date.now();
-    const priorTask = taskProgress?.key ? sidePanelNotificationHistory.find(item => item.taskNotice?.key === taskProgress.key) : null;
+    const normalizedType = ['error', 'warning', 'success'].includes(type) ? type : 'info';
+    const now = Date.now();
+    const normalizedTimestamp = Math.min(Number(timestamp) || now, now);
+    if (!recentSidePanelNotice({timestamp: normalizedTimestamp}, now)) return null;
+    const priorTask = taskProgress?.key ? sidePanelNotificationHistory.find(item => item.taskNotice?.key === taskProgress.key && recentSidePanelNotice(item, now)) : null;
     if (priorTask?.taskNotice.terminal && taskProgress?.terminal !== true) return priorTask;
     if (priorTask && normalizedTimestamp < priorTask.timestamp && taskProgress?.terminal !== true) return priorTask;
     const taskNotice = normalizeTaskNotification(taskProgress, priorTask?.taskNotice, normalizedTimestamp);
@@ -5138,9 +5198,9 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
         const item = { message: formatTaskNotification(normalizedMessage, taskNotice), type: normalizedType,
             timestamp: normalizedTimestamp, taskNotice };
         sidePanelNotificationHistory = [item, ...sidePanelNotificationHistory.filter(row => row.taskNotice?.key !== taskNotice.key)]
-            .slice(0, SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT);
+            .sort((a, b) => b.timestamp - a.timestamp);
         const center = document.getElementById('sidePanelNotificationCenter');
-        if (center && !center.open) center.classList.add('has-unread');
+        if (center && !center.open) document.getElementById('sidePanelNotificationSummary')?.classList.add('has-unread');
         sidePanelNotificationMutationRevision += 1;
         renderSidePanelNotificationHistory();
         persistSidePanelNotificationHistory();
@@ -5157,10 +5217,10 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
     const transientHighlightProgress = value => /(?:当前段落已完成并保存|当前小块结果已渲染|LLM 正在分析(?:正文)?|正在使用 LLM 分析)/u
         .test(String(value || ''));
     if (!pdfNoticeKey && ((newest?.message === normalizedMessage &&
-        normalizedTimestamp - newest.timestamp < 1500) ||
+        normalizedTimestamp >= newest.timestamp && normalizedTimestamp - newest.timestamp < 1500) ||
         (transientHighlightProgress(newest?.message) &&
             transientHighlightProgress(normalizedMessage) &&
-            normalizedTimestamp - newest.timestamp < 60000))) {
+            normalizedTimestamp >= newest.timestamp && normalizedTimestamp - newest.timestamp < 60000))) {
         // 分块进度是一个持续更新的状态，不应让 0 条候选等中间消息
         // 挤满通知历史。保留最近状态，最终完成/失败消息仍单独入列。
         newest.message = normalizedMessage;
@@ -5173,11 +5233,10 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
             timestamp: normalizedTimestamp,
             ...(pdfNoticeKey ? { pdfNoticeKey } : {})
         });
-        sidePanelNotificationHistory =
-            sidePanelNotificationHistory.slice(0, SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT);
+        if (newest && normalizedTimestamp < newest.timestamp) sidePanelNotificationHistory.sort((a, b) => b.timestamp - a.timestamp);
     }
     const center = document.getElementById('sidePanelNotificationCenter');
-    if (center && !center.open) center.classList.add('has-unread');
+    if (center && !center.open) document.getElementById('sidePanelNotificationSummary')?.classList.add('has-unread');
     sidePanelNotificationMutationRevision += 1;
     renderSidePanelNotificationHistory();
     persistSidePanelNotificationHistory();
@@ -5185,10 +5244,16 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
 }
 
 function isCurrentPdfReaderNoticeSender(sender) {
-    return activePanelTabContext.pdfMode && activePanelTabContext.activated &&
-        sender?.id === chrome.runtime.id &&
-        Number(sender?.tab?.id) === Number(activePanelTabContext.tabId) &&
-        SciLLM.normalizeTabDocumentUrl(sender?.url) === activePanelTabContext.url;
+    const context = activePanelTabContext;
+    if (!context.pdfMode || !context.activated || sender?.id !== chrome.runtime.id ||
+        (sender.frameId != null && sender.frameId !== 0) || !Number.isInteger(sender.tab?.id) ||
+        sender.tab.id !== Number(context.tabId) ||
+        (sender.documentId && context.browserDocumentId && sender.documentId !== context.browserDocumentId)) return false;
+    const documentUrl = SciLLM.normalizeTabDocumentUrl(sender.url);
+    const readerUrl = chrome.runtime.getURL('pdf-reader.html');
+    if (documentUrl !== readerUrl && !documentUrl.startsWith(readerUrl + '?')) return false;
+    // Choosing a PDF updates the tab URL in place. Chromium keeps the original sender.url.
+    return SciLLM.normalizeTabDocumentUrl(sender.tab.url || documentUrl) === context.url;
 }
 
 async function recordCurrentArticleNotification(message, sender) {
@@ -5293,19 +5358,77 @@ function closeSidePanelDisclosureOnEscape(event, details, trigger) {
     return true;
 }
 
+async function copySidePanelNotifications(errorsOnly) {
+    const now = Date.now();
+    const notices = sidePanelNotificationHistory.filter(item => recentSidePanelNotice(item, now) && (!errorsOnly || isSidePanelError(item)));
+    const feedback = document.getElementById('notificationCopyStatus');
+    if (!notices.length) {
+        renderSidePanelNotificationHistory();
+        feedback.textContent = t(errorsOnly ? '最近一小时没有错误通知' : '最近一小时没有通知');
+        return;
+    }
+    const owner = notificationPanelKey();
+    const text = notices.map(item => {
+        const level = isSidePanelError(item) ? '错误' : item.type === 'warning' ? '警告' : item.type === 'success' ? '成功' : '信息';
+        return '[' + formatSidePanelNotificationTime(item.timestamp, true) + '] [' + t(level) + '] ' + item.message;
+    }).join('\n');
+    let copied = false;
+    try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+    } catch (_) {
+        // Some side-panel hosts focus the source tab while a toolbar action runs.
+        const previous = document.activeElement;
+        const field = document.createElement('textarea');
+        field.value = text;
+        field.readOnly = true;
+        field.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
+        // The document outside an open modal is inert, including clipboard helpers.
+        const host = feedback.closest('dialog[open]') || document.body;
+        host.append(field);
+        let wroteText = false;
+        const onCopy = event => {
+            if (!event.clipboardData) return;
+            event.clipboardData.setData('text/plain', text);
+            event.preventDefault();
+            wroteText = true;
+        };
+        field.addEventListener('copy', onCopy);
+        try {
+            field.focus({preventScroll:true});
+            field.select();
+            copied = document.activeElement === field && document.execCommand('copy') && wroteText;
+        } catch (_) {} finally {
+            field.remove();
+            previous?.focus({preventScroll:true});
+        }
+    }
+    if (owner === notificationPanelKey()) feedback.textContent = copied
+        ? t('已复制') + ' (' + notices.length + ')' : t('复制失败，可选中通知文字手动复制');
+}
+
 function setupSidePanelNotificationCenter() {
     const center = document.getElementById('sidePanelNotificationCenter');
     const summary = document.getElementById('sidePanelNotificationSummary');
-    if (!center) return;
-    center.addEventListener('toggle', () => {
-        if (center.open) center.classList.remove('has-unread');
+    if (!center || !summary) return;
+    summary.addEventListener('click', () => {
+        if (center.open) return;
+        center.showModal();
+        summary.setAttribute('aria-expanded', 'true');
+        summary.classList.remove('has-unread');
+        document.getElementById('sidePanelNotificationHistory').scrollTop = 0;
+        renderSidePanelNotificationHistory();
+        if (activePanelTabContext.pdfMode && activePanelTabContext.activated) void refreshPdfReaderNotices();
     });
-    document.addEventListener('pointerdown', event => {
-        if (center.open && !center.contains(event.target)) center.open = false;
+    center.addEventListener('close', () => {
+        summary.setAttribute('aria-expanded', 'false');
+        document.getElementById('notificationCopyStatus').textContent = '';
+        document.getElementById('sidePanelNotificationHistory').replaceChildren();
+        summary.focus({preventScroll:true});
     });
-    document.addEventListener('keydown', event => {if(globalThis.BrevessInputTools?.isEditingEvent(event))return;
-        closeSidePanelDisclosureOnEscape(event, center, summary);
-    });
+    document.getElementById('dismissNotificationHistory').addEventListener('click', () => center.close());
+    document.getElementById('copyNotificationErrors').addEventListener('click', () => void copySidePanelNotifications(true));
+    document.getElementById('copyNotificationAll').addEventListener('click', () => void copySidePanelNotifications(false));
     renderSidePanelNotificationHistory();
 }
 
@@ -5402,6 +5525,7 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
         clearTimeout(literatureNoteSaveTimer);
         resetContext();
     }
+    document.getElementById('pdfFigureArtworkDialog')?.close();
     invalidateParagraphNoteEditor();
     outlineRenderGeneration += 1;
     navigationTreeRenderState.delete(document.getElementById('articleNavigationTree'));
@@ -5416,8 +5540,6 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     articlePreparationSequence += 1;
     workspaceRefreshSequence += 1;
     articleStructureRefreshCoordinator?.invalidate();
-    clearTimeout(articleStructureRecoveryTimer);
-    articleStructureRecoveryTimer = null;
     manualSummarySequence += 1;
     regexApplySequence += 1;
     preferenceMutationCoordinator.beginIntent();
@@ -5425,6 +5547,7 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     figureWorkspaceProgressSignature = '';
     figureProgressRenderSignature = '';
     figureExpansionState.clear();
+    readingFigureExpansionChoices.clear();
     figurePanelExpansionState.clear();
     figureWorkspaceViewState.clear();
     figureMetaExpansionState.clear();
@@ -5547,18 +5670,16 @@ function isCurrentFigureTask(token, tabId) {
 function renderInactiveTabState(tab = null) {
     document.getElementById('sidePanelApp')?.classList.add('is-tab-inactive');
     const title = document.getElementById('sidePanelPaperTitle');
-    const statusText = document.getElementById('sidePanelDocumentStatusText');
+    const statusText = document.getElementById('sidePanelDocumentLabel');
     const status = document.getElementById('sidePanelDocumentStatus');
     const navigationStatus = document.getElementById('articleNavigationStatus');
-    const retry = document.getElementById('retryArticlePreparation');
     if (title) { title.textContent = tab?.title || t('当前页面'); title.setAttribute('translate', 'no'); }
     const browserPage = /^(?:chrome|edge|about|devtools):/.test(tab?.url || tab?.pendingUrl || '');
     const message = browserPage ? '浏览器内置页面无法读取。切换到网页后会自动提取。' : '正在读取页面结构…';
     if (statusText) statusText.textContent = t(message);
-    if (navigationStatus) navigationStatus.textContent = t(message);
+    if (navigationStatus) navigationStatus.textContent = '';
     status?.classList.remove('is-error', 'is-ready');
     status?.classList.add('is-idle');
-    if (retry) retry.hidden = true;
 }
 
 async function activateCurrentTabFromSidePanel() {
@@ -5571,15 +5692,13 @@ async function activateCurrentTabFromSidePanel() {
         const tab = await queryPanelTargetTab();
         if (!tab?.id) throw new Error('无法获取当前标签页');
         const activationUrl = SciLLM.normalizeTabDocumentUrl(tab.url || tab.pendingUrl);
-        const recognized = Boolean(SciLLM.parseOfflineArticleReaderUrl?.(activationUrl, chrome.runtime.getURL(''))) || SciLLM.isLikelyPdfUrl?.(activationUrl, tab.title) ||
-            ((await chrome.runtime.sendMessage({type:'BREVESS_READING_FOCUS',command:'CLASSIFY',windowId:tab.windowId,tabId:tab.id}))?.data?.preview?.type === 'paper');
         const currentTab = await queryPanelTargetTab();
         if (activePanelTabContext.key !== panelKey || currentTab?.id !== tab.id ||
             currentTab?.windowId !== tab.windowId ||
             SciLLM.normalizeTabDocumentUrl(currentTab?.url || currentTab?.pendingUrl) !== activationUrl) {
             return false;
         }
-        const statusText = document.getElementById('sidePanelDocumentStatusText');
+        const statusText = document.getElementById('sidePanelDocumentLabel');
         if (statusText) {
             statusText.textContent = SciLLM.isLikelyPdfUrl?.(
                 tab.url || tab.pendingUrl,
@@ -5592,7 +5711,7 @@ async function activateCurrentTabFromSidePanel() {
             type: 'SIDE_PANEL_ACTIVATE_CURRENT_TAB',
             tabId: tab.id,
             url: activationUrl,
-            confirmedNonLiterature: !recognized
+            confirmedNonLiterature: true
         });
         if (activePanelTabContext !== owner) return false;
         if (!response?.success) {
@@ -5600,7 +5719,12 @@ async function activateCurrentTabFromSidePanel() {
         }
         await synchronizeActiveTabContext();
         return true;
-    })().catch(error => {
+    })().catch(async error => {
+        const tab = await chrome.tabs.get(owner.tabId).catch(() => null);
+        if (activePanelTabContext === owner && tab?.status === 'loading') {
+            renderArticleConnectionStage(t('等待正文加载'), tab.title);
+            return false; // onUpdated reconnects when this navigation completes.
+        }
         if (activePanelTabContext === owner) {
             renderInactiveTabState();
             showStatus(`激活当前标签页失败：${error.message}`, 'error');
@@ -5718,6 +5842,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     if (requestId !== tabContextRequestSequence) return null;
 
     const previousPanelKey = activePanelTabContext.key;
+    if (pdfContextRecovery && (pdfContextRecovery.key !== key || !activated)) clearPdfContextRecovery();
     const previousTabId = activePanelTabContext.tabId;
     const previousActivated = activePanelTabContext.activated;
     cacheCurrentPanelTabState();
@@ -5785,14 +5910,13 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     await restoreSessionCachedSidePanelUiState(tab?.id, key);
     if (requestId !== tabContextRequestSequence) return null;
     if (activePanelTabContext.pdfMode) {
-        await refreshPdfReaderNotices();
+        const [, pdfWorkspace] = await Promise.all([refreshPdfReaderNotices(), sendTabMessage(tab.id, {
+            action: 'getPdfWorkspaceState', includeBookmarks: !currentWorkspaceSnapshot?.nodes?.length
+        }).catch(() => null)]);
         if (requestId !== tabContextRequestSequence) return null;
-        const pdfWorkspace = await sendTabMessage(tab.id, {
-            action: 'getPdfWorkspaceState'
-        }).catch(() => null);
-        if (requestId !== tabContextRequestSequence) return null;
+        showPdfBookmarkPreview(pdfWorkspace?.bookmarkPreview);
         currentPdfRuntimeBinding = pdfWorkspace?.runtimeBinding || null;
-        if (pdfWorkspace?.ready) pdfContextRecoveryAttempts.delete(key);
+        if (pdfWorkspace?.ready) clearPdfContextRecovery();
         const retainedPdf = panelTabStateCache.get(key);
         const samePdfCache = retainedPdf?.currentWorkspaceSnapshot?.documentHash &&
             retainedPdf.currentWorkspaceSnapshot.documentHash === currentPdfRuntimeBinding?.documentHash &&
@@ -5803,24 +5927,20 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
                 restorePanelTabState(retainedPdf);
                 const status = document.getElementById('articleNavigationFocusStatus');
                 if (status) status.textContent = '已保留当前 PDF 目录与摘要，等待阅读器重新绑定；精确定位暂不可用。';
-                return activePanelTabContext;
             }
-            const failed = pdfWorkspace?.state === 'error';
-            if (!failed && pdfWorkspace?.nativeReadable &&
-                pdfWorkspace?.state === 'idle') {
+            const failed = Boolean(pdfWorkspace?.indexError || pdfWorkspace?.nativeFailed);
+            if (!failed && pdfWorkspace?.textCoverage?.checkedComplete && !pdfWorkspace.textCoverage.textPages) {
+                clearPdfContextRecovery();
                 await loadSidePanelNotificationHistory();
                 if (requestId !== tabContextRequestSequence) return null;
-                renderNativePdfReadingBaseline(pdfWorkspace, tab);
+                if (readingNavigationPreview?.pdfBookmarkPreview) renderArticleNavigationTree(readingNavigationPreview);
+                else renderNativePdfReadingBaseline(pdfWorkspace, tab);
+                renderArticleConnectionStage(pdfWorkspace.textCoverage.failedPages
+                    ? '原页可读，文字提取未完成，可查看 PDF 阅读通知' : 'PDF 原页可读，未检测到可提取的文字层');
                 updateApplyButton();
                 return activePanelTabContext;
             }
-            renderArticleConnectionStage(
-                failed
-                    ? 'PDF 读取或索引失败，请查看右侧通知中的详情并重试'
-                    : '正在读取 PDF 原页与文字索引；完成后会自动连接…',
-                tab?.title || '文献 PDF'
-            );
-            schedulePdfContextRecovery(key);
+            schedulePdfContextRecovery(key, pdfWorkspace);
             updateApplyButton();
             return activePanelTabContext;
         }
@@ -5856,15 +5976,68 @@ function scheduleActiveTabContextSync(options = {}) {
     }, 0);
 }
 
-function schedulePdfContextRecovery(key) {
-    const attempts = pdfContextRecoveryAttempts.get(key) || 0;
-    if (attempts >= 3) return;
-    pdfContextRecoveryAttempts.set(key, attempts + 1);
-    setTimeout(() => {
-        if (activePanelTabContext.key === key && activePanelTabContext.activated) {
-            scheduleActiveTabContextSync({ force: true });
+function clearPdfContextRecovery() {
+    clearTimeout(pdfContextRecovery?.timer);
+    pdfContextRecovery = null;
+}
+
+function schedulePdfContextRecovery(key, state) {
+    const binding = state?.runtimeBinding;
+    if (!pdfContextRecovery || pdfContextRecovery.key !== key ||
+        binding?.documentHash && (pdfContextRecovery.hash !== binding.documentHash ||
+            pdfContextRecovery.generation !== binding.readerGeneration)) {
+        clearPdfContextRecovery();
+        pdfContextRecovery = { key, hash: binding?.documentHash, generation: binding?.readerGeneration,
+            failures: 0, polls: 0, timer: null, running: false, notice: '' };
+    }
+    const recovery = pdfContextRecovery;
+    const current = () => pdfContextRecovery === recovery && activePanelTabContext.activated &&
+        activePanelTabContext.key === key;
+    const retryIndex = Boolean(state?.indexError && ['partial-index', 'text-ready'].includes(state.nativePhase));
+    const permanent = state?.indexError === 'PDF_WORKSPACE_SOURCE_CHANGED';
+    if (permanent || state?.nativeFailed || retryIndex && recovery.failures >= 3) {
+        clearTimeout(recovery.timer);
+        recovery.timer = null;
+        const detail = state.statusDetail || state.indexError;
+        const message = permanent ? 'PDF 原页可读，旧记录与当前文件无法匹配'
+            : state.nativeFailed ? 'PDF 原页未能打开' : 'PDF 原页可读，文字索引保存失败，可点大纲刷新';
+        renderArticleConnectionStage(message);
+        document.getElementById('sidePanelDocumentStatus')?.classList.add('is-error');
+        if (recovery.notice !== message) {
+            recovery.notice = message;
+            recordSidePanelNotification([message, detail].filter(Boolean).join(' · '), 'error');
         }
-    }, 500 * (attempts + 1));
+        return;
+    }
+    renderArticleConnectionStage(retryIndex
+        ? `PDF 原页可读，正在恢复文字索引（${Math.min(3, recovery.failures + (recovery.running ? 0 : 1))}/3）`
+        : state?.nativeReadable ? 'PDF 原页可读，正在准备文字索引…' : '正在读取 PDF 原页与文字索引…');
+    if (recovery.timer !== null || recovery.running || !retryIndex && recovery.polls >= 5) return;
+    recovery.timer = setTimeout(async () => {
+        recovery.timer = null;
+        if (!current()) return;
+        recovery.running = true;
+        if (retryIndex) {
+            recovery.failures++;
+            await sendTabMessage(activePanelTabContext.tabId, { action: 'retryPdfWorkspaceIndex',
+                documentHash: recovery.hash, readerGeneration: recovery.generation }).catch(() => null);
+        } else {
+            recovery.polls++;
+        }
+        if (!current()) return;
+        // A slow document should not repeatedly tear down the active sidebar and editors.
+        const next = await SciLLM.sendTabMessageIfPresent(chrome, activePanelTabContext.tabId, {
+            action: 'getPdfWorkspaceState'
+        }).catch(() => null);
+        if (!current()) return;
+        recovery.running = false;
+        if (next?.ready || next?.textCoverage?.checkedComplete && !next.textCoverage.textPages) {
+            clearPdfContextRecovery();
+            scheduleActiveTabContextSync({ force: true });
+        } else {
+            schedulePdfContextRecovery(key, next);
+        }
+    }, retryIndex ? 500 * 2 ** recovery.failures : 500 * 2 ** recovery.polls);
 }
 
 function ensureArticleStructureRefreshCoordinator() {
@@ -5872,10 +6045,9 @@ function ensureArticleStructureRefreshCoordinator() {
     articleStructureRefreshCoordinator = createArticleStructureRefreshCoordinator({
         async refresh(_message, panelContext) {
             if (!isCurrentPanelContext(panelContext)) return null;
-            clearTimeout(articleStructureRecoveryTimer);
-            articleStructureRecoveryTimer = null;
             const initialization = articleInitializationState;
             if (initialization && isCurrentPanelContext(initialization.context)) {
+                if (initialization.paused) return null;
                 if (initialization.reading) {
                     initialization.sourceChanged = true;
                     initialization.wake?.();
@@ -5887,16 +6059,8 @@ function ensureArticleStructureRefreshCoordinator() {
                 return await refreshArticleWorkspace({ panelContext, throwOnError: true,
                     sourceRecovery: !semanticArticleStructureEventSignature(_message, panelContext.tabId) });
             } catch (error) {
-                if (error?.code === 'ARTICLE_PAGE_LOADING' && isCurrentPanelContext(panelContext)) {
-                    clearTimeout(articleStructureRecoveryTimer);
-                    articleStructureRecoveryTimer = setTimeout(() => {
-                        articleStructureRecoveryTimer = null;
-                        if (isCurrentPanelContext(panelContext)) {
-                            ensureArticleStructureRefreshCoordinator().enqueue(_message, panelContext.tabId, panelContext);
-                        }
-                    }, 1500);
-                }
-                return null;
+                if (!isCurrentPanelContext(panelContext)) return null;
+                return initializeCurrentArticle({ previousFailure: error, refreshOnly: Boolean(currentWorkspaceSnapshot) });
             }
         }
     });
@@ -6088,6 +6252,15 @@ function setupActiveTabSynchronization() {
             );
             scheduleActiveTabContextSync({ force: true });
         }
+        if (message?.type === 'PDF_NATIVE_BOOKMARKS_READY' && sender.id === chrome.runtime.id &&
+            sender.frameId === 0 && sender.tab?.id === activePanelTabContext.tabId &&
+            (!activePanelTabContext.browserDocumentId || activePanelTabContext.browserDocumentId === sender.documentId)) {
+            showPdfBookmarkPreview(message.preview);
+        }
+        if (['PDF_NATIVE_INDEX_FAILED', 'PDF_NATIVE_TEXT_UNAVAILABLE'].includes(message?.type) && isCurrentPdfReaderNoticeSender(sender) &&
+            !pdfContextRecovery?.running && pdfContextRecovery?.timer == null) {
+            scheduleActiveTabContextSync({ force: true });
+        }
         if (message?.type === 'PDF_WORKSPACE_INDEXED' &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId) &&
             activePanelTabContext.activated) {
@@ -6118,14 +6291,27 @@ function setupActiveTabSynchronization() {
             message.ticket === activeReadingTicket && sender.tab?.id === activePanelTabContext.tabId &&
             (!activePanelTabContext.browserDocumentId || activePanelTabContext.browserDocumentId === sender.documentId) &&
             SciLLM.normalizeTabDocumentUrl(message.preview?.url) === activePanelTabContext.url &&
-            !currentWorkspaceSnapshot && message.preview?.paragraphs?.length) {
-            readingNavigationPreview = message.preview;
-            renderArticleNavigationTree(readingNavigationPreview);
-            renderArticleConnectionStage('正文已就绪，正在恢复阅读记录…', readingNavigationPreview.title);
-            const status = document.getElementById('articleNavigationStatus');
-            if (status) status.textContent = '';
+            (!activePanelTabContext.pdfMode || message.preview?.pdfBookmarkPreview &&
+                message.preview.documentHash === currentPdfRuntimeBinding?.documentHash &&
+                message.preview.documentGeneration === currentPdfRuntimeBinding?.readerGeneration) &&
+            message.preview?.paragraphs?.length) {
+            const hasNewCatalog = Array.isArray(message.preview.figureCatalog?.figures) &&
+                !currentWorkspaceSnapshot?.figures?.figures?.length && currentWorkspaceSnapshot?.readingContentType !== 'web';
+            if (!currentWorkspaceSnapshot || hasNewCatalog) readingNavigationPreview = message.preview;
+            if (!currentWorkspaceSnapshot) {
+                renderArticleNavigationTree(readingNavigationPreview);
+                if (!articleInitializationState?.paused) {
+                    renderArticleConnectionStage('正文已就绪，正在恢复阅读记录…', readingNavigationPreview.title);
+                }
+                const status = document.getElementById('articleNavigationStatus');
+                if (status) status.textContent = '';
+            }
+            if (hasNewCatalog && activeWorkspaceView === 'figures') renderFigureWorkspaceSnapshot();
         }
+        // PDF.js publishes interim page batches before a workspace has been prepared.
+        // The dedicated PDF index event binds the sidebar once the batch is readable.
         if (message?.type === 'ARTICLE_STRUCTURE_CHANGED' &&
+            !(message.source === 'pdf-native' && activePanelTabContext.pdfMode) &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId) &&
             activePanelTabContext.activated) {
             ensureArticleStructureRefreshCoordinator().enqueue(
@@ -6275,9 +6461,7 @@ function createSidebarFocusModeController({
     const syncEssentialStatus = () => {
         if (!statusElement) return;
         const text = String(statusElement.textContent || '').trim();
-        const retry = statusElement.querySelector?.('#retryArticlePreparation');
         const essential = statusElement.classList?.contains('is-error') ||
-            (retry && retry.hidden === false) ||
             /仅公开预览|public\s+preview|正在|读取中|加载中|提取中|prepar|loading|extract|失败|错误|error|不可用|unavailable/iu.test(text);
         statusElement.toggleAttribute('data-sidebar-focus-essential', Boolean(essential));
     };
@@ -6406,6 +6590,7 @@ function switchWorkspaceView(viewId, { persist = true, loadNotes = true, restori
     if (target === 'chat' && (persist || activeWorkspaceView !== 'chat')) {
         void globalThis.BrevessPresentationUI?.discoverClients(true);
     }
+    const openingFigures = target === 'figures' && activeWorkspaceView !== target;
     literatureNoteOpenSequence += 1;
     activeWorkspaceView = target;
     if (viewId === 'analysis') {
@@ -6448,7 +6633,20 @@ function switchWorkspaceView(viewId, { persist = true, loadNotes = true, restori
         renderEvidenceLedger(currentWorkspaceSnapshot);
         renderHighlightDistributionSnapshot(currentWorkspaceSnapshot);
     }
-    if (target === 'figures' && figurePaneRenderPending) renderFigureWorkspaceSnapshot(currentWorkspaceSnapshot);
+    if (openingFigures && !restoring && activePanelTabContext?.activated &&
+        /^https?:/u.test(activePanelTabContext.url) && currentWorkspaceSnapshot?.readingContentType !== 'web' &&
+        !currentWorkspaceSnapshot?.figures?.figures?.length && !readingNavigationPreview?.figureCatalog &&
+        !articleInitializationState?.reading && !articleInitializationState?.paused) {
+        // A cached workspace can predate publication of the figures in the live page.
+        const context = capturePanelContext();
+        pendingFigureCatalogRead = context;
+        void refreshArticleWorkspace({panelContext:context, preserveUiState:true}).catch(() => null).finally(() => {
+            if (pendingFigureCatalogRead !== context) return;
+            pendingFigureCatalogRead = null;
+            if (isCurrentPanelContext(context) && activeWorkspaceView === 'figures') renderFigureWorkspaceSnapshot();
+        });
+    }
+    if (target === 'figures' && (openingFigures || figurePaneRenderPending)) renderFigureWorkspaceSnapshot(currentWorkspaceSnapshot);
     if (target === 'chat' && articleChatPaneRenderPending) renderArticleChatSnapshot(currentWorkspaceSnapshot);
     if (target === 'mechanism' && mechanismChainRenderPending) {
         if (figureWorkspaceRenderCoordinator.getState().editing) {
@@ -6662,12 +6860,12 @@ async function jumpToArticleAbbreviationSource(entry, dialog) {
         navigationRevision: Math.max(0, Number(entry?.navigationRevision) || 0)
     };
     if (!target.paragraphId && !target.sourceKey) {
-        if (status) status.textContent = `无法定位 ${abbreviation || '该缩写'} 的原文位置。`;
+        if (status) status.textContent = `无法定位 ${abbreviation || target.fullName || '该词条'} 的原文位置。`;
         return false;
     }
     const focused = await focusWorkspaceSource(target);
     if (!focused) {
-        if (status) status.textContent = `未找到 ${abbreviation || '该缩写'} 在当前正文中的首次出现位置。`;
+        if (status) status.textContent = `未找到 ${abbreviation || target.fullName || '该词条'} 在当前正文中的首次出现位置。`;
         return false;
     }
     // Keep the table, its scroll position and edits available for the next jump.
@@ -6686,7 +6884,7 @@ function renderArticleAbbreviationAlphabetNav(entries = []) {
     const wrap = document.getElementById('articleAbbreviationTableWrap');
     if (!nav || !wrap) return;
     const initials = new Set((Array.isArray(entries) ? entries : [])
-        .map(entry => articleAbbreviationInitial(entry?.abbreviation)));
+        .map(entry => articleAbbreviationInitial(entry?.abbreviation || entry?.fullName)));
     nav.replaceChildren();
     [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#'].forEach(letter => {
         const button = createWorkspaceElement(
@@ -6848,7 +7046,7 @@ async function saveAbbreviationField(entry, field, binding) {
 function showAbbreviationDetails(entry, binding) {
     if (!isCurrentAbbreviationBinding(binding, true)) return;
     const dialog = document.getElementById('abbreviationDetailDialog');
-    document.getElementById('abbreviationDetailTitle').textContent = entry.abbreviation;
+    document.getElementById('abbreviationDetailTitle').textContent = entry.abbreviation || entry.fullName;
     document.getElementById('abbreviationDetailEnglish').textContent = entry.displayFullName || entry.fullName;
     document.getElementById('abbreviationDetailChinese').textContent =
         abbreviationDraft(entry, 'meaningZh').value.trim() || '尚未填写中文全称';
@@ -6883,7 +7081,7 @@ async function removeSelectedAbbreviation() {
     remove.disabled = true;
     try {
         const response = await sendTabMessage(binding.context.tabId, {
-            action: 'removeArticleAbbreviation', abbreviation: entry.abbreviation,
+            action: 'removeArticleAbbreviation', abbreviation: entry.abbreviation, fullName:entry.fullName,
             expectedDocumentIdentity: binding.documentIdentity,
             expectedNavigationIdentity: SciLLM.normalizeTabDocumentUrl(binding.context.url)
         }, abbreviationMessageOptions(binding));
@@ -6920,7 +7118,7 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
     entries.forEach(entry => {
         const row = document.createElement('tr');
         row.className = 'abbreviation-table-row';
-        row.dataset.abbreviationInitial = articleAbbreviationInitial(entry.abbreviation);
+        row.dataset.abbreviationInitial = articleAbbreviationInitial(entry.abbreviation || entry.fullName);
         row.dataset.pair = abbreviationPairKey(entry);
         row.title = '双击行内让 AI 补齐空白中文全称和含义';
         const createJumpCell = (text, isAbbreviation) => {
@@ -6933,13 +7131,13 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
             abbreviationGestureDisposers.push(SciLLM.bindAbbreviationLookupGesture(button, {
                 canRun: () => isCurrentAbbreviationBinding(binding, true),
                 onClick: () => showAbbreviationDetails(entry, binding),
-                ...(isAbbreviation ? { onHold: () => void openAbbreviationLookup(entry, binding) } : {})
+                ...(isAbbreviation || !entry.abbreviation ? { onHold: () => void openAbbreviationLookup(entry, binding) } : {})
             }));
             cell.appendChild(button);
             return cell;
         };
-        row.append(createJumpCell(entry.abbreviation, true),
-            createJumpCell(entry.displayFullName || entry.fullName, false));
+        const shortCell = entry.abbreviation ? createJumpCell(entry.abbreviation,true) : createWorkspaceElement('td','','—');
+        row.append(shortCell, createJumpCell(entry.displayFullName || entry.fullName, false));
         for (const field of ['meaningZh', 'definitionZh']) {
             const cell = document.createElement('td');
             const editor = createWorkspaceElement('div', 'abbreviation-meaning-editor');
@@ -6983,7 +7181,7 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
         }
         const radio = document.createElement('input');
         radio.type = 'radio'; radio.name = 'selectedAbbreviationEntry'; radio.className = 'abbreviation-row-select';
-        radio.setAttribute('aria-label','选择词条 '+entry.abbreviation);
+        radio.setAttribute('aria-label','选择词条 '+(entry.abbreviation || entry.fullName));
         row.firstElementChild.prepend(radio);
         const choose = () => {
             if (!isCurrentAbbreviationBinding(binding, true)) return;
@@ -6991,11 +7189,18 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
             radio.checked = true; row.dataset.selected = 'true'; abbreviationSelectedPair = row.dataset.pair;
             document.getElementById('removeArticleAbbreviationEntry').disabled = false;
         };
-        row.addEventListener('focusin', choose);
+        radio.addEventListener('click', event => {
+            event.stopPropagation();
+            if (!isCurrentAbbreviationBinding(binding,true)) return;
+            if (abbreviationSelectedPair !== row.dataset.pair) { choose(); return; }
+            radio.checked = false; row.removeAttribute('data-selected'); abbreviationSelectedPair = null;
+            document.getElementById('removeArticleAbbreviationEntry').disabled = true;
+        });
+        row.addEventListener('focusin', event => { if (event.target !== radio) choose(); });
         row.addEventListener('click', choose);
         if (row.dataset.pair === abbreviationSelectedPair) choose();
         row.addEventListener('dblclick', event => {
-            if (event.target.closest('.abbreviation-row-delete, .abbreviation-meaning-save')) return;
+            if (event.target.closest('.abbreviation-row-select, .abbreviation-row-delete, .abbreviation-meaning-save')) return;
             event.preventDefault();
             void enrichArticleAbbreviations({ entry, fields: ['meaningZh', 'definitionZh'] });
         });
@@ -7111,34 +7316,6 @@ async function importCurrentArticleAbbreviationsToGlobal() {
         if (button) {
             button.disabled = false;
             button.removeAttribute('aria-busy');
-        }
-    }
-}
-
-async function exportGlobalAbbreviationMemoryFile() {
-    const button = document.getElementById('exportGlobalAbbreviationMemory');
-    if (button) {
-        button.disabled = true;
-        button.textContent = '正在导出…';
-    }
-    try {
-        const memory = await refreshGlobalAbbreviationMemoryCount();
-        const payload = SciLLM.createGlobalAbbreviationMemoryExport(memory);
-        const date = new Date().toISOString().slice(0, 10);
-        downloadBlob(
-            new Blob([JSON.stringify(payload, null, 2)], {
-                type: 'application/json;charset=utf-8'
-            }),
-            `brevess-global-abbreviations-${date}.json`
-        );
-        renderArticleAbbreviationStatus(currentArticleAbbreviationSnapshot);
-        showStatus(`已导出 ${payload.entryCount} 项全局缩略词，可直接分享 JSON 文件。`, 'success');
-    } catch (error) {
-        showStatus(`全局词库导出失败：${error.message}`, 'error');
-    } finally {
-        if (button) {
-            button.disabled = false;
-            button.textContent = '导出词库';
         }
     }
 }
@@ -7321,7 +7498,7 @@ function setupAbbreviationDialogs() {
     document.getElementById('removeArticleAbbreviationEntry').addEventListener('click', removeSelectedAbbreviation);
     document.getElementById('addArticleAbbreviationEntry').addEventListener('click', () => {
         addBinding = abbreviationBinding(); form.reset(); form.querySelector('[role="status"]').textContent = '';
-        addDialog.showModal(); form.elements.abbreviation.focus();
+        addDialog.showModal(); form.elements.fullName.focus();
     });
     form.querySelector('[data-dismiss]').onclick = () => addDialog.close();
     form.addEventListener('submit', async event => {
@@ -7987,10 +8164,6 @@ function setupWorkspaceNavigation() {
         ?.addEventListener('click', () => {
             void importCurrentArticleAbbreviationsToGlobal();
         });
-    document.getElementById('exportGlobalAbbreviationMemory')
-        ?.addEventListener('click', () => {
-            void exportGlobalAbbreviationMemoryFile();
-        });
     setupAbbreviationDialogs();
     document.getElementById('translateArticleAbbreviations')
         ?.addEventListener('click', () => {
@@ -8023,8 +8196,12 @@ async function runWorkspaceRefreshButton(button) {
     try {
         const initialization = typeof articleInitializationState === 'undefined'
             ? null : articleInitializationState;
-        if (initialization?.error && isCurrentPanelContext(initialization.context)) {
-            return await initializeCurrentArticle({ retry: true });
+        if (activePanelTabContext.pdfMode && pdfContextRecovery?.key === activePanelTabContext.key) {
+            clearPdfContextRecovery();
+            return await synchronizeActiveTabContext({ force: true });
+        }
+        if (button.id === 'refreshArticleNavigation' || initialization?.error && isCurrentPanelContext(initialization.context)) {
+            return await initializeCurrentArticle({ retry: true, refreshOnly: Boolean(currentWorkspaceSnapshot?.paragraphs?.length), announce: true });
         }
         return await refreshArticleWorkspace({ announce: true });
     } finally {
@@ -8716,9 +8893,9 @@ async function runNavigationTitleTranslation() {
 
 function renderWorkspaceBilingualTitle(button, node = {}) {
     const primary = String(node.title || '未命名章节')
-        .normalize('NFKC').replace(/\s+/g, ' ').trim();
+        .normalize('NFC').replace(/\s+/g, ' ').trim();
     const display = String(node.displayTitle || primary)
-        .normalize('NFKC').replace(/\r\n?/g, '\n').trim();
+        .normalize('NFC').replace(/\r\n?/g, '\n').trim();
     let lines = display.split(/\n+/)
         .map(line => line.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
@@ -9872,8 +10049,10 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
     const semanticNavigation = normalizePopupPdfSemanticNavigation(
         currentPdfSemanticNavigation, snapshot
     );
+    const customPdfNodes = globalThis.BrevessUnifiedComposer?.storedPdfOutline?.(snapshot, semanticNavigation);
+    if (customPdfNodes) snapshot = { ...snapshot, nodes: customPdfNodes };
     absorbOutlineExpansionFromTree(container, snapshot, semanticNavigation);
-    const renderSignature = (isReadingPreview ? 'preview:' : '') + navigationTreeUiSignature(snapshot, semanticNavigation);
+    const renderSignature = (isReadingPreview ? 'preview:' : '') + navigationTreeUiSignature(snapshot, semanticNavigation) + (customPdfNodes ? JSON.stringify(customPdfNodes.map(function title(n){return [n.sectionId,n.title,n.children.map(title)];})) : '');
     if (container.childElementCount && navigationTreeRenderState.get(container) === renderSignature) return;
     outlineRenderGeneration += 1;
     const restoreViewport = preserveNavigationViewport(container, snapshot, outlineRenderGeneration);
@@ -9886,14 +10065,14 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
     container.replaceChildren();
     delete container.dataset.pdfSemanticNavigation;
     container.removeAttribute('role');
-    if (semanticNavigation) {
+    if (semanticNavigation && !customPdfNodes) {
         renderPopupPdfSemanticNavigation(container, semanticNavigation, {
             hadTree, previouslyOpen
         });
         restoreViewport();
         return;
     }
-    if (currentPdfSemanticNavigation) updatePopupPdfSemanticNavigation(null, snapshot);
+    if (currentPdfSemanticNavigation && !customPdfNodes) updatePopupPdfSemanticNavigation(null, snapshot);
     const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
     if (!nodes.length) {
         if (snapshot?.pdfNativeMode === true) {
@@ -10025,9 +10204,20 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         renderWorkspaceBilingualTitle(jump, navigationTitleDisplayNode(node, 'html'));
         renderSearchOutlineMetadata(jump, node);
         jump.type = 'button';
+        if (snapshot.pdfBookmarkPreview) jump.disabled = !node.pageNumber;
         jump.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();
+            if (snapshot.pdfBookmarkPreview) {
+                void focusWorkspaceSource({kind: 'native-pdf-bookmark', sectionId: node.sectionId,
+                    documentHash: snapshot.documentHash, documentGeneration: snapshot.documentGeneration});
+                return;
+            }
+            if (node.pdfOutlineTarget) {
+                if (semanticNavigation && !node.pdfOutlineUsesWorkspaceSource) void runPopupPdfSemanticFocus(jump, node.pdfOutlineTarget, semanticNavigation);
+                else void focusWorkspaceSource(node.pdfOutlineTarget);
+                return;
+            }
             if(node.unifiedFilterReference){void globalThis.BrevessUnifiedReading?.locateFilter(node.unifiedFilterReference,node.sectionId);return;}
             if(node.unifiedLiveReference){globalThis.BrevessUnifiedReading?.liveLocate(node.unifiedLiveReference);return;}
             if(node.unifiedWebReference){void globalThis.BrevessUnifiedReading?.locate(node.unifiedWebReference);return;}
@@ -10036,7 +10226,7 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
             });
         });
         summary.append(analysisToggle, toggle, jump);
-        if (!node.unifiedLiveReference && !node.unifiedWebReference &&
+        if ((!snapshot.pdfBookmarkPreview || sourceNode.paragraphCount > 0) && !node.unifiedLiveReference && !node.unifiedWebReference &&
             (!node.unifiedFilterReference || sourceNode !== node)) {
             const count = createWorkspaceElement(
                 'span', 'workspace-tree-count', `${sourceNode.paragraphCount || 0}`
@@ -10086,9 +10276,10 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
                     jump.title = paragraph.text || label;
                     jump.append(createWorkspaceElement('span', 'workspace-paragraph-marker', `P${index + 1}`),
                         createWorkspaceElement('span', 'workspace-paragraph-text', label));
-                    jump.addEventListener('click', () => void focusWorkspaceSource({
-                        kind: 'paragraph', paragraphId, sourceKey: paragraph.sourceKey
-                    }));
+                    jump.addEventListener('click', () => void focusWorkspaceSource(snapshot.pdfBookmarkPreview
+                        ? {kind: 'native-pdf-preview-page', paragraphId, documentHash: snapshot.documentHash,
+                            documentGeneration: snapshot.documentGeneration}
+                        : {kind: 'paragraph', paragraphId, sourceKey: paragraph.sourceKey}));
                     row.append(jump);
                     list.append(row);
                     return;
@@ -10230,6 +10421,24 @@ function renderHighlightDistributionSnapshot(snapshot = currentWorkspaceSnapshot
     });
     container.appendChild(legend);
     let visibleRowCount = 0;
+    const web = snapshot?.readingContentType === 'web' || snapshot?.publisherFamily === 'generic';
+    function appendEntries(parent, items) {
+        for (const item of items) {
+            const entry = createWorkspaceElement('button','workspace-web-highlight-entry');
+            entry.type = 'button';
+            entry.dataset.highlightId = item.highlightId;
+            entry.style.setProperty('--workspace-highlight-color',item.color || '#9bafb1');
+            entry.append(createWorkspaceElement('span','workspace-web-highlight-quote',item.quote || item.categoryName));
+            if (item.note) entry.append(createWorkspaceElement('span','workspace-web-highlight-note',item.note));
+            entry.title = item.unlocated ? '原文位置暂不可用' : '在原文中定位';
+            entry.disabled = !!item.unlocated;
+            entry.addEventListener('click', async () => {
+                if (!await focusWorkspaceSource({kind:'highlight',highlightId:item.highlightId}))
+                    showStatus('原文位置已变化，请重新定位。','warning');
+            });
+            parent.append(entry);
+        }
+    }
     (distribution.rows || []).forEach(row => {
         const block = createWorkspaceElement('section', 'workspace-distribution-row');
         const title = createWorkspaceElement('button', 'workspace-distribution-title', row.title);
@@ -10262,6 +10471,7 @@ function renderHighlightDistributionSnapshot(snapshot = currentWorkspaceSnapshot
                     items: memberValues.flatMap(value => value.items || [])
                 };
                 if (!sourceValue.count) return;
+                if (web) { appendEntries(cells,sourceValue.items); return; }
                 const label = `${meta.label} · ${category.name} ${sourceValue.count}`;
                 const title = (sourceValue.items || []).slice(0, 8).map(item => {
                     const lines = [item.quote || ''];
@@ -10324,6 +10534,15 @@ function renderHighlightDistributionSnapshot(snapshot = currentWorkspaceSnapshot
         container.appendChild(block);
         visibleRowCount += 1;
     });
+    const ungrouped = (distribution.unresolved || []).filter(item=>Object.entries(sourceMeta)
+        .some(([source,meta])=>visibleHighlightSources.has(source) && meta.members.includes(item.source || 'other')));
+    if (ungrouped.length) {
+        const block = createWorkspaceElement('section','workspace-distribution-row');
+        block.append(createWorkspaceElement('strong','workspace-distribution-title',web ? '网页其他位置' : '其他位置'));
+        const entries = createWorkspaceElement('div','workspace-distribution-cells');
+        appendEntries(entries,ungrouped);
+        block.append(entries); container.append(block); visibleRowCount++;
+    }
     if (!visibleRowCount) {
         container.appendChild(createWorkspaceElement(
             'div', 'workspace-empty',
@@ -10653,7 +10872,7 @@ function appendFigureWorkspaceViewField(parent, field, identity = {}) {
         target.appendChild(list);
     } else if (String(field?.value || '').trim()) {
         target.appendChild(createWorkspaceElement(
-            'span', 'workspace-figure-view-value', String(field.value)
+            'span', 'workspace-figure-view-value', String(field.value).trim()
         ));
         target.lastElementChild.setAttribute('translate', 'no');
     } else {
@@ -18892,7 +19111,8 @@ function bindSupplementalFigurePlacementInteractions({
     supplementalPlacementBindingCleanups.add(cleanupBinding);
 }
 
-function openPdfFigureArtworkDialog(figure, trigger) {
+function openPdfFigureArtworkDialog(figure, trigger, { continueAnalysis = false, signal } = {}) {
+    if (signal?.aborted) return Promise.resolve(false);
     document.getElementById('pdfFigureArtworkDialog')?.close();
     const context = captureFigureWorkspaceEditContext();
     const dialog = createWorkspaceElement('dialog', 'workspace-pdf-artwork-dialog');
@@ -18903,6 +19123,7 @@ function openPdfFigureArtworkDialog(figure, trigger) {
     const close = createWorkspaceElement('button', 'btn btn-secondary', '取消');
     close.type = 'button';
     const control = createPdfFigureArtworkPageControl(figure);
+    if (continueAnalysis) control.querySelector('[data-pdf-artwork-save]').textContent = '确认并继续解图';
     control.querySelector('[data-pdf-artwork-toggle]').remove();
     control.querySelector('form').hidden = false;
     const input = control.querySelector('[data-pdf-artwork-pages]');
@@ -18910,7 +19131,7 @@ function openPdfFigureArtworkDialog(figure, trigger) {
     const feedback = createWorkspaceElement('p', 'workspace-source-note');
     feedback.setAttribute('role', 'status');
     const viewPage = async page => {
-        if (!isCurrentFigureWorkspaceEditContext(context)) return;
+        if (!isCurrentFigureBadgeContext(context)) return;
         try {
             const response = await sendTabMessage(context.tabId, {
                 action: 'focusPdfFigureArtworkCandidate', figureId: figure.figureId,
@@ -18918,10 +19139,10 @@ function openPdfFigureArtworkDialog(figure, trigger) {
                 sourceFingerprint: figure.sourceFingerprint, workspaceLifecycle: context.workspaceLifecycle,
                 pageNumber: page
             });
-            if (!isCurrentFigureWorkspaceEditContext(context)) return;
+            if (!isCurrentFigureBadgeContext(context)) return;
             feedback.textContent = response?.success === true && (response.focused === true || response.data?.focused === true)
                 ? `正在查看 PDF 物理第 ${page} 页` : '当前绑定尚不能定位此候选页，请在阅读器页码框中核对后确认。';
-        } catch (error) { if (isCurrentFigureWorkspaceEditContext(context)) feedback.textContent = error.message; }
+        } catch (error) { if (isCurrentFigureBadgeContext(context)) feedback.textContent = error.message; }
     };
     const renderPages = () => {
         pageList.replaceChildren();
@@ -18943,15 +19164,20 @@ function openPdfFigureArtworkDialog(figure, trigger) {
     const busy = () => control.querySelector('[data-pdf-artwork-save]')?.disabled === true;
     close.addEventListener('click', () => { if (!busy()) dialog.close(); });
     dialog.addEventListener('cancel', event => { if (busy()) event.preventDefault(); });
-    dialog.addEventListener('close', () => {
+    // Figure cards can be redrawn while this separate dialog is awaiting a page choice.
+    const cancel = () => dialog.close();
+    const reviewed = new Promise(resolve => dialog.addEventListener('close', () => {
         dialog.remove();
-        supplementalPlacementBindingCleanups.delete(dispose);
-        const next = trigger.isConnected ? trigger : [...document.querySelectorAll('[data-figure-badge]')].find(item => item.dataset.figureBadge === figure.figureId);
-        next?.focus();
-    }, { once: true });
-    const dispose = () => { dialog.close(); };
-    supplementalPlacementBindingCleanups.add(dispose);
-    control.addEventListener('pdf-artwork-saved', () => dialog.close());
+        signal?.removeEventListener('abort', cancel);
+        window.removeEventListener('pagehide', cancel);
+        const current = isCurrentFigureBadgeContext(context);
+        const next = trigger?.isConnected ? trigger : [...document.querySelectorAll('[data-figure-badge]')].find(item => item.dataset.figureBadge === figure.figureId);
+        if (current) next?.focus();
+        resolve(current && dialog.returnValue === 'confirmed');
+    }, { once: true }));
+    signal?.addEventListener('abort', cancel, { once: true });
+    window.addEventListener('pagehide', cancel, { once: true });
+    control.addEventListener('pdf-artwork-saved', () => dialog.close('confirmed'));
     document.body.appendChild(dialog);
     renderPages();
     dialog.showModal();
@@ -18959,6 +19185,7 @@ function openPdfFigureArtworkDialog(figure, trigger) {
     const firstPage = figure.artworkCoverage === 'complete' ? figure.artworkPageNumbers?.[0]
         : figure.artworkPageCandidates?.[0] ?? figure.sourcePage;
     if (Number.isSafeInteger(firstPage)) void viewPage(firstPage);
+    return reviewed;
 }
 
 function createPdfFigureArtworkPageControl(figure) {
@@ -18999,14 +19226,18 @@ function createPdfFigureArtworkPageControl(figure) {
     });
     form.addEventListener('submit', async event => {
         event.preventDefault();
-        if (!checkbox.checked || save.disabled || !isCurrentFigureWorkspaceEditContext(editContext)) return;
+        if (!checkbox.checked || save.disabled) return;
+        if (!isCurrentFigureBadgeContext(editContext)) {
+            feedback.textContent = '当前原文已更新，请重新打开这幅图核对页码。';
+            return;
+        }
         const token = figureTaskGeneration;
         save.disabled = true;
         feedback.textContent = '正在保存…';
         try {
             const pages = SciLLM.SidebarUI.parseArtworkPages(input.value, figure.pdfPageCount);
             const tab = await queryPanelTargetTab();
-            if (!tab?.id || !isCurrentFigureTask(token, tab.id) || !isCurrentFigureWorkspaceEditContext(editContext)) return;
+            if (!tab?.id || !isCurrentFigureTask(token, tab.id) || !isCurrentFigureBadgeContext(editContext)) return;
             const response = await sendTabMessage(tab.id, {
                 action: 'setPdfFigureArtworkPages', figureId: figure.figureId,
                 documentHash: figure.documentHash, documentGeneration: figure.pdfDocumentGeneration,
@@ -19109,7 +19340,56 @@ function bindFigureWorkspaceCardBody(card, renderBody) {
     if (card.open) ensureBody();
 }
 
+function renderReadingFigureCatalog(container, preview) {
+    const catalog = preview.figureCatalog;
+    const context = capturePanelContext();
+    const summary = document.getElementById('figureWorkspaceSummary');
+    if (summary) summary.textContent = catalog.figures.length ? `已发现 ${catalog.figures.length} 张图` : '';
+    renderFigureQuickNav([]);
+    if (!catalog.figures.length) {
+        container.appendChild(createWorkspaceElement('div', 'workspace-empty', '当前正文暂未识别到图。'));
+        return;
+    }
+    for (const figure of catalog.figures) {
+        const card = createWorkspaceElement('details', 'workspace-figure-card');
+        card.classList.toggle('is-supplemental', figure.isSupplemental);
+        card.dataset.figureId = figure.figureId;
+        card.open = figureExpansionState.get(figure.figureId) === true;
+        card.addEventListener('toggle', () => {
+            if (!card.isConnected || card.open === Boolean(figureExpansionState.get(figure.figureId))) return;
+            readingFigureExpansionChoices.add(figure.figureId);
+            figureExpansionState.set(figure.figureId, card.open);
+        });
+        const header = createWorkspaceElement('summary', 'workspace-figure-summary');
+        const badge = createWorkspaceElement('button', 'workspace-figure-summary-heading', figure.figureLabel);
+        badge.type = 'button';
+        badge.dataset.figureBadge = figure.figureId;
+        badge.dataset.catalogDocument = catalog.documentIdentity;
+        badge.dataset.catalogSequence = String(catalog.sequence);
+        badge.title = `${figure.figureLabel} · 悬停预览，单击定位原图`;
+        badge.addEventListener('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (readingNavigationPreview !== preview || !isCurrentPanelContext(context)) return;
+            const focused = await focusWorkspaceSource({
+                kind: 'html-reading-figure', figureId: figure.figureId, url: preview.url,
+                documentIdentity: catalog.documentIdentity, sequence: catalog.sequence
+            }, context).catch(() => false);
+            if (!focused && readingNavigationPreview === preview && isCurrentPanelContext(context)) {
+                showStatus('当前页面暂时无法定位这幅图。', 'error');
+            }
+        });
+        header.append(badge, createWorkspaceElement('span', 'workspace-figure-summary-conclusion', figure.figureTitle));
+        card.appendChild(header);
+        bindFigureWorkspaceCardBody(card, () => {
+            if (figure.caption) card.appendChild(createWorkspaceElement('p', 'workspace-figure-caption', figure.caption));
+        });
+        container.appendChild(card);
+    }
+}
+
 let figurePaneRenderPending = false;
+let pendingFigureCatalogRead = null;
 function renderFigureWorkspaceSnapshot(
     snapshot = currentWorkspaceSnapshot,
     { coordinated = false } = {}
@@ -19129,8 +19409,21 @@ function renderFigureWorkspaceSnapshot(
     container.classList.remove('is-caption-mode');
     disposeSupplementalPlacementBindings();
     container.replaceChildren();
-    if(snapshot?.readingContentType==='web'){renderWebMediaWorkspace(container,snapshot);return;}
     const figures = Array.isArray(snapshot?.figures?.figures) ? snapshot.figures.figures : [];
+    const catalog = readingNavigationPreview?.figureCatalog;
+    const catalogOnly = !figures.length && snapshot?.readingContentType !== 'web' && Boolean(catalog) &&
+        (!snapshot || snapshot.figures?.inventoryReady === false || catalog.figures.length > 0);
+    const tools = document.getElementById('figuresModuleTools');
+    if (tools && tools.hasAttribute('data-reading-catalog') !== catalogOnly) {
+        tools.toggleAttribute('data-reading-catalog', catalogOnly);
+        for (const control of tools.children) {
+            if (control.id !== 'refreshFigureInventory') control.inert = catalogOnly;
+        }
+    }
+    if (snapshot?.readingContentType === 'web') return renderWebMediaWorkspace(container, snapshot);
+    if (catalogOnly) {
+        return renderReadingFigureCatalog(container, readingNavigationPreview);
+    }
     const figureWorkspaceDraft = snapshot?.figures?.draft ||
         snapshot?.figureWorkspaceDraft || null;
     const snapshotStatus = snapshot?.figures?.status || null;
@@ -19140,12 +19433,15 @@ function renderFigureWorkspaceSnapshot(
     const figureProgress = new Map(getFigureProgressEntries(liveStatus)
         .map(progress => [String(progress?.figureId || ''), progress])
         .filter(([figureId]) => Boolean(figureId)));
+    const stopped = articleInitializationState?.paused && isCurrentPanelContext(articleInitializationState.context);
+    const loadingInventory = !figures.length && !stopped && (!snapshot || snapshot.figures?.inventoryReady === false ||
+        (pendingFigureCatalogRead && isCurrentPanelContext(pendingFigureCatalogRead)));
     const summary = document.getElementById('figureWorkspaceSummary');
     if (summary) {
         const supplemental = figures.filter(figure => figure.isSupplemental).length;
         summary.textContent = figures.length
             ? `\u5df2\u53d1\u73b0 ${figures.length} \u5f20\u56fe\uff08${supplemental} \u5f20\u8865\u5145\u56fe\uff09`
-            : snapshot?.figures?.inventoryReady === false
+            : loadingInventory
                 ? '正在读取论文图片目录…' : '当前原文未发现图片目录';
     }
     // 论文级提取已移至文献笔记；解图页只保留 Figure、Panel 与机制内容。
@@ -19160,7 +19456,8 @@ function renderFigureWorkspaceSnapshot(
     appendHistoricalFigureRecords(container, { figures: snapshot?.figures?.historicalFigures || [], draft: figureWorkspaceDraft });
     if (!figures.length) {
         container.appendChild(createWorkspaceElement(
-            'div', 'workspace-empty', '\u6682\u672a\u8bc6\u522b\u5230\u56fe\uff1b\u8bf7\u5237\u65b0\u8bba\u6587\u5de5\u4f5c\u533a\u540e\u91cd\u8bd5\u3002'
+            'div', 'workspace-empty', loadingInventory ? '正在读取论文中的图号和图注…'
+                : stopped ? '图目录未能载入，可用大纲刷新重试。' : '当前正文暂未识别到图。'
         ));
         renderFigureQuickNav([]);
         figureSelectedIds.clear();
@@ -19534,6 +19831,7 @@ function reconcileArticleWorkspaceSnapshot(current, incoming) {
 function renderArticleWorkspaceSnapshot(snapshot) {
     snapshot = reconcileArticleWorkspaceSnapshot(currentWorkspaceSnapshot, snapshot);
     currentWorkspaceSnapshot = snapshot || null;
+    globalThis.BrevessUnifiedReading?.scheduleRefresh?.();
     readingNavigationPreview = null;
     activeReadingTicket = null;
     void syncSharedHighlightNoteControls();
@@ -19542,7 +19840,7 @@ function renderArticleWorkspaceSnapshot(snapshot) {
     );
     const status = document.getElementById('articleNavigationStatus');
     const title = document.getElementById('sidePanelPaperTitle');
-    const statusText = document.getElementById('sidePanelDocumentStatusText');
+    const statusText = document.getElementById('sidePanelDocumentLabel');
     if (title) { title.textContent = snapshot?.title || t('当前页面'); title.setAttribute('translate', 'no'); }
     const publisher = t(({ 'pdf-workspace': 'PDF 文献', generic: '网页文献' })[snapshot?.publisherFamily]
         || snapshot?.publisherFamily || '网页文献');
@@ -19559,8 +19857,6 @@ function renderArticleWorkspaceSnapshot(snapshot) {
     const connectionStatus = document.getElementById('sidePanelDocumentStatus');
     connectionStatus?.classList.remove('is-error');
     connectionStatus?.classList.add('is-ready');
-    const retry = document.getElementById('retryArticlePreparation');
-    if (retry) retry.hidden = true;
     renderArticleNavigationTree(snapshot);
     const prior=document.getElementById('paperEditionSummaries');
     const open=prior?.open === true;
@@ -19594,7 +19890,7 @@ function renderArticleWorkspaceSnapshot(snapshot) {
 function renderOfflineArticleReadOnlyState(snapshot = currentWorkspaceSnapshot) {
     document.getElementById('offlineArticleReadOnlyNotice')?.remove();
     if (!activePanelTabContext.offlineMode) return;
-    const status = document.getElementById('sidePanelDocumentStatusText');
+    const status = document.getElementById('sidePanelDocumentLabel');
     if (status) { status.dataset.layoutStatusBase = '本机原文'; status.textContent = '本机原文 · 可继续研读'; }
 }
 
@@ -20379,7 +20675,8 @@ function createArticleChatCitationFocusTarget(item, verification, snapshot) {
             sectionPath: verification.target.sectionPath || item?.sectionPath,
             quote: item?.quote || '',
             support: item?.support || '',
-            documentHash: item?.documentHash || snapshot?.documentHash || ''
+            documentHash: item?.documentHash || snapshot?.documentHash || '',
+            documentId: item?.documentId || '', sourcePageUrl: item?.sourcePageUrl || ''
         },
         documentRevision: Number(snapshot?.revision) || 0
     };
@@ -20391,14 +20688,15 @@ function articleChatCitationStatusText(
     precision = '',
     pageNumber = 0
 ) {
-    if (status === 'cross-format') return '在当前原文中定位引文';
+    if (status === 'cross-format') return '引自同一文献的另一版本，点击在当前原文中核对';
     if (status === 'degraded' && precision === 'page-only') {
         return pageNumber > 0
             ? `待核验：仅可定位到第 ${pageNumber} 页（页级证据）`
             : '待核验：仅可进行页级定位';
     }
     if (status === 'ambiguous') return '待核验：原文中存在多个相同或近似位置';
-    if (status === 'stale') return '待核验：正文版本已经变化';
+    if (status === 'stale') return reason === 'DOCUMENT_REVISION_CHANGED'
+        ? '待核验：正文更新后未找到这处引文' : '待核验：正文版本已经变化';
     if (reason === 'SOURCE_ANCHOR_MISSING') return '跳转失败：原文位置当前不可见';
     return '待核验：没有找到唯一对应的原文段落';
 }
@@ -20416,7 +20714,7 @@ function applyArticleChatCitationState(button, verification, citationNumber = 1,
     button.dataset.rebound = String(verification?.rebound === true);
     button.dataset.citationFocusable = String(focusable);
     button.disabled = !focusable;
-    button.textContent = status === 'verified'
+    button.textContent = status === 'cross-format' ? '跨版本·' + citationNumber : status === 'verified'
         ? String(citationNumber)
         : status === 'degraded' && verification?.precision === 'page-only'
             ? '页级·待核验' : '待核验';
@@ -21901,13 +22199,19 @@ function withPreparationDeadline(promise, timeoutMs = 60000, onTimeout = () => {
 
 function renderArticleConnectionStage(message, title = '') {
     const paperTitle = document.getElementById('sidePanelPaperTitle');
-    const statusText = document.getElementById('sidePanelDocumentStatusText');
+    const statusText = document.getElementById('sidePanelDocumentLabel');
     const connectionStatus = document.getElementById('sidePanelDocumentStatus');
     if (paperTitle && title) { paperTitle.textContent = title; paperTitle.setAttribute('translate', 'no'); }
-    if (statusText) statusText.textContent = message;
+    if (statusText) { statusText.textContent = message; statusText.parentElement.title = message; }
     connectionStatus?.classList.remove('is-error', 'is-ready');
-    const retry = document.getElementById('retryArticlePreparation');
-    if (retry) retry.hidden = true;
+}
+
+function showPdfBookmarkPreview(preview) {
+    if (!activePanelTabContext.pdfMode || !activePanelTabContext.activated || !preview?.nodes?.length ||
+        preview.url !== activePanelTabContext.url || !preview.documentHash ||
+        currentWorkspaceSnapshot?.nodes?.length || currentPdfSemanticNavigation?.sections?.length) return;
+    readingNavigationPreview = preview;
+    renderArticleNavigationTree(preview);
 }
 
 function renderNativePdfReadingBaseline(pdfWorkspace = {}, tab = {}) {
@@ -21940,34 +22244,38 @@ function renderNativePdfReadingBaseline(pdfWorkspace = {}, tab = {}) {
     return snapshot;
 }
 
+function articleReadReason(error) {
+    const reason = error?.reasonCode || error?.code || error?.message;
+    if (reason === 'PDF_READING_RECORDS_TIMEOUT') return 'PDF 大纲可用，阅读记录载入超时';
+    if (reason === 'ARTICLE_BROWSER_LOADING' || reason === 'ARTICLE_BODY_PENDING') return t('等待正文加载');
+    if (reason === 'ARTICLE_BODY_UNSTABLE' || reason === 'ARTICLE_SOURCE_CONTEXT_CHANGED' || reason === 'ARTICLE_SOURCE_CHANGED_DURING_READ') return t('等待正文更新完成');
+    if (reason === 'ARTICLE_BODY_UNAVAILABLE') return t('暂未找到可读正文');
+    if (reason === 'ARTICLE_PREPARATION_TIMEOUT') return t('正文读取超时');
+    if (reason === 'ARTICLE_RECEIVER_RECONNECT' || String(reason).includes('CONTENT_SCRIPT_')) return t('网页读取连接未就绪');
+    return t('网页结构读取失败');
+}
+
 function renderArticleConnectionFailure(error) {
     prepareState = 'idle';
     const paperTitle = document.getElementById('sidePanelPaperTitle');
-    const statusText = document.getElementById('sidePanelDocumentStatusText');
+    const statusText = document.getElementById('sidePanelDocumentLabel');
     const connectionStatus = document.getElementById('sidePanelDocumentStatus');
-    const retry = document.getElementById('retryArticlePreparation');
     const outline = globalThis.BrevessUnifiedReading?.liveVersion?.()?.state;
-    const updating = error?.code === 'ARTICLE_PAGE_LOADING';
-    if (paperTitle) { paperTitle.textContent = currentWorkspaceSnapshot?.title || outline?.title || t('当前论文'); paperTitle.setAttribute('translate', 'no'); }
+    const updating = (error?.code === 'ARTICLE_PAGE_LOADING' || error?.code === 'ARTICLE_BODY_UNAVAILABLE') && !articleInitializationState?.paused;
+    const readablePdf = activePanelTabContext.pdfMode && readingNavigationPreview?.pdfBookmarkPreview &&
+        readingNavigationPreview.paragraphs?.length && error?.reasonCode === 'PDF_READING_RECORDS_TIMEOUT';
+    const readableHtml = !activePanelTabContext.pdfMode && readingNavigationPreview?.figureCatalog?.figures?.length &&
+        error?.code === 'ARTICLE_PREPARATION_TIMEOUT';
+    if (paperTitle) { paperTitle.textContent = currentWorkspaceSnapshot?.title || readingNavigationPreview?.title || outline?.title || t('当前论文'); paperTitle.setAttribute('translate', 'no'); }
     if (statusText) {
-        const loadingMessage = {
-            ARTICLE_BROWSER_LOADING: '页面正在加载，完成后自动更新',
-            ARTICLE_BODY_UNSTABLE: '正文正在加载，稳定后自动更新',
-            ARTICLE_SOURCE_CHANGED_DURING_READ: '正文已更新，正在重新读取',
-            ARTICLE_SOURCE_CONTEXT_CHANGED: '正文已更新，正在重新读取'
-        }[error?.reasonCode] || '正文正在加载，完成后自动更新';
-        statusText.textContent = updating
-            ? loadingMessage
-            : error?.code === 'ARTICLE_PREPARATION_TIMEOUT'
-            ? (outline?.rows?.length ? '大纲可用，完整阅读数据连接超时' : '读取连接超时，可重新提取')
-            : '提取失败：' + String(error?.message || '未识别到正文');
+        statusText.textContent = readableHtml ? '大纲和图目录可用，阅读记录载入超时，可点大纲刷新' :
+            readablePdf ? 'PDF 正文和大纲可用，阅读记录载入超时，可点大纲刷新' : updating ? articleReadReason(error) :
+            (articleInitializationState?.paused ? t('自动重试已暂停，点大纲刷新') : articleReadReason(error));
+        statusText.parentElement.title = articleReadReason(error);
     }
     connectionStatus?.classList.remove('is-ready');
-    connectionStatus?.classList.toggle('is-error', !updating);
-    if (retry) {
-        retry.hidden = Boolean(updating);
-        retry.disabled = false;
-    }
+    connectionStatus?.classList.toggle('is-error', !updating && !readablePdf && !readableHtml);
+    if (articleInitializationState?.paused && activeWorkspaceView === 'figures') renderFigureWorkspaceSnapshot();
     updateApplyButton();
 }
 
@@ -22048,6 +22356,8 @@ async function refreshArticleWorkspace(options = {}) {
     if (workspaceRefreshInFlight?.signal?.aborted) workspaceRefreshInFlight = null;
     const panelContext = options.panelContext || capturePanelContext();
     if (!isCurrentPanelContext(panelContext)) return null;
+    const owner = typeof articleInitializationState === 'undefined' ? null : articleInitializationState;
+    if (owner?.paused && isCurrentPanelContext(owner.context) && !signal && !options.announce) return currentWorkspaceSnapshot;
     const key = JSON.stringify([panelContext.tabId, panelContext.key, panelContext.tabContextSequence]);
     const pending = workspaceRefreshInFlight;
     // A preparation owns its cancellation and UI generation. It cannot inherit
@@ -22089,7 +22399,15 @@ async function refreshArticleWorkspace(options = {}) {
             return refreshArticleWorkspace({ ...options, panelContext, sourceRecovery: false,
                 sourceRecoveryAttempted: true, forceRefresh: true });
         }
-        if (!result && options.throwOnError && entry.error) throw entry.error;
+        if (!result && entry.error) {
+            if (options.throwOnError) throw entry.error;
+            if (!signal && !options.sourceRecovery && !options.sourceRecoveryAttempted && isCurrentPanelContext(panelContext) &&
+                !articleInitializationState?.reading && !articleInitializationState?.paused) {
+                queueMicrotask(() => {
+                    if (isCurrentPanelContext(panelContext)) void initializeCurrentArticle({previousFailure: entry.error, refreshOnly: Boolean(currentWorkspaceSnapshot)});
+                });
+            }
+        }
         return result;
     }
     finally {
@@ -22134,7 +22452,7 @@ async function performArticleWorkspaceRefresh({
             if (!isCurrent()) return null;
         }
         const outlineVersion = globalThis.BrevessUnifiedReading?.liveVersion?.();
-        const navigationTicket = /^https?:/u.test(panelContext.url || '') && !panelContext.pdfMode && !panelContext.offlineMode
+        const navigationTicket = (panelContext.pdfMode || /^https?:/u.test(panelContext.url || '')) && !panelContext.offlineMode
             ? crypto.randomUUID() : null;
         if (navigationTicket) activeReadingTicket = navigationTicket;
         const response = await sendTabMessage(panelContext.tabId, {
@@ -22147,8 +22465,7 @@ async function performArticleWorkspaceRefresh({
             if (response?.code === 'ARTICLE_SOURCE_REFRESH_DEFERRED' && response.deferred === true) {
                 articleSourceRefreshPending = { key: panelContext.key, operationId: response.operationId,
                     epoch: response.epoch, workspaceLifecycle: response.workspaceLifecycle };
-                const status = document.getElementById('articleNavigationStatus');
-                if (status) status.textContent = '正文已更新，当前解图完成后刷新。';
+                if (isCurrent()) renderArticleConnectionStage(t('正文已更新，当前解图完成后刷新。'));
                 return currentWorkspaceSnapshot;
             }
             const error = new Error(response?.error || '当前页面结构不可用');
@@ -22222,18 +22539,7 @@ async function performArticleWorkspaceRefresh({
             scheduleActiveTabContextSync();
             error = Object.assign(new Error('正在重新连接当前网页…'), {code: 'ARTICLE_PAGE_LOADING', reasonCode: 'ARTICLE_RECEIVER_RECONNECT'});
         }
-        const status = document.getElementById('articleNavigationStatus');
-        if (error?.code === 'ARTICLE_PAGE_LOADING') {
-            readingNavigationPreview = null;
-            if (status) status.textContent = t('正文正在更新，准备好后会自动显示。');
-            if (!currentWorkspaceSnapshot) renderArticleConnectionFailure(error);
-        } else if (status) {
-            status.textContent = '读取失败：' + error.message;
-            if (error?.code === 'ARTICLE_BODY_UNAVAILABLE') renderArticleConnectionFailure(error);
-        }
         onError(error);
-        if (announce) showStatus(error.message,
-            error?.code === 'ARTICLE_PAGE_LOADING' ? 'info' : 'error');
         return null;
     }
 }
@@ -22381,7 +22687,7 @@ async function probeCurrentArticleArchive({ pristineBaselineProof = null } = {})
         return probe;
     } catch (error) {
         setArticleArchivePrompt(null);
-        const statusText = document.getElementById('sidePanelDocumentStatusText');
+        const statusText = document.getElementById('sidePanelDocumentLabel');
         if (statusText && error.code === 'INVALID_JSON_ASSET') {
             statusText.textContent = '本地文献档案已损坏，可重新分析后覆盖保存';
         }
@@ -23151,8 +23457,8 @@ function exportEnhancedSnapshotToZotero() {
             if (response.imported) {
                 const target = response.collectionName || response.libraryName || '当前文库';
                 showStatus(
-                    `已保存到 Zotero「${target}」：按原网页排版保留快照，内嵌 ${imageCount} 张高清原图，` +
-                    `图解与全文问答已分别保存为两个子笔记` +
+                    `已保存到 Zotero「${target}」：${response.reused ? '快照已附到同 DOI 的现有条目' : '已新建期刊论文并附上快照'}，内嵌 ${imageCount} 张高清原图，` +
+                    `已保存 ${response.notesAttached || 0} 则子笔记` +
                     (missing ? `；${missing} 张 Figure 未能获取原图` : '') + fidelityNotice,
                     missing || resourcesMissing || warningCount ? 'warning' : 'success'
                 );
@@ -23256,8 +23562,15 @@ function directorySyncFailureMessage(result = {}) {
 async function saveCurrentArticleWorkspace() {
     const choiceContext=capturePanelContext();
     if(articleWorkspaceSaveGuard.isPending())return;
-    const storageChoice = choiceContext.pdfMode ? { page: true }
-        : await globalThis.BrevessWorkspaceChoices.choose('save');
+    const storageChoice = await globalThis.BrevessWorkspaceChoices.choose('save',{
+        pdf:choiceContext.pdfMode,title:currentWorkspaceSnapshot?.title,
+        legacyOptions:async()=> (await sendLlmMessage({type:'LOCAL_READING_LIBRARY_QUERY',kind:'articles',scope:'all',page:1,pageSize:1})).availableTags||[],
+        async aliases(){
+            const response=await sendTabMessage(choiceContext.tabId,{action:'ensureArticleWorkspace',persist:false},{expectedUrl:choiceContext.url});
+            if(!response?.success||!isCurrentPanelContext(choiceContext))throw Error('当前文档已切换');
+            return BrevessLibraryCatalog.libraryCatalogIdentityAliases({doi:response.workspace?.doi,sourceDocuments:[response.workspace]});
+        }
+    });
     if(!storageChoice||!isCurrentPanelContext(choiceContext))return;
     if (articleWorkspaceSaveGuard.isPending()) {
         return articleWorkspaceSaveGuard.run(() => undefined);
@@ -23280,7 +23593,7 @@ async function saveCurrentArticleWorkspace() {
                 ? activePanelTabContext.activated && activePanelTabContext.key === panelContext.key
                 : isCurrentPanelContext(panelContext)
         };
-        let saved = null;
+        let saved = null,classificationError='';
         let activeStage = 'permission';
         if (!sourceTab.isCurrent()) return;
         if (button) {
@@ -23301,7 +23614,7 @@ async function saveCurrentArticleWorkspace() {
             const directPermission = await resolveArticleWorkspaceDirectoryPermission(
                 permissionTicket
             );
-            if (!panelContext.pdfMode && directPermission !== 'granted') {
+            if (!panelContext.pdfMode && !['granted','unconfigured'].includes(directPermission)) {
                 throw new Error(directPermission === 'unconfigured'
                     ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
                     : '未获得本地文件夹读写权限；请再次点击保存并允许访问');
@@ -23321,7 +23634,7 @@ async function saveCurrentArticleWorkspace() {
                 permissionOnly: true
             }) : { permission: directPermission };
             const browserOnly = permission.permission !== 'granted';
-            if (browserOnly && !panelContext.pdfMode) {
+            if (browserOnly && !panelContext.pdfMode && permission.permission !== 'unconfigured') {
                 throw new Error(permission.permission === 'unconfigured'
                     ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
                     : '未获得本地文件夹读写权限，请再次点击并允许访问');
@@ -23340,8 +23653,21 @@ async function saveCurrentArticleWorkspace() {
             if (!saved?.success) {
                 throw new Error(saved?.error || '当前论文工作区保存失败');
             }
+            if(storageChoice.classification){
+                try{
+                    const actual=saved.workspace?.workspaceId||ensured.workspace.workspaceId;
+                    if(!actual||!storageChoice.classification.aliases.includes(actual))throw Error('来源身份已更新');
+                    await BrevessClassification.apply(storageChoice.classification);
+                }catch(error){classificationError=error.message;}
+            }
             if (browserOnly) {
                 if (!sourceTab.isCurrent()) return;
+                if(!panelContext.pdfMode){
+                    const incomplete=!!(saved.offlineSnapshot?.warning||saved.offlineSnapshot?.error||saved.warnings?.length);
+                    renderArticleWorkspaceSaveProgress({operationId,stage:'sync',status:incomplete?'warning':'done',browserOnly});
+                    showStatus(incomplete?'已保存到本机文献总库，部分离线内容未保存。':'已保存到本机文献总库。',incomplete?'warning':'success');
+                    return;
+                }
                 const attached = saved.offlineSnapshot?.source === 'pdf-attachment' && saved.offlineSnapshot.saved;
                 const incomplete = !attached || !!saved.warnings?.length;
                 renderArticleWorkspaceSaveProgress({ operationId, stage: 'sync', status: incomplete ? 'warning' : 'done', browserOnly });
@@ -23436,6 +23762,7 @@ async function saveCurrentArticleWorkspace() {
                 showStatus(`保存到本地文件夹失败：${error.message}`, 'error');
             }
         } finally {
+            if(classificationError&&sourceTab.isCurrent())showStatus('资料已保存，分类未写入：'+classificationError+'。可在文献总库中补充。','warning');
             if (button) {
                 button.disabled = false;
                 button.removeAttribute('aria-busy');
@@ -23449,9 +23776,11 @@ function applyRestoredSidePanelUiState(uiState = null) {
     restoreFigureOverviewExpansionState(uiState.figureOverviewExpansion);
     restoreNavigationUiState(uiState);
     if (Array.isArray(uiState.figureExpansion)) {
-        figureExpansionState.clear();
+        for (const id of figureExpansionState.keys()) {
+            if (!readingFigureExpansionChoices.has(id)) figureExpansionState.delete(id);
+        }
         uiState.figureExpansion.forEach(entry => {
-            if (Array.isArray(entry) && entry.length >= 2) {
+            if (Array.isArray(entry) && entry.length >= 2 && !readingFigureExpansionChoices.has(String(entry[0]))) {
                 figureExpansionState.set(String(entry[0]), entry[1] === true);
             }
         });
@@ -24017,12 +24346,15 @@ function setupArticleArchiveControls() {
 function setupAdapterDiagnosticControls() {
     document.getElementById('exportAdapterDiagnosticBundle')
         ?.addEventListener('click', exportAdapterDiagnosticBundle);
-    document.getElementById('retryArticlePreparation')
-        ?.addEventListener('click', () => void initializeCurrentArticle({ retry: true }));
 }
 
-async function initializeCurrentArticle({ retry = false } = {}) {
-    articleInitializationState?.controller?.abort();
+async function initializeCurrentArticle({ retry = false, previousFailure = null, refreshOnly = false, announce = false } = {}) {
+    const previous = articleInitializationState;
+    if (!retry && previous && isCurrentPanelContext(previous.context)) {
+        if (previous.paused) return null;
+        if (previous.reading) return previous.promise.then(() => currentWorkspaceSnapshot);
+    }
+    previous?.controller?.abort();
     const controller = new AbortController();
     const signal = controller.signal;
     const requestId = ++articlePreparationSequence;
@@ -24035,25 +24367,20 @@ async function initializeCurrentArticle({ retry = false } = {}) {
     const isCurrent = () => !signal.aborted && requestId === articlePreparationSequence &&
         isCurrentPanelContext(initialization.context);
 
-    const retryButton = document.getElementById('retryArticlePreparation');
-    if (retryButton) {
-        retryButton.hidden = true;
-        retryButton.disabled = true;
-    }
-    renderArticleConnectionStage(
-        retry ? '正在重新提取当前论文…' : '正在读取当前页面结构…',
-        retry ? (currentWorkspaceSnapshot?.title || '当前论文') : '正在连接当前论文…'
-    );
+    const readLimit = 3;
+    let failures = 0;
+    let waits = 0;
+    let firstRead = true;
+    if (!previousFailure) renderArticleConnectionStage(initialization.context.pdfMode
+        ? readingNavigationPreview?.paragraphs?.length ? 'PDF 正文已就绪，正在恢复阅读记录…' : '正在读取 PDF 文字索引…'
+        : t(retry ? '正在重新读取网页结构…' : '正在读取页面结构…'));
     try {
         let snapshot = null;
-        let retries = 0;
-        let timeouts = 0;
-        let reconnects = 0;
         initialization.reading = true;
         const slowNotice = setTimeout(() => {
-            if (isCurrent() && !currentWorkspaceSnapshot && !readingNavigationPreview) {
-                const rows = globalThis.BrevessUnifiedReading?.liveVersion?.()?.state?.rows;
-                renderArticleConnectionStage(rows?.length ? '已读取大纲，正在准备正文与阅读记录…' : '正在读取正文，页面加载后会自动更新…');
+            if (isCurrent() && firstRead && !failures && !waits && !currentWorkspaceSnapshot && !readingNavigationPreview) {
+                const outline = globalThis.BrevessUnifiedReading?.liveVersion?.()?.state?.rows;
+                renderArticleConnectionStage(t(outline?.length ? '已读取大纲，正在准备正文与阅读记录…' : '等待正文加载'));
             }
         }, 1500);
         try {
@@ -24061,48 +24388,82 @@ async function initializeCurrentArticle({ retry = false } = {}) {
                 initialization.sourceChanged = false;
                 const attempt = new AbortController();
                 const attemptSignal = AbortSignal.any([signal, attempt.signal]);
-                try {
-                    snapshot = await withPreparationDeadline(refreshArticleWorkspace({
-                        throwOnError: true, forceRefresh: retry && retries === 0,
-                        panelContext: initialization.context, signal: attemptSignal
-                    }), 60000, error => attempt.abort(error));
-                } catch (error) {
+                let delay;
+                let error = previousFailure;
+                previousFailure = null;
+                if (!error) {
+                    try {
+                        snapshot = await withPreparationDeadline(refreshArticleWorkspace({
+                            throwOnError: true, forceRefresh: retry && firstRead,
+                            announce: announce && firstRead, preserveUiState: refreshOnly,
+                            panelContext: initialization.context, signal: attemptSignal
+                        }), 60000, e => attempt.abort(e));
+                    } catch (e) { error = e; }
+                }
+                firstRead = false;
+                if (!isCurrent() || snapshot) break;
+                error ||= Object.assign(new Error('ARTICLE_WORKSPACE_READ_EMPTY'), {code: 'ARTICLE_WORKSPACE_READ_EMPTY'});
+                if (error.code === 'ARTICLE_PREPARATION_TIMEOUT' && initialization.context.pdfMode &&
+                    readingNavigationPreview?.pdfBookmarkPreview && readingNavigationPreview.paragraphs?.length) {
+                    error.reasonCode = 'PDF_READING_RECORDS_TIMEOUT';
+                }
+                const empty = error.code === 'ARTICLE_BODY_UNAVAILABLE';
+                let waiting = empty || error.code === 'ARTICLE_PAGE_LOADING' && error.reasonCode !== 'ARTICLE_RECEIVER_RECONNECT';
+                // Navigation can temporarily close the receiver before it sends a
+                // structured loading response. Check the bound tab on errors only.
+                if (!waiting) {
+                    const tab = await chrome.tabs.get(initialization.context.tabId).catch(() => null);
                     if (!isCurrent()) return null;
-                    if (error?.code === 'ARTICLE_PREPARATION_TIMEOUT') {
-                        if (++timeouts > 1) throw error;
-                    } else if (error?.code !== 'ARTICLE_PAGE_LOADING') throw error;
-                    if (error?.reasonCode === 'ARTICLE_RECEIVER_RECONNECT') {
-                        if (++reconnects >= 4) throw new Error('网页读取连接已断开，可重新连接。');
-                    } else reconnects = 0;
+                    if (tab?.status === 'loading') {
+                        waiting = true;
+                        error = {code: 'ARTICLE_PAGE_LOADING', reasonCode: 'ARTICLE_BROWSER_LOADING'};
+                    }
                 }
-                if (!snapshot && isCurrent()) {
-                    if (!currentWorkspaceSnapshot) renderArticleConnectionStage('正在读取正文，页面加载后会自动更新…');
-                    // A real source change wakes this attempt. The bounded backoff
-                    // also recovers when an update occurred just before subscribing.
-                    await new Promise(resolve => {
-                        const wake = () => {
-                            clearTimeout(timer);
-                            signal.removeEventListener('abort', wake);
-                            initialization.wake = null;
-                            resolve();
-                        };
-                        const timer = setTimeout(wake, Math.min(6000, 250 * 2 ** Math.min(retries++, 5)));
-                        initialization.wake = wake;
-                        signal.addEventListener('abort', wake, { once: true });
-                    });
+                if (waiting) {
+                    failures = 0;
+                    renderArticleConnectionStage(empty ? t('暂未发现正文，出现后会自动读取') : articleReadReason(error));
+                    delay = empty ? 30000 : Math.min(12000, 300 * 2 ** Math.min(waits++, 6));
+                } else {
+                    ++failures;
+                    const detail = [error.code, error.reasonCode, error.message].filter(Boolean);
+                    const reason = articleReadReason(error);
+                    const detailText = [...new Set(detail)].join(' · ');
+                    if (failures >= readLimit) {
+                        initialization.paused = true;
+                        recordSidePanelNotification(t('自动重试已暂停，点大纲刷新') + ' · ' + reason + ' · ' + detailText, 'error');
+                        throw error;
+                    }
+                    const status = t('自动重试') + ' ' + failures + '/' + (readLimit - 1) + ' · ' + reason;
+                    renderArticleConnectionStage(status);
+                    recordSidePanelNotification(status + ' · ' + detailText, 'error');
+                    delay = 600 * 3 ** (failures - 1);
                 }
+                // Source readiness can wake a wait. Ordinary DOM churn cannot skip a failure backoff.
+                await new Promise(resolve => {
+                    const wake = () => {
+                        clearTimeout(timer);
+                        signal.removeEventListener('abort', wake);
+                        initialization.wake = null;
+                        resolve();
+                    };
+                    const timer = setTimeout(wake, delay);
+                    if (waiting) initialization.wake = wake;
+                    signal.addEventListener('abort', wake, { once: true });
+                    if (signal.aborted || initialization.wake && initialization.sourceChanged) wake();
+                });
             }
         } finally {
             initialization.reading = false;
             clearTimeout(slowNotice);
         }
         if (!isCurrent()) return null;
-        // refreshArticleWorkspace already publishes this snapshot and restores
-        // its UI state. A second render repeats Figure work and background reads.
+        if (failures && snapshot) recordSidePanelNotification(t('已自动恢复网页读取'), 'success');
         const panelContext = initialization.context;
         if (initialization.sourceChanged) ensureArticleStructureRefreshCoordinator().enqueue(
             {type: 'ARTICLE_STRUCTURE_CHANGED'}, panelContext.tabId, panelContext
         );
+        if (refreshOnly) { initialization.ready = Boolean(snapshot); return snapshot; }
+        // The successful read already rendered the outline and restored its UI state.
         if (analysisMode !== 'llm') {
             void refreshManualAnnotationSummary(panelContext.tabId, { signal }).then(() => {
                 if (isCurrent()) requestMatchCounts();
@@ -24150,19 +24511,11 @@ async function initializeCurrentArticle({ retry = false } = {}) {
         initialization.error = error;
         if (requestId !== articlePreparationSequence ||
             !isCurrentPanelContext(initialization.context)) return null;
-        if (!currentWorkspaceSnapshot?.paragraphs?.length && !readingNavigationPreview) renderArticleConnectionFailure(error);
-        if (error?.code !== 'ARTICLE_BODY_UNAVAILABLE') {
-            const message = error?.code === 'ARTICLE_PREPARATION_TIMEOUT'
-                ? '完整阅读数据连接超时，可重新提取。' : String(error?.message || '当前页面结构不可用');
-            showStatus(message, 'error');
-        }
+        renderArticleConnectionFailure(error);
+        if (!initialization.paused) recordSidePanelNotification(String(error?.message || t('网页结构读取失败')), 'error');
         return null;
     } finally {
         finishInitialization(initialization.ready && isCurrent());
-        if (requestId === articlePreparationSequence &&
-            isCurrentPanelContext(initialization.context) && retryButton && retryButton.hidden) {
-            retryButton.disabled = false;
-        }
     }
 }
 
@@ -25127,9 +25480,9 @@ function decorateLiteratureNoteReferences(textarea, projection, createButton) {
     for (const old of preview.querySelectorAll('[data-note-source-id]')) {
         const id = old.dataset.noteSourceId;
         if (numbers.has(id)) {
-            const button = createButton(numbers.get(id), id, true);
-            button.contentEditable = 'false';
-            (old.closest('[data-note-citation-chip]') || old).replaceWith(button);
+            const chip = old.closest('[data-note-citation-chip]') || old;
+            const button = createButton(numbers.get(id), id, true, chip.matches('button[data-note-citation-chip]') ? chip : null);
+            if (button !== chip) chip.replaceWith(button);
             placed.add(id);
         }
     }
@@ -25173,14 +25526,21 @@ function decorateLiteratureNoteReferences(textarea, projection, createButton) {
     return placed;
 }
 
-function resolveLiteratureNoteSourceFocus(textarea, id, noteContext) {
+function resolveLiteratureNoteSourceFocus(textarea, id, noteContext, localOnly = false) {
     if (!isCurrentLiteratureNoteContext(noteContext)) return null;
-    const peer = noteContext.paperSources?.find(s=>s.noteCitations?.[id]);
+    const span = SciLLM.parseNoteSelectionId(id);
+    if (span) {
+        const owner = resolveLiteratureNoteSourceFocus(textarea,span.paragraphId,noteContext,true);
+        if (owner) return {verified:true,sectionTitle:owner.sectionTitle,
+            target:{kind:'literature-note-selection',selectionId:id}};
+    }
+    const peer = !localOnly && noteContext.paperSources?.find(s => s.noteCitations?.[id]);
     if (peer) {
-        const quote=peer.noteCitations[id];
+        const quote = peer.noteCitations[id];
         return {verified:false,sectionTitle:peer.format === 'pdf' ? 'PDF 原文' : '网页原文',
             target:{kind:'paper-quote',sourceHash:peer.documentHash,quote}};
     }
+    if (span) return null;
     if (/^pdf-paragraph:[0-9a-f]{16}$/.test(id)) {
         const storedEvidence = literatureNoteDocumentState?.fieldEvidenceByTemplate
             ?.[literatureNoteDocumentState?.templateId]?.[textarea.dataset.literatureNoteField];
@@ -25238,20 +25598,20 @@ function renderLiteratureNoteSourceList(textarea, projection) {
     }));
     const noteContext = captureLiteratureNoteContext();
     const findTarget = id => resolveLiteratureNoteSourceFocus(textarea, id, noteContext);
-    const createSourceButton = (number, id, inline = false) => {
+    const createSourceButton = (number, id, inline = false, existing = null) => {
         const paragraph = findTarget(id);
-        const button = document.createElement('button');
+        const button = existing || document.createElement('button');
         button.type = 'button';
         button.className = 'literature-note-html-source literature-note-source-square';
         button.dataset.noteSourceId = id;
         button.disabled = !paragraph;
-        button.textContent = String(number);
-        const label = `来源 ${number} · ` + (paragraph
-            ? `${String(paragraph.sectionTitle || '正文').slice(0, 120)}（引文待核验）`
+        if (button.textContent !== String(number)) button.textContent = String(number);
+        const label = '来源 '+number+' · '+(paragraph
+            ? String(paragraph.sectionTitle || '正文').slice(0,120)+(paragraph.verified ? '' : '（引文待核验）')
             : '位置待核验');
         button.title = label;
         button.setAttribute('aria-label', label);
-        button.addEventListener('click', async () => {
+        button.onclick = async () => {
             const current = findTarget(id);
             if (!current) {
                 button.disabled = true;
@@ -25267,27 +25627,11 @@ function renderLiteratureNoteSourceList(textarea, projection) {
             } finally {
                 if (button.isConnected) button.disabled = !findTarget(id);
             }
-        });
+        };
         if (!inline) return button;
-        const chip = document.createElement('span');
-        chip.className = 'literature-note-citation-chip';
-        chip.dataset.noteCitationChip = '';
-        chip.contentEditable = 'false';
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'literature-note-citation-remove';
-        remove.dataset.noteEditorUi = 'remove-citation';
-        remove.title = t('移除此处引文') + ' ' + number;
-        remove.setAttribute('aria-label', remove.title);
-        remove.append(SciLLM.createLiteratureNoteFormatIcon(document, 'remove'));
-        remove.addEventListener('mousedown', event => event.preventDefault());
-        remove.addEventListener('click', event => {
-            event.preventDefault();
-            event.stopPropagation();
-            literatureNoteEditors.get(textarea)?.removeCitation(chip);
-        });
-        chip.append(button, remove);
-        return chip;
+        button.dataset.noteCitationChip = '';
+        button.contentEditable = 'false';
+        return button;
     };
     const placed = decorateLiteratureNoteReferences(textarea, projection, createSourceButton);
     ids.forEach((number, id) => {
@@ -25423,12 +25767,41 @@ function renderLiteratureNoteDrawer() {
     literatureNoteDocumentState.templateId = template.id;
     literatureNoteDocumentState.valuesByTemplate ||= {};
     const values = literatureNoteDocumentState.valuesByTemplate[template.id] || {};
+    if (globalThis.BrevessNoteInserts?.retainCitationEditor?.(template.id,values)) return;
     const statuses = literatureNoteDocumentState.fieldStatusByTemplate?.[template.id] || {};
     const evidenceByField =
         literatureNoteDocumentState.fieldEvidenceByTemplate?.[template.id] || {};
     const sourceNumberRegistry = SciLLM.createLiteratureNoteSourceNumberRegistry?.({
         template, values, fieldEvidence: evidenceByField });
     initializeLiteratureNoteView(template.id);
+    const formKey = JSON.stringify([activePanelTabContext.key, captureLiteratureNoteContext().id,
+        template, templates.map(item => [item.id, item.name]), SciLLM.getInterfaceLanguage?.()]);
+    const inputs = fields.querySelectorAll('[data-literature-note-field]');
+    if (literatureNoteRenderedFormKey === formKey && inputs.length === template.fields.length && inputs.length) {
+        // The PDF reader publishes incremental snapshots while a field is being edited.
+        // Keep the same editing host so Chromium retains its child ranges and undo stack.
+        updateLiteratureNoteRenderedFields({
+            fields, templateId: template.id, state: literatureNoteDocumentState,
+            changedFields: template.fields.map(field => field.id), translate: t,
+            syncValue(input, value) {
+                const source = literatureNoteSourceEditors.get(input), editor = literatureNoteEditors.get(input);
+                if (!editor?.composing) {
+                    if (source) {
+                        if (source.canonicalValue() !== value) source.refresh(value);
+                        source.setSourceNumberRegistry(sourceNumberRegistry);
+                    } else if (input.value !== value) input.value = value;
+                    if (typeof editor?.rich === 'boolean' && editor.rich !== literatureNotePreviewing) editor.setPreview(literatureNotePreviewing);
+                    else editor?.refresh();
+                }
+                renderLiteratureNoteSourceList(input, source?.projection);
+                resizeLiteratureNoteTextarea(input);
+            }
+        });
+        renderLiteratureNoteViewToggle();
+        renderLiteratureNoteReviewNotice();
+        return;
+    }
+    literatureNoteRenderedFormKey = formKey;
     select.replaceChildren();
     templates.forEach(item => {
         const option = document.createElement('option');
@@ -26703,6 +27076,27 @@ function downloadBlob(blob, filename) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+async function downloadWebMediaImage(item) {
+    const context = captureFigureWorkspaceEditContext();
+    const media = item?.webMedia;
+    const isCurrent = () => isCurrentFigureBadgeContext(context) &&
+        currentWorkspaceSnapshot?.readingContentType === 'web' &&
+        currentWorkspaceSnapshot.figures?.figures?.some(figure =>
+            figure.figureId === item.figureId && figure.webMedia?.identity === media.identity);
+    if (media?.kind !== 'image' || !isCurrent()) throw Error('图片来源已变化，请刷新后重试');
+    const response = await SciLLM.sendTabMessageWithRecovery(chrome, context.tabId, {
+        action: 'webMediaAction', operation: 'download', figureId: item.figureId,
+        mediaIdentity: media.identity, workspaceTarget: buildFigureWorkspaceEditTarget(context)
+    });
+    if (!response?.success) throw Error(response?.error || '未能读取这张图片');
+    if (!isCurrent()) throw Error('页面已切换，请重新选择图片');
+    if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(response.dataUrl || '')) throw Error('图片文件无效');
+    const blob = await (await fetch(response.dataUrl)).blob();
+    if (!blob.size || !blob.type.startsWith('image/')) throw Error('图片文件无效');
+    if (!isCurrent()) throw Error('页面已切换，请重新选择图片');
+    downloadBlob(blob, response.filename);
 }
 
 let adapterDiagnosticExportPending = false;
@@ -30397,12 +30791,15 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
                     .some(materialId => recoveryMaterialIds.includes(materialId));
             });
             if (selectedFigureInputMode === 'vision' && activePanelTabContext.pdfMode) {
-                const unconfirmed = inventory.find(figure => figureIds.includes(figure.figureId) &&
+                const unconfirmed = inventory.filter(figure => figureIds.includes(figure.figureId) &&
                     figure.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete');
-                if (unconfirmed) {
-                    showStatus('请先核对完整图像页，保存后重新启动解图；尚未调用模型。', 'warning');
-                    openPdfFigureArtworkDialog(unconfirmed, document.activeElement || document.body);
-                    return { cancelled: true, notStarted: true };
+                for (const figure of unconfirmed) {
+                    const confirmed = await openPdfFigureArtworkDialog(figure, document.activeElement, {
+                        continueAnalysis: true, signal: outerIntent?.sourceController?.signal
+                    });
+                    if (!confirmed || !isCurrentPanelContext(submittedContext) || isSidebarOperationStopping(operationId)) {
+                        return { cancelled: true, notStarted: true };
+                    }
                 }
             }
             if (!figureIds.length) continue;
@@ -30887,6 +31284,10 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
             ? await requestFigureInputModeChoice({ figureLabel: figure?.figureLabel || figureId })
             : 'vision');
     if (!selectedFigureInputMode || !isCurrentPanelContext(panelContext)) return;
+    if (selectedFigureInputMode === 'vision' && figure?.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete') {
+        const confirmed = await openPdfFigureArtworkDialog(figure, document.activeElement, { continueAnalysis: true });
+        if (!confirmed || !isCurrentPanelContext(panelContext)) return;
+    }
     const intent = { module: 'figures', context: panelContext,
         operationId: `figure-${crypto.randomUUID()}`, documentId: record?.documentId || '',
         documentHash: record?.documentHash || '', busy: true, stopRequested: false, task: null };
@@ -32460,6 +32861,11 @@ function renderWebMediaWorkspace(container,snapshot) {
         getNote:figure=>snapshot.figures.draft?.figures?.[figure.figureId]?.overview?.note?.value||'',
         drafts,
         onLocate:figure=>request(figure,'locate'),onAnnotate:figure=>request(figure,'annotate'),
+        onOriginalPreview: figure => request(figure, 'previewOriginal'),
+        onDownload: figure => {
+            if (!isCurrentPanelContext(panelContext)) throw Error('页面已切换');
+            return downloadWebMediaImage(figure);
+        },
         onSaveNote:async(figure,value)=>{const response=await request(figure,'note',{value,expectedRevision:context.draftRevision});if(response.draft&&Number(response.draft.revision)>=Number(currentWorkspaceSnapshot?.figures?.draft?.revision||0)){currentWorkspaceSnapshot.figures.draft=response.draft;setTimeout(()=>{if(isCurrentPanelContext(panelContext))figureWorkspaceRenderCoordinator.request(currentWorkspaceSnapshot);},0);}},
         onAsk:async figure=>{
             if(articleChatAttachments.length>=4)throw Error('每轮最多添加4个附件，请先移除一个');
@@ -32475,5 +32881,3 @@ function renderWebMediaWorkspace(container,snapshot) {
         }
     });
 }
-
-document.getElementById('dismissNotificationHistory')?.addEventListener('click', event => { const menu = event.currentTarget.closest('details'); menu.open = false; menu.querySelector('summary').focus(); });

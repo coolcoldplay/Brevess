@@ -472,10 +472,11 @@
         // A manual click must still mean "read" while the deferred selection
         // handler is only finding out whether automatic playback is enabled.
         if (!automatic) progress(operation, 'loading');
-        const settings = await send({ type: 'TTS_GET_PUBLIC_SETTINGS' }, operation);
+        const settings = await send({ type: 'TTS_GET_PUBLIC_SETTINGS', automatic:operation.automatic }, operation);
         if (!currentOperation(operation)) return false;
         if (automatic && settings?.autoPlay !== true) { stop(); return false; }
         if (!current(operation)) { stop(); return false; }
+        if (settings?.localOnly) operation.localOnly = true;
         operation.mode = operation.localOnly ? 'browser' : settings?.mode || 'browser';
         if (operation.mode === 'browser') {
           await prepareBrowser(operation, operation.localOnly ? { speed: settings?.speed } : settings);

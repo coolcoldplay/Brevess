@@ -349,7 +349,7 @@
         },
         {
           "file": "native/core/agent-connection-ui.js",
-          "sha256": "b1105c49f4a4769cbf0814f7fef7bebd0c3b717f93baddbfea20ed048262ba7e"
+          "sha256": "6b1909803e75f94554d3438a18cbed2a0c313513a09a56b3d60482e89e9dc494"
         },
         {
           "file": "native/core/manual-evidence-block-editor.js",
@@ -845,7 +845,7 @@
         },
         {
           "file": "native/core/agent-connection-ui.js",
-          "sha256": "b1105c49f4a4769cbf0814f7fef7bebd0c3b717f93baddbfea20ed048262ba7e"
+          "sha256": "6b1909803e75f94554d3438a18cbed2a0c313513a09a56b3d60482e89e9dc494"
         },
         {
           "file": "native/core/agent-module-client.js",
@@ -1164,8 +1164,8 @@
       "sha256": "3e9ceaa870645f6b276c768dc59e4de0aeb155fe62f179b5da68dae86965b4c9"
     },
     {
-      "file": "bundles/runtime-d6343caa411e78a8.js",
-      "sha256": "d6343caa411e78a85bd0bb3eb4bf4006dcf7bde202d3ff2b620a0e309567d245"
+      "file": "bundles/runtime-fbd22c2ebf7491c1.js",
+      "sha256": "fbd22c2ebf7491c18c3ba6943d681044c0230ba314ff4e3c9f4a28a3cdc75c93"
     },
     {
       "file": "bundles/runtime-f7fa26a75f388205.js",
@@ -1185,7 +1185,7 @@
     },
     {
       "file": "popup.html",
-      "sha256": "33d53c81a19dcc8b4fbb68046441b50949dd89f2cfd9279062d3905b55083c63"
+      "sha256": "da0a0721852484914a58aebdf0a61d6dc91da366af0591eb079b716d1e402c8b"
     },
     {
       "file": "bundles/runtime-6166b5120d2a9a24.js",
@@ -1208,12 +1208,12 @@
       "sha256": "52b6183309a3e78f4847b16151976e179beb09a7a139ab9e7028ff9dfc3e3ff6"
     },
     {
-      "file": "bundles/runtime-0d357dd1214bc8c3.js",
-      "sha256": "0d357dd1214bc8c386948bc8ecfd6f75755e9a7a082c175a6885777780e0b354"
+      "file": "bundles/runtime-ec1ab7aeafc9557e.js",
+      "sha256": "ec1ab7aeafc9557e7f8f023b2e5d6e9f28d2a8f8fbaa9a454e2642e71d7244f7"
     },
     {
       "file": "workbench/index.html",
-      "sha256": "7dc096770f9834414be4b24e9e8825e0a417339158069c50fe842d240d1d430f"
+      "sha256": "5dc541f695c177c711f0db31ff1ef363e9ec531161324816baab73515c53d84b"
     },
     {
       "file": "bundles/runtime-7d2ddc8e7f90bb1f.js",

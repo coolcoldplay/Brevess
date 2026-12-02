@@ -1156,7 +1156,12 @@ Object.assign(entries,{
   '课题已切换，请重新打开管理窗口':'The project changed. Reopen the management dialog.',
   '课题已切换，请重新打开回收站':'The project changed. Reopen the recycle bin.',
   '对象已移除，请重新打开':'The item was removed. Reopen the dialog.',
-  '创建失败，请重试':'Creation failed. Please retry.'
+  '创建失败，请重试':'Creation failed. Please retry.',
+  '标签筛选':'Filter by tag','搜索标签':'Search tags','当前范围暂无标签':'No tags in this view','没有匹配的标签':'No matching tags',
+  '保存课题':'Save project','加入课题待读':'Add to a project reading list','加入待读':'Add to reading list','新建课题…':'New project…',
+  '在文献总库查看':'View in library','所选课题已移除':'The selected project has been removed.',
+  '此文献存在 DOI 或 PMID 冲突，请先在总库核对。':'Check the conflicting DOI or PMID in the library before adding this paper.',
+  '此文献已从总库移除，请先在总库恢复条目。':'Restore the removed library item before adding this paper.'
 });
 return {entries,patterns,templates};
 });

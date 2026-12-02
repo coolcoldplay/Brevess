@@ -31,6 +31,7 @@
     'core/article-preindex.js',
     'core/abbreviation-extractor.js',
     'core/article-chat-citations.js',
+    'core/literature-note-sources.js',
     'core/article-chat-attachments.js',
     'core/article-chat.js',
     'core/agent-setup-prompt.js',
@@ -49,6 +50,7 @@
     'core/figure-source-lease.js',
     'core/figure-viewer.js',
     'core/figure-magnifier.js',
+    'core/private-editor-client.js',
     'core/web-media.js',
     'core/figure-annotations.js',
     'core/figure-annotation-ui.js',
@@ -118,8 +120,23 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.2-reading-tools-r14';
+    '1.0.2-reading-tools-r29';
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    '1.0.2-reading-tools-r28',
+    '1.0.2-reading-tools-r27',
+    '1.0.2-reading-tools-r26',
+    '1.0.2-reading-tools-r25',
+    '1.0.2-reading-tools-r24',
+    '1.0.2-reading-tools-r23',
+    '1.0.2-reading-tools-r22',
+    '1.0.2-reading-tools-r21',
+    '1.0.2-reading-tools-r20',
+    '1.0.2-reading-tools-r19',
+    '1.0.2-reading-tools-r18',
+    '1.0.2-reading-tools-r17',
+    '1.0.2-reading-tools-r16',
+    '1.0.2-reading-tools-r15',
+    '1.0.2-reading-tools-r14',
     '1.0.2-reading-tools-r13',
     '1.0.2-reading-tools-r12',
     '1.0.2-reading-tools-r11',
@@ -469,7 +486,8 @@
       }
       // Reloading the extension leaves DOM attributes in existing tabs. A
       // fresh isolated world can take over without reloading the user's page.
-      if (liveRevision === '1.0.2-reading-tools-r13') {
+      if (CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision) &&
+          liveRevision.startsWith('1.0.2-reading-tools-r')) {
         const [world] = await chromeApi.scripting.executeScript({
           target: options.expectedDocumentId ? {tabId, documentIds: [options.expectedDocumentId]} : {tabId},
           injectImmediately: true,

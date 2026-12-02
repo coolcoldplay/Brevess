@@ -58,8 +58,8 @@ function render(form,state,picking){const v=views.get(form);if(!v)return;
  const availabilityChanged=v.picking!==picking || v.state?.busy!==state.busy ||
   v.state?.generalization?.busy!==state.generalization?.busy;
  v.state=state;
- const active=state.adjusting&&state.adjustmentMode!=='outline';
- const key=state.tabId+':'+state.documentKey+':'+(active?'filter':'chat');
+ const active=state.adjusting;
+ const key=state.tabId+':'+state.documentKey+':'+(active?state.adjustmentMode:'chat');
  if(v.active&&!active){v.drafts.delete(v.key);v.key=null;v.u.querySelector('.wfg-ux-status').textContent='';v.u.querySelector('.wfg-ux-sources').hidden=true;v.collapsed=false;v.body.hidden=false;v.collapse.textContent='收起';v.collapse.setAttribute('aria-expanded','true');}
  v.active=!!active;v.picking=picking;v.u.dataset.filterEditing=String(!!active);if(v.key!==key){if(v.key)v.drafts.set(v.key,v.api.input().value);v.key=key;v.api.input().value=v.drafts.get(key)||'';v.api.input().dispatchEvent(new Event('input',{bubbles:true}));}
  v.box.hidden=!active;
@@ -67,7 +67,7 @@ function render(form,state,picking){const v=views.get(form);if(!v)return;
  v.u.querySelector('[data-pick]').hidden=active;v.title.textContent=(state.generalization?'当前验证页 · ':'当前页 · ')+state.title;v.title.title=state.url;
  const stage=state.generalization||state.saved?2:state.plan?1:0;
  [...v.steps.children].forEach((li,i)=>{li.dataset.active=String(i===stage);if(i===stage)li.setAttribute('aria-current','step');else li.removeAttribute('aria-current');});
- v.heading.textContent=state.generalization?'网页滤镜 · 跨页验证':'网页滤镜';v.hint.hidden=!!state.generalization||!picking&&!state.busy&&!!(state.targets.length||state.plan);v.hint.textContent=picking?'点击要调整的区域；选好后点网页上的「完成选取」。':state.busy?'AI 正在检查目标并生成预览…':!active?'滤镜已保留，可切换原貌或继续编辑。':!state.targets.length?'':state.plan?'预览已显示在网页上。可继续提要求，或对比原貌后保存。':'已选 '+state.targets.length+' 个元素。输入调整要求，再发送预览。';
+ v.heading.textContent=state.generalization?'网页滤镜 · 跨页验证':state.adjustmentMode==='outline'?'调整显示 · 导航大纲':'网页滤镜';v.hint.hidden=!!state.generalization||!picking&&!state.busy&&!!(state.targets.length||state.plan);v.hint.textContent=picking?'点击要调整的区域；选好后点网页上的「完成选取」。':state.busy?'AI 正在检查目标并生成预览…':!active?'滤镜已保留，可切换原貌或继续编辑。':!state.targets.length?'':state.plan?'预览已显示在网页上。可继续提要求，或对比原貌后保存。':'已选 '+state.targets.length+' 个元素。输入调整要求，再发送预览。';
  if(!v.hint.textContent)v.hint.hidden=true;
  if(availabilityChanged && active && form.querySelector('#articleChatCommandMenu')?.hidden===false &&
     typeof updateArticleChatCommandMenu==='function')updateArticleChatCommandMenu();

@@ -68,7 +68,7 @@
     if(!pending.question||pending.question.length>8000)fail('WEB_QUESTION_REQUIRED');
     core.selectScope(c.snapshot,{scope:m.scope,sectionId:m.sectionId,turnId:m.turnId,selection:m.selection});
     const initial=await persistence.save(c.snapshot,{},Number(m.expectedRevision)||0);await persistence.append(c.snapshot,pending);questionSaved=true;
-    const task=await createTask();if(typeof task.adapter?.generateTextStream!=='function')fail('WEB_STREAM_UNAVAILABLE');
+    const task=await createTask({sources:[c.snapshot.sourceUrl]});if(typeof task.adapter?.generateTextStream!=='function')fail('WEB_STREAM_UNAVAILABLE');
     if(controller.signal.aborted)fail('WEB_CANCELLED');
     const history=await persistence.turns(c.snapshot);
     const request={question:m.question,scope:m.scope,sectionId:m.sectionId,turnId:m.turnId,selection:m.selection,history:history.items||[],maxCharacters:task.maxCharacters,maxOutputTokens:task.maxOutputTokens};

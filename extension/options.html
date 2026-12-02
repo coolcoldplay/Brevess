@@ -136,7 +136,6 @@
         <button id="reopenOnboarding" class="button quiet compact-button" type="button">重新检查设置</button>
       </header>
 
-      <p class="support-message">AI 风险知情与模型接入请在<a href="#page=models">模型与连接</a>查看并设置。</p>
 
       <div class="overview-status-grid" aria-label="关键设置状态">
         <article class="overview-status-card is-ready">
@@ -156,6 +155,8 @@
           <div><span>正文发送许可</span><strong id="overviewConsentState">检查中</strong></div>
         </article>
       </div>
+
+      <p class="support-message">AI 风险知情与模型接入请在<a href="#page=models">模型与连接</a>查看并设置。</p>
 
       <div class="settings-overview-grid">
         <section id="onboardingGuide" class="overview-setup-card" aria-labelledby="setupChecklistHeading">
@@ -219,6 +220,9 @@
       </div>
     </section>
 
+    <div class="category-return-bar" data-settings-page="categories" hidden>
+      <button type="button" class="button quiet compact-button" data-settings-nav="modes">返回阅读场景</button>
+    </div>
     <section id="categoryWorkspace" class="category-workspace" data-settings-page="categories"
       aria-label="类别规则工作区">
       <aside class="category-rail" aria-label="识别类别">
@@ -408,19 +412,19 @@
           <p>每个场景可自由组合全局类别；切换、编辑和保存场景不会发起模型请求。</p>
         </div>
         <div class="section-heading-actions">
-          <button id="addAnalysisMode" class="button secondary" type="button">新增场景</button>
           <button id="resetAnalysisModes" class="button quiet" type="button">恢复全部内置场景</button>
         </div>
       </div>
       <div class="analysis-mode-layout">
         <aside class="analysis-mode-rail" aria-label="阅读场景列表">
-          <div id="analysisModeList" class="analysis-mode-list" role="listbox"
+          <div id="analysisModeList" class="analysis-mode-list" role="listbox" aria-orientation="horizontal"
             aria-label="阅读场景"></div>
         </aside>
         <section class="analysis-mode-editor" aria-label="编辑阅读场景">
           <div class="analysis-mode-editor-heading">
             <span id="analysisModeKindBadge" class="override-badge">自定义场景</span>
             <div class="analysis-mode-editor-actions">
+              <button id="addAnalysisMode" data-action-icon="none" class="button secondary compact-button" type="button">新增场景</button>
               <button id="duplicateAnalysisMode" class="button quiet compact-button"
                 type="button">复制场景</button>
               <button id="restoreAnalysisMode" class="button quiet compact-button"
@@ -440,6 +444,7 @@
           </div>
           <div class="analysis-mode-category-heading">
             <div><h3>参与分析的类别规则</h3><p>勾选项同时用于 LLM 分析；启用正则引擎的类别也可用于正则模式。</p></div>
+            <button id="addRuleFromMode" class="button quiet compact-button" type="button">新增类别规则</button>
             <span id="analysisModeCategoryCount" class="rail-count">0</span>
           </div>
           <div id="analysisModeCategoryList" class="analysis-mode-category-list"></div>
@@ -548,6 +553,20 @@
       <aside id="aiPrivacyModelWarning" class="ai-privacy-warning" aria-labelledby="aiPrivacyModelWarningHeading"><h2 id="aiPrivacyModelWarningHeading">隐私风险提醒</h2><p>请勿在含有敏感数据的网页或课题工作台调用 AI 功能。调用时，相关数据将上传至所选大模型服务提供商，存在隐私泄露风险。</p><p>API Key 保存在本机扩展存储中；调用模型、测试连接或获取模型列表时，会作为鉴权凭据发送给你选择或配置的服务（包括自定义代理）。插件不另行向作者服务器上传模型密钥。迁移导出文件可能包含敏感凭据，请勿公开分享。</p><label class="ai-privacy-acknowledgement"><input id="aiPrivacyAcknowledged" type="checkbox" disabled aria-describedby="aiPrivacyAcknowledgementStatus"><span>我已了解上述风险，并承诺不提交敏感数据；因本人提交敏感数据而导致的信息泄露及相关后果由本人自行承担，与作者无关。</span></label>
         <p id="aiPrivacyAcknowledgementStatus" class="ai-privacy-ack-status" role="status" aria-live="polite">正在读取风险知情记录…</p></aside>
       <section class="settings-section external-agent-settings" aria-labelledby="externalAgentHeading"><div class="section-heading"><div><h3 id="externalAgentHeading">外部 Agent · MCP</h3><p>让已配对客户端读取活动模块。写入权限仍由各目标分别确认；模型调用与此连接独立。</p></div></div><p id="externalAgentState" role="status">正在读取状态…</p><div class="actions"><button id="externalAgentManage" class="button quiet compact-button" type="button">管理配对与连接</button><button id="externalAgentRefresh" class="button quiet compact-button" type="button">刷新状态</button></div></section>
+      <section id="outboundPolicy" class="settings-section">
+        <h3>科研资料外发与模型用量</h3>
+        <label><input type="checkbox" id="outboundBlock"> 禁止向外部研究服务发送资料</label>
+        <label for="outboundSites">禁止外发的域名（含子域，每行一个；本地文件填 file:）</label>
+        <textarea id="outboundSites" rows="3"></textarea>
+        <label for="outboundSpeechSites">允许选区自动朗读使用在线语音的站点（每行一个域名）</label>
+        <textarea id="outboundSpeechSites" rows="2"></textarea>
+        <label><input type="checkbox" id="outboundMinimize"> 精简论文问答材料，省略旧轮历史和自动选择的图像</label>
+        <label>每日模型请求上限 <input id="outboundDaily" type="number" min="0" max="1000000"></label>
+        <label>每站每日请求上限 <input id="outboundSite" type="number" min="0" max="1000000"></label>
+        <label>每日请求体字节与声明输出 token 合计上限 <input id="outboundVolume" type="number" min="0" max="1000000000"></label>
+        <p>上限填 0 可关闭对应限制。按 UTC 日期累计，重试也占用额度。实际金额以供应商账单为准。</p>
+        <button type="button" id="saveOutboundPolicy">保存外发策略</button> <span id="outboundStatus" role="status"></span>
+      </section>
       <fieldset id="apiProfilesSettings" class="settings-section r20-risk-gated" disabled>
         <div class="section-heading"><div><h3>内部模型 · 任务调用</h3><p>选择供应商并填写 API Key 即可接入，自动使用默认模型。具体模型与功能选项在下方表格设置。</p></div></div>
         <ol hidden class="provider-setup-steps" aria-label="接入配置流程">
@@ -894,6 +913,7 @@
         <label class="field"><span>保留方式</span><select id="customCategoryPersistence"><option value="saved">长期保存</option><option value="one-off">仅本次浏览会话</option></select></label>
       </div>
       <div class="category-form-actions"><button id="saveCustomCategory" class="button secondary" type="button">添加识别类别</button></div>
+      <div id="customCategoryStatus" class="status" role="status" aria-live="polite"></div>
       <div id="customCategoriesList" class="custom-categories-list" aria-live="polite"></div>
       <section id="deletedBuiltInCategorySection" class="deleted-built-in-section"
         aria-labelledby="deletedBuiltInCategoryHeading" hidden>
@@ -1297,6 +1317,7 @@
     <script src="core/i18n-export.js"></script>
     <script src="core/agent-setup-prompt.js"></script>
     <script src="core/agent-connection-ui.js"></script>
+    <script src="core/outbound-policy.js"></script><script src="core/outbound-settings.js"></script>
     <script src="core/r20-privacy-gate.js"></script>
   <script src="core/provider-brand-icons.js"></script>
   <script src="settings-focus.js"></script>

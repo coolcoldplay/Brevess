@@ -97,12 +97,12 @@ its own request namespace while sharing the verified local service.
 ### Localhost HTTP
 
 `POST /mcp` accepts a JSON-RPC object or batch. The bridge token is required in
-`Authorization: Bearer <token>`. `GET /sse` uses the same token as a query
-parameter because `EventSource` cannot set custom headers.
+`Authorization: Bearer <token>`. Clients that use `GET /sse` must use a streaming
+HTTP client with the same authorization header. The connection page can be opened
+at `/connect`. Keep the pairing token in the local client configuration.
 
-`GET /health` reports server scope, bridge online state and the current
-Approval-safe write-scope summary. It does not include the bridge token or a
-host scope token.
+`GET /health` returns the service name, version and availability. An authenticated
+health request also returns the server scope, bridge status and write-scope summary.
 
 ## Extension bridge
 

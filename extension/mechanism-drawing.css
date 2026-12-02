@@ -169,7 +169,7 @@
 .md-status { min-width: 0; color: var(--md-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .md-status.md-error { color: var(--bv-red, #a52c28); }
 .md-count { flex: none; color: var(--bv-muted, #777); font-variant-numeric: tabular-nums; }
-.md-tooltip { position: absolute; width: min(320px, calc(100% - 16px)); max-height: 340px; overflow: auto; z-index: 30; padding: 12px; background: var(--bv-surface, white); border: 1px solid var(--bv-line, #aaa); border-radius: 3px; box-shadow: 0 4px 16px #0002; pointer-events: none; font-size: 12px; }
+.md-tooltip { position: absolute; width: min(320px, calc(100% - 16px)); max-height: min(340px, calc(100% - 16px)); overflow: auto; overscroll-behavior: contain; z-index: 30; padding: 12px; background: var(--bv-surface, white); border: 1px solid var(--bv-line, #aaa); border-radius: 3px; box-shadow: 0 4px 16px #0002; pointer-events: auto; font-size: 12px; }
 .md-tooltip strong { font-size: 13px; }.md-tooltip p { margin: 7px 0 0; }.md-tooltip b { color: var(--md-muted); font-weight: 500; }
 .md-menu { position: absolute; z-index: 40; min-width: 174px; border: 1px solid var(--bv-line, #aaa); border-radius: 3px; padding: 4px; background: var(--bv-surface, white); box-shadow: 0 4px 16px #0002; }
 .md-menu-label { padding: 5px 8px 7px; font-size: 11px; color: var(--md-muted); border-bottom: 1px solid var(--bv-line, #e0e0e0); margin-bottom: 3px; }

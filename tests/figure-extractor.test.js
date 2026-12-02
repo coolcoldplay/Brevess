@@ -537,6 +537,25 @@ test('keeps caption-only Figures so protected or canvas images can use text evid
   assert.equal(result.caption, 'Figure 6. Caption-only mechanistic summary.');
 });
 
+test('JCI small thumbnails must link to their own article and figure number', () => {
+  const page = 'https://www.jci.org/articles/view/165523';
+  const owned = image('https://images.example/JCI165523.f1.gif', 99, 71);
+  const mismatched = image('https://images.example/unrelated.gif', 99, 58);
+  const pixel = image('https://images.example/small.gif', 12, 12);
+  const candidate = figure({caption: 'Figure 1. Study results.', images: [owned, mismatched, pixel]});
+  const targets = new Set();
+  candidate.contains = el => targets.has(el);
+  for (const [thumbnail, number] of [[owned, 1], [mismatched, 2], [pixel, 1]]) {
+    const anchor = {getAttribute: name => name === 'href' ? page + '/figure/' + number : ''};
+    targets.add(thumbnail);
+    targets.add(anchor);
+    thumbnail.ownerDocument = {location: {href: page}};
+    thumbnail.closest = selector => selector === FIGURE_SELECTOR ? candidate : selector === 'a[href]' ? anchor : null;
+  }
+  const [result] = extractArticleFiguresFromRecords(documentWith([candidate]), []);
+  assert.deepEqual(result.imageElements, [owned]);
+});
+
 test('discovers a caption-only Extended Data Figure inside an accordion', () => {
   const captionElement = {
     textContent: 'Extended Data Figure 7',
@@ -629,6 +648,9 @@ test('discovers Nature title-plus-content Extended Data sections with dotted Fig
   assert.equal(result.figureLabel, 'Extended Data Figure 1');
   assert.equal(result.caption, `${title.textContent} ${content.textContent}`);
   assert.equal(result.captionElement, content);
+  assert.equal(figureInventoryNeedsRefresh([result]), false);
+  content.textContent += ' Updated.';
+  assert.equal(figureInventoryNeedsRefresh([result]), true);
   assert.deepEqual(result.panelHints, ['A', 'B', 'C', 'D', 'E']);
   assert.deepEqual(result.contextParagraphs.map(item => item.paragraphId), ['ed-1-ref']);
 });
@@ -918,4 +940,76 @@ test('keeps an inseparable caption as one honest whole-Figure block', () => {
       text: 'Figure 6. Integrated model without explicit Panel legend markers.'
     }]
   );
+});
+
+test('PMC keeps the main plate, legend, and panel labels separate from nested figure supplements', () => {
+  const mainImage = image('https://cdn.example/fig1.jpg');
+  const childImage = image('https://cdn.example/fig1s1.jpg');
+  const child = figure({caption:'Figure 1—figure supplement 1. (Z) Supplement.', images:[childImage]});
+  const parent = figure({caption:'(A) Main panel.', images:[mainImage,childImage]});
+  const legend = {textContent:'(A) Main panel.', querySelector:() => null, querySelectorAll:() => []};
+  const heading = {textContent:'Figure 1. Main plate.'};
+  parent.tagName = child.tagName = 'FIGURE';
+  parent.matches = selector => selector === 'figure.fig[id]';
+  parent.querySelector = selector => ({'figure.fig':child, ':scope > h4.obj_head':heading, ':scope > figcaption':legend})[selector] || null;
+  mainImage.closest = selector => selector === 'figure' ? parent : null;
+  childImage.closest = selector => selector === 'figure' ? child : null;
+  const doc = {location:{hostname:'pmc.ncbi.nlm.nih.gov'},querySelectorAll: selector => selector === FIGURE_SELECTOR ? [parent,child] : []};
+  const result = extractArticleFiguresFromRecords(doc, []);
+  assert.deepEqual(result.map(f => f.figureId), ['figure-1','figure-1-s1']);
+  assert.equal(result[0].caption, heading.textContent+' '+legend.textContent);
+  assert.deepEqual(result.map(f => f.imageElements), [[mainImage],[childImage]]);
+  assert.deepEqual(result[0].panelHints,['A']);
+  let scans = 0;
+  parent.querySelectorAll = () => { scans++; return []; };
+  for (let check = 0; check < 20; check++) assert.equal(figureInventoryNeedsRefresh(result), false);
+  assert.equal(scans, 0);
+  heading.textContent = 'Figure 1. Revised heading.';
+  assert.equal(figureInventoryNeedsRefresh(result), true);
+  heading.textContent = 'Figure 1. Main plate.';
+  legend.textContent = '(A) Revised legend.';
+  assert.equal(figureInventoryNeedsRefresh(result), true);
+});
+
+test('numbered typeset artwork wins over an equally labelled caption and excludes nested or caption media', () => {
+  const owner = figure({caption:'Figure 7. Model comparison.'});
+  owner.tagName = 'FIGURE';
+  const media = (tagName, container, inCaption = false) => ({
+    tagName, closest: selector => selector === 'figure' ? container :
+      selector === 'figcaption' && inCaption ? owner.captionElement : null
+  });
+  const table = media('TABLE', owner), object = media('OBJECT', owner);
+  const captionTable = media('TABLE', owner, true), nestedObject = media('OBJECT', {});
+  const queryAll = owner.querySelectorAll.bind(owner);
+  owner.querySelectorAll = selector => selector.startsWith('object[') ?
+    [table, captionTable, object, nestedObject] : queryAll(selector);
+  const sameCaption = figure({caption:owner.captionElement.textContent});
+  const [found] = extractArticleFiguresFromRecords(documentWith([sameCaption, owner]), []);
+  assert.equal(found.element, owner);
+  assert.deepEqual(found.mediaElements, [table, object]);
+  assert.deepEqual(found.imageElements, []);
+});
+
+test('a TIFF supplement inventory rechecks each document once and detects a replaced attachment', () => {
+  const doc = {}, version = globalThis.SciLLM.FIGURE_PANEL_DIRECTORY_VERSION;
+  const figures = [1,2,3].map(n => ({figureId:'figure-s'+n, element:{ownerDocument:doc},
+    caption:'Caption '+n, panelDirectoryVersion:version, nativeTiffSource:{sourceUrl:'asset-'+n}}));
+  const live = figures.map(f => ({element:f.element, figureId:f.figureId,
+    caption:f.caption, sourceUrl:f.nativeTiffSource.sourceUrl}));
+  const previous = globalThis.SciLLM.discoverNativeTiffFigures;
+  let scans = 0;
+  globalThis.SciLLM.discoverNativeTiffFigures = documentRef => {
+    assert.equal(documentRef, doc);
+    scans++;
+    return live;
+  };
+  try {
+    assert.equal(figureInventoryNeedsRefresh(figures), false);
+    assert.equal(scans, 1);
+    live[2].sourceUrl = 'new-attachment';
+    assert.equal(figureInventoryNeedsRefresh(figures), true);
+    assert.equal(scans, 2);
+  } finally {
+    globalThis.SciLLM.discoverNativeTiffFigures = previous;
+  }
 });

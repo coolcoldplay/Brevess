@@ -543,7 +543,7 @@ test('provider networking runs in an offscreen dedicated worker', () => {
   const networkWorker = projectFile('offscreen-network-worker.js');
   assert.match(background, /core\/offscreen-fetch\.js/);
   assert.match(background, /createOffscreenFetch\(chrome\)/);
-  assert.match(background, /fetchImpl:\s*providerFetch/);
+  assert.match(background, /fetchImpl:\s*outboundPrivacy\.guardFetch\(providerFetch\)/);
   assert.equal(fs.existsSync(offscreenHtml), true);
   assert.equal(fs.existsSync(offscreenScript), true);
   assert.equal(fs.existsSync(networkWorker), true);

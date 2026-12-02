@@ -12,6 +12,11 @@
   function clearNavigationSelection(value,removedIds) {
     if(!value||typeof value!=='object')return;for(const [key,item]of Object.entries(value)){if(['projectId','hypothesisId','planId','figureId'].includes(key)&&removedIds.has(item))value[key]=null;else if(key==='selection'&&Array.isArray(item))value[key]=item.filter(id=>!removedIds.has(id));else if(item&&typeof item==='object')clearNavigationSelection(item,removedIds);}
   }
+  function collectReadingQueue(result, row) {
+    if (Array.isArray(row.project?.readingQueue) && row.project.readingQueue.length) {
+      result.push({ id: row.id, deleted: Boolean(row.deleted), readingQueue: row.project.readingQueue });
+    }
+  }
   function createMemoryResearchWorkbenchBackend() {
     const maps = Object.fromEntries(STORES.map(n => [n, new Map()])); let tail = Promise.resolve();
     return { transaction(names, fn) {
@@ -36,6 +41,20 @@
     }
     return { async get(name,key) {
       const db=await open();return new Promise((resolve,reject)=>{const tx=db.transaction([name],'readonly');const request=tx.objectStore(name).get(key);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+    }, async listReadingQueues() {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const queues = [], tx = db.transaction('projects', 'readonly');
+        const request = tx.objectStore('projects').openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          collectReadingQueue(queues, cursor.value);
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve(queues);
+        tx.onabort = () => reject(tx.error || s.wbError('WORKBENCH_TRANSACTION_ABORTED'));
+      });
     }, async transaction(names, fn, selections={}) {
       const db = await open();
       return new Promise((resolve,reject) => {
@@ -101,6 +120,14 @@
       backend, locks, withProjectLock,
       async getProject(id,{includeDeleted=false}={}) { return atomic(['projects'],m=>{const r=m.projects.get(s.wbId(id));return r && (includeDeleted || !r.deleted) ? s.wbClone(r) : null;}); },
       async listProjects() { return atomic(['projects'],m=>[...m.projects.values()].filter(r=>!r.deleted).map(s.wbClone)); },
+      async listReadingQueues() {
+        if (backend.listReadingQueues) return backend.listReadingQueues();
+        return atomic(['projects'], maps => {
+          const queues = [];
+          for (const row of maps.projects.values()) collectReadingQueue(queues, row);
+          return queues;
+        });
+      },
       async saveProject(project,{precondition,expectedRevision,assets=[]}={}) { const atomic=(names,fn,selections)=>guardedAtomic(names,fn,selections,precondition);
         project=s.wbValidateProject(project); const prepared=[];
         for(const asset of assets) { s.wbId(asset.id);const bytes=await s.wbBytes(asset.bytes);const sha256=await s.wbSha256(bytes);if(asset.sha256 && asset.sha256!==sha256)throw s.wbError('WORKBENCH_ASSET_HASH_MISMATCH');if(!project.assets.some(a=>a.id===asset.id))throw s.wbError('WORKBENCH_ASSET_NOT_REFERENCED');prepared.push({id:asset.id,projectId:project.id,bytes,sha256,mimeType:asset.mimeType || 'application/octet-stream'}); }

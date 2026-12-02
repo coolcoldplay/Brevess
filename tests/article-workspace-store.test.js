@@ -363,6 +363,24 @@ test('workspace assets are atomic and enforce revision and content-hash conflict
     ownerBeforeFailure.storageRevision);
 });
 
+test('PDF checkpoints retrieve reading data and remember the presence of omitted assets', async () => {
+  const store = createIndexedDbArticleWorkspaceStore(createFakeIndexedDb().indexedDb);
+  const owner = await store.ensureWorkspace(workspace());
+  const id = owner.workspaceId;
+  await store.putAsset(id, 'article/structure.json', {documentHash:'pdf-bytes'});
+  assert.equal((await store.readNativePdfCheckpointAssets(id)).hasSavedResults, false);
+  await store.putAsset(id, 'pdf/document.json', {markdown:'parsed PDF'});
+  const checkpoint = await store.readNativePdfCheckpointAssets(id);
+  assert.equal(checkpoint.hasSavedResults, true);
+  assert.deepEqual(checkpoint.assets.map(asset => asset.relativePath), ['article/structure.json']);
+  for (const path of ['annotations/highlights.json', 'figures/supplemental/example.json', 'chat/index.json']) {
+    await store.putAsset(id, path, {data:'reading record'});
+  }
+  assert.deepEqual((await store.readNativePdfCheckpointAssets(id)).assets.map(asset => asset.relativePath).sort(),
+    ['annotations/highlights.json', 'article/structure.json', 'chat/index.json', 'figures/supplemental/example.json']);
+  assert.equal((await store.listAssets(id)).length, 5);
+});
+
 test('workspace staging assets are deleted only through exact revision and hash CAS', async () => {
   const fake = createFakeIndexedDb();
   const store = createIndexedDbArticleWorkspaceStore(fake.indexedDb);

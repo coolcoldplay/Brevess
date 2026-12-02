@@ -9,10 +9,17 @@
     ? require('./translation-checkpoint.js') : globalThis.BrevessTranslationCheckpoint;
   const glossary = typeof module === 'object' && module.exports
     ? require('./translation-glossary.js') : globalThis.BrevessTranslationGlossary;
+  // Close the preceding translation unit after its citation so a provider cannot
+  // move the citation into a later sentence when it reorders translated prose.
+  function citationBoundary(source, context, start, proposed) {
+    const citation = context.find(span => span.sourceEnd > start && span.sourceStart <= proposed &&
+      scientificApi.terminalCitation(source, span));
+    return citation && citation.sourceEnd - start <= 1800 ? citation.sourceEnd : proposed;
+  }
   function scientificChunks(source, context, start = 0) {
     const parts = [];
     while (start < source.length) {
-      let end = start + splitText(source.slice(start))[0].length;
+      let end = citationBoundary(source, context, start, start + splitText(source.slice(start))[0].length);
       const crossing = context.find(item => item.sourceStart < end && item.sourceEnd > end);
       if (crossing) end = crossing.sourceStart > start ? crossing.sourceStart : crossing.sourceEnd;
       if (end - start > 1800) throw failure('TOKEN_BUDGET_EXCEEDED', 'A complete scientific expression exceeds the translation input bound.');
@@ -40,7 +47,7 @@
   function nativeScientificChunks(source, context, start, end, limit) {
     const chunks = [];
     while (start < end) {
-      let next = start + splitText(source.slice(start, end), limit)[0].length;
+      let next = Math.min(end, citationBoundary(source, context, start, start + splitText(source.slice(start, end), limit)[0].length));
       const crossing = context.find(item => item.sourceStart < next && item.sourceEnd > next);
       if (crossing) next = crossing.sourceStart > start ? crossing.sourceStart : crossing.sourceEnd;
       const projected = nativeScientificText(source, context, start, next);
@@ -84,7 +91,7 @@
   }
   function nativeDiagnostic(error, stage) {
     const native = error?.cause || error;
-    return { stage, code: error?.code || '', name: String(native?.name || 'Error').slice(0, 80),
+    return { stage: error?.nativeStage || stage, code: error?.code || '', name: String(native?.name || 'Error').slice(0, 80),
       // Capability/create receive no article text. Keep those actionable native
       // messages, but do not copy arbitrary translation-input text into status.
       message: stage === 'translate' ? '' : String(native?.message || '').slice(0, 500),
@@ -229,42 +236,53 @@
     const nativeTimeoutMs = bounded(options.nativeTimeoutMs, 15000, 30000);
     const queueTimeoutMs = bounded(options.queueTimeoutMs, 15000, 30000);
     const capabilityTimeoutMs = bounded(options.capabilityTimeoutMs, 10000, 30000);
-    // Allow slow first downloads: two minutes without advancing progress and
-    // ten minutes overall. Progress cannot extend the absolute bound forever.
+    // Edge's component updater can spend several minutes obtaining a new
+    // language pack before its first measurable downloadprogress event.
     const initializationTimeoutMs = bounded(options.initializationTimeoutMs, 120000, 300000);
     const initializationMaxMs = bounded(options.initializationMaxMs, 600000, 900000);
+    const firstResourceTimeoutMs = options.initializationTimeoutMs == null ? initializationMaxMs : initializationTimeoutMs;
     const initializationRetryDelays = Array.isArray(options.initializationRetryDelays)
       ? options.initializationRetryDelays.slice(0, 2).map(value => bounded(value, 1000, 10000)) : [1000, 3000];
     let sessionFault = null, capabilitySequence = 0;
     let cacheSize = 0, nativeRunning = null, nativeSequence = 0, lastTranslation = null;
     let state = { phase: 'idle', availability: null, progress: null, error: null, diagnostic: null };
     function publish(update) { state = { ...state, ...update }; notify({ ...state }); }
-    function createNativeSession(createOptions) {
+    function createNativeSession(createOptions, useGesture) {
       let retries = 0;
-      const attempt = () => {
-        if (createOptions.signal.aborted) return Promise.reject(abortError());
-        let result;
-        // The first call must remain synchronous inside the real user gesture.
-        try { result = api.create(createOptions); } catch (error) { result = Promise.reject(error); }
-        return Promise.resolve(result).catch(async error => {
+      const attempt = async () => {
+        const { signal } = createOptions;
+        if (signal.aborted) throw abortError();
+        try {
+          // Use a trusted activation immediately. A negative capability probe can
+          // be transient during startup, so later attempts check it again before
+          // opening a session. Unsupported environments never reach this point.
+          if (!(useGesture && retries === 0) && (retries || !state.availability || state.availability === 'unavailable')) {
+            const ready = await availability({signal, fromInitialization:true});
+            if (ready === 'unavailable') {
+              const error = failure(state.error || 'NATIVE_UNAVAILABLE', 'Translator.availability() returned unavailable.');
+              error.nativeStage = 'capability';
+              throw error;
+            }
+          }
+          if (signal.aborted) throw abortError();
+          if (retries) publish({ phase:'initializing', retryAttempt:0, error:null, diagnostic:null });
+          return await api.create(createOptions);
+        } catch (error) {
           const classified = classify(error, 'initialize');
-          // A real click still gets one create() attempt after a negative probe.
-          // Retrying the same unsupported pair cannot start a model download.
-          if (error?.name === 'NotSupportedError' && state.availability === 'unavailable') throw classified;
-          const recoverable = ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE'].includes(classified.code) ||
+          const recoverable = ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE', 'CAPABILITY_TIMEOUT'].includes(classified.code) ||
             (classified.code === 'INITIALIZATION_FAILED' && ['InvalidStateError', 'NotReadableError', 'OperationError', 'UnknownError'].includes(error?.name));
-          if (!recoverable || retries >= initializationRetryDelays.length || createOptions.signal.aborted) throw classified;
+          if (!recoverable || retries >= initializationRetryDelays.length || signal.aborted) throw classified;
           const delay = initializationRetryDelays[retries++];
-          publish({ phase: 'initializing', error: null, diagnostic: nativeDiagnostic(classified, 'initialize') });
+          publish({ phase:'initializing', retryAttempt:retries, retryLimit:initializationRetryDelays.length,
+            error:null, diagnostic:nativeDiagnostic(classified, 'initialize') });
           await new Promise((resolve, reject) => {
-            const signal = createOptions.signal;
             const done = () => { signal.removeEventListener('abort', cancel); resolve(); };
             const timer = setTimeout(done, delay);
             const cancel = () => { clearTimeout(timer); signal.removeEventListener('abort', cancel); reject(abortError()); };
             signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel();
           });
           return attempt();
-        });
+        }
       };
       return attempt();
     }
@@ -293,7 +311,9 @@
         const value = await abortable(Promise.race([api.availability(pair), ...readySession, new Promise((_, reject) => {
           capabilityTimer = setTimeout(() => reject(failure('CAPABILITY_TIMEOUT', 'The browser capability check did not finish within its time limit.')), capabilityTimeoutMs);
         })]), controller.signal);
-        if (epoch !== generation || controller.signal.aborted) throw abortError();
+        // destroy() aborts every outstanding probe. Starting a session on the
+        // same document is not cancellation of an already running probe.
+        if (controller.signal.aborted) throw abortError();
         if (!['available', 'downloadable', 'downloading', 'unavailable'].includes(value)) throw failure('API_UNAVAILABLE', 'Unexpected browser translation availability.');
         if (session && !sessionFault && !nativeRunning?.signal.aborted) {
           publish({ phase: 'ready', availability: 'available', error: null, diagnostic: null }); return 'available';
@@ -310,7 +330,7 @@
         return value;
       } catch (error) {
         const classified = classify(error, 'initialize');
-        if (epoch === generation && !controller.signal.aborted && session && !sessionFault && !nativeRunning?.signal.aborted) {
+        if (!controller.signal.aborted && session && !sessionFault && !nativeRunning?.signal.aborted) {
           publish({ phase: 'ready', availability: 'available', error: null, diagnostic: null }); return 'available';
         }
         if (epoch === generation && sequence === capabilitySequence && classified.code !== 'ABORTED') publish({ phase: 'error', error: classified.code, diagnostic: state.diagnostic?.code === classified.code ? state.diagnostic : nativeDiagnostic(classified, 'capability') });
@@ -381,22 +401,16 @@
         let monitoring = true, preparationTimer, preparationReject, preparationEnd = 0, observedProgress = -1;
         const armPreparationDeadline = () => {
           clearTimeout(preparationTimer);
+          const waitingForPack = state.availability !== 'available' && observedProgress <= 0;
+          const idleLimit = waitingForPack ? firstResourceTimeoutMs : initializationTimeoutMs;
           preparationTimer = setTimeout(() => preparationReject(failure('INITIALIZATION_TIMEOUT', 'The browser model preparation stopped making progress or exceeded its total time limit.')),
-            Math.max(1, Math.min(initializationTimeoutMs, preparationEnd - clock())));
+            Math.max(1, Math.min(idleLimit, preparationEnd - clock())));
         };
         try {
-          if (!api || typeof api.create !== 'function') throw failure('API_UNAVAILABLE', 'The official Translator API is not available in this context.');
-          // A negative probe can change after browser resources or policy recover.
-          // Recheck on explicit use; retain positive capability so create() still
-          // runs synchronously inside the user's click when it was prewarmed.
-          const ready = state.availability && state.availability !== 'unavailable'
-            ? state.availability : globalThis.navigator?.userActivation?.isActive === true
-              ? 'downloadable' : await availability({ signal: controller.signal, fromInitialization: true });
-          if (ready === 'unavailable') throw failure(state.error || 'LANGUAGE_UNAVAILABLE', 'English to Chinese translation is not available.');
-          if (controller.signal.aborted || epoch !== generation) throw abortError();
+          if (!api || typeof api.create !== 'function' || typeof api.availability !== 'function') throw failure('API_UNAVAILABLE', 'The official Translator API is not available in this context.');
           // Availability can be masked as downloadable for a new site even
           // when the browser already has the language model cached.
-          publish({ phase: 'initializing', progress: null, error: null, diagnostic: null });
+          publish({ phase: 'initializing', progress: null, retryAttempt:0, error: null, diagnostic: null });
           preparationEnd = clock() + initializationMaxMs;
           const preparationDeadline = new Promise((_, reject) => { preparationReject = reject; });
           armPreparationDeadline();
@@ -412,7 +426,7 @@
               if (ratio > observedProgress) { observedProgress = ratio; armPreparationDeadline(); }
               publish({ phase: ratio > 0 && ratio < 1 ? 'downloading' : 'initializing', progress: ratio });
             });
-          } });
+          } }, globalThis.navigator?.userActivation?.isActive === true);
           const created = await abortable(Promise.race([Promise.resolve(creation).then(value => {
             if (epoch !== generation || controller.signal.aborted) { value?.destroy?.(); throw abortError(); }
             return value;
@@ -421,12 +435,12 @@
           if (typeof created?.translate !== 'function') { created?.destroy?.(); throw failure('API_UNAVAILABLE', 'The browser did not return a Translator session.'); }
           session = created;
           task.settled = true;
-          publish({ phase: 'ready', availability: 'available', progress: 1, error: null, diagnostic: null });
+          publish({ phase: 'ready', availability: 'available', progress: 1, retryAttempt:0, error: null, diagnostic: null });
           return created;
         } catch (error) {
           const classified = classify(error, 'initialize');
           if (classified.code === 'INITIALIZATION_TIMEOUT') { task.failure = classified; controller.abort(); }
-          if (epoch === generation) publish({ phase: classified.code === 'ABORTED' ? 'idle' : 'error', error: classified.code, diagnostic: nativeDiagnostic(classified, 'initialize') });
+          if (epoch === generation) publish({ phase: classified.code === 'ABORTED' ? 'idle' : 'error', retryAttempt:0, error: classified.code, diagnostic: nativeDiagnostic(classified, 'initialize') });
           throw classified;
         } finally {
           clearTimeout(preparationTimer);
@@ -533,7 +547,7 @@
         nativeQueue.push(entry); drainNative();
       });
     }
-    async function translate(text, { signal, priority = 0, getPriority, onProgress, onAttempt, foreground = false, resumeFrom, expectedGlossarySignature, scientificContext: suppliedContext } = {}) {
+    async function translateOnce(text, { signal, priority = 0, getPriority, onProgress, onAttempt, foreground = false, resumeFrom, expectedGlossarySignature, scientificContext: suppliedContext } = {}) {
       if (signal?.aborted) throw abortError();
       if (sessionFault || nativeRunning?.signal.aborted || (!session && initialization)) await initialize({ signal });
       const current = session, epoch = generation;
@@ -631,8 +645,15 @@
             .reduce((sum,span) => sum + span.displayText.length - span.text.length, 0);
           return { ...term, sourceStart: term.sourceStart - start + delta, sourceEnd: term.sourceEnd - start + delta };
         });
-        const translated = await glossary.apply(projected.text, projectedTerms, input =>
+        const last = projected.spans.at(-1);
+        const tail = last && !projected.text.slice(last.modelEnd).trim() && scientificApi.terminalCitation(source, last) ? last : null;
+        const inputText = tail ? projected.text.slice(0, tail.modelStart).trimEnd() : projected.text;
+        const protectedTerms = projectedTerms.concat(projected.spans.filter(span => span.script && span !== tail).map(span => ({
+          text: span.displayText, target: span.displayText, sourceStart: span.modelStart, sourceEnd: span.modelEnd
+        }))).sort((a,b) => a.sourceStart - b.sourceStart);
+        const body = await glossary.apply(inputText, protectedTerms, input =>
           call(chunk, level > 0, start, index, attempt, input));
+        const translated = tail ? body.trimEnd() + tail.displayText : body;
         valid();
         try {
           const value = validateTranslation(projected.text, translated);
@@ -707,6 +728,16 @@
           translatedSourceEnd: sourceEnd, elapsedMs: Math.max(0, clock() - startedAt), outcome, errorCode, errorDetails };
       }
     }
+    async function translate(text, options = {}) {
+      try {
+        return await translateOnce(text, options);
+      } catch (error) {
+        // Foreground gestures do not have the full-page controller's automatic
+        // retries. Reopen a lost native session once, retaining accepted chunks.
+        if (!options.foreground || options.signal?.aborted || error.code !== 'TRANSLATION_FAILED' || !sessionFault) throw error;
+        return translateOnce(text, { ...options, resumeFrom:error.partialTranslation || options.resumeFrom });
+      }
+    }
     function destroy() {
       generation += 1; lifecycle?.abort(); lifecycle = null;
       for (const controller of availabilityTasks) controller.abort();
@@ -715,7 +746,7 @@
       for (const entry of nativeQueue.splice(0)) { entry.signal.removeEventListener('abort', entry.cancel); entry.reject(abortError()); }
       nativeRunning = null; sessionFault = null; cache.clear(); cacheSize = 0; lastTranslation = null;
       try { previous?.destroy?.(); } catch { /* Already invalidated by the browser. */ }
-      publish({ phase: 'idle', progress: null, error: null });
+      publish({ phase: 'idle', progress: null, retryAttempt:0, error: null, diagnostic:null });
     }
     return { availability, initialize, translate, destroy, accountsAttempts: true, getState: () => ({ ...state, queued: nativeQueue.length,
       busy: Boolean(nativeRunning), cachedEntries: cache.size, lastTranslation: lastTranslation ? { ...lastTranslation,

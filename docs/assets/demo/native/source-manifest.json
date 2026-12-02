@@ -493,8 +493,8 @@
     },
     {
       "file": "core/agent-connection-ui.js",
-      "sha256": "b1105c49f4a4769cbf0814f7fef7bebd0c3b717f93baddbfea20ed048262ba7e",
-      "bytes": 30092
+      "sha256": "6b1909803e75f94554d3438a18cbed2a0c313513a09a56b3d60482e89e9dc494",
+      "bytes": 30198
     },
     {
       "file": "core/manual-evidence-block-editor.js",
@@ -1088,8 +1088,8 @@
     },
     {
       "file": "THIRD_PARTY_NOTICES.md",
-      "sha256": "54535b5403a1220fa0b2b3d33b025505ed257fe5bda7a7d44466d57bdb13ff9b",
-      "bytes": 8143
+      "sha256": "c5a4270148bdd03010be83300a01334e4a401fd634c8cf98eb7280549b8b4e6f",
+      "bytes": 8833
     },
     {
       "file": "action-popup.html",
@@ -1118,8 +1118,8 @@
     },
     {
       "file": "vendor/mermaid/mermaid.min.js",
-      "sha256": "d0830a6c05546e9edb8fe20a8f545f3e0dc7c4c3134d584bad9c13a99d7a71e0",
-      "bytes": 2754895
+      "sha256": "6ff635f5fc9bc23e41e8f3945d110fb4e23da40caddd0cab910497fd0843fc3e",
+      "bytes": 815
     },
     {
       "file": "core/sentence-boundary.js",
@@ -1165,6 +1165,561 @@
       "file": "core/figure-annotation-ui.js",
       "sha256": "658ff3b223518d52b0a50265900de010529c03b009385f07c40aa210ec39f3f6",
       "bytes": 18070
+    },
+    {
+      "file": "vendor/mermaid/LICENSE",
+      "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+      "bytes": 1089
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/abnfDiagram-OYRQHF75.mjs",
+      "sha256": "b4d7386ede2d899f5deef818c7cf86b44b1ef6b81bf4d36e5709b1dd637e1990",
+      "bytes": 2293
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/architecture-LC7QOZUM-5NGVVLDI.mjs",
+      "sha256": "b6532fee8c0bb0e9fafeca26b483979f6d3f4693ad8d73cbe4a45ec18109548b",
+      "bytes": 171
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/architectureDiagram-IL7IU62B.mjs",
+      "sha256": "5ace743dd690d07279ebec00168215ada9bbb2e7d8c2f91950403a69e186fd0d",
+      "bytes": 155492
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/blockDiagram-3D66Y6MK.mjs",
+      "sha256": "2f21b8eab856a22992c0e401f48dc9249176d9f592b5fdf1e1b6afda59cb48de",
+      "bytes": 41258
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/bpmnIcons-YJSSVMIT.mjs",
+      "sha256": "185164f50d5b6ca2e2b4b99cd13fdc63faa0ea209cc00f59d314aaeca6a740be",
+      "bytes": 5242
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/c4Diagram-GBHN4UT3.mjs",
+      "sha256": "b37c7b6e1032194705ff75655537026619f5dc8756b456015ff4ca6307b04c5e",
+      "bytes": 66207
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-3A3SYRXV.mjs",
+      "sha256": "69eda83daaa18f86841d472b0a38551beb2d58aecefb73781f2a5c8e6228d53c",
+      "bytes": 18554
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-3UAVOGSN.mjs",
+      "sha256": "e3b1ae8a6aba879be4029b0e9c51e39624b9c87a43f50333afe7efdf5d340ec1",
+      "bytes": 1991
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-4J7XMMR5.mjs",
+      "sha256": "66ec428c21c8a9f5ef62b5bc824d02443f1bcf11e65f3ed68f75a56001e1f62b",
+      "bytes": 1849
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-5LJW3EUZ.mjs",
+      "sha256": "38bcc0ce372e2f92a618f4c4498a47fb61603a7e44711d511e58085130890ba4",
+      "bytes": 889
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-6DPSTMCU.mjs",
+      "sha256": "dc616b2f1412f50ba827781808ad9930368173b916b43f1d3fc4bf01316ae7cf",
+      "bytes": 197
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-6GTQGJNM.mjs",
+      "sha256": "057cb16b19004e6115cad6de5e6314f06e2186e93fb630149a8f7a786abf17af",
+      "bytes": 568
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-A3LLD7C6.mjs",
+      "sha256": "6875efa0bd8da71daacdf1f1ce7c103ee6f009d8f6e93e03ae203a7fbe5721a8",
+      "bytes": 360
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-CBDDXUFN.mjs",
+      "sha256": "e1ac135cee6e1063afbe09f00f04f04de49ea86e4e72ac44e28add98c89edbe9",
+      "bytes": 124162
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-CG7VIXT6.mjs",
+      "sha256": "9007f17811827a6f3b2edd7a0dd4f7d10c83a2d38dcc765e85576fe8048aab4a",
+      "bytes": 263
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-CPAW7BRR.mjs",
+      "sha256": "cf4c622dd2568d16b5fac8b656b2bd75726de80b3024aec9f3920d78bd87480a",
+      "bytes": 470018
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-CQYJW6SN.mjs",
+      "sha256": "009f7b1c3b59daedbc7f3c3f1dd932867d7d0fcb7a39d25b410753949b7cbf09",
+      "bytes": 10160
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-DLH2IEIQ.mjs",
+      "sha256": "81b4f8272d273bdaf3c63d9cbf82600c9c489631f8a4e57a6bfcccf271fffeee",
+      "bytes": 562
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-E7JTVMZO.mjs",
+      "sha256": "c8692130a4045d3c65d5f144cce4c9a389900a30bf7ede235cfacf9f584919d0",
+      "bytes": 317
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-EKDPPX6U.mjs",
+      "sha256": "edec6803a546fa1cad52d5d14214c26aa5d1dbe7797df3b236e29888f251e817",
+      "bytes": 991
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-ELN4OFEY.mjs",
+      "sha256": "a20b7a2885a3f10880c1544c896d63274e97b0bc341a36a6a5ed3725a394b6d4",
+      "bytes": 5634
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-ETFDQZFQ.mjs",
+      "sha256": "6f99706825a3b0a395da3ec1a053baecc644dcf7815b57be7103e7322ab63e81",
+      "bytes": 1285
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-FAPANIXW.mjs",
+      "sha256": "9a58aca94e1565197668e6a845221b762319498072d3c7477c1fa9768ea97984",
+      "bytes": 3278
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-FB4HB4A2.mjs",
+      "sha256": "6f0096aeecc703e6cdc0c12d4febfb3294e4df3bbf74fdcde35f75a98fa491ad",
+      "bytes": 567
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-FCGY7WDG.mjs",
+      "sha256": "c5d82b2107a2a42a5f8c7dea971545d1afc46b7d2965d4c91c23984d45eb1171",
+      "bytes": 556
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-FM3EP27M.mjs",
+      "sha256": "41d26fd2b379808e72dcf7a7099981d1975871b0bd668bbff2da7ff309fdf6c7",
+      "bytes": 458
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-G35KUZXD.mjs",
+      "sha256": "a58e375e29c87a483137d805af451ed7d5c8ad911505def69016bd9359aa7d7f",
+      "bytes": 555
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-H3Y7VZGV.mjs",
+      "sha256": "eadd924ab02fd29ecf1f88f40b266e62876b8be3759b21cbd6c762535ccaf86c",
+      "bytes": 42423
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-I3TGAWCN.mjs",
+      "sha256": "48ef248f1d882a38d247cb76aa76b3caf72d594cccb8ce3afb5723da5c2b2eef",
+      "bytes": 15077
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-IJTDMCXQ.mjs",
+      "sha256": "c4b493138700060a3cebd9edd00350c8c81501d550f18e77c81b98d9e01e44ba",
+      "bytes": 47255
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-J3HIBH47.mjs",
+      "sha256": "a30e85fe5d80ee7c456cb121f68957d60f46a405939e9ca9757a752d21b9fafe",
+      "bytes": 1951
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-JENJ2NYI.mjs",
+      "sha256": "1698aaf962283fd21b0b617977ab5ddc4daf8cc4f8cfbd0296dbbc457329021c",
+      "bytes": 28157
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-JMS3MFCX.mjs",
+      "sha256": "b089305b9665deba63e2ee7e0d9429530cf5c4a98d50c2313bed20ac12bb6fdb",
+      "bytes": 6320
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-MQIIWTNC.mjs",
+      "sha256": "f3ea697cbca82cd19122a07bd21668998172d5482dd7bf024be14541081e6d77",
+      "bytes": 66916
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-MTL3NAOM.mjs",
+      "sha256": "f28b8b3b2f69f1a89a5e7c00866aab1297b5809dff04764b0a0841c7a57c571d",
+      "bytes": 54615
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-MWUZ53VY.mjs",
+      "sha256": "83b7915cba49d48f7e4e66884f5595de49ebcc51b2741b21fa3803bb9ff9d68a",
+      "bytes": 658967
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-N3CUNPOK.mjs",
+      "sha256": "a0f3e40121969ece41fc33a1941b9b8b9b8c1bda7eadff9066d5f2e1f9eb7e1f",
+      "bytes": 221
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-N6HA57SN.mjs",
+      "sha256": "4673207dce0f2bdc9998d490cc682dc38d5bf8dcddeedfa2b955d4125fd79984",
+      "bytes": 2116
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-NXZFCOWJ.mjs",
+      "sha256": "8260d2a7c20ac4c353114f407215cffae82d8a0f1d0565566376690d8b6b5cdc",
+      "bytes": 120482
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-OI4SXON4.mjs",
+      "sha256": "7c70e7c98bf703eaa4223767b306f595bc83219cf586e10622ab72efc137ebd2",
+      "bytes": 250556
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-OO6OXEJO.mjs",
+      "sha256": "b79cb180916c9bb343f99a017bd7255374bf3e7c45c610f5b9278ad0a0f2acf5",
+      "bytes": 1792
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-OWKPCAA4.mjs",
+      "sha256": "d9a1362e9746bb6894c11be810a538b182387069ee6944c68b40b61a5348d3d8",
+      "bytes": 1066
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-PHMQW7SG.mjs",
+      "sha256": "16d95e0e1241c3821bf494052e5dd4dd8640b8be4b4d503ca46a873b57837c91",
+      "bytes": 730
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-PJ2FCULI.mjs",
+      "sha256": "1836c110107d571f38c60bed255f9c2fb5fb6a29b96950e52500861740560c52",
+      "bytes": 1420
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-PNVTB6QF.mjs",
+      "sha256": "72edd915f0bad161850b7bcc24120e56a2a426a4b700d5b278723a1de3c7ad7e",
+      "bytes": 628
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-QMVAV2W2.mjs",
+      "sha256": "b6aa0bc354435cc716dbe703292ea67ea582d9f53aa4e4e028d6a9bcfdcfdb36",
+      "bytes": 49527
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-QQ4VTD2Z.mjs",
+      "sha256": "e1a61308cf3d0674b7d7a07510ed9460501ea321e57fc1d019461df75d58c6f4",
+      "bytes": 1186
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-QQEUQRS4.mjs",
+      "sha256": "552b199680b7174988ca3633208cf687d753c67bf965f1361a960ec83658421b",
+      "bytes": 1212
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-QW6KHEEF.mjs",
+      "sha256": "b8f09a673e9b40048dcf74c386eb07e7a05bea47dc6b72cf54473ceedd791a09",
+      "bytes": 15743
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-S2SV4DS7.mjs",
+      "sha256": "3ae061956bf21281234b59a8005b2a4b127189c49d995b4c479c6dc6d3ebbc79",
+      "bytes": 550
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-SQB72GJH.mjs",
+      "sha256": "9ed96ff6057adc28bdeee37e2775db5ae8b6001b283c53f416bdc28b318b0a32",
+      "bytes": 579
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-V3YWWTDH.mjs",
+      "sha256": "b2b4c78815b6611811d324dd0fce8f765d4e5778d0af4e9f7a65804b5b4e07f7",
+      "bytes": 948
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-VHEAKMU3.mjs",
+      "sha256": "b6057af86f6b44594321399ae0863c7bb120abd9b5c8fd4a9ed615582e5c24f2",
+      "bytes": 2020
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-XU3RQ3PZ.mjs",
+      "sha256": "e76ced1ebd9dad574d8d7e0c4d0994158e611f31bec4963f9d1a1032189cd046",
+      "bytes": 1055
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/chunk-ZJBQKVUR.mjs",
+      "sha256": "03d1c96eb76a82040ca1261c369aa22809ef4c773bea0640ce540c34f0a9786e",
+      "bytes": 189
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/classDiagram-v2-A6HJZZGT.mjs",
+      "sha256": "d22ad128f9a8ef49d05761554223a113d107d6c942eeb467938b3e5e2e7577e5",
+      "bytes": 50738
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/cose-bilkent-U4P6ZWTA.mjs",
+      "sha256": "481cc611124c32311195c4b953205a1d90bed51e2432b6724ca67398caa64b89",
+      "bytes": 84169
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/cynefin-SQZ4V6AE-EBUGBJB2.mjs",
+      "sha256": "9c8973c3c412d844d38bac026f2d295f4d8a662c3fcd56529ed65ec8bc95bee8",
+      "bytes": 161
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/cynefinDiagram-A5AHSZAT.mjs",
+      "sha256": "d191902f48302228e34996b3c291338b9a7b539154a3ef1904f46be7c9ccfe8a",
+      "bytes": 10597
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/dagre-HYZIYJDO.mjs",
+      "sha256": "3af2b3e6682a8e273eafadf746f5d02b89c186361f4e1064327154ca273fad52",
+      "bytes": 39570
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-7BMM23EV.mjs",
+      "sha256": "4ff1fc9873d5978628234f0b999ae5a3a345b8e9fda068bfd2d1d894f1667f87",
+      "bytes": 8740
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-CQARW2MQ.mjs",
+      "sha256": "f7ce9eacf0ceb8d5d9d57fb0801d8edb8f06e95101e565433f1a53df6ba7b7ed",
+      "bytes": 4848
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-F7IKVJMA.mjs",
+      "sha256": "04cd26034dea1cdcd4e160e6eeda498bc38fcc8a16ac7dd49b468c3cfd3ed43e",
+      "bytes": 11622
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-GNU3MSUX.mjs",
+      "sha256": "c2629d46fa87129c12b49871198ca2fa7cd0badb9272e53d69151cf534fe404f",
+      "bytes": 6624
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-SAZH5X32.mjs",
+      "sha256": "bceefc9e94f0447d8ea029cab4c59ce1a4c7104577b0725cceb961f3148c9592",
+      "bytes": 11482
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/diagram-T67PE4JN.mjs",
+      "sha256": "2e8749284963f53612dbc0290dff826808aec956c5d4a8ab929ab60cd7383de2",
+      "bytes": 81547
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/ebnfDiagram-2KVDB23Z.mjs",
+      "sha256": "3d4571468add78565b48151dc7cf262ba0325c0697a7ad84e6bab4e59d30bf28",
+      "bytes": 2507
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/elk-QQWTBHY4.mjs",
+      "sha256": "23ec39416e3c2cce057284c2f5e71bee27cae50dc7989b15b5ae33ddbf864432",
+      "bytes": 1622287
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/erDiagram-UUMUZHPS.mjs",
+      "sha256": "4f4d6201faadee3eaf9e2c149ec1ec7e773c6ca5a5c5dbd9bcc310fe77aae116",
+      "bytes": 31180
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/eventmodeling-QR7CT3BE-GD4POLK5.mjs",
+      "sha256": "e81741503fd80a1c677f4e11148eb5c5b3c75f5dad6c3da40962ab3d7edd2f23",
+      "bytes": 173
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/flowDiagram-M3YSHZ5E.mjs",
+      "sha256": "58de2eff6c56cf0629d157dd481be86d92ff061ef5658e833a8ac26ed44eeb71",
+      "bytes": 760
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/ganttDiagram-GN364HNL.mjs",
+      "sha256": "cb6c7eb6067676265a3e6dd734ea555741fd48a3ff0c54b8dc2b51e79d62796d",
+      "bytes": 51186
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/gitGraph-S4SDYQ5E-BX3VVCOW.mjs",
+      "sha256": "20800b9142fa711f94fd52d4e95b2ccb2f4badcbd0b632a478ba2986b74f9ca9",
+      "bytes": 163
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/gitGraphDiagram-QG6JBAR7.mjs",
+      "sha256": "f44788882ab2711ae277a414f955e4fbc726102f7c4defb50b873f4b4f6c5620",
+      "bytes": 29724
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/grid-W32CYDBB.mjs",
+      "sha256": "ba065f55b411c739bdb1147c527e8b22b0a10b243ce5c9f6f3bba7fb67553486",
+      "bytes": 131346
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/info-5BNCTR6C-ODGUMPAX.mjs",
+      "sha256": "723712a059fdc232998a6b5acf7e4eac5e1b1e7bbd340046c4486450840e48e4",
+      "bytes": 155
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/infoDiagram-2PGZ4SUP.mjs",
+      "sha256": "abcaa27f217f27a9ae185fe99e959f126c6e217d15c691aef1fadcf570ab96fd",
+      "bytes": 1116
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/ishikawaDiagram-2ZXUGCYK.mjs",
+      "sha256": "f7400461d6d6c542a091ffae66296b713a313b23a131ed3b119f433112f70bb0",
+      "bytes": 17605
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/journeyDiagram-2SUPLQBY.mjs",
+      "sha256": "dc0af055a75c3a102cc1567ff7a71cbd99bbf74ad1c11eb0b47312268a6d3602",
+      "bytes": 23547
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/kanban-definition-SELDEDH5.mjs",
+      "sha256": "2f2d201dd61d89827dd6e3773cd5db47a90431b7146e733701e31c499bd40e7f",
+      "bytes": 20813
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/katex-HEAVHIDR.mjs",
+      "sha256": "36d46ba10d0f1019cc44f758fe78b2c54462cf679c3a0abf1f430a96e01c551f",
+      "bytes": 273215
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/mindmap-definition-2D7YT2ZJ.mjs",
+      "sha256": "430b42ca13eca559c7b09a68d3999073c5e3ab827985da4f3cf1574f6011a429",
+      "bytes": 23326
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/packet-FDJJNMMN-G7IL4JUV.mjs",
+      "sha256": "fd7ecf57e4300239008bb8d776c457b77170faeeff92a03a351fd4b78ae573fe",
+      "bytes": 159
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/pegDiagram-2TYRA25R.mjs",
+      "sha256": "4833fd83b6ea71393245f9a8aa6c01f3117a54e51b3fe8c114ab0cd10b058215",
+      "bytes": 2449
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/pie-BMGGJ4DP-PPLMLEAI.mjs",
+      "sha256": "8f6327706a1d1dc47594396dc29852e97a9f89cb9491ee279e97ab97c1a0fc55",
+      "bytes": 153
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/pieDiagram-PMG6VW6Z.mjs",
+      "sha256": "2b524c441890290e15ec1a4ebd9c63c81360562221c2b39560918e3a8fc15d97",
+      "bytes": 5606
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/quadrantDiagram-QNHY3IBA.mjs",
+      "sha256": "3508cee906a66dd62954f34456c115e3a763656c89329b4d11d8d533cf7f18d0",
+      "bytes": 34038
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/radar-4MYH26CV-J7F73TLN.mjs",
+      "sha256": "a61a5ac5fc1469c4543c18c514be255f0874a5cf60f3494aa2e07e3a6c246cb0",
+      "bytes": 157
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/railroad-UC74YYTJ-NDW2JIG3.mjs",
+      "sha256": "0c521740289b4f6618e2154b4ea03f9a0f9f61b498f9bf80e3fc6bbcd72fa693",
+      "bytes": 163
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/railroad-abnf-63ZTAFXO-CNIYIKXO.mjs",
+      "sha256": "b91fa78418a954d2dcf275e950084a25e7661bef1530205dc1d037fd6157b742",
+      "bytes": 171
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/railroad-ebnf-WVTJNEEQ-DSHHJI4S.mjs",
+      "sha256": "b08cc71032026bcc9974554b7736d6dab214d5b8bafdea23cec7514c38eca077",
+      "bytes": 171
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/railroad-peg-W4VBZIEU-7RBE7FRH.mjs",
+      "sha256": "26954bcf990892b07453724d98c0fac876ea0d02990f68fd034ef2686802768d",
+      "bytes": 169
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/railroadDiagram-RJA7THFB.mjs",
+      "sha256": "864d31d5aed35657c1a6147759abcd995078c71901e0cfaf393d2155b17b865e",
+      "bytes": 2115
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/render-PW5OJKYG.mjs",
+      "sha256": "c16be402a943665917a8b090e1953261fc21c3d3252868c385a861ae30198408",
+      "bytes": 61961
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/requirementDiagram-YMORLZYA.mjs",
+      "sha256": "1b580d78e2812abdc3936faacc7fdec2eb0399fd226f259ba6f6c3685d1c0b41",
+      "bytes": 31514
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/sankeyDiagram-JEI7VBZA.mjs",
+      "sha256": "38a241d0f779d9cecf2a1ac6fe1e2e3666fdf73df06ccdd04ee3cf4c53d9c338",
+      "bytes": 24137
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/sequenceDiagram-DCJAD4SQ.mjs",
+      "sha256": "cd8625f4b2948f4bb252576c3f0d02586ed7fbf12cc0fd9d3cf904614dd23461",
+      "bytes": 118907
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/sizeCapture-3Z6Q2IQQ.mjs",
+      "sha256": "2160cdc0daad0cc1d45390c4906b79866280c12e2bae5d97c0e2e3d3224a1656",
+      "bytes": 1365
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/stateDiagram-v2-BW4IQ426.mjs",
+      "sha256": "a0e28ddc467f0ef72289ab65993e0ee842d5cc1195dadb33457c50ca346af208",
+      "bytes": 42481
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/swimlanes-DU5IQERN.mjs",
+      "sha256": "7080d1794075ce38e1c4bc91b0ed4f18926e51dc8a582463f057beace53f7217",
+      "bytes": 126435
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/swimlanesDiagram-GKVBS74A.mjs",
+      "sha256": "299053e9a59478afe4c9109c935e99d3b0497cd2a7d3dfb695aa0acb9baf6ae8",
+      "bytes": 960
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/timeline-definition-TF7M6UJW.mjs",
+      "sha256": "f7be80c13f2da59fc7a240cd5d677e7d233b70b7d92bc1869ccd842331d22142",
+      "bytes": 30896
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/treeView-OWB7PY5U-RUKUIZU4.mjs",
+      "sha256": "542cddb4e03242a964467d0fc74174c0e0c37ebd22297c47ea1f6984b2386b08",
+      "bytes": 163
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/treemap-B4MHVWJL-DHMOZ63S.mjs",
+      "sha256": "af975f8ba549587b280688225cd18ef20dc8e50e4b2e27f0713aee14ffc2f01b",
+      "bytes": 161
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/usecaseDiagram-ZLFVPL4F.mjs",
+      "sha256": "472dbddf2f54452cf22532fa168d578b3d5b4c93dab75157a379fea6436abc1d",
+      "bytes": 195484
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/vennDiagram-NNVOKFJ7.mjs",
+      "sha256": "3c648776ef5ce5a2acb998e90130f96a8579de09d537f54249ca99421470e074",
+      "bytes": 43066
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/wardley-ZOP5H4X3-LCQ4757O.mjs",
+      "sha256": "dded7712627011e703a8a388fd43197fd594f1fd471fc5c3b131d80279101e65",
+      "bytes": 161
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/wardleyDiagram-C5LJ6XWG.mjs",
+      "sha256": "9dfbbb0100660d3ebe0329bf45dea459fd61400b65e9baa6e90086df512fba8a",
+      "bytes": 25909
+    },
+    {
+      "file": "vendor/mermaid/chunks/mermaid.esm.min/xychartDiagram-4O3Y5BC3.mjs",
+      "sha256": "7cb09f8453813e79ce89463f1ebe359c88e3a4f10f4dcd596c224c8e35410f4c",
+      "bytes": 43706
+    },
+    {
+      "file": "vendor/mermaid/mermaid.esm.min.mjs",
+      "sha256": "c9101f464d54d7994442cab4499bc66b4f23c39969c7463ff5ea337483faf167",
+      "bytes": 31088
     }
   ],
   "selection": {

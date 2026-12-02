@@ -73,17 +73,24 @@
       for(const child of node.childNodes){const next=clone(child);if(next)copy.append(next);}
       return copy;
     };
-    for(const source of parsed.querySelectorAll('style')){
-      const style=document.createElement('style');style.dataset.savedArticleStyle='';style.textContent=source.textContent;
+    const article = document.createElement('div');
+    const scopeId = 'brevess-archive-' + crypto.randomUUID();
+    article.id = scopeId;
+    // Contain fixed-position descendants, clipping and the archive's stacking order.
+    article.style.cssText = 'position:relative!important;isolation:isolate!important;contain:layout paint!important;z-index:0!important';
+    for (const name of ['class','lang','dir']) if (parsed.body.hasAttribute(name)) article.setAttribute(name,parsed.body.getAttribute(name));
+    for (const source of parsed.body.childNodes) { const copy=clone(source); if (copy) article.append(copy); }
+    document.body.replaceChildren(article);
+    for (const source of parsed.querySelectorAll('style')) {
+      const sheet = new CSSStyleSheet();
+      try {sheet.replaceSync(source.textContent);} catch { continue; }
+      const rules = Array.from(sheet.cssRules).filter(rule => [1,4,12].includes(rule.type));
+      if (!rules.length) continue;
+      const style = document.createElement('style'); style.dataset.savedArticleStyle='';
+      // Serialize parsed rules before wrapping. Source text cannot close the scope.
+      style.textContent = '@scope (#'+scopeId+') to ([data-sci-plugin-ui],[id^="sci-"],[id^="brevess-"]) {' + rules.map(rule=>rule.cssText).join('\n') + '}';
       document.head.append(style);
     }
-    for(const name of ['class','lang','dir','style']){
-      if(parsed.body.hasAttribute(name))document.body.setAttribute(name,parsed.body.getAttribute(name));
-      if(parsed.documentElement.hasAttribute(name))document.documentElement.setAttribute(name,parsed.documentElement.getAttribute(name));
-    }
-    const fragment=document.createDocumentFragment();
-    for(const source of parsed.body.childNodes){const copy=clone(source);if(copy)fragment.append(copy);}
-    document.body.replaceChildren(fragment);
     const responsive=document.createElement('style');
     responsive.dataset.savedArticleLayout='';
     responsive.textContent='html,body{max-width:100%!important;min-width:0!important}main,article,[role="main"]{box-sizing:border-box!important;min-width:0!important;max-width:100%!important}img{max-width:100%;height:auto}';

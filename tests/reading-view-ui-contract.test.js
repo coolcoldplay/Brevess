@@ -1194,7 +1194,7 @@ test('side panel exposes one toolbar adapter diagnostic export', () => {
   const html = read('popup.html');
   const script = read('popup.js');
   assert.match(html, /id="exportAdapterDiagnosticBundle"/);
-  assert.match(html, /id="retryArticlePreparation"/);
+  assert.match(html, /id="refreshArticleNavigation"/);
   assert.doesNotMatch(html, /id="exportPublisherDiagnostic"/);
   assert.match(script, /async function exportAdapterDiagnosticBundle\(/);
   assert.match(script, /new CompressionStream\('gzip'\)/);
@@ -1226,17 +1226,11 @@ test('successful document status shows only activation and publisher; navigation
   assert.doesNotMatch(render, /statusText\.textContent\s*=\s*['"`]已激活[^;]*paragraphCount/s);
 });
 
-test('article retry is hidden by default and lives only inside document status', () => {
+test('document status shares one row with progress and the outline owns the recovery action', () => {
   const html = read('popup.html');
-  const script = read('popup.js');
-  const statusStart = html.indexOf('id="sidePanelDocumentStatus"');
-  const statusEnd = html.indexOf('</div>', statusStart);
-  const statusMarkup = html.slice(statusStart, statusEnd);
-  assert.match(statusMarkup, /id="retryArticlePreparation"[^>]*hidden/);
-  assert.match(script, /function renderArticleConnectionFailure[\s\S]*retry\.hidden\s*=\s*false/);
-  const readyStart = script.indexOf('function renderArticleWorkspaceSnapshot');
-  const readyEnd = script.indexOf('function withPreparationDeadline', readyStart);
-  assert.match(script.slice(readyStart, readyEnd), /retry\.hidden\s*=\s*true/);
+  assert.doesNotMatch(html, /id="retryArticlePreparation"/);
+  assert.equal((html.match(/id="refreshArticleNavigation"/g) || []).length, 1);
+  assert.match(html, /id="sidePanelDocumentStatusText"[^>]*>[\s\S]*?id="sidePanelDocumentLabel"[^>]*>[^<]*<\/span>\s*<span id="articleOutlineLoading"/);
 });
 
 test('removed paper-type controls cannot appear in popup markup', () => {
@@ -1251,8 +1245,8 @@ test('article preparation has a deadline and exposes actionable failure state', 
   const script = read('popup.js');
   assert.match(script, /function withPreparationDeadline\(/);
   assert.match(script, /function renderArticleConnectionFailure\(/);
-  assert.match(script, /提取超时/);
-  assert.match(script, /retryArticlePreparation/);
+  assert.match(script, /正文读取超时/);
+  assert.match(script, /自动重试已暂停，点大纲刷新/);
   assert.match(script, /sidePanelDocumentStatusText/);
 });
 
@@ -1531,7 +1525,7 @@ test('popup is a full-height native side-panel workspace with five internal view
   assert.doesNotMatch(css, /body\s*\{[^}]*width:\s*380px/s);
 });
 
-test('side panel title row shows the latest timestamped notification and expandable history', () => {
+test('the bell opens a full-sidebar history with timestamped notices and copy controls', () => {
   const html = read('popup.html');
   const css = read('popup.css');
   const script = read('popup.js');
@@ -1545,17 +1539,67 @@ test('side panel title row shows the latest timestamped notification and expanda
   assert.match(html, /<time id="sidePanelNotificationTime"/);
   assert.match(html, /通知历史/);
   assert.match(script, /function recordSidePanelNotification/);
-  assert.match(script, /SIDE_PANEL_NOTIFICATION_HISTORY_LIMIT\s*=\s*40/);
+  assert.match(script, /SIDE_PANEL_NOTIFICATION_LIFETIME\s*=\s*60 \* 60 \* 1000/);
+  assert.match(html, /id="copyNotificationErrors"/);
+  assert.match(html, /id="copyNotificationAll"/);
   assert.match(script, /function renderSidePanelNotificationHistory/);
   assert.match(script, /message\?\.type === 'ARTICLE_NOTIFICATION'/);
   assert.match(script, /chrome\.storage\.session\.set/);
   assert.match(script, /formatSidePanelNotificationTime/);
-  assert.match(css, /\.side-panel-notification-popover\s*\{/);
-  assert.match(css, /\.side-panel-notification-popover\s*\{[^}]*z-index:\s*110/s);
+  assert.match(html, /<dialog id="sidePanelNotificationCenter" class="abbreviation-dialog side-panel-notifications"/);
+  assert.match(script, /center\.showModal\(\)/);
+  assert.doesNotMatch(html, /side-panel-notification-popover/);
   assert.match(css, /\.side-panel-header\s*\{[^}]*z-index:\s*120/s);
   assert.match(css, /\.literature-note-drawer\s*\{[^}]*z-index:\s*85/s);
   assert.match(css, /max-height:[^;]+;/);
   assert.match(css, /\.side-panel-notification-history\s*\{[^}]*overflow-y:\s*auto/s);
+});
+
+test('notification copy fallback writes inside the active dialog and reports rejected writes', async () => {
+  const button = {focus() { document.activeElement = this; }};
+  const dialog = {append(node) { node.parent = this; }};
+  const status = {closest: () => dialog};
+  let deliver = true, clipboard;
+  const field = {
+    style: {}, focus() { if (this.parent === dialog) document.activeElement = this; }, select() {},
+    addEventListener(_, listener) { this.onCopy = listener; }, remove() { this.parent = null; }
+  };
+  const document = {
+    activeElement: button, getElementById: () => status, createElement: () => field,
+    execCommand() {
+      if (deliver) field.onCopy({clipboardData: {setData(_, value) { clipboard = value; }}, preventDefault() {}});
+      return true;
+    }
+  };
+  const copy = executablePopupFunction('copySidePanelNotifications', {
+    document, navigator: {clipboard: {writeText: async () => { throw Error('unavailable'); }}},
+    sidePanelNotificationHistory: [{type: 'error', message: 'failed'}, {type: 'info', message: 'ready'}],
+    recentSidePanelNotice: () => true, isSidePanelError: item => item.type === 'error',
+    formatSidePanelNotificationTime: () => '10:00', notificationPanelKey: () => 'current', t: value => value
+  });
+  await copy(true);
+  assert.equal(clipboard, '[10:00] [错误] failed');
+  assert.equal(status.textContent, '已复制 (1)');
+  assert.equal(document.activeElement, button);
+  deliver = false;
+  await copy(false);
+  assert.match(status.textContent, /复制失败/);
+});
+
+test('notification bursts commit once and retain each owning document', async () => {
+  let owner = 'first';
+  const writes = [], pendingNotificationWrites = new Map();
+  const save = rows => executablePopupFunction('persistSidePanelNotificationHistory', {
+    pendingNotificationWrites, sidePanelNotificationHistory: rows, chrome: {storage: {session: {
+      set: async records => { writes.push(records); }
+    }}}, notificationSessionStorageKey: () => owner, notificationPanelKey: () => owner
+  })();
+  save(['one']);
+  save(['two', 'one']);
+  owner = 'second';
+  save(['three']);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{first: {scope: 'first', items: ['two','one']}, second: {scope: 'second', items: ['three']}}]);
 });
 
 test('side panel renders navigation, evidence, highlight distribution, and figure snapshots', () => {
@@ -1805,7 +1849,7 @@ test('navigation exposes a local high-precision abbreviation table', () => {
   assert.match(html, /id="translateArticleAbbreviations"/);
   assert.match(html, /id="importArticleAbbreviationsToGlobal"/);
   assert.match(html, /id="configureAbbreviationLookup"/);
-  assert.match(html, /id="exportGlobalAbbreviationMemory"/);
+  assert.doesNotMatch(html, /id="exportGlobalAbbreviationMemory"/);
   assert.match(html, /core\/abbreviation-extractor\.js/);
   assert.match(script, /function showArticleAbbreviationTable/);
   assert.match(script, /action: 'getArticleAbbreviations'/);
@@ -1813,7 +1857,6 @@ test('navigation exposes a local high-precision abbreviation table', () => {
   assert.match(script, /action: 'updateArticleAbbreviationTranslations'/);
   assert.match(script, /LLM_TRANSLATE_ABBREVIATIONS/);
   assert.match(script, /ABBREVIATION_MEMORY_MERGE/);
-  assert.match(script, /createGlobalAbbreviationMemoryExport/);
   assert.match(script, /getElementById\('configureAbbreviationLookup'\)\.addEventListener\('click', \(\) => void showAbbreviationLookupSettings\(\)\)/);
   assert.equal(typeof require('../extension/core/abbreviation-extractor.js').parseGlobalAbbreviationMemoryImport, 'function',
     'legacy dictionary import remains available at the compatibility boundary');

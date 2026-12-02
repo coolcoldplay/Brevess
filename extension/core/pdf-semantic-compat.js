@@ -815,7 +815,12 @@
         candidates.set(headingId, null);
         continue;
       }
-      const title = fragments?.title || quote;
+      // Keep the exact original quote for focusing. Accept display typography
+      // only when it describes precisely the same visible characters.
+      const displayTitle = heading.displayTitle;
+      const plain = value => value.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
+      const title = fragments?.title || (typeof displayTitle === 'string' && displayTitle.length <= 180 &&
+        plain(displayTitle) === plain(quote) ? displayTitle : quote);
       candidates.set(headingId, title ? {
         title,
         target: {
@@ -1266,11 +1271,40 @@
       return null;
     }
 
+    function selectionOffsets(paragraphId, ranges) {
+      const paragraph = compiledParagraphs.get(paragraphId);
+      if (!paragraph?.mappingValid || !Array.isArray(ranges)) return [];
+      const slices = [];
+      for (const run of paragraph.runs) {
+        if (run.kind !== 'source') continue;
+        for (const range of ranges) {
+          if (range.pageNumber !== run.pageNumber) continue;
+          const from = Math.max(run.rawStart,range.start), to = Math.min(run.rawEnd,range.end);
+          if (from >= to) continue;
+          const linear = run.normalizedEnd-run.normalizedStart === run.rawEnd-run.rawStart;
+          if (!linear && (from !== run.rawStart || to !== run.rawEnd)) return [];
+          const start = linear ? run.normalizedStart+from-run.rawStart : run.normalizedStart;
+          const end = linear ? run.normalizedStart+to-run.rawStart : run.normalizedEnd;
+          const previous = slices.at(-1);
+          if (previous && !paragraph.text.slice(previous.end,start).trim()) previous.end = Math.max(previous.end,end);
+          else slices.push({start,end});
+        }
+      }
+      const target = navigationTargetsByParagraphId.get(paragraphId);
+      return slices.filter(({start,end}) => {
+        const request = createNativeFocusRequest(paragraphId,target.normalizedStart+start,
+          target.normalizedStart+end,paragraph.text.slice(start,end));
+        return request?.ranges?.length && request.ranges.every(fragment => ranges.some(range =>
+          range.pageNumber === fragment.pageNumber && range.start <= fragment.start && range.end >= fragment.end));
+      });
+    }
+
     return Object.freeze({
       schemaVersion: COMPAT_SCHEMA_VERSION,
       ...publicIdentity(snapshot),
       articleStructure,
       semanticNavigation,
+      selectionOffsets,
       resolvePdfSemanticRange,
       createNativeFocusRequest
     });

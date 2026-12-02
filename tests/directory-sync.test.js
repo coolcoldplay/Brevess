@@ -1640,3 +1640,33 @@ test('portable CAS clears a legacy queue item so a later flush cannot replay it'
   );
   assert.deepEqual(await queue.getAll(), []);
 });
+
+test('PDF index mirror is queued before filesystem access and resumes from the latest durable asset', async () => {
+  const workspace = workspaceFixture({ workspaceGeneration: 1 });
+  const path = 'article/structure.json';
+  const queueStore = createMemorySyncQueue();
+  const asset = { relativePath:path, workspaceGeneration:1, revision:2, contentHash:'22222222',
+    content:{title:'Complete index'}, updatedAt:'2026-11-30T00:00:00.000Z' };
+  const workspaceAssetStore = { getWorkspace:async () => workspace, getAsset:async () => asset };
+  const directory = createFakeHandleStore();
+  let directoryReads = 0;
+  const offline = createDirectorySync({ queueStore, workspaceAssetStore,
+    handleStore: { async load() { directoryReads++; throw Error('Folder inaccessible'); } } });
+  await offline.deferWorkspaceAsset(workspace, path);
+  await offline.deferWorkspaceAsset(workspace, path);
+  assert.equal(directoryReads, 0);
+  assert.equal((await queueStore.getAll()).length, 1);
+  const restarted = createDirectorySync({ queueStore, workspaceAssetStore, handleStore:directory });
+  const flushed = await restarted.flush();
+  assert.equal(flushed.failed, 0);
+  assert.equal(flushed.pendingCount, 0);
+  const disk = await restarted.readWorkspaceAsset(workspace, path);
+  assert.equal(disk.value.contentHash, asset.contentHash);
+  assert.deepEqual(disk.value.data, asset.content);
+  assert.deepEqual(directory.writes.filter(name => name.includes('.pending-mirror')), []);
+  await restarted.deferWorkspaceAsset(workspace, path);
+  workspace.workspaceGeneration = 2;
+  asset.content = {title:'Different generation'};
+  assert.equal((await restarted.flush()).pendingCount, 0);
+  assert.equal((await restarted.readWorkspaceAsset({...workspace, workspaceGeneration:1},path)).value.data.title,'Complete index');
+});
