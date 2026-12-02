@@ -15,7 +15,7 @@
     language.lang = english ? 'zh-CN' : 'en';
     language.textContent = english ? '简体中文' : 'English';
     for (const choice of choices) {
-      choice.href = 'assets/site/r23-19-9/' + choice.dataset.shot + (english ? '-en.webp' : '-zh-CN.webp');
+      choice.href = 'assets/site/r23-19-9-alphafold/' + choice.dataset.shot + (english ? '-en.webp' : '-zh-CN.webp');
       if (choice === current) choice.setAttribute('aria-current', 'true');
       else choice.removeAttribute('aria-current');
     }

@@ -15,7 +15,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'brevess-chrome-store-'));
 const report = { package: JSON.parse(fs.readFileSync(path.join(release, 'release-manifest.json'))).artifact,
   browserPath: 'Playwright Chromium; Browser plugin unavailable; Ego Extensions.loadUnpacked unavailable',
   viewport: { width: 1280, height: 800 }, checks: [], errors: [], warnings: [], externalRequests: [], screenshots: [] };
-const fixture = fs.readFileSync(projectFile('docs/reviewer-demo.html'));
+const fixture = fs.readFileSync(projectFile('tests/fixtures/store-reviewer-synthetic.html'));
 const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(fixture); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const demoUrl = `http://127.0.0.1:${server.address().port}/reviewer-demo.html`;

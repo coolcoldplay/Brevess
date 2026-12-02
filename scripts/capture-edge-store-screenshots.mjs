@@ -10,7 +10,7 @@ const root = path.resolve(scriptDir, '..');
 const output = projectFile('docs', 'edge-store', 'assets');
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brevess-store-profile-'));
 const extensionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brevess-store-extension-'));
-const reviewerHtml = fs.readFileSync(projectFile('docs', 'reviewer-demo.html'), 'utf8');
+const reviewerHtml = fs.readFileSync(projectFile('tests/fixtures/store-reviewer-synthetic.html'), 'utf8');
 fs.mkdirSync(output, { recursive: true });
 
 function removeGeneratedTempDirectory(directory, expectedPrefix) {
