@@ -151,6 +151,14 @@
     return timestamp;
   }
 
+  function selectionGroupMembers(annotations, selected) {
+    if (!selected) return [];
+    if (!selected.selectionGroupId) return [selected];
+    return annotations.filter(row => row.selectionGroupId === selected.selectionGroupId &&
+      row.pdfAnchor?.documentHash === selected.pdfAnchor?.documentHash)
+      .sort((a,b) => (a.selectionGroupIndex || 0) - (b.selectionGroupIndex || 0));
+  }
+
   function normalizeManualAnnotation(input) {
     if (!isPlainObject(input)) fail('INVALID_ANNOTATION');
     const annotationId = normalizeIdentifier(
@@ -159,7 +167,7 @@
       200,
       'INVALID_ANNOTATION_ID'
     );
-    const categoryId = normalizeIdentifier(
+    const categoryId = input.categoryId === null ? null : normalizeIdentifier(
       input.categoryId,
       /^[a-z][a-z0-9_]*$/,
       100,
@@ -175,11 +183,13 @@
     }
     const blockFingerprint = unicodeText(input.blockFingerprint).trim();
     if (!blockFingerprint || blockFingerprint.length > 300) fail('INVALID_BLOCK_FINGERPRINT');
-    const note = unicodeText(input.note);
+    // Preserve authored punctuation, subscripts and superscripts when reopening the editor.
+    const note = rawText(input.note);
     if (note.length > MAX_NOTE_LENGTH) fail('NOTE_TOO_LONG');
+    if (categoryId === null && !note.trim()) fail('EMPTY_ANNOTATION');
     const status = input.status === undefined ? 'located' : unicodeText(input.status).trim();
     if (!['located', 'unresolved'].includes(status)) fail('INVALID_ANNOTATION_STATUS');
-    const snapshot = {
+    const snapshot = categoryId === null ? null : {
       ...cloneJsonLike(input.categorySnapshot),
       ...makeCategorySnapshot(input.categorySnapshot)
     };
@@ -470,6 +480,7 @@
     createDocumentId,
     normalizeAnnotationSourceUrl,
     normalizeManualAnnotation,
+    selectionGroupMembers,
     normalizeDocumentRecord,
     locateAnnotationInBlocks,
     makeCategorySnapshot,

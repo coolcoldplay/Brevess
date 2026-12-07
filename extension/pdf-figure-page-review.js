@@ -110,10 +110,10 @@
     // restore guard. Its draft stays in this controller and is rebound on open.
     input.remove();
     function describe(row){
-      if(row.status==='ready')return row.figure.userCaption?t('可解读 · 使用人工图注'):t('图注与正文检查通过');
+      if(row.status==='ready')return row.figure.userCaption?t('可解读 · 使用人工图注'):row.bodyReferenceStatus==='not-found-in-index'?t('图注已核验；未找到正文对该图的明确引用。'):t('图注与正文检查通过');
       const reasons=row.figure.reviewReasons||[];
       if(row.code==='PDF_FIGURE_CAPTION_INCOMPLETE')return t(reasons.includes('unresolved-caption-control-glyph')?'图注含无法识别的字符，请对照原页修正。':'图注可能未完整提取，请补齐后重新检查。');
-      const messages={PDF_FIGURE_CAPTION_BINDING_UNAVAILABLE:'图注与原文定位不一致，请查看原页并补充图注。',PDF_FIGURE_CONTEXT_INCOMPLETE:'相关正文证据不足，请等待索引就绪后重新检查。',PDF_FIGURE_USER_CAPTION_INVALID:'人工图注未能恢复或含无效字符，请核查并重新保存。',PDF_FIGURE_CONTEXT_STALE:'文献已变化，请重新检查。'};
+      const messages={PDF_FIGURE_CAPTION_BINDING_UNAVAILABLE:'图注与原文定位不一致，请查看原页并补充图注。',PDF_FIGURE_CONTEXT_INCOMPLETE:'解图所需的原文证据不完整。请核对图注并重新检查 PDF 索引。',PDF_FIGURE_USER_CAPTION_INVALID:'人工图注未能恢复或含无效字符，请核查并重新保存。',PDF_FIGURE_CONTEXT_STALE:'文献已变化，请重新检查。'};
       return t(messages[row.code]||'检查未通过，请重新检查或核查原页。')+' ('+(row.code||'UNKNOWN')+')';
     }
     function select(id){
@@ -125,7 +125,7 @@
     }
     function render(){
       list.replaceChildren();for(const row of rows){const f=row.figure;const b=button((f.figureLabel||f.figureId)+' · '+(row.status==='ready'?t('可解读'):t('需核查'))+' · '+(f.artworkCoverage==='complete'?t('图像页已确认'):t('图像页待核查')),()=>{if(!saving)select(f.figureId);});b.dataset.preflightFigure=f.figureId;b.dataset.status=row.status;list.append(b);}
-      summary.textContent=t('图注与正文检查通过')+' '+rows.filter(r=>r.status==='ready').length+' / '+rows.length+' · '+t('检查不调用模型');
+      summary.textContent=t('解图依据检查通过')+' '+rows.filter(r=>r.status==='ready').length+' / '+rows.length+' · '+t('检查不调用模型');
       select(rows.some(r=>r.figure.figureId===active)?active:(rows.find(r=>r.status!=='ready')||rows[0])?.figure.figureId);
     }
     input.oninput=()=>{drafts.set(active,input.value);message.textContent=t('未保存');};
@@ -137,7 +137,7 @@
         const next=[];
         for(const figure of c.figures){
           if(token!==epoch||!current(c))return;
-          try{await check(figure,c);next.push({figure,status:'ready'});}catch(e){next.push({figure,status:'review',code:e.code||e.message});}
+          try{const evidence=await check(figure,c);next.push({figure,status:'ready', bodyReferenceStatus:evidence?.textualEvidence?.bodyReferenceStatus});}catch(e){next.push({figure,status:'review',code:e.code||e.message});}
           await new Promise(resolve=>setTimeout(resolve,0));
         }
         if(token!==epoch||!current(c))return;rows=next;render();
@@ -221,12 +221,19 @@
         });
       }
     };
+    api.bindPdfFigureOverview({
+      ...adapters,
+      renderPage: (hash, page) => globalThis.__brevessPdfReaderBridge.command('renderPanelCrop',
+        page, { x: 0, y: 0, width: 1, height: 1 }, null, hash, 720),
+      readEvidence: hash => api.PdfPanelEvidence.read(hash),
+      savePages: requests => setPdfFigureArtworkPagesBatch({ requests })
+    });
     const review = api.createPdfFigurePageReview(adapters);
     const preflight = api.createPdfFigurePreflight({...adapters,reviewPages:()=>review.open(),
       async check(figure,context){
         const live=context.catalog.figures.find(f=>f.figureId===figure.figureId);
         if(!adapters.current(context))throw Object.assign(new Error('PDF_FIGURE_CONTEXT_STALE'),{code:'PDF_FIGURE_CONTEXT_STALE'});
-        await buildPdfFigureProductionEnvelope(live,{route:'text-only'});
+        return await buildPdfFigureProductionEnvelope(live,{route:'text-only'});
       },
       saveCaption(figure,text,clear,context){return setPdfFigureUserCaption({figureId:figure.figureId,
         documentHash:figure.documentHash,documentGeneration:figure.pdfDocumentGeneration,

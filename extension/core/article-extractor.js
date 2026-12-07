@@ -16,7 +16,7 @@
     `${SEMANTIC_HEADING_SELECTOR},${SUPPLEMENTAL_HEADING_SELECTOR},p,li,caption,[role="paragraph"]`;
   const STRUCTURAL_TEXT_SELECTOR = `${CONTENT_BLOCK_SELECTOR},figcaption`;
   const PRIMARY_CONTENT_TAGS = new Set(['P', 'LI', 'CAPTION']);
-  const EXTRACTOR_VERSION = '2.1.0-extractor-r18';
+  const EXTRACTOR_VERSION = '2.1.0-extractor-r19';
   const UNRECOGNIZED_BLOCK_TAGS = new Set(['DIV', 'SECTION', 'ARTICLE', 'BLOCKQUOTE', 'DD']);
   const SOURCE_UI_SELECTOR = '[data-sci-plugin-ui],[data-sci-translation],[data-wfg-reading-owned]';
   const INJECTED_TRANSLATION_SELECTOR = [
@@ -113,13 +113,23 @@
       ? element.className.trim().split(/\s+/).filter(Boolean) : [];
   }
 
+  // Copernicus marks a section with div.h1 and a subsection with h2. Its
+  // collapsible heading wrapper and its body are siblings inside the same .sec.
+  function copernicusHeadingLevel(element) {
+    const tag = element?.tagName;
+    if (!(tag === 'DIV' && element.classList?.contains('h1')) && !/^H[2-5]$/.test(tag || '')) return 0;
+    if (!element.id || !/(^|\.)copernicus\.org$/i.test(element.ownerDocument?.location?.hostname || '') ||
+        !element.closest?.('.sec')) return 0;
+    return tag === 'DIV' ? 2 : Math.min(6, Number(tag[1]) + 1);
+  }
+
   function isHeadingElement(element) {
     if (!element) return false;
     if (/^H[1-6]$/.test(String(element.tagName || '').toUpperCase())) return true;
     if (String(element.getAttribute?.('role') || '').toLowerCase() === 'heading') return true;
     const supplemental = classTokens(element).some(token =>
       ['section-title', 'section__title', 'article-section-title'].includes(token));
-    if (!supplemental) return false;
+    if (!supplemental) return Boolean(copernicusHeadingLevel(element));
     return !element.querySelector?.(SEMANTIC_HEADING_SELECTOR);
   }
 
@@ -130,6 +140,8 @@
   }
 
   function getHeadingLevel(element) {
+    const publisherLevel = copernicusHeadingLevel(element);
+    if (publisherLevel) return publisherLevel;
     const tagName = String(element?.tagName || '').toUpperCase();
     if (/^H[1-6]$/.test(tagName)) return Number(tagName.slice(1));
     const ariaLevel = Number(element?.getAttribute?.('aria-level'));
@@ -188,6 +200,10 @@
       (/^\d{1,4}\./.test(text) && text.length >= 55);
   }
 
+  // Use the same whitespace rules as the anchor map, without building two arrays for
+  // every character when callers only need to compare, display or score text.
+  function normalizedText(value) { return String(value || '').replace(/\s+/gu, ' ').trim(); }
+
   function normalizeTextWithOffsets(value) {
     const raw = String(value || '');
     const output = [];
@@ -221,13 +237,19 @@
   let sourceReadCache = null;
 
   function withSourceReadCache(read) {
+    if (sourceReadCache) return read();
     const previous = sourceReadCache;
     // Extraction is synchronous. These weak maps live for this read only;
     // edits, translation changes and subsequent extractions always reread DOM.
-    sourceReadCache = { text: new WeakMap(), canonical: new WeakMap(), excluded: new WeakMap(), ancestors: new WeakMap() };
+    sourceReadCache = { text: new WeakMap(), canonical: new WeakMap(), captions: new WeakMap(), blocks: new WeakMap(), excluded: new WeakMap(), ancestors: new WeakMap() };
     try { return read(); }
     finally { sourceReadCache = previous; }
   }
+
+  const SCIENTIFIC_EXCLUSIONS = `${SOURCE_UI_SELECTOR},${INJECTED_TRANSLATION_SELECTOR},` +
+      'figcaption button,figcaption [role="button"],.caption button,.figure-caption button,' +
+      '.reference-citations .dropBlock__holder,.reference-citations .citation,' +
+      '.reference-citations .citation-content';
 
   function isScientificInlineTextExcluded(node) {
     if (node?.nodeType === 8) return true;
@@ -237,11 +259,11 @@
     // reference-citations wrapper and author/year control; only omit details.
     // Do not reuse EXCLUDED_ANCESTOR_SELECTOR here: its broad citation match
     // would also discard the visible inline reference and independent entries.
-    const selector = `${SOURCE_UI_SELECTOR},${INJECTED_TRANSLATION_SELECTOR},` +
-      'figcaption button,figcaption [role="button"],.caption button,.figure-caption button,' +
-      '.reference-citations .dropBlock__holder,.reference-citations .citation,' +
-      '.reference-citations .citation-content';
-    const excluded = Boolean(element?.closest?.(selector) || element?.matches?.(selector));
+    const cache = sourceReadCache?.excluded;
+    const parent = element?.parentElement;
+    const excluded = cache?.has(parent) && element?.matches
+      ? cache.get(parent) || element.matches(SCIENTIFIC_EXCLUSIONS)
+      : Boolean(element?.closest?.(SCIENTIFIC_EXCLUSIONS) || element?.matches?.(SCIENTIFIC_EXCLUSIONS));
     if (element) sourceReadCache?.excluded.set(element, excluded);
     return excluded;
   }
@@ -292,6 +314,14 @@
   // nodes. Nature stores the title and panel/statistics text separately.
   function articleCaptionSource(element) {
     if (!element) return null;
+    const cache = sourceReadCache?.captions;
+    if (cache?.has(element)) return cache.get(element);
+    const source = readArticleCaptionSource(element);
+    cache?.set(element, source);
+    return source;
+  }
+
+  function readArticleCaptionSource(element) {
     const documentRef = element.ownerDocument;
     const locationLike = documentRef?.location;
     const nature = /(^|\.)nature\.com$/i.test(String(locationLike?.hostname || '')) &&
@@ -579,7 +609,7 @@
   }
 
   function hashNormalizedText(value) {
-    const text = normalizeTextWithOffsets(value).text.normalize('NFKC').toLowerCase();
+    const text = normalizedText(value).normalize('NFKC').toLowerCase();
     let first = 2166136261;
     let second = 2166136261 ^ 0x9e3779b9;
     for (let index = 0; index < text.length; index += 1) {
@@ -635,7 +665,7 @@
     const recordIndexes = new Map();
 
     blocks.forEach(block => {
-      const text = normalizeTextWithOffsets(block.text).text;
+      const text = normalizedText(block.text);
       const displayText = String(block.displayText || '').trim() || text;
       if (!text) return;
       if (block.kind === 'heading') {
@@ -737,7 +767,8 @@
 
   function collectContentElements(root, adapter = null) {
     if (!root?.querySelectorAll) return [];
-    const allElements = [...root.querySelectorAll('*')];
+    const cached = sourceReadCache?.blocks.get(root);
+    if (cached && cached.adapter === adapter) return cached.elements;
     const nativeSources = collectArticleCaptionSources(root);
     const separatelyOwned = nativeSources.filter(source => source.element !== source.titleElement);
     const nativeTitles = new Set(nativeSources.map(source => source.titleElement));
@@ -752,6 +783,7 @@
       (adapter?.paragraphSelectors || []).flatMap(selector =>
         queryAllSafely(root, selector))
     );
+    const allElements = [...root.querySelectorAll('*')];
     const primaryElements = allElements.filter(element => {
       // Inline links, spans and SVG paths cannot be reading blocks. On long
       // publisher pages they vastly outnumber the paragraphs and headings.
@@ -786,7 +818,7 @@
       if (jci && closestSafely(element, '.figure')) return false;
       if (isExcludedContentElement(element, adapter)) return false;
       if (element.querySelector?.(STRUCTURAL_TEXT_SELECTOR)) return false;
-      const text = normalizeTextWithOffsets(canonicalContentText(element)).text;
+      const text = normalizedText(canonicalContentText(element));
       if (isSupplementalMediaParagraphText(text)) return false;
       if (text.length < 40 || text.length > 1800) return false;
       const wordCount = (text.match(/[A-Za-z][A-Za-z'-]*/g) || []).length;
@@ -805,7 +837,9 @@
       return true;
     });
     const selected = new Set([...primaryElements, ...supplementalRoots]);
-    return allElements.filter(element => selected.has(element));
+    const elements = allElements.filter(element => selected.has(element));
+    sourceReadCache?.blocks.set(root, {adapter, elements});
+    return elements;
   }
 
   function getBlockKind(element) {
@@ -823,7 +857,7 @@
     }
     let score = 0;
     elements.forEach(element => {
-      const text = normalizeTextWithOffsets(canonicalContentText(element)).text;
+      const text = normalizedText(canonicalContentText(element));
       const length = text.length;
       const kind = getBlockKind(element);
       if (kind === 'heading') {
@@ -1024,6 +1058,7 @@
     const tagName = String(target.tagName || '').toUpperCase();
     if (['SECTION', 'ARTICLE'].includes(tagName)) return target;
     if (isHeadingElement(target)) {
+      if (copernicusHeadingLevel(target)) return target.closest('.sec');
       return target.closest?.('section,article,[class*="section" i]') ||
         target.parentElement || target;
     }
@@ -1033,7 +1068,7 @@
 
   function isNonSectionOutlineEntry(targetId, title) {
     const id = String(targetId || '').trim();
-    const label = normalizeTextWithOffsets(title).text;
+    const label = normalizedText(title);
     if (/^\d+(?:\s*[-,]\s*\d+)*$/.test(label)) return true;
     return /^(?:au|author|aff|affiliation|fn|footnote|xref|bib|ref|reference|fig|figure|tbl|table|note|correspondence)[-_]?\d*/i.test(id) ||
       /^(?:f|t)[-_]?\d+$/i.test(id);
@@ -1086,7 +1121,7 @@
       const targetId = outlineTargetId(link);
       const target = targetId ? documentRef.getElementById(targetId) : null;
       if (!target || seenTargets.has(target)) return;
-      const title = normalizeTextWithOffsets(canonicalContentText(link)).text;
+      const title = normalizedText(canonicalContentText(link));
       if (!title || title.length > 500) return;
       if (isNonSectionOutlineEntry(targetId, title)) return;
       const root = outlineContentRoot(target);
@@ -1151,9 +1186,9 @@
       const hasChildSection = entries.some(candidate =>
         candidate.root !== entry.root &&
         typeof entry.root?.contains === 'function' && entry.root.contains(candidate.root));
-      const paragraphContent = content.filter(element =>
-        getBlockKind(element) === 'paragraph');
-      if (!paragraphContent.length && !hasChildSection) return;
+      const hasReadingContent = content.some(element =>
+        ['paragraph','figure-caption','table-caption'].includes(getBlockKind(element)));
+      if (!hasReadingContent && !hasChildSection) return;
       let headingDataSelector = '';
       if (matchingHeading?.dataset && options.markElements !== false) {
         const headingMarker =
@@ -1221,6 +1256,39 @@
     return records;
   }
 
+  // Article records contain text, but these publisher sections can consist entirely of
+  // an image or definition list. Add their real heading anchors without fabricating prose.
+  function includeSpringerMediaHeadings(documentRef, headings) {
+    const candidates = queryAllSafely(documentRef,
+      '.c-article-section h3[data-test="abstract-sub-heading"],.c-article-section h2#abbreviations');
+    let added = false;
+    for (const node of candidates) {
+      const title = normalizedText(node.textContent);
+      const graphic = /^graphical abstract$/i.test(title);
+      if ((!graphic && !/^abbreviations$/i.test(title)) || headings.some(h => h.title.toLowerCase() === title.toLowerCase())) continue;
+      const content = node.nextElementSibling;
+      if (!content?.querySelector?.(graphic ? 'figure img[src],figure svg' : 'dl dt') ||
+          (!graphic && !content.querySelector('dl dd'))) continue;
+      const section = node.closest('.c-article-section');
+      const parentTitle = graphic && section?.querySelector(':scope > h2');
+      const parent = parentTitle && headings.find(h => h.domId === parentTitle.id || h.title === normalizedText(parentTitle.textContent));
+      const pos = headings.findIndex(h => {
+        const element = (h.domId && documentRef.getElementById(h.domId)) ||
+          (h.dataSelector && queryAllSafely(documentRef, h.dataSelector)[0]);
+        return element && (node.compareDocumentPosition(element) & 4);
+      });
+      const sourceKey = node.id || (section?.id || 'abstract') + '-graphical-abstract';
+      if (!node.id) node.dataset.sciLlmHeadingId = sourceKey;
+      headings.splice(pos < 0 ? headings.length : pos, 0, {sourceKey, title, displayTitle:title,
+        sectionKind: graphic ? 'graphical-abstract' : 'abbreviation-list',
+        level:getHeadingLevel(node), parentSourceKey:parent?.sourceKey || '', domId:node.id || '',
+        dataSelector:node.id ? '' : '[data-sci-llm-heading-id="' + CSS.escape(sourceKey) + '"]',
+        blockFingerprint:sourceKey});
+      added = true;
+    }
+    if (added) headings.forEach((heading, index) => {heading.order = index;});
+  }
+
   function recordsToStructureInput(records, documentRef, adapter, strategy, diagnostics = {}) {
     const sourceRecords = Array.isArray(records) ? records : [];
     const firstRecordBySection = new Map();
@@ -1266,6 +1334,7 @@
         });
       });
     });
+    if (adapter?.family === 'springer-nature' && sourceRecords.length) includeSpringerMediaHeadings(documentRef, headings);
     const paragraphs = sourceRecords.map((record, index) => ({
       sourceKey: record.paragraphId,
       sourceIdentity: record.sourceIdentity,
@@ -1309,9 +1378,9 @@
       .filter(record => String(record?.recordType || 'body') === 'body');
     if (rootBodyRecords.length >= 20) {
       const outlineCharacterCount = outlineBodyRecords.reduce((sum, record) =>
-        sum + normalizeTextWithOffsets(record?.text).text.length, 0);
+        sum + normalizedText(record?.text).length, 0);
       const rootCharacterCount = rootBodyRecords.reduce((sum, record) =>
-        sum + normalizeTextWithOffsets(record?.text).text.length, 0);
+        sum + normalizedText(record?.text).length, 0);
       const paragraphCoverage = outlineBodyRecords.length / rootBodyRecords.length;
       const characterCoverage = rootCharacterCount > 0
         ? outlineCharacterCount / rootCharacterCount : 1;
@@ -1333,7 +1402,7 @@
     if (titles.length < 3 || uniqueTitleRatio < 0.75) return false;
 
     const paragraphKeys = outlineRecords.map(record =>
-      normalizeTextWithOffsets(record.text).text.toLowerCase()
+      normalizedText(record.text).toLowerCase()
     ).filter(Boolean);
     const uniqueParagraphRatio = paragraphKeys.length
       ? new Set(paragraphKeys).size / paragraphKeys.length : 0;
@@ -1347,6 +1416,12 @@
       outlineTitle.includes(rootTitle) ||
       rootTitle.includes(outlineTitle)
     );
+    // A publisher TOC may omit an entire figure-only appendix after the references.
+    // Prefer the root if its actual legend records would otherwise vanish from navigation.
+    const outlineCaptions = new Set(outlineRecords.filter(row => row.recordType === 'figure-caption').map(row => row.text));
+    const bodySections = new Set((rootRecords || []).filter(row => row.recordType === 'body').map(row => row.sectionId));
+    if ((rootRecords || []).some(row => row.recordType === 'figure-caption' && !bodySections.has(row.sectionId) &&
+        row.sectionTitle && !/^article$/i.test(row.sectionTitle) && !outlineCaptions.has(row.text))) return false;
     const missingCoreFrontMatter = rootTitles.filter(rootTitle =>
       /^(?:highlights?|summary|abstract|graphical abstract)\b/i.test(rootTitle) &&
       !titleCoveredByOutline(rootTitle)
@@ -1576,7 +1651,7 @@
     source.forEach(record => {
       if (!record || record.recordType === 'reference' ||
           ['table-caption', 'figure-caption', 'reference'].includes(record.kind)) return;
-      const text = normalizeTextWithOffsets(record.text).text;
+      const text = normalizedText(record.text);
       if (!text || REVIEW_UTILITY_TEXT.test(text)) return;
       const immediateTitle = String(record.sectionTitle || '').trim();
       const genericArticle = /^article$/i.test(immediateTitle);
@@ -1634,7 +1709,7 @@
       if (recognized.has(element)) return false;
       if (isExcludedContentElement(element, adapter)) return false;
       if (element.querySelector?.(STRUCTURAL_TEXT_SELECTOR)) return false;
-      return normalizeTextWithOffsets(element.textContent).text.length >= 120;
+      return normalizedText(element.textContent).length >= 120;
     });
     const candidateSet = new Set(candidates);
     const leaves = candidates.filter(element => ![...(element.querySelectorAll?.('*') || [])]
@@ -2105,6 +2180,7 @@
     hashNormalizedText,
     summarizeArticleRecords,
     normalizeTextWithOffsets,
+    withArticleSourceReadCache: withSourceReadCache,
     isScientificInlineTextExcluded,
     scientificInlineText,
     scientificDisplayText,

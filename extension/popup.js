@@ -1237,21 +1237,19 @@ const PopupUiHelpers = (() => {
             const categoryId = String(category?.categoryId || '');
             if (!categoryId || category.retired === true) return;
             const regex = category.regex || {};
-            const phrases = (Array.isArray(regex.phrases) ? regex.phrases : [])
-                .map(escapeRegexPhrase)
-                .filter(Boolean)
-                .map(expression => regex.wholeWord
-                    ? `\\b(?:${expression})\\b` : `(?:${expression})`);
+            const literal = value => {
+                const escaped = escapeRegexPhrase(value);
+                if (!regex.wholeWord || !escaped) return escaped;
+                const left = /^[\u3400-\u9fff]/u.test(value) ? '' : '\\b';
+                const right = /[\u3400-\u9fff]$/u.test(value) ? '' : '\\b';
+                return left + '(?:' + escaped + ')' + right;
+            };
+            const phrases = (regex.phrases || []).map(literal).filter(Boolean);
             const expressions = (Array.isArray(regex.expressions) ? regex.expressions : [])
                 .map(value => String(value || '').trim())
                 .filter(Boolean)
                 .map(expression => `(?:${expression})`);
-            const excludePatterns = (Array.isArray(regex.excludePhrases)
-                ? regex.excludePhrases : [])
-                .map(escapeRegexPhrase)
-                .filter(Boolean)
-                .map(expression => regex.wholeWord
-                    ? `\\b(?:${expression})\\b` : `(?:${expression})`);
+            const excludePatterns = [...(regex.excludePhrases || []).map(literal), ...(regex.excludeExpressions || [])].filter(Boolean);
             const parts = [...phrases, ...expressions];
             if (!parts.length) return;
             translated[categoryId] = {
@@ -1259,6 +1257,7 @@ const PopupUiHelpers = (() => {
                 color: String(category.color || '#0B4778'),
                 patterns: [`(?:${parts.join('|')})`],
                 excludePatterns,
+                ...(regex.caseSensitive ? {caseSensitive:true} : {}),
                 isRegex: true,
                 isBuiltIn: category.builtIn !== false
             };
@@ -1609,7 +1608,7 @@ const PopupUiHelpers = (() => {
     }
 
     function applyLiteratureNoteAutofillResult({
-        template,
+        template, evidenceTemplate = template,
         state,
         initialValues = {},
         initialFieldRevisions = new Map(),
@@ -1689,7 +1688,7 @@ const PopupUiHelpers = (() => {
                     typeof SciLLM.prepareLiteratureNoteHtmlSources === 'function'
                     ? SciLLM.prepareLiteratureNoteHtmlSources({
                         value: generated, sourceIds: sources,
-                        template, noteEvidencePolicy: result.noteEvidencePolicy,
+                        template: evidenceTemplate, noteEvidencePolicy: result.noteEvidencePolicy,
                         receipt: result.evidenceReceipt, documentHash: result.documentHash
                     }) : null;
                 currentValues[fieldId] = htmlSources?.value ?? generated;
@@ -3859,6 +3858,8 @@ let workspaceNavigationIntentRevision = 0;
 const LITERATURE_NOTE_STORAGE_KEY = 'sciLiteratureNotesV1';
 const LITERATURE_NOTE_WORKSPACE_PATH = 'annotations/literature-note.json';
 let literatureNoteDocumentState = null;
+let literatureNoteLoadedContextId = '';
+let literatureNoteConfirmedLocalWorkspace = null;
 let literatureNoteSaveTimer = null;
 let literatureNoteAutofillPromise = null;
 let literatureNotePendingSaveConfirmation = null;
@@ -5494,6 +5495,7 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     manualEvidenceBlockEditor?.close();
     const resetContext = () => {
         literatureNoteDocumentState = null;
+        literatureNoteConfirmedLocalWorkspace = null;
         literatureNoteTemplateSelection = null;
         literatureNoteTemplateSelectionBase = { templateId: '', updatedAt: 0 };
         literatureNoteTemplateSelectionConflict = false;
@@ -5624,6 +5626,7 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     clearTimeout(workspaceUiSaveTimer);
     workspaceUiSaveTimer = null;
     currentWorkspaceSnapshot = null;
+    panelReadingQuote=null; panelReadingQuoteContext=null; readingQuoteRequest++; renderPanelReadingQuote();
     readingNavigationPreview = null;
     activeReadingTicket = null;
     currentPdfRuntimeBinding = null;
@@ -6271,7 +6274,15 @@ function setupActiveTabSynchronization() {
                         `${Number(message.figureCount) || 0} 张完整 Figure；五个模块现在共用同一份正文`,
                 'success'
             );
-            scheduleActiveTabContextSync({ force: true });
+            const nativeFigure = currentWorkspaceSnapshot?.figures?.figures?.find(f => f.sourceKind === 'pdf-page-caption');
+            const nativeHash = nativeFigure?.documentHash || currentPdfRuntimeBinding?.documentHash;
+            const nativeGeneration = nativeFigure?.pdfDocumentGeneration ?? currentPdfRuntimeBinding?.readerGeneration;
+            if (message.source === 'pdf-native' && nativeHash && nativeHash === message.documentHash &&
+                nativeGeneration === message.documentGeneration) {
+                // Indexing can finish while the user is reviewing pages. Update the
+                // same paper in place so that the pending choice retains its owner.
+                void refreshArticleWorkspace({ panelContext: capturePanelContext(), forceRefresh: true }).catch(() => {});
+            } else scheduleActiveTabContextSync({ force: true });
         }
         if (message?.type === 'PDF_WORKSPACE_ERROR' &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId)) {
@@ -6344,6 +6355,10 @@ function setupActiveTabSynchronization() {
             activePanelTabContext.activated) {
             const dialog = document.getElementById('articleAbbreviationDialog');
             if (dialog?.open) void showArticleAbbreviationTable();
+        }
+        if (message?.type === 'ARTICLE_CHAT_READING_SELECTION_CHANGED' &&
+            sender.tab?.id === activePanelTabContext.tabId && !sender.frameId && activePanelTabContext.activated) {
+            void refreshPanelReadingQuote();
         }
         if (message?.type === 'ARTICLE_CHAT_STATE_CHANGED' &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId) &&
@@ -6590,6 +6605,7 @@ function switchWorkspaceView(viewId, { persist = true, loadNotes = true, restori
     if (target === 'chat' && (persist || activeWorkspaceView !== 'chat')) {
         void globalThis.BrevessPresentationUI?.discoverClients(true);
     }
+    if (target === 'chat') void refreshPanelReadingQuote();
     const openingFigures = target === 'figures' && activeWorkspaceView !== target;
     literatureNoteOpenSequence += 1;
     activeWorkspaceView = target;
@@ -9176,10 +9192,7 @@ function updatePopupPdfSemanticNavigation(value, snapshot = currentWorkspaceSnap
         }
     }
     currentPdfSemanticNavigation = next;
-    if (changed) document.querySelectorAll?.('#literatureNoteFields [data-literature-note-field]')?.forEach(textarea => {
-        literatureNoteEditors.get(textarea)?.refresh();
-        renderLiteratureNoteSourceList(textarea, literatureNoteSourceEditors.get(textarea)?.projection);
-    });
+    if (changed) refreshLiteratureNoteSourceBindings();
     return next;
 }
 
@@ -10543,12 +10556,9 @@ function renderHighlightDistributionSnapshot(snapshot = currentWorkspaceSnapshot
         appendEntries(entries,ungrouped);
         block.append(entries); container.append(block); visibleRowCount++;
     }
-    if (!visibleRowCount) {
+    if (!visibleRowCount && !visibleHighlightSources.size) {
         container.appendChild(createWorkspaceElement(
-            'div', 'workspace-empty',
-            visibleHighlightSources.size
-                ? '当前筛选类型在正文中没有高亮。'
-                : '三类高亮均已隐藏；可点击上方按钮重新显示。'
+            'div', 'workspace-empty', '三类高亮均已隐藏；可点击上方按钮重新显示。'
         ));
     }
     if (activePanelTabContext.tabId) {
@@ -11331,9 +11341,7 @@ async function restoreFigureModelResult() {
             restore.dataset.confirmRestore = 'true';
             restore.textContent = '再次点击确认恢复';
         }
-        setFigureResultEditorPending(
-            false, '再次点击将删除本层级的人工修订，并恢复模型原文。'
-        );
+        setFigureResultEditorPending(false);
         return;
     }
     const panelContext = capturePanelContext();
@@ -11485,16 +11493,17 @@ function appendFigurePanelSummary(summary, viewPanel, {
             const saved = fields.find(field => field.key === key);
             return String(saved ? saved.value || '' : viewPanel?.[key] || '').trim();
         }).find(Boolean);
-        details.push(fallback ? truncateFigurePanelHeaderText(
+        if (fallback) details.push(truncateFigurePanelHeaderText(
             fallback, FIGURE_PANEL_HEADER_MAX_DETAILS_CODE_POINTS
-        ) : reviewedEmpty ? '描述已清空' : '描述待补');
+        ));
+        else if (reviewedEmpty) details.push('描述已清空');
         description.title = fallback
             ? `所选标题字段暂无内容，显示已有描述：${fallback}`
             : reviewedEmpty ? '所选标题字段已人工清空' : '尚无可显示的 Panel 描述';
     }
     const name = viewPanel?.displayName;
     const manualName = name?.humanReviewed === true || name?.editedAt > 0;
-    description.textContent = manualName ? name.value || '名称已清空' : details.join(' · ') || '名称待补';
+    description.textContent = manualName ? name.value || '名称已清空' : (details.join(' · ') || (selectedKeys.length ? '' : '名称待补'));
     if (manualName) description.title = name.value;
     bindFigureWorkspaceNameEditor(description, {
         scope: 'panel', figureId: viewPanel.figureId, panelId: viewPanel.panelId, field: 'displayName'
@@ -12193,6 +12202,9 @@ function summarizeFigureEvidenceLabel(value, fallback = '') {
 
 function compactFigureDisplayNumber(figure) {
     const label = String(figure?.figureLabel || '').trim();
+    const appendix = /^figure-([a-rt-z][1-9]\d{0,2})$/i.exec(figure?.figureId || '') ||
+        /^(?:figure|fig\.?|图)\s*([a-rt-z][1-9]\d{0,2})$/i.exec(label);
+    if (appendix) return appendix[1].toUpperCase();
     const extended = label.match(/^Extended\s+Data\s+Fig(?:ure)?\.?\s*(\d+)/i);
     if (extended) return `ED${extended[1]}`;
     if (figure?.figureSeries === 'extended-data' && Number(figure.figureNumber) > 0) return `ED${figure.figureNumber}`;
@@ -12331,7 +12343,7 @@ function resolveFigureEvidencePaperQuestion({
         if (noteQuestion) break;
     }
     if (!noteQuestion) {
-        for (const values of Object.values(noteValues).slice(0, 20)) {
+        for (const values of Object.values(noteValues).slice(0, 64)) {
             if (!values || typeof values !== 'object') continue;
             for (const fieldId of acceptedNoteFieldIds) {
                 noteQuestion = text(values?.[fieldId]);
@@ -13346,11 +13358,19 @@ function figureSummaryPresentation(result, figure, view = null) {
         if (/[\u3400-\u9fff]/u.test(value)) return render(value, key);
     }
     // Source titles name unanalysed figures; they are not model conclusions.
+    const caption = figureSourceCaption(figure);
+    const parsed = SciLLM.parseFigureLabel?.(figure?.figureLabel || caption);
+    const fallback = parsed && SciLLM.extractFigureCaptionTitle?.(caption, parsed);
     const explicitTitle = text(figure?.figureTitle || figure?.title);
-    const extracted = SciLLM.extractFigureTitle?.(figureSourceCaption(figure), figure?.figureLabel);
-    const sourceTitle = explicitTitle || text(extracted?.title || extracted?.translatedTitle)
-        .split(/(?<=[.!?。])\s+/u)[0];
-    if (sourceTitle) return render(sourceTitle.replace(/^[|:]\s*/u, ''), 'figureTitle');
+    if ((figure?.figureTitleSource === 'panel-legend' || fallback?.figureTitleSource === 'panel-legend') &&
+        (!explicitTitle || figure?.figureTitleSource === 'caption-excerpt')) {
+        return {text:'仅有分图说明', fullText:'', source:'', state:'missing'};
+    }
+    const extracted = SciLLM.extractFigureTitle?.(caption, figure?.figureLabel);
+    const sourceTitle = (figure?.figureTitleSource === 'caption-excerpt' ? text(fallback?.figureTitle) : '') ||
+        explicitTitle || text(fallback?.figureTitle) || text(extracted?.title || extracted?.translatedTitle).split(/(?<=[.!?。])\s+/u)[0];
+    if (sourceTitle) return render(sourceTitle.replace(/^[|:]\s*/u, ''),
+        figure?.figureTitleSource === 'caption-excerpt' ? 'captionExcerpt' : 'figureTitle');
     return { text: '暂无图标题', fullText: '', source: '', state: 'missing' };
 }
 
@@ -13441,7 +13461,7 @@ function figureWorkspaceResultStatus({
     if (result && summaryPresentation?.state === 'missing') return '已解读 · 中文简要待补';
     if (result && summaryPresentation?.state === 'cleared') return '已解读 · 简要已清空';
     if (result) return '✓';
-    return figure?.sourceExternal ? '补充证据待解读' : '待解读';
+    return figure?.sourceExternal ? '补充证据待解读' : '';
 }
 
 function renderFigureProgress(details, progress, result = null, figure = null, view = null) {
@@ -14070,11 +14090,49 @@ function handleGlobalKeyboardShortcut(event) {
 
 function setupGlobalKeyboardShortcuts() {
     document.addEventListener('keydown', handleGlobalKeyboardShortcut, true);
+    let settingsRefresh = 0;
     chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local' || !changes.sciLlmSettingsV2) return;
+        const revision = ++settingsRefresh;
         void sendLlmMessage({ type: 'LLM_GET_SETTINGS' })
             .then(nextState => {
+                if (revision !== settingsRefresh) return;
+                const next = nextState.settings;
+                const previous = llmSettingsState?.settings;
+                const viewChanged = readingViewId !== next.readingViewId;
+                const rulesChanged = viewChanged || analysisMode !== next.mode ||
+                    ['analysisModes', 'categoryOverrides', 'customCategories', 'deletedBuiltInCategoryIds'].some(
+                        key => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key])
+                    );
+                const roleChanged = JSON.stringify(previous?.readerPrompt) !== JSON.stringify(next.readerPrompt);
+                const templatesChanged = JSON.stringify(llmSettingsState?.settings?.literatureNoteTemplates) !== JSON.stringify(nextState.settings.literatureNoteTemplates);
+                if ((roleChanged || templatesChanged) && activeWorkspaceView === 'notes') {
+                    if (literatureNoteDirtyRevisions.size) {
+                        void persistLiteratureNoteDocumentState(captureLiteratureNoteContext()).catch(error => showStatus(error.message, 'error'));
+                    }
+                    llmSettingsState = nextState;
+                    void loadResearcherNoteView().then(() => { if (activeWorkspaceView === 'notes') renderLiteratureNoteDrawer(); });
+                }
                 llmSettingsState = nextState;
+                // A persistent side panel spans tabs and can outlive the settings window.
+                // Its own pending edits already reconcile through the mutation coordinator.
+                if (rulesChanged && !preferenceMutationCoordinator.isPending()) {
+                    ++regexApplySequence;
+                    persistedReadingViewId = readingViewId = next.readingViewId;
+                    if (viewChanged) {
+                        presentationDensity = 'all';
+                        hiddenDisplayFamilyIds = new Set();
+                        void restoreHighlightPresentationState().catch(() => undefined);
+                    }
+                    reconcileRegexSelection();
+                    invalidatePreparedComposition();
+                    reconcilePersistedLlmControls(nextState, () => true);
+                    if (next.mode === 'llm' && currentArticleDocument) {
+                        void refreshPreparedComposition({ expectedViewId: next.readingViewId,
+                            isCurrent: () => readingViewId === next.readingViewId && analysisMode === 'llm'
+                        }).catch(error => showStatus(error.message, 'error'));
+                    }
+                }
                 if (document.getElementById('articleChatCommandMenu')?.hidden === false) updateArticleChatCommandMenu();
                 renderArticleChatProfileOptions();
                 renderArticleSemanticHighlightControls();
@@ -19531,8 +19589,10 @@ function renderFigureWorkspaceSnapshot(
         );
         summaryHeading.type = 'button';
         summaryHeading.dataset.figureBadge = figure.figureId;
-        summaryHeading.title = `${figure.figureLabel || figure.figureId}：单击定位 · 双击解图 · 长按 0.5 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter`;
-        summaryHeading.setAttribute('aria-label', summaryHeading.title);
+        const localPdf = figure.sourceKind === 'pdf-page-caption';
+        if (!localPdf) summaryHeading.title = `${figure.figureLabel || figure.figureId}：单击定位 · 双击解图 · 长按 0.5 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter`;
+        summaryHeading.setAttribute('aria-label', localPdf ? figure.figureLabel || figure.figureId : summaryHeading.title);
+        summaryHeading.setAttribute('aria-keyshortcuts', 'Enter Shift+Enter Alt+Enter');
         summaryHeading.setAttribute('aria-busy', String(loading));
         const gestureContext = captureFigureWorkspaceEditContext();
         const disposeGesture = SciLLM.SidebarUI.bindFigureGesture(summaryHeading, {
@@ -19548,7 +19608,8 @@ function renderFigureWorkspaceSnapshot(
             },
             onInspect: () => {
                 if (figure.sourceKind === 'pdf-page-caption') {
-                    openPdfFigureArtworkDialog(figure, summaryHeading);
+                    void globalThis.BrevessNotePanels.editFigure(capturePanelContext(), figure.figureId)
+                        .catch(error => showStatus(error.message, 'error'));
                 } else {
                     void showFigureOriginalImage(figure.figureId, { preserveSidebarOnOpen: true })
                         .catch(error => showStatus(error.message, 'error'));
@@ -19562,33 +19623,32 @@ function renderFigureWorkspaceSnapshot(
         );
         conclusion.hidden = false;
         if (!String(conclusion.textContent || '').trim()) conclusion.textContent = t('双击命名');
-        conclusion.title = summaryPresentation.fullText;
+        conclusion.title = [summaryPresentation.fullText, manuallyEdited && result ? t('当前显示人工修订版；模型原文仍可恢复') : '']
+            .filter(Boolean).join('\n');
         conclusion.dataset.summarySource = summaryPresentation.source;
         if (!conclusion.hidden) bindFigureWorkspaceNameEditor(conclusion, {
             scope: 'overview', figureId: figure.figureId, field: 'displayName'
-        }, view?.displayName ? view.displayName.value : summaryPresentation.fullText, 'Figure 名称');
+        }, view?.displayName ? view.displayName.value : summaryPresentation.fullText, summaryPresentation.source === 'captionExcerpt' ? '图注摘录' : 'Figure 名称');
         summary.appendChild(conclusion);
-        if (loading || partialResult || figure.error || !completedResult) {
+        if (status && (loading || partialResult || figure.error || !completedResult)) {
             summary.appendChild(createWorkspaceElement('span', 'workspace-figure-summary-state', status));
         }
         details.appendChild(summary);
         if (figure.sourceKind === 'pdf-page-caption') {
             const visualPages = result?.pdfEvidenceBinding?.visualEvidenceSet?.requiredArtworkPageNumbers ||
                 result?.pdfEvidenceBinding?.assetProof?.pageNumbers || figure.artworkPageNumbers || [figure.sourcePage];
+            const noBodyReference = result?.pdfBodyReferenceStatus === 'not-found-in-index';
             const sourceNote = result?.basis === 'caption_context'
-                ? '文字依据：已读图注和正文。图内数值、显著性标记需核对原图。'
+                ? noBodyReference ? '文字依据来自图注。全文索引中未找到正文对该图的明确引用。'
+                    : '文字依据：已读图注和正文。图内数值、显著性标记需核对原图。'
                 : result?.basis === 'vision_text'
-                    ? `图像依据：PDF 第 ${visualPages.join('、')} 页原页。`
-                    : figure.artworkCoverage === 'complete'
-                        ? `已核对图像页：${visualPages.join('、')}。`
-                        : '图像范围待核对；图注所在页可能不包含完整 Figure。';
+                    ? t(`图像依据：PDF 第 ${visualPages.join('、')} 页原页。`) +
+                        (noBodyReference ? t('全文索引中未找到正文对该图的明确引用。') : '')
+                    : '';
             const sourceDescription = sourceNote +
                 (figure.needsReview ? '图注边界待复核，可核对原页后再解读。' : '');
-            if (result?.basis === 'vision_text') {
-                details.setAttribute('aria-description', sourceDescription);
-            } else {
-                details.appendChild(createWorkspaceElement('p', 'workspace-source-note', sourceDescription));
-            }
+            if (result?.basis === 'vision_text' && !noBodyReference) details.setAttribute('aria-description', sourceDescription);
+            else if (sourceDescription) details.appendChild(createWorkspaceElement('p', 'workspace-source-note', sourceDescription));
         }
         if (figure.sourceExternal) {
             const secondaryActions = createWorkspaceElement('div', 'workspace-figure-secondary-actions');
@@ -19648,18 +19708,10 @@ function renderFigureWorkspaceSnapshot(
             appendFigurePanelCatalog(details, figure, result, view);
             appendHistoricalFigureRecords(details, { panels: view.historicalPanels || [], evidenceBlocks: view.historicalEvidenceBlocks || [] });
             if (result) {
-                if (manuallyEdited) {
-                    details.appendChild(createWorkspaceElement(
-                        'p', 'workspace-figure-edited-note',
-                        '当前显示人工修订版；模型原文仍可恢复'
-                    ));
-                }
-                if (result.unlabeledOverview === true) {
+                if (result.unlabeledOverview === true && figure.sourceKind !== 'pdf-page-caption') {
                     overviewBody.appendChild(createWorkspaceElement(
                         'p', 'workspace-figure-coverage',
-                        figure.sourceKind === 'pdf-page-caption'
-                            ? 'PDF 图注未提供稳定的 Panel 标签；以下为整图证据概览，未臆造 Panel 编号。'
-                            : '网页图注未提供稳定的 Panel 标签；以下为整图证据概览，未臆造 Panel 编号。'
+                        '网页图注未提供稳定的 Panel 标签；以下为整图证据概览，未臆造 Panel 编号。'
                     ));
                 }
                 const coverage = figurePanelCoverageForDisplay(figure, result);
@@ -19773,10 +19825,6 @@ function renderFigureWorkspaceSnapshot(
                 details.appendChild(createWorkspaceElement(
                     'p', 'workspace-figure-error', figure.standardError || figure.deepError
                 ));
-            } else {
-                details.appendChild(createWorkspaceElement(
-                    'p', 'workspace-figure-caption', '\u5df2\u5728\u76ee\u5f55\u4e2d\uff0c\u53ef\u76f4\u63a5\u5355\u56fe\u7cbe\u8bfb\u3002'
-                ));
             }
         });
         container.appendChild(details);
@@ -19830,7 +19878,16 @@ function reconcileArticleWorkspaceSnapshot(current, incoming) {
 
 function renderArticleWorkspaceSnapshot(snapshot) {
     snapshot = reconcileArticleWorkspaceSnapshot(currentWorkspaceSnapshot, snapshot);
+    const previousNoteWorkspace = currentWorkspaceSnapshot?.localWorkspace;
     currentWorkspaceSnapshot = snapshot || null;
+    const noteWorkspace = snapshot?.localWorkspace;
+    if (activeWorkspaceView === 'notes' && noteWorkspace?.workspaceId &&
+        (noteWorkspace.workspaceId !== previousNoteWorkspace?.workspaceId ||
+         noteWorkspace.workspaceGeneration !== previousNoteWorkspace?.workspaceGeneration) &&
+        !literatureNoteDirtyFields.size && !literatureNoteDirtyRevisions.size && !literatureNoteTemplateSelection) {
+        void openLiteratureNoteDrawer({ activate: false }).catch(error =>
+            showStatus(`笔记加载失败：${error.message}`, 'error'));
+    }
     globalThis.BrevessUnifiedReading?.scheduleRefresh?.();
     readingNavigationPreview = null;
     activeReadingTicket = null;
@@ -19883,6 +19940,15 @@ function renderArticleWorkspaceSnapshot(snapshot) {
     renderArticleChatSnapshot(snapshot);
     renderSidebarBatchActions();
     if (sidebarRuntimeTimer === null) void pollSidebarRuntimeTasks();
+    if (activeWorkspaceView === 'notes' && literatureNoteDocumentState &&
+        literatureNoteLoadedContextId === captureLiteratureNoteContext().id) {
+        // The saved field can render before the publisher's current paragraph index arrives.
+        // Rebind the inline chips as soon as this paper's locators become available.
+        const template = researcherNoteChoice(literatureNoteTemplates());
+        if (template && template.id !== literatureNoteDocumentState.templateId &&
+            !literatureNoteDirtyFields.size && !literatureNoteTemplateSelection) renderLiteratureNoteDrawer();
+        else refreshLiteratureNoteSourceBindings();
+    }
     renderOfflineArticleReadOnlyState(snapshot);
     return snapshot;
 }
@@ -20611,6 +20677,10 @@ function resolveArticleChatEvidenceTarget(
     snapshot,
     semanticNavigation = currentPdfSemanticNavigation
 ) {
+    if (item?.documentHash === snapshot?.documentHash && item?.paragraphId?.startsWith('selection-')) {
+        const quote = SciLLM.chatReadingQuoteForEvidence(snapshot?.chat?.turns,item);
+        if (quote) return {status:'verified', target:{paragraphId:item.paragraphId,sourceKey:item.sourceKey,textHash:item.textHash}};
+    }
     if (item?.quote && snapshot?.paperSources?.some(s=>s.documentHash===item.documentHash || s.boundHash && s.boundHash===item.documentHash)) {
         return {status:'cross-format', target:{kind:'paper-quote',sourceHash:item.documentHash,quote:item.quote}};
     }
@@ -21398,6 +21468,12 @@ function r17ChatTurnMetadata(turn = {}) {
     if(draft&&(!['queued','generating'].includes(turn.status)||draft.dataset.operationId!==String(turn.operationId||'')))draft.remove();
     const questionContent = element.querySelector('.article-chat-question .article-chat-message-content');
     questionContent?.setAttribute('translate', 'no');
+    if (turn.readingQuote?.text && questionContent && !questionContent.parentElement.querySelector('.chat-quote-history')) {
+        const ref=createWorkspaceElement('button','chat-quote-history',turn.readingQuote.text);
+        ref.type='button'; ref.setAttribute('translate','no'); ref.title=SciLLM.translateInterfaceText?.('定位划句原文') || '定位划句原文';
+        ref.addEventListener('click',()=>void focusPanelReadingQuote(null,turnId));
+        questionContent.before(ref);
+    }
     if (questionContent && questionContent.textContent !== String(turn.question || '')) {
         questionContent.textContent = String(turn.question || '');
     }
@@ -21798,8 +21874,15 @@ async function admitArticleChatStateEvent(event, sender) {
         currentWorkspaceSnapshot?.documentHash === documentHash && activePanelTabContext.activated &&
         (!globalThis.WFGChatTimeline?.acceptNativeContext || globalThis.WFGChatTimeline.acceptNativeContext(activePanelTabContext,currentWorkspaceSnapshot));
     if (!snapshot || !documentId || !senderDocumentId || sender?.tab?.id !== tabId ||
-        (sender.frameId !== undefined && sender.frameId !== 0) || !url || normalize(sender.url) !== url || !current()) return false;
-    const key = JSON.stringify([tabId,sequence,url,senderDocumentId]);
+        (sender.frameId !== undefined && sender.frameId !== 0) || !url || !current()) return false;
+    if (context.pdfMode) {
+        // Chromium may retain the reader's initial URL in MessageSender after
+        // the file picker updates ?source with history.replaceState.
+        const reader = chrome.runtime.getURL('pdf-reader.html');
+        if (normalize(sender.url).split('?')[0] !== reader || url.split('?')[0] !== reader ||
+            normalize(event?.navigationIdentity) !== url || event.pdfDocumentHash !== documentHash) return false;
+    } else if (normalize(sender.url) !== url) return false;
+    const key = JSON.stringify([tabId,sequence,url,documentHash,senderDocumentId]);
     if (articleChatEventDocumentCheck?.key !== key) {
         const proof = context.pdfMode
             ? chrome.tabs.sendMessage(tabId, {action:'getPdfReaderNotices'}, {frameId:0,documentId:senderDocumentId}).then(result =>
@@ -21816,7 +21899,12 @@ async function admitArticleChatStateEvent(event, sender) {
             });
         articleChatEventDocumentCheck = {key,promise:proof.catch(()=>false)};
     }
-    if (!await articleChatEventDocumentCheck.promise || !current()) return false;
+    const check = articleChatEventDocumentCheck;
+    if (!await check.promise) {
+        if (articleChatEventDocumentCheck === check) articleChatEventDocumentCheck = null;
+        return false;
+    }
+    if (!current()) return false;
     applyArticleChatStateEvent(event);
     return true;
 }
@@ -21880,20 +21968,97 @@ function applyArticleChatStateEvent(event = {}) {
     cacheCurrentPanelTabState();
 }
 
-async function submitArticleChat(event) {
+let panelReadingQuote = null;
+let panelReadingQuoteContext = null;
+let readingQuoteRequest = 0;
+
+function activeReadingQuote() {
+    return panelReadingQuoteContext && isCurrentPanelContext(panelReadingQuoteContext) ? panelReadingQuote : null;
+}
+
+async function focusPanelReadingQuote(quoteId, turnId) {
+    const context = capturePanelContext();
+    try {
+        const reply = await sendTabMessage(context.tabId,{action:'focusArticleChatReadingQuote',quoteId,turnId});
+        if (isCurrentPanelContext(context) && !reply?.success) showStatus('未能在当前论文中定位这段原文', 'warning');
+    } catch (error) { if (isCurrentPanelContext(context)) showStatus(error.message,'error'); }
+}
+
+function renderPanelReadingQuote() {
+    const host = document.getElementById('articleChatReadingQuote');
+    if (!host) return;
+    const quote = activeReadingQuote();
+    host.hidden = !quote;
+    if (!quote) { host.replaceChildren(); return; }
+    const language = llmSettingsState?.settings?.language;
+    const label = text => SciLLM.translateInterfaceText?.(text,language) || text;
+    const line = createWorkspaceElement('div','chat-quote-line');
+    const source = createWorkspaceElement('button','chat-quote-source',quote.tooLong ? label('选区超过 16000 字，请缩短后重新划选') : quote.text);
+    source.type='button'; source.title=label('定位划句原文'); source.setAttribute('aria-label',source.title);
+    source.setAttribute('translate','no');
+    source.addEventListener('click',()=>void focusPanelReadingQuote(quote.id));
+    const remove = createWorkspaceElement('button','chat-quote-remove','×');
+    remove.type='button'; remove.title=label('移除划句引用'); remove.setAttribute('aria-label',remove.title);
+    remove.addEventListener('click',async()=>{
+        const context=capturePanelContext();
+        try {
+            const result=await sendTabMessage(context.tabId,{action:'clearArticleChatReadingQuote',quoteId:quote.id});
+            if (result?.success && isCurrentPanelContext(context)) await refreshPanelReadingQuote();
+        } catch(error) { if (isCurrentPanelContext(context)) showStatus(error.message,'error'); }
+    });
+    line.append(source,remove);
+    const actions=createWorkspaceElement('div','chat-quote-actions');
+    const settings=llmSettingsState?.settings || {};
+    const localized=SciLLM.localizeBuiltinSettings?.(settings, language) || settings;
+    for (const action of SciLLM.normalizeSelectionActions(localized.selectionLlmActions).filter(action=>action.enabled)) {
+        const chip=createWorkspaceElement('button','chat-quote-action',action.name);
+        chip.type='button'; chip.title=action.prompt; chip.disabled=quote.tooLong;
+        chip.dataset.selectionPrompt=action.id;
+        chip.addEventListener('click',()=>void submitArticleChat(null,{action,quoteId:quote.id}));
+        actions.append(chip);
+    }
+    const edit=createWorkspaceElement('a','chat-quote-edit',label('编辑提示词'));
+    edit.href=chrome.runtime.getURL('options.html#page=reading&focus=selectionLlmActionSettings');
+    edit.target='_blank'; edit.rel='noopener'; actions.append(edit);
+    host.replaceChildren(line,actions);
+}
+
+async function refreshPanelReadingQuote() {
+    const context=capturePanelContext(), request=++readingQuoteRequest;
+    if (!activeReadingQuote()) renderPanelReadingQuote();
+    if (!activePanelTabContext.activated) return;
+    try {
+        const reply=await sendTabMessage(context.tabId,{action:'getArticleChatReadingQuote'});
+        if (request!==readingQuoteRequest || !isCurrentPanelContext(context)) return;
+        panelReadingQuoteContext=context;
+        panelReadingQuote=reply?.success ? reply.quote : null;
+        renderPanelReadingQuote();
+    } catch (_) {
+        if (request===readingQuoteRequest && isCurrentPanelContext(context)) {
+            panelReadingQuote=null; renderPanelReadingQuote();
+        }
+    }
+}
+
+async function submitArticleChat(event, shortcut = null) {
     event?.preventDefault();
     if (articleChatSubmitPending && isCurrentPanelContext(articleChatSubmitPending)) return;
     if (document.getElementById('addArticleChatAttachment')?.getAttribute('aria-busy') === 'true') {
         showStatus('附件仍在读取，请稍候再发送。', 'warning'); return;
     }
     const input = document.getElementById('articleChatQuestion');
-    const question = String(input?.value || '').trim();
+    const panelContext = capturePanelContext();
+    const quote = activeReadingQuote();
+    if (shortcut && shortcut.quoteId!==quote?.id) return;
+    if (quote?.tooLong) { showStatus('选区超过 16000 字，请缩短后重新划选','warning'); return; }
+    const question = shortcut ? shortcut.action.prompt.replace(/\{\{\s*text\s*\}\}/gi,'').trim() : String(input?.value || '').trim();
     const external=globalThis.BrevessPresentationUI?.externalId(document.getElementById('articleChatProfile')?.value);
     let agentChoice;
     try { agentChoice = await globalThis.BrevessChatAgentControls?.choice(); }
     catch(error) { showStatus(error.message,'error'); return; }
-    if (question && globalThis.BrevessPresentationUI?.isRequest(input)) return BrevessPresentationUI.submit(input,external);
-    if (question && agentChoice && !agentChoice.profileId) return BrevessChatAgentControls.submitConnected(input,agentChoice);
+    if (!isCurrentPanelContext(panelContext) || activeReadingQuote()?.id!==quote?.id) return;
+    if (question && !quote && globalThis.BrevessPresentationUI?.isRequest(input)) return BrevessPresentationUI.submit(input,external);
+    if (question && agentChoice && !agentChoice.profileId) return BrevessChatAgentControls.submitConnected(input,agentChoice,{question,readingQuoteId:quote?.id,preserveInput:Boolean(shortcut)});
     const profileId = agentChoice?.profileId || document.getElementById('articleChatProfile')?.value || '';
     const agentOptions = agentChoice ? {model:agentChoice.model,reasoningEffort:agentChoice.reasoningEffort} : undefined;
     const webSearch = Object.freeze({
@@ -21908,7 +22073,6 @@ async function submitArticleChat(event) {
         showStatus('请先在设置中配置可用模型并同意发送正文', 'error');
         return;
     }
-    const panelContext = capturePanelContext();
     const queuedBehindActive = currentWorkspaceSnapshot?.chat?.loading === true;
     const scopePreflight = preflightArticleChatContextScope(
         articleChatContextScopePayload()
@@ -21923,7 +22087,7 @@ async function submitArticleChat(event) {
     articleChatAttachmentReadSequence += 1;
     articleChatAttachments = [];
     renderArticleChatAttachmentChips();
-    if (input) input.value = '';
+    if (input && !shortcut) input.value = '';
     articleChatContextScopes.clear();
     renderArticleChatContextScopes();
     closeArticleChatCommandMenu();
@@ -21932,7 +22096,7 @@ async function submitArticleChat(event) {
     try {
         const response = await sendTabMessage(panelContext.tabId, {
             action: 'askArticleWithLLM', question, profileId,
-            selectedProfileId: profileId,
+            selectedProfileId: profileId, readingQuoteId:quote?.id,
             agentOptions,
             contextScope,
             attachments: submittedAttachments,
@@ -21947,6 +22111,7 @@ async function submitArticleChat(event) {
             error.code = response?.code || responseError?.code;
             throw error;
         }
+        if (quote) void refreshPanelReadingQuote();
         if (response.turn) {
             const existingTurns = currentWorkspaceSnapshot?.chat?.turns || [];
             const existingTotalTurns = Math.max(
@@ -21968,7 +22133,7 @@ async function submitArticleChat(event) {
     } catch (error) {
         if (!isCurrentPanelContext(panelContext)) return;
         if (input && !input.value && articleChatContextScopes.size === 0 && !articleChatAttachments.length) {
-            input.value = question;
+            if (!shortcut) input.value = question;
             for (const [key, scope] of submittedScopes) articleChatContextScopes.set(key, scope);
             renderArticleChatContextScopes();
             articleChatAttachments = submittedAttachments;
@@ -24676,7 +24841,7 @@ function reconcileRegexSelection() {
     const available = new Set(availableIds);
     const configured = [...getConfiguredViewSelection()]
         .filter(categoryId => available.has(categoryId));
-    selectedCategories = configured.length
+    selectedCategories = llmSettingsState?.readingViews?.[readingViewId]
         ? new Set(configured)
         : regexSelectionStored
             ? new Set([...selectedCategories].filter(categoryId => available.has(categoryId)))
@@ -24741,9 +24906,32 @@ function literatureNoteWorkspaceTarget() {
     const workspace = currentWorkspaceSnapshot?.localWorkspace || {};
     const workspaceId = String(workspace.workspaceId || '').trim().toLowerCase();
     const workspaceGeneration = Number(workspace.workspaceGeneration);
-    return /^workspace:[a-f0-9]{64}$/.test(workspaceId) &&
-        Number.isSafeInteger(workspaceGeneration) && workspaceGeneration >= 1
-        ? { workspaceId, workspaceGeneration } : null;
+    if (/^workspace:[a-f0-9]{64}$/.test(workspaceId) &&
+        Number.isSafeInteger(workspaceGeneration) && workspaceGeneration >= 1) {
+        return { workspaceId, workspaceGeneration };
+    }
+    const local = literatureNoteConfirmedLocalWorkspace;
+    return local && isCurrentPanelContext(local.panel) && local.panel.url === activePanelTabContext.url
+        ? local.target : null;
+}
+
+// Reopening a saved note does not depend on the publisher finishing a reload.
+// Confirm the exact tab URL against the local workspace and its current generation.
+async function findSavedLiteratureNoteWorkspace(panel) {
+    if (!/^https?:\/\//iu.test(panel.url || '') || panel.pdfMode || panel.offlineMode) return false;
+    try {
+        const { workspaceId } = await SciLLM.createArticleWorkspaceIdentity({ url: panel.url });
+        if (!isCurrentPanelContext(panel)) return false;
+        const result = await chrome.runtime.sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET',
+            workspaceId, relativePath: LITERATURE_NOTE_WORKSPACE_PATH });
+        const generation = result?.data?.workspaceGeneration;
+        if (!result?.success || !Number.isSafeInteger(generation) || generation < 1 ||
+            !isCurrentPanelContext(panel) || panel.url !== activePanelTabContext.url) return false;
+        literatureNoteConfirmedLocalWorkspace = { panel, target: { workspaceId, workspaceGeneration: generation } };
+        return true;
+    } catch (_) {
+        return false;
+    }
 }
 
 function literatureNoteDocumentKey() {
@@ -24800,7 +24988,7 @@ function normalizeLiteratureNoteDocumentState(value) {
     const rawTemplates = source.valuesByTemplate &&
         typeof source.valuesByTemplate === 'object' &&
         !Array.isArray(source.valuesByTemplate) ? source.valuesByTemplate : {};
-    Object.entries(rawTemplates).slice(0, 20).forEach(([templateId, rawValues]) => {
+    Object.entries(rawTemplates).slice(0, 64).forEach(([templateId, rawValues]) => {
         const normalizedTemplateId = safeId(templateId);
         if (!normalizedTemplateId || !rawValues || typeof rawValues !== 'object' ||
             Array.isArray(rawValues)) return;
@@ -24820,7 +25008,7 @@ function normalizeLiteratureNoteDocumentState(value) {
         source.fieldStatusByTemplate && typeof source.fieldStatusByTemplate === 'object' &&
         !Array.isArray(source.fieldStatusByTemplate)
         ? source.fieldStatusByTemplate : {};
-    Object.entries(rawStatusTemplates).slice(0, 20).forEach(([templateId, rawStatuses]) => {
+    Object.entries(rawStatusTemplates).slice(0, 64).forEach(([templateId, rawStatuses]) => {
         const normalizedTemplateId = safeId(templateId);
         if (!normalizedTemplateId || !rawStatuses || typeof rawStatuses !== 'object' ||
             Array.isArray(rawStatuses)) return;
@@ -24968,6 +25156,77 @@ function literatureNoteTemplates() {
     ) || [];
 }
 
+// An explicit template choice belongs to a paper and a researcher identity. Reading a
+// paper in another field only changes the view; saved field and source tables keep their IDs.
+let researcherManualView = {key: '', templateId: ''};
+let researcherViewRead = 0;
+function researcherViewKey() {
+    const identity = llmSettingsState?.settings?.readerPrompt;
+    const mode = SciLLM.researcherSelectionKey(identity);
+    return 'brevessResearcherNoteView:' + mode + ':' + literatureNoteDocumentKey();
+}
+async function loadResearcherNoteView() {
+    const key = researcherViewKey(), stamp = ++researcherViewRead;
+    const stored = await chrome.storage.local.get(key);
+    if (stamp === researcherViewRead && key === researcherViewKey()) {
+        researcherManualView = {key, templateId: String(stored[key] || '')};
+    }
+}
+function researcherNoteChoice(templates) {
+    const settings = llmSettingsState?.settings;
+    const identity = settings?.readerPrompt;
+    const manual = researcherManualView.key === researcherViewKey() && researcherManualView.templateId;
+    const saved = literatureNoteDocumentState?.templateId;
+    const legacy = !identity?.followIdentity && (!identity?.mode || identity.mode === 'general') &&
+        literatureNoteDocumentState?.updatedAt > 0 && saved;
+    const snapshot = currentWorkspaceSnapshot || {};
+    const sections = snapshot.sections?.length ? snapshot.sections : currentPdfSemanticNavigation?.sections || [];
+    const headings = sections.map(section => String(section.title || section.heading || section.label || ''));
+    const suggested = SciLLM.suggestedResearcherTemplate(identity, snapshot.title || snapshot.article?.title || '', headings, templates);
+    return [manual, legacy, suggested, SciLLM.readerIdentity(identity?.mode).templateId, 'general_paper']
+        .map(id => templates.find(template => template.id === id)).find(Boolean) || templates[0];
+}
+
+const expandedResearcherOptions = {notes:'', highlights:''};
+function fillResearcherOptions(select, kind, rows, selected) {
+    const identity = llmSettingsState?.settings?.readerPrompt;
+    const key = SciLLM.researcherSelectionKey(identity);
+    const expanded = expandedResearcherOptions[kind] === key;
+    const relevant = kind === 'notes' ? SciLLM.researcherNoteIds(identity) : SciLLM.researcherHighlightIds(identity);
+    const others = document.createElement('optgroup');
+    others.label = t('其他');
+    for (const row of rows) {
+        const option = document.createElement('option');
+        option.value = row.id; option.textContent = row.name;
+        if (row.description) option.title = row.description;
+        if (row.untranslated) option.setAttribute('translate','no');
+        (relevant.has(row.id) || row.id === selected ? select : others).appendChild(option);
+    }
+    if (others.children.length) {
+        if (expanded) select.appendChild(others);
+        select.add(new Option(t(expanded ? '收起其他模板' : '其他模板…'), '__toggle_other_templates__'));
+    }
+    return expanded;
+}
+function toggleResearcherOptions(kind) {
+    const key = SciLLM.researcherSelectionKey(llmSettingsState?.settings?.readerPrompt);
+    expandedResearcherOptions[kind] = expandedResearcherOptions[kind] === key ? '' : key;
+}
+function fillNoteTemplateOptions(select, templates, activeId) {
+    select.replaceChildren(new Option(t('跟随研究者身份自动选择'), '__researcher_auto__'));
+    const rows = templates.map(item => {
+        const builtin = SciLLM.DEFAULT_LITERATURE_NOTE_TEMPLATES?.find(entry => entry.id === item.id);
+        return {...item, untranslated: !builtin || builtin.name !== item.name};
+    });
+    const expanded = fillResearcherOptions(select, 'notes', rows, activeId);
+    if (expanded && !templates.some(item => item.id === 'general_web')) {
+        const option = new Option(t('添加通用网页模板'), '__add_general_web__');
+        option.disabled = templates.length >= SciLLM.MAX_NOTE_TEMPLATES;
+        select.add(option);
+    }
+    select.value = activeId;
+}
+
 function literatureNoteFieldSelectionScope(templateId) {
     return `${captureLiteratureNoteContext().documentKey}\u0000${String(templateId || '')}`;
 }
@@ -25088,6 +25347,7 @@ async function loadLiteratureNoteDocumentState() {
         });
     }
     literatureNoteDocumentState = resolvedState;
+    literatureNoteLoadedContextId = loadContext.id;
     if (retry) {
         if (!literatureNoteTemplateSelectionConflict) scheduleLiteratureNoteSave();
         const status = document.getElementById('literatureNoteStatus');
@@ -25256,6 +25516,13 @@ async function persistLiteratureNoteDocumentState(
 
 async function handleLiteratureNoteTemplateChange(event) {
     let selectedTemplateId = String(event.currentTarget.value || '');
+    if (selectedTemplateId === '__toggle_other_templates__') {
+        const templates = literatureNoteTemplates();
+        toggleResearcherOptions('notes');
+        fillNoteTemplateOptions(event.currentTarget, templates, researcherNoteChoice(templates).id);
+        return;
+    }
+    const followIdentity = selectedTemplateId === '__researcher_auto__';
     const selectionContext = captureLiteratureNoteContext();
     const selectionSequence = ++literatureNoteTemplateChangeSequence;
     const isCurrentSelection = () =>
@@ -25286,6 +25553,10 @@ async function handleLiteratureNoteTemplateChange(event) {
             };
             literatureNoteTemplateSelectionConflict = false;
         }
+        const viewKey = researcherViewKey();
+        researcherViewRead += 1;
+        researcherManualView = {key: viewKey, templateId: followIdentity ? '' : selectedTemplateId};
+        if (followIdentity) selectedTemplateId = researcherNoteChoice(literatureNoteTemplates()).id;
         if (literatureNoteDocumentState.templateId !== selectedTemplateId ||
             literatureNoteTemplateSelection ||
             literatureNoteTemplateSelectionBase.templateId !== selectedTemplateId) {
@@ -25316,7 +25587,7 @@ async function handleLiteratureNoteTemplateChange(event) {
                 showStatus(`笔记模板选择保存失败：${error.message}`, 'error');
             }
         });
-        await persistence;
+        await Promise.all([persistence, followIdentity ? chrome.storage.local.remove(viewKey) : chrome.storage.local.set({[viewKey]: selectedTemplateId})]);
     } catch (error) {
         if (!isCurrentSelection()) return;
         const status = document.getElementById('literatureNoteStatus');
@@ -25587,6 +25858,13 @@ function resolveLiteratureNoteSourceFocus(textarea, id, noteContext, localOnly =
     } };
 }
 
+function refreshLiteratureNoteSourceBindings() {
+    document.querySelectorAll?.('#literatureNoteFields [data-literature-note-field]')?.forEach(textarea => {
+        const projection = literatureNoteSourceEditors.get(textarea)?.projection;
+        if (projection?.references?.length) renderLiteratureNoteSourceList(textarea, projection);
+    });
+}
+
 function renderLiteratureNoteSourceList(textarea, projection) {
     const list = textarea.closest('.literature-note-field')
         ?.querySelector('.literature-note-source-list');
@@ -25752,9 +26030,7 @@ function renderLiteratureNoteDrawer() {
     const select = document.getElementById('literatureNoteTemplateSelect');
     const fields = document.getElementById('literatureNoteFields');
     if (!select || !fields || !templates.length) return;
-    const preferredId = literatureNoteDocumentState?.templateId ||
-        llmSettingsState?.settings?.lastLiteratureNoteTemplateId;
-    const template = templates.find(item => item.id === preferredId) || templates[0];
+    const template = researcherNoteChoice(templates);
     literatureNoteDocumentState ||= {
         schemaVersion: 3,
         templateId: '',
@@ -25775,7 +26051,7 @@ function renderLiteratureNoteDrawer() {
         template, values, fieldEvidence: evidenceByField });
     initializeLiteratureNoteView(template.id);
     const formKey = JSON.stringify([activePanelTabContext.key, captureLiteratureNoteContext().id,
-        template, templates.map(item => [item.id, item.name]), SciLLM.getInterfaceLanguage?.()]);
+        template, templates.map(item => [item.id, item.name]), [...SciLLM.researcherNoteIds(llmSettingsState?.settings?.readerPrompt)], SciLLM.getInterfaceLanguage?.()]);
     const inputs = fields.querySelectorAll('[data-literature-note-field]');
     if (literatureNoteRenderedFormKey === formKey && inputs.length === template.fields.length && inputs.length) {
         // The PDF reader publishes incremental snapshots while a field is being edited.
@@ -25802,23 +26078,7 @@ function renderLiteratureNoteDrawer() {
         return;
     }
     literatureNoteRenderedFormKey = formKey;
-    select.replaceChildren();
-    templates.forEach(item => {
-        const option = document.createElement('option');
-        option.value = item.id;
-        option.textContent = item.name;
-        const builtin = SciLLM.DEFAULT_LITERATURE_NOTE_TEMPLATES?.find(entry => entry.id === item.id);
-        if (!builtin || builtin.name !== item.name) option.setAttribute('translate', 'no');
-        select.appendChild(option);
-    });
-    if (!templates.some(item => item.id === 'general_web')) {
-        const option = document.createElement('option');
-        option.value = '__add_general_web__';
-        option.textContent = t('添加通用网页模板');
-        option.disabled = templates.length >= 20;
-        select.appendChild(option);
-    }
-    select.value = template.id;
+    fillNoteTemplateOptions(select, templates, template.id);
     cancelLiteratureNoteFieldActivationGestures();
     fields.querySelectorAll('[data-literature-note-field]').forEach(textarea => {
         literatureNoteEditors.get(textarea)?.destroy();
@@ -26040,7 +26300,25 @@ async function autofillLiteratureNoteWithLLM({
     if (button) button.hidden = true;
     if (literatureNoteAutofillPromise) return literatureNoteAutofillPromise;
     const panelContext = capturePanelContext();
-    if (!literatureNoteDocumentState) await loadLiteratureNoteDocumentState();
+    // A saved web workspace can replace document generations after the first
+    // paragraphs render. Wait for that initialization before starting paid work.
+    const initialization = typeof articleInitializationState === 'undefined' ? null : articleInitializationState;
+    if (!panelContext.pdfMode && !panelContext.offlineMode && initialization?.promise &&
+        !initialization.ready && !initialization.paused && !initialization.error &&
+        currentWorkspaceSnapshot?.documentHash && isCurrentPanelContext(initialization.context)) {
+        await initialization.promise;
+        if (!isCurrentPanelContext(panelContext)) return { notStarted: true, stale: true };
+        if (literatureNoteAutofillPromise) return literatureNoteAutofillPromise;
+    }
+    if (activePanelTabContext.activated && !currentWorkspaceSnapshot?.documentHash) {
+        await refreshArticleWorkspace({ panelContext, preserveUiState: true, sourceRecovery: true });
+    }
+    if (!isCurrentPanelContext(panelContext)) return { notStarted: true, stale: true };
+    if (!literatureNoteDocumentState ||
+        literatureNoteLoadedContextId !== captureLiteratureNoteContext().id &&
+        !literatureNoteDirtyFields.size && !literatureNoteDirtyRevisions.size && !literatureNoteTemplateSelection) {
+        await loadLiteratureNoteDocumentState();
+    }
     if (!isCurrentPanelContext(panelContext)) return { notStarted: true, stale: true };
     const templates = literatureNoteTemplates();
     const templateId = String(
@@ -26197,7 +26475,7 @@ async function autofillLiteratureNoteWithLLM({
                 const fields = applicationTemplate.fields.filter(field => !checkpointFields.has(field.id) &&
                     result.completedFieldIds?.includes(field.id));
                 if (!fields.length) return;
-                const applied = applyLiteratureNoteAutofillResult({ template: { ...applicationTemplate, fields },
+                const applied = applyLiteratureNoteAutofillResult({ template: { ...applicationTemplate, fields }, evidenceTemplate: requestTemplate,
                     state: literatureNoteDocumentState, initialValues, initialFieldRevisions,
                     currentFieldRevisions: literatureNoteFieldEditVersions, result });
                 for (const id of applied.changedFields) {
@@ -26279,7 +26557,7 @@ async function autofillLiteratureNoteWithLLM({
                 Number(initialFieldRevisions.get(targetDirtyKey) || 0)
         );
         const appliedResult = retrySave?.appliedResult || applyLiteratureNoteAutofillResult({
-            template: applicationTemplate,
+            template: applicationTemplate, evidenceTemplate: requestTemplate,
             state: literatureNoteDocumentState,
             initialValues,
             initialFieldRevisions,
@@ -26524,6 +26802,17 @@ async function openLiteratureNoteDrawer({ activate = true } = {}) {
     if (activate) switchWorkspaceView('notes', { loadNotes: false });
     const requestSequence = ++literatureNoteOpenSequence;
     const panelKey = activePanelTabContext.key;
+    const isCurrentOpen = () => requestSequence === literatureNoteOpenSequence &&
+        activeWorkspaceView === 'notes' && panelKey === activePanelTabContext.key;
+    if (activePanelTabContext.activated && !literatureNoteWorkspaceTarget()) {
+        const panel = capturePanelContext();
+        const saved = await findSavedLiteratureNoteWorkspace(panel);
+        if (!isCurrentOpen()) return;
+        const refresh = refreshArticleWorkspace({ panelContext: panel, preserveUiState: true, sourceRecovery: true });
+        if (!saved) await refresh;
+        else void refresh.catch(() => {});
+        if (!isCurrentOpen()) return;
+    }
     // Input handlers update this state immediately; do not replace pending edits
     // with an older persisted snapshot when returning from another module.
     // Rendering settings can create an empty display placeholder before
@@ -26536,9 +26825,13 @@ async function openLiteratureNoteDrawer({ activate = true } = {}) {
         !literatureNoteTemplateSelection;
     const reloadPaper = currentWorkspaceSnapshot?.paperSources?.length && !literatureNoteDirtyFields.size &&
         !literatureNoteDirtyRevisions.size && !literatureNoteTemplateSelection;
-    if (!literatureNoteDocumentState || unloadedPlaceholder || reloadPaper) await loadLiteratureNoteDocumentState();
-    if (requestSequence !== literatureNoteOpenSequence || activeWorkspaceView !== 'notes' ||
-        panelKey !== activePanelTabContext.key) return;
+    const differentDocument = literatureNoteLoadedContextId !== captureLiteratureNoteContext().id &&
+        !literatureNoteDirtyFields.size && !literatureNoteDirtyRevisions.size && !literatureNoteTemplateSelection;
+    if (!literatureNoteDocumentState || unloadedPlaceholder || reloadPaper || differentDocument) {
+        await loadLiteratureNoteDocumentState();
+    }
+    await loadResearcherNoteView();
+    if (!isCurrentOpen()) return;
     renderLiteratureNoteDrawer();
     renderOfflineArticleReadOnlyState();
     drawer.hidden = false;
@@ -26699,13 +26992,10 @@ function updateReadingViewControl() {
     const views = llmSettingsState?.readingViews || {};
     const select = document.createElement('select');
     select.name = 'readingView'; select.setAttribute('aria-label', t('阅读情境'));
-    Object.entries(views).forEach(([viewId, definition], index) => {
-        const option = document.createElement('option');
-        option.value = viewId; option.textContent = definition?.name || viewId;
-        option.title = definition?.description || '';
-        option.selected = viewId === readingViewId || (!Object.prototype.hasOwnProperty.call(views, readingViewId) && index === 0);
-        select.appendChild(option);
-    });
+    const rows = Object.entries(views).map(([id,definition]) => ({...definition,id,name:definition?.name || id}));
+    const selected = rows.some(row => row.id === readingViewId) ? readingViewId : rows[0]?.id;
+    fillResearcherOptions(select, 'highlights', rows, selected);
+    select.value = selected || '';
     select.disabled = !select.options.length;
     container.replaceChildren(select);
 }
@@ -30603,8 +30893,84 @@ async function captureFigureUiOwnerBinding() {
 }
 
 let figureInputModeDialogPromise = null;
-function requestFigureInputModeChoice({ allFigures = false, figureLabel = '' } = {}) {
+// Keep local PDF page images inside the reader tab. The sidebar only receives
+// the user's choice after the reader has saved the confirmed page selections.
+function requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigureId) {
+    const panel = capturePanelContext();
+    const owner = captureFigureWorkspaceEditContext();
+    const expected = figures[0];
+    return new Promise(resolve => {
+        if (signal?.aborted || !isCurrentPanelContext(panel)) { resolve(null); return; }
+        let port;
+        try { port = chrome.tabs.connect(panel.tabId, { name: 'brevess-pdf-figure-overview', frameId: 0 }); }
+        catch (_) { showStatus('无法打开 PDF 原页预览，请重新打开论文后重试。', 'error'); resolve(null); return; }
+        let settled = false;
+        const current = () => !signal?.aborted && isCurrentPanelContext(panel) &&
+            captureFigureWorkspaceEditContext().documentKey === owner.documentKey;
+        const finish = mode => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', cancel);
+            window.removeEventListener('pagehide', cancel);
+            chrome.tabs.onActivated.removeListener(onTabChange);
+            port.onDisconnect.removeListener(onDisconnect);
+            port.onMessage.removeListener(onChoice);
+            try { port.disconnect(); } catch (_) { /* The paper may have closed. */ }
+            resolve(mode);
+        };
+        const cancel = () => finish(null);
+        const onTabChange = info => {
+            if ((panelOwnerWindowId === null || info.windowId === panelOwnerWindowId) && info.tabId !== panel.tabId) cancel();
+        };
+        const onDisconnect = () => {
+            if (chrome.runtime.lastError && current()) showStatus('PDF 阅读器连接已断开，请重新打开预览。', 'error');
+            cancel();
+        };
+        const onChoice = async reply => {
+            if (settled) return;
+            if (reply?.error && current()) showStatus(reply.error, 'error');
+            if (!current() || !['vision', 'text'].includes(reply?.mode) ||
+                (expected && (expected.documentHash !== reply.documentHash ||
+                    expected.pdfDocumentGeneration !== reply.documentGeneration))) { cancel(); return; }
+            try {
+                if (reply.mode === 'vision') {
+                    await refreshArticleWorkspace({ panelContext: panel, forceRefresh: true, throwOnError: true });
+                }
+                const selected = reply.figureIds;
+                const inventory = new Set((currentWorkspaceSnapshot?.figures?.figures || []).map(row => row.figureId));
+                if (!Array.isArray(selected) || !selected.length || selected.some(id => !inventory.has(id)) ||
+                    new Set(selected).size !== selected.length ||
+                    (singleFigureId && (selected.length !== 1 || selected[0] !== singleFigureId))) {
+                    throw Error('图像目录已变化，请重新打开预览。');
+                }
+                finish(current() ? { mode: reply.mode, figureIds: selected, documentHash: reply.documentHash } : null);
+            } catch (error) { if (current()) showStatus(error.message, 'error'); cancel(); }
+        };
+        port.onMessage.addListener(onChoice);
+        port.onDisconnect.addListener(onDisconnect);
+        chrome.tabs.onActivated.addListener(onTabChange);
+        window.addEventListener('pagehide', cancel, { once: true });
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            const additionalFigures = (currentWorkspaceSnapshot?.figures?.figures || [])
+                .filter(figure => figure.sourceKind !== 'pdf-page-caption')
+                .map(({figureId, figureLabel, figureTitle}) => ({figureId, figureLabel, figureTitle}));
+            port.postMessage({ targetIds, singleFigureId, additionalFigures, documentHash: expected?.documentHash,
+                documentGeneration: expected?.pdfDocumentGeneration });
+        } catch (_) { cancel(); }
+    });
+}
+
+function requestFigureInputModeChoice({ allFigures = false, figureLabel = '', targetIds = [], signal, singleFigureId = '' } = {}) {
     if (figureInputModeDialogPromise) return figureInputModeDialogPromise;
+    if (activePanelTabContext.pdfMode) {
+        const figures = (currentWorkspaceSnapshot?.figures?.figures || []).filter(f => f.sourceKind === 'pdf-page-caption');
+        if (!singleFigureId || !figures.length || figures.some(f => f.figureId === singleFigureId)) {
+            figureInputModeDialogPromise = requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigureId)
+                .finally(() => { figureInputModeDialogPromise = null; });
+            return figureInputModeDialogPromise;
+        }
+    }
     figureInputModeDialogPromise = new Promise(resolve => {
         let settled = false;
         const dialog = createWorkspaceElement('dialog', 'workspace-figure-input-dialog');
@@ -30638,7 +31004,7 @@ function requestFigureInputModeChoice({ allFigures = false, figureLabel = '' } =
         actions.append(imageButton, textButton);
         dialog.append(title, description, actions, cancelButton);
         document.body.appendChild(dialog);
-        try { dialog.showModal(); } catch (_) { finish('vision'); return; }
+        try { dialog.showModal(); } catch (_) { finish(null); return; }
         requestAnimationFrame(() => imageButton.focus());
     });
     return figureInputModeDialogPromise;
@@ -30648,8 +31014,8 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
     figureExecutionWindow, figureInputMode = '' } = {}) {
     // The actual Figure route validates local reuse; physical dispatch admits consent.
     const startedAt = Date.now();
-    const selectedFigureIds = allFigures ? [] : [...figureSelectedIds];
-    const selectedDocumentHash = String(currentWorkspaceSnapshot?.documentHash || '');
+    let selectedFigureIds = allFigures ? [] : [...figureSelectedIds];
+    let selectedDocumentHash = String(currentWorkspaceSnapshot?.documentHash || '');
     const submittedContext = capturePanelContext();
     const outerIntent = sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext));
     let figureUiOwnerBinding = null;
@@ -30721,9 +31087,18 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             throw Object.assign(new Error('图解界面归属已变化'), { code: 'CANCELLED' });
         if (outerIntent) outerIntent.figureUiOwnerBinding = figureUiOwnerBinding;
         if (isSidebarOperationStopping(operationId)) return { cancelled: true, notStarted: true };
-        const selectedFigureInputMode = figureInputMode ||
-            await requestFigureInputModeChoice({ allFigures,
+        if (!figureInputMode && activePanelTabContext.pdfMode && !currentWorkspaceSnapshot?.figures?.figures?.length)
+            await refreshArticleWorkspace({panelContext:submittedContext,forceRefresh:true,throwOnError:true});
+        const choice = figureInputMode ||
+            await requestFigureInputModeChoice({ allFigures, targetIds:selectedFigureIds, signal:outerIntent?.sourceController?.signal,
                 figureLabel: selectedFigureIds.length ? `所选 ${selectedFigureIds.length} 张 Figure` : '' });
+        const selectedFigureInputMode = choice?.mode || choice;
+        if (choice?.figureIds) {
+            // The confirmed IDs are the entire scope of this run, including retries.
+            selectedFigureIds = choice.figureIds;
+            selectedDocumentHash = choice.documentHash;
+            allFigures = false;
+        }
         if (!selectedFigureInputMode) return { cancelled: true, notStarted: true };
         figureAnalysisState = {
             running: true,
@@ -30793,14 +31168,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             if (selectedFigureInputMode === 'vision' && activePanelTabContext.pdfMode) {
                 const unconfirmed = inventory.filter(figure => figureIds.includes(figure.figureId) &&
                     figure.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete');
-                for (const figure of unconfirmed) {
-                    const confirmed = await openPdfFigureArtworkDialog(figure, document.activeElement, {
-                        continueAnalysis: true, signal: outerIntent?.sourceController?.signal
-                    });
-                    if (!confirmed || !isCurrentPanelContext(submittedContext) || isSidebarOperationStopping(operationId)) {
-                        return { cancelled: true, notStarted: true };
-                    }
-                }
+                if (unconfirmed.length) throw Error('图像目录已更新，请重新打开解图概览确认新增图像页。');
             }
             if (!figureIds.length) continue;
             if (sourcePhase === 1 && phaseResponses.length) {
@@ -31279,15 +31647,15 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
     // The user must choose the evidence basis before this run acquires any
     // image bytes or sends a model request. Cancelling leaves every saved
     // result untouched and does not create a sidebar task.
-    const selectedFigureInputMode = figureInputMode ||
+    const choice = figureInputMode ||
         (typeof requestFigureInputModeChoice === 'function'
-            ? await requestFigureInputModeChoice({ figureLabel: figure?.figureLabel || figureId })
+            ? await requestFigureInputModeChoice({ figureLabel: figure?.figureLabel || figureId,targetIds:[figureId], singleFigureId:figureId })
             : 'vision');
+    const selectedFigureInputMode = choice?.mode || choice;
     if (!selectedFigureInputMode || !isCurrentPanelContext(panelContext)) return;
-    if (selectedFigureInputMode === 'vision' && figure?.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete') {
-        const confirmed = await openPdfFigureArtworkDialog(figure, document.activeElement, { continueAnalysis: true });
-        if (!confirmed || !isCurrentPanelContext(panelContext)) return;
-    }
+    if (selectedFigureInputMode === 'vision' && figure?.sourceKind === 'pdf-page-caption' &&
+        (currentWorkspaceSnapshot?.figures?.figures?.find(f=>f.figureId===figureId) || figure).artworkCoverage !== 'complete')
+        throw Error('图像页尚未确认，请重新打开解图概览。');
     const intent = { module: 'figures', context: panelContext,
         operationId: `figure-${crypto.randomUUID()}`, documentId: record?.documentId || '',
         documentHash: record?.documentHash || '', busy: true, stopRequested: false, task: null };
@@ -32685,6 +33053,11 @@ function setupEventListeners() {
 
     document.getElementById('readingViewControl')?.addEventListener('change', async event => {
         if (!event.target.matches('select[name="readingView"]')) return;
+        if (event.target.value === '__toggle_other_templates__') {
+            toggleResearcherOptions('highlights'); updateReadingViewControl();
+            document.querySelector('#readingViewOptions select')?.focus();
+            return;
+        }
         try {
             await queueReadingViewMutation(event.target.value);
         } catch (error) {

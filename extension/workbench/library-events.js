@@ -47,8 +47,7 @@
     const section=event.target.closest('.library-tag-filter');
     for(const option of section.querySelectorAll('[data-filter-tag]'))option.hidden=!option.dataset.filterTag.includes(term);
     const empty=section.querySelector('[data-filter-tags-empty]');
-    empty.textContent=section.querySelector('[data-filter-tag]')?'没有匹配的标签':'当前范围暂无标签';
-    empty.hidden=Boolean(section.querySelector('[data-filter-tag]:not([hidden])'));
+    empty.hidden=!section.querySelector('[data-filter-tag]') || Boolean(section.querySelector('[data-filter-tag]:not([hidden])'));
   });
   document.addEventListener('change', event => {
     const rt = runtime();

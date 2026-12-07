@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { chromeFiles, auditPackage, createZip, readZip, sha256 } from './chrome-store-package.mjs';
+import { chromeFiles, storeManifest, auditPackage, createZip, readZip, sha256 } from './chrome-store-package.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -11,10 +11,9 @@ if (args.length !== 2 || args[0] !== '--name' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/
   throw new Error('Usage: node scripts/build-public-test-release.mjs --name RELEASE_NAME');
 }
 const release = projectFile('dist', args[1]);
-const manifest = JSON.parse(fs.readFileSync(projectFile('manifest.json')));
-if (!manifest.key) throw new Error('Public unpacked builds require the existing public extension key');
-delete manifest.update_url;
-manifest.minimum_chrome_version = '116';
+const sourceManifest = JSON.parse(fs.readFileSync(projectFile('manifest.json')));
+if (!sourceManifest.key) throw new Error('Public unpacked builds require the existing public extension key');
+const manifest = { ...storeManifest(sourceManifest), version_name: sourceManifest.version_name, key: sourceManifest.key };
 const files = new Map(chromeFiles(root).map(f => [f.path, fs.readFileSync(projectFile(f.source))]));
 files.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
 // Reuse the strict browser/dependency/credential audit. Only the public identity
@@ -32,7 +31,7 @@ if (decoded.size !== files.size || [...files].some(([name, bytes]) => !decoded.g
 }
 const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const revision = { sourceCommit: git(['rev-parse', 'HEAD']), sourceDirty: Boolean(git(['status', '--porcelain'])) };
-const label = manifest.version_name?.match(/\br\d+(?:\.\d+)*\b/)?.[0];
+const label = manifest.version_name?.match(/\b(?:rc\d+|r\d+(?:\.\d+)*)\b/i)?.[0]?.toLowerCase();
 const flavor = manifest.version_name?.match(/(Adaptive Figures|Workbench Evidence) (r\d+)$/);
 const revisionLabel = flavor && (flavor[1] === 'Adaptive Figures' ? 'adaptive-' : 'workbench-') + flavor[2];
 const name = ['Brevess-v' + manifest.version, label, revisionLabel, 'Chrome-Edge.zip'].filter(Boolean).join('-');

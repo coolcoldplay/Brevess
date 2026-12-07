@@ -1,5 +1,7 @@
 (function attach(root, factory) {
-  const api = factory(root.SciLLM || {});
+  const shared = root.SciLLM ||= {};
+  if (typeof require === 'function' && typeof module === 'object' && module.exports) Object.assign(shared, require('./researcher-highlights.js'));
+  const api = factory(shared);
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
@@ -184,6 +186,7 @@
   });
 
   const ADAPTIVE_REGEX_RULES = Object.freeze({
+    scientific_question: {expressions: [String.raw`\b(?:we (?:asked|sought to determine|tested) whether|the objective of this study was to)\b`, '本研究(?:旨在|拟回答|检验是否)|我们(?:探究|检验)是否']},
     known_background: Object.freeze({
       phrases: Object.freeze([
         'it is well established that', 'it is widely accepted that',
@@ -679,6 +682,7 @@
       regex: Object.freeze({
         phrases: Object.freeze([...(input.regex?.phrases || [])]),
         expressions: Object.freeze([...(input.regex?.expressions || [])]),
+        ...(input.regex?.excludeExpressions ? {excludeExpressions: Object.freeze([...input.regex.excludeExpressions])} : {}),
         caseSensitive: Boolean(input.regex?.caseSensitive),
         wholeWord: input.regex?.wholeWord !== false
       }),
@@ -1121,10 +1125,23 @@
     })
   ));
 
+  const fieldColors = {context:'#64748B',question:'#7C3AED',design:'#0F766E',evidence:'#2563EB',
+    interpretation:'#B45309',validation:'#15803D',boundary:'#B42318'};
+  const disciplineCategories = Object.fromEntries((shared.RESEARCHER_HIGHLIGHT_CATEGORIES || []).map(rule => {
+    const category = defineCategory({
+      categoryId: rule.id, name: rule.name, definition: rule.definition,
+      decisionQuestion: rule.definition, includeAll: [rule.definition],
+      excludeAny: ['仅出现术语、参考文献标题或一般背景，没有交代具体内容。'],
+      requiredSlots: [], allowedQuoteRoles: ['statement'], positiveExamples: [rule.positive], hardNegativeExamples: [rule.negative],
+      color: fieldColors[rule.family], regex: {phrases: rule.phrases, expressions: rule.expressions, excludeExpressions: rule.excludeExpressions, wholeWord: false}
+    });
+    return [rule.id, category];
+  }));
+
   function createAdaptiveCategoryCatalog() {
     const base = typeof shared.createBuiltInCategories === 'function'
       ? shared.createBuiltInCategories() : {};
-    return { ...base, ...ADAPTIVE_ONLY };
+    return { ...base, ...ADAPTIVE_ONLY, ...disciplineCategories };
   }
 
   function createUnifiedCategoryCatalog(overrides = {}) {

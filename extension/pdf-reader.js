@@ -733,10 +733,36 @@
     });
     if (candidates.length!==1) return null;
     const target=candidates[0];
+    pane.paragraphText.get(target).span = span;
     pane.article.scrollTop += target.getBoundingClientRect().top-pane.article.getBoundingClientRect().top-20;
     return target;
   }
-  globalThis.__brevessPdfBilingualReading = {open:openPdfBilingual, close:closePdfBilingual, openParagraph:openPdfBilingualParagraph};
+  function originalSentenceRanges(paragraph, text, start, end) {
+    const entry = bilingualPane?.paragraphText.get(paragraph);
+    if (!entry || !text || end <= start) return [];
+    const pageNumber = paragraph.closest('section')?.dataset.page;
+    const page = document.querySelector('.pdf-native-page[data-pdf-page-number="' + pageNumber + '"]');
+    const bounds = page?.getBoundingClientRect();
+    if (!bounds || bounds.bottom <= 0 || bounds.top >= innerHeight) return [];
+    if (!entry.span?.isConnected) {
+      // The PDF viewer rebuilds a page's text layer after scrolling or zooming.
+      entry.span = [...page.querySelectorAll('.pdf-native-text-layer span')].find(span => {
+        const first = SciLLM.pdfTranslationParagraphKey(span)?.[0]?.runs?.[0];
+        return first && first.x === entry.origin[0] && first.y === entry.origin[1];
+      });
+    }
+    const source = entry.span && SciLLM.readPdfTranslationParagraph(entry.span);
+    if (!source?.text) return [];
+    if (source.text !== text) {
+      const sentence = text.slice(start,end);
+      start = source.text.indexOf(sentence);
+      if (start < 0 || source.text.lastIndexOf(sentence) !== start) return [];
+      end = start + sentence.length;
+    }
+    return globalThis.BrevessTranslationSource.sourceRanges(document, source.segments, start, end);
+  }
+  globalThis.__brevessPdfBilingualReading = {open:openPdfBilingual, close:closePdfBilingual,
+    openParagraph:openPdfBilingualParagraph, originalSentenceRanges};
   document.addEventListener('brevess:pdf-source-changing', () => {
     if (bilingualPane) void globalThis.__brevessBilingualTranslation?.setEnabled(false);
   });
@@ -3440,10 +3466,7 @@
       const heading = fallback?.querySelector('strong');
       const copy = fallback?.querySelector('p');
       if (heading) heading.textContent = '打开本地 PDF 文献';
-      if (copy) {
-        copy.textContent =
-          '选择后直接显示 PDF 原页，自动建立本地文字索引；无需 MinerU。';
-      }
+      if (copy) copy.textContent = '';
       setProgress(
         4,
         '选择已下载的 PDF，即可在原页上选择文字、标注并提问。',

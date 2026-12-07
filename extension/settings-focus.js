@@ -131,18 +131,18 @@ Panel 追问	Panel follow-ups
     ['privacy', '隐私与权限', 'shield'], ['shortcuts', '通用', 'gear']
   ];
   const pageCopy = {
-    models: ['模型与连接', '接好一次，让不同的阅读任务各得其所。'],
-    reading: ['阅读与高亮', '选择阅读场景，调整识别规则与 PDF 解析。'],
-    voice: ['语音朗读', '用适合自己的声音，听懂论文。'],
-    notes: ['问答与笔记', '让常用问题和笔记结构更合你意。'],
-    'reading-preferences': ['网页滤镜', '管理已经验证的显示规则，专注论文内容。'],
-    data: ['数据与备份', '管理本地资料、保存目录与备份。'],
-    privacy: ['隐私与权限', '你决定哪些内容可以交给模型。'],
-    shortcuts: ['通用', '界面语言与快捷操作。'],
-    about: ['关于 BREVESS', '开源许可与问题反馈。'],
+    models: ['模型与连接'],
+    reading: ['阅读与高亮'],
+    voice: ['语音朗读'],
+    notes: ['问答与笔记'],
+    'reading-preferences': ['网页滤镜'],
+    data: ['数据与备份'],
+    privacy: ['隐私与权限'],
+    shortcuts: ['通用'],
+    about: ['关于 BREVESS'],
     modes: ['阅读场景', '选择本次阅读需要关注的证据。'],
     categories: ['高亮类别', '管理 AI 提示词与离线正则规则。'],
-    overview: ['设置检查', '查看阅读、保存与模型的当前状态。']
+    overview: ['设置检查']
   };
   function page(id) {
     const node = element('section', 'focus-page settings-panel'); node.id = 'focus-' + id;
@@ -241,8 +241,9 @@ Panel 追问	Panel follow-ups
     }, 'button primary')); privacy.append(privacyActions, privacyStatus);
     routingDialog = modal('按功能分配模型', $('taskRoutingSettings'), 'focus-routing-dialog'); routingDialog.classList.add('focus-dialog-wide');
     const usage = group('模型使用', summary);
-    const defaults = row('默认连接与模型', '新任务使用已保存的模型配置。', () => open(routingDialog)); defaults.id = 'focus-default-model'; usage.append(defaults);
-    usage.append(row('按功能分配模型', '问答、解图、笔记等任务可分别指定。', () => open(routingDialog), '模型与 Token'));
+    const defaults = row('默认连接与模型', '', () => open(routingDialog)); defaults.id = 'focus-default-model'; usage.append(defaults);
+    usage.append(row('按功能分配模型', '', () => open(routingDialog), '模型与 Token'));
+    move('readerPromptSettings', usage);
     const permission = group('连接与权限', summary);
     const agent = document.querySelector('.external-agent-settings');
     agent.hidden = true; summary.append(agent);
@@ -303,7 +304,7 @@ Panel 追问	Panel follow-ups
   }
   function updateChrome() {
     const current = document.body.dataset.activeSettingsPage || 'models'; const copy = pageCopy[current];
-    if (copy) { $('settingsPageTitle').textContent = copy[0]; $('settingsPageSubtitle').textContent = copy[1]; }
+    if (copy) { $('settingsPageTitle').textContent = copy[0]; $('settingsPageSubtitle').textContent = copy[1] || ''; }
     document.querySelector('.focus-add-connection')?.toggleAttribute('hidden', current !== 'models');
     const active = ['modes', 'categories'].includes(current) ? 'reading' : current;
     document.querySelectorAll('.focus-nav [data-settings-nav]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.settingsNav === active)));

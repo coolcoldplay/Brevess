@@ -1,6 +1,243 @@
 (function(root) {
   const api=root.SciLLM || (typeof module==='object'?require('./i18n.js'):{});
   const entries=Object.fromEntries(`
+返回	Back
+显示	Show
+隐藏	Hide
+更改	Change
+关闭	Close
+开始配置	Start setup
+连接 AI 或本机应用，也可以先阅读	Connect AI or a local app, or start reading now
+快速配置	Quick setup
+BREVESS · 快速配置	BREVESS · Quick setup
+本地保存位置	Local save location
+选择文件夹可同步高亮和笔记。	Choose a folder to sync highlights and notes.
+当前浏览器	This browser
+另选文件夹	Choose another folder
+研究者身份	Researcher identity
+可选择多个研究领域。所选领域决定优先显示的高亮和笔记模板。身份提示词和模板均可编辑。	Select one or more research fields. They determine which highlight and note templates appear first. You can edit the identity prompts and templates.
+研究领域（可多选）	Research fields (select one or more)
+通用与自定义	General and custom
+编辑哪个领域的提示词	Field to edit
+身份提示词	Identity prompt
+填写你的研究领域、方法和关注点	Describe your research field, methods and interests
+恢复此领域的预设提示词	Restore the default prompt for this field
+高亮类别模板	Highlight category template
+其他高亮类别模板	Other highlight category templates
+其他笔记模板	Other note templates
+编辑高亮模板	Edit highlight template
+编辑笔记模板	Edit note template
+自动（按首选领域）	Automatic (first selected field)
+自动（按所选领域和论文结构）	Automatic (selected fields and paper structure)
+选择其他模板…	Choose another template…
+其他模板…	Other templates…
+收起其他模板	Hide other templates
+生命与健康	Life and health sciences
+数理与计算	Mathematics and computing
+自然科学	Natural sciences
+社会与行为科学	Social and behavioral sciences
+人文与法学	Humanities and law
+工程技术	Engineering and technology
+是否接入 AI	Connect AI?
+阅读功能对照	Reading features
+功能	Feature
+手动阅读	Manual reading
+接入大模型	With a connected AI model
+网页与本地 PDF 阅读、原文导航	Read web papers and local PDFs, and navigate the source
+学科正则高亮、原文摘录与图注浏览	Rule-based highlighting by field, source excerpts and figure captions
+按学科手写、保存及导出笔记	Write, save and export notes by research field
+AI 填写笔记与生成引用	Fill notes and generate citations with AI
+论文问答、摘要与模型翻译	Ask questions, summarize and translate with a model
+AI 图解与证据分析	Interpret figures and analyze evidence with AI
+可用	Available
+需连接大模型	Requires an AI model
+暂不接入，开始手动阅读	Continue with manual reading
+接入 AI	Connect AI
+已有模型连接。选择手动阅读会暂停 AI，并保留已存密钥。	An AI model is connected. Choosing manual reading pauses AI and keeps the saved key.
+大模型连接	Model connection
+服务商	Provider
+模型	Model
+选择或输入模型名称	Choose or enter a model name
+API 地址	API endpoint
+粘贴 API Key	Paste an API key
+显示 API Key	Show API key
+隐藏 API Key	Hide API key
+API Key 是 DeepSeek 提供的调用密钥。	Use an API key from DeepSeek.
+去 DeepSeek 获取密钥 ↗	Get a key from DeepSeek ↗
+已保存密钥；留空继续使用	A key is saved. Leave blank to keep it.
+地址已更改，请重新填写对应密钥	The endpoint changed. Enter its API key.
+测试连接并完成	Test connection and finish
+连接本机应用	Connect a local app
+查看完整设置	Open all settings
+使用本机 Agent？	Using a local agent?
+AI 信息隐私与安全声明	AI privacy and data disclosure
+调用 AI 时，BREVESS 会将本次任务需要的论文正文、图注或图片，以及相关提问、身份提示词和填写要求，发送给你选择的服务商或自定义接口。请确认这些内容适合发送，避免提交敏感或未获授权的数据。	When you use AI, BREVESS sends the paper text, captions or images needed for that task, together with relevant questions, identity prompts and instructions, to your chosen provider or custom endpoint. Check that you have permission to send this material and avoid sharing sensitive data.
+API Key 保存在本机扩展存储中，测试和调用时用于向所选接口鉴权。连接测试使用合成文本。含凭据的迁移文件请妥善保管。	Your API key is stored in this browser and authenticates requests to the selected endpoint. Connection tests use synthetic text. Store any exported files containing credentials securely.
+服务商按其政策处理收到的数据。请自行判断提交内容的风险并承担相应责任。	The provider handles the submitted data under its own policies. You are responsible for deciding what to send.
+我已了解并同意，继续配置	I understand and agree. Continue setup
+可以开始了。	You are ready to read.
+配置已保存，之后可随时在设置中修改。	Setup saved. You can change it in Settings at any time.
+开始使用	Start reading
+正在读取配置…	Loading setup…
+正在处理…	Working…
+正在测试连接… 网络中断时会自动重试一次。	Testing the connection. A network interruption triggers one automatic retry.
+暂时连不上服务，正在自动重试一次…	The service is temporarily unavailable. Retrying once…
+可使用手动阅读和支持的 AI 功能。	Manual reading and supported AI features are available.
+可手动高亮和记录笔记。需要 AI 时，可重新打开快速配置。	You can highlight text and take notes manually. Reopen Quick setup to connect AI later.
+高亮与笔记先保存在此浏览器。选择文件夹可将资料同步到本地磁盘。	Highlights and notes are saved in this browser. Choose a folder to sync them to your local disk.
+已授权 · 文件保存到此目录的 Brevess 文件夹	Access granted. Files are saved in the Brevess subfolder.
+需要重新授权此文件夹的读写权限。	Grant read and write access to this folder again.
+授权文件夹	Grant folder access
+可使用	Available
+未能保存隐私确认。请重试，或返回手动阅读。	Could not save the privacy acknowledgement. Retry or continue with manual reading.
+隐私确认已撤销。再次接入 AI 时请重新确认。	Privacy consent was withdrawn. Review the disclosure before connecting AI again.
+请重新确认隐私风险。	Review the privacy disclosure again.
+请选择用于保存 BREVESS 资料的文件夹。	Choose a folder for your BREVESS files.
+文件夹已就绪。	Folder ready.
+文件夹已选择，但写入尚未完成。请检查权限后重试。	Folder selected. Writing did not finish. Check access and try again.
+文件夹权限已失效，请重新授权。	Folder access expired. Grant access again.
+未获得读写权限，请重试或选择其他文件夹。	Read and write access was not granted. Try again or choose a different folder.
+已取消选择，原有保存位置未改变。	Folder selection cancelled. Your previous location is still selected.
+请重新授权之前选择的保存文件夹。	Grant access to your previously selected folder again.
+此浏览器不支持文件夹授权，请使用最新版 Chrome 或 Edge。	Folder access is unavailable in this browser. Open BREVESS in Chrome or Edge.
+此连接刚刚在另一窗口修改，请重新打开快速配置后再试。	This connection was changed in another window. Reopen Quick setup and try again.
+设置已保存。可从工具栏打开 BREVESS。	Settings saved. Open BREVESS from the toolbar.
+设置已保存。请回到网页，点击工具栏中的 BREVESS 开始阅读。	Settings saved. Return to the paper and click BREVESS in the toolbar to start reading.
+请在完整设置的「模型与连接」中打开「连接你的 Agent」。	Open “Connect your agent” under Models and connections in Settings.
+请填写研究者身份提示词。	Enter a researcher identity prompt.
+自定义兼容接口	Custom compatible endpoint
+操作未完成，请重试。	The operation did not finish. Please retry.
+未能保存，请重试。	Could not save. Please retry.
+配置读取失败，请关闭此窗口后从设置中的「快速配置」重试。	Setup could not be loaded. Close this window and reopen Quick setup from Settings.
+配置窗口已关闭，设置未提交。	The setup window was closed before saving.
+API 地址请使用 HTTPS；本机接口可使用 localhost 或 127.0.0.1。地址不能包含密钥或查询参数。	Use HTTPS for the endpoint. Local services may use localhost or 127.0.0.1. Enter the endpoint without a key or query string.
+API Key 未通过验证，请检查密钥。	The API key could not be verified. Check the key.
+API Key 未通过验证，请检查密钥与服务商是否匹配。	The API key could not be verified. Check that it belongs to this provider.
+服务暂时未响应。已保留密钥和模型，请检查网络后点「重新测试」。	The service did not respond. Your key and model are retained. Check the network and retry.
+服务暂时限流，已保留输入，请稍后重试。	The provider is rate-limiting requests. Your entries are retained. Try again later.
+当前地址未响应。请核对地址或网络，输入已保留。	The endpoint did not respond. Check the address and network. Your entries are retained.
+账户额度不足，请充值或切换服务商后重试。	Insufficient provider credit. Add credit or switch providers and retry.
+连接或保存未完成。请检查密钥、模型名称、账户额度和网络后重试。	Connection or saving did not finish. Check the key, model name, credit and network, then retry.
+连接超时，已保留输入，请稍后重试。	The connection timed out. Your entries are retained. Try again later.
+返回阅读场景	Return to reading profiles
+排除表达式（例如排除未来计划或仅陈述假设，每行一条）	Exclusion patterns, one per line, such as future plans or statements of hypotheses
+此模板的离线正则规则	Offline highlighting rules for this template
+编辑并试跑规则	Edit and test rules
+修改一条规则后，所有引用它的模板都会使用新规则。	Editing a rule updates every template that uses it.
+科研资料外发与模型用量	Research data sharing and model usage
+禁止向外部研究服务发送资料	Block data sharing with external research services
+禁止外发的域名（含子域，每行一个；本地文件填 file:）	Blocked domains including subdomains, one per line. Enter file: for local files.
+允许选区自动朗读使用在线语音的站点（每行一个域名）	Sites allowed to use online speech for selected text, one domain per line
+精简论文问答材料，省略旧轮历史和自动选择的图像	Reduce paper chat context by omitting older messages and automatically selected images
+每日模型请求上限	Daily model request limit
+每站每日请求上限	Daily request limit per site
+每日请求体字节与声明输出 token 合计上限	Daily combined limit for request bytes and requested output tokens
+上限填 0 可关闭对应限制。按 UTC 日期累计，重试也占用额度。实际金额以供应商账单为准。	Enter 0 to disable a limit. Usage is counted per UTC day and includes retries. Check the provider’s bill for actual charges.
+保存外发策略	Save data-sharing policy
+保存研究者身份	Save researcher identity
+保存笔记模板	Save note template
+恢复当前模板预设	Restore this template
+恢复全部模板预设	Restore all template defaults
+用 AI 重新提取大纲	Rebuild the outline with AI
+仅有分图说明	Panel descriptions only
+通用／跨学科研究者	General / interdisciplinary
+基础生物医学	Biomedical science
+临床医学	Clinical medicine
+公共卫生与流行病学	Public health and epidemiology
+生命科学与遗传学	Life sciences and genetics
+神经科学	Neuroscience
+计算机科学与人工智能	Computer science and AI
+软件工程、系统与网络	Software engineering, systems and networks
+数学与理论研究	Mathematics and theory
+统计学与数据科学	Statistics and data science
+物理与光学	Physics and optics
+天文学与天体物理	Astronomy and astrophysics
+化学与化工	Chemistry and chemical engineering
+材料科学	Materials science
+地球、海洋与气候科学	Earth, ocean and climate sciences
+生态、环境与农业	Ecology, environment and agriculture
+机械、土木与工程设计	Mechanical, civil and design engineering
+电子、通信与控制	Electronics, communications and control
+能源与可持续发展	Energy and sustainability
+心理与认知科学	Psychology and cognitive science
+经济与金融	Economics and finance
+社会学与人类学	Sociology and anthropology
+政治学与公共政策	Political science and public policy
+教育与学习科学	Education and learning sciences
+管理、组织与信息系统	Management, organizations and information systems
+法学	Law
+历史与考古	History and archaeology
+文学、哲学与艺术	Literature, philosophy and the arts
+语言学与传播	Linguistics and communication
+设计、人机交互与建筑	Design, human–computer interaction and architecture
+自定义研究者身份	Custom researcher identity
+生物医学机制	Biomedical mechanisms
+临床研究与终点	Clinical studies and outcomes
+人群暴露与因果推断	Population exposure and causal inference
+生物学功能证据	Biological function and evidence
+神经活动与行为证据	Neural activity and behavior
+算法与评测	Algorithms and evaluation
+软件实现与系统评测	Software implementation and system evaluation
+命题与证明	Propositions and proofs
+统计估计与推断	Statistical estimation and inference
+物理模型与测量	Physical models and measurements
+天文观测与标定	Astronomical observation and calibration
+化学表征与机理	Chemical characterization and mechanisms
+材料结构与性能	Material structure and properties
+地球过程与时空证据	Earth processes and spatiotemporal evidence
+生态过程与尺度	Ecological processes and scale
+工程设计与性能	Engineering design and performance
+电路性能与信号	Circuit performance and signals
+能源系统与情景比较	Energy systems and scenarios
+心理构念与实验	Psychological constructs and experiments
+因果识别与稳健性	Causal identification and robustness
+田野材料与解释	Field evidence and interpretation
+制度比较与政策评估	Institutional comparison and policy evaluation
+教学干预与学习评价	Teaching interventions and learning assessment
+组织机制与决策	Organizational mechanisms and decisions
+法律依据与规范论证	Legal authority and argumentation
+史料考证与历史解释	Historical source criticism and interpretation
+文本、概念与论证	Texts, concepts and arguments
+语料与语言模式	Corpora and language patterns
+设计取舍与用户证据	Design trade-offs and user evidence
+通用研究论文	General research paper
+人群与流行病学研究	Population and epidemiological research
+生命科学与遗传研究	Life sciences and genetics
+神经科学研究	Neuroscience research
+计算机算法与评测	Computer algorithms and evaluation
+软件与系统评估	Software and systems evaluation
+数学定理与证明	Mathematical theorems and proofs
+统计推断与验证	Statistical inference and validation
+物理模型与观测	Physical models and observations
+天文观测与建模	Astronomical observation and modelling
+化学体系与表征	Chemical systems and characterization
+地球系统与时空证据	Earth systems and spatiotemporal evidence
+生态与田野研究	Ecological and field research
+工程设计与验证	Engineering design and validation
+电路、信号与控制系统	Circuits, signals and control systems
+能源与系统评价	Energy and systems evaluation
+行为实验与心理测量	Psychology and behavioral evidence
+经济机制与实证识别	Economic mechanisms and empirical identification
+社会研究与田野材料	Social research and field evidence
+教育干预与学习评价	Education interventions and learning assessment
+组织理论与管理证据	Organizational theory and management evidence
+法律问题与规范论证	Legal issues and argumentation
+史料与历史解释	Historical sources and interpretation
+语料、话语与语言分析	Corpora, discourse and linguistic analysis
+设计与用户研究	Design and user research
+计算理论与算法证明	Datasets and benchmarks
+数据集与基准论文	Theory and proofs
+跨学科综述与证据综合	Research review
+保存阅读提示词	Save reading prompt
+阅读提示词已保存。	Reading prompt saved.
+请填写研究背景，或选择通用论文阅读。	Enter your research background or select general paper reading.
+图注摘录	Caption excerpt
+论文阅读提示词	Paper reading prompt
+通用论文阅读	General paper reading
+自定义研究背景	Custom research background
+读者身份、主要研究领域和阅读重点	Reader role, research field and reading priorities
+自定义描述会随论文阅读请求发送给所选模型。	Your description is sent to the selected model with paper reading requests.
+例如，天体物理研究者，关注观测方法和测量不确定性	For example, an astrophysicist interested in observational methods and measurement uncertainty
 显示 PDF 阅读工具栏	Show PDF reading toolbar
 PDF 阅读工具栏	PDF reading toolbar
 更多阅读工具	More reading tools

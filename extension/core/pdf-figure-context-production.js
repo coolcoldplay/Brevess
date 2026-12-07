@@ -760,8 +760,17 @@
         };
       }
       if (!context.binding.valid) fail('PDF_FIGURE_DOCUMENT_BINDING_CONFLICT');
+      const coverage = context.coverage;
+      const captionWithoutReference = context.captionEvidence.length > 0 && !context.bodyEvidence.length &&
+        !coverage.partialIndex && !coverage.missingPageNumbers.length && !coverage.failedPageNumbers.length &&
+        coverage.omissions.includes('BODY_REFERENCE_NOT_FOUND');
+      if (captionWithoutReference) {
+        // Absence is meaningful only after searching the complete, bound PDF index.
+        context.textualEvidence.bodyReferenceStatus = 'not-found-in-index';
+      }
       if (request.requireCaptionAndBody !== false &&
-          (!context.captionEvidence.length || !context.bodyEvidence.length)) {
+          (!context.captionEvidence.length || (!context.bodyEvidence.length &&
+            (request.requireCaptionAndBody === true || !captionWithoutReference)))) {
         fail('PDF_FIGURE_CONTEXT_INCOMPLETE');
       }
       const target = { figureId: figure.figureId,

@@ -1805,6 +1805,12 @@ body[data-ui-surface="sidebar"] .workspace-view[data-workspace-view="figures"]::
 .workspace-figure-panel-card[data-evidence-group="5"] { border-left-color: var(--bv-violet, #994467); background: var(--bv-raised, #fcf4f8); }
 .workspace-figure-panel-card[data-evidence-group="6"] { border-left-color: var(--bv-green, #657634); background: var(--bv-raised, #f8faF2); }
 .workspace-panel-description { color: var(--bv-muted, #607783); font-weight: 450; }
+.workspace-panel-description:empty {
+  display: inline-block;
+  min-inline-size: 4em;
+  min-block-size: 1em;
+  vertical-align: middle;
+}
 .workspace-panel-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 9px 0 8px; }
 .workspace-panel-actions .btn { min-width: 0; padding: 7px 8px; font-size: 13px; }
 .workspace-panel-followup { margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--bv-line, #c9d9e2); }
@@ -6054,3 +6060,14 @@ body[data-ui-surface="sidebar"] #literatureNoteFields .literature-note-field-sel
 .workspace-web-highlight-entry:not(:disabled):hover { background:var(--bv-hover,#eee); }
 .workspace-web-highlight-note { color:var(--bv-muted,#57616a); white-space:pre-wrap; }
 .workspace-web-highlight-quote,.workspace-web-highlight-note { overflow-wrap:anywhere; }
+
+.chat-reading-quote { min-width:0; width:100%; box-sizing:border-box; padding:6px 8px; margin:2px 0; border-inline-start:3px solid var(--bv-muted,#627668); background:var(--bv-soft,#f0f3ef); }
+.chat-reading-quote[hidden] { display:none; }
+.chat-quote-line { display:flex; gap:5px; align-items:flex-start; }
+.chat-quote-source,.chat-quote-history { min-width:0; padding:0; color:inherit; background:transparent; border:0; cursor:pointer; text-align:start; font:inherit; line-height:1.4; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
+.chat-quote-source { flex:1; }
+.chat-quote-remove { padding:0 4px; font:inherit; color:inherit; background:transparent; border:0; cursor:pointer; }
+.chat-quote-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; margin-top:5px; }
+.chat-quote-action { max-width:100%; border:1px solid var(--bv-line,#bdc9bf); background:var(--bv-bg,#fff); color:inherit; border-radius:4px; padding:2px 7px; font:inherit; font-size:12px; overflow-wrap:anywhere; cursor:pointer; }
+.chat-quote-edit { margin-inline-start:auto; font-size:11px; color:inherit; text-underline-offset:2px; }
+.chat-quote-history { border-inline-start:2px solid currentColor; padding-inline-start:6px; margin-bottom:5px; font-size:12px; }

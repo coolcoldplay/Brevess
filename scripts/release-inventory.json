@@ -43,6 +43,7 @@
     "pdf-reader.js",
     "pdf-reader-ui.js",
     "pdf-page-annotations.js",
+    "pdf-figure-overview.js",
     "pdf-figure-page-review.js",
     "pdf-reader-notices.js",
     "pdf-reader.css",
@@ -97,7 +98,6 @@
   "browserDirectories": [
     "web-filters-general",
     "help",
-    "sharing",
     "literature-radar",
     "mcp",
     "workbench",
@@ -192,6 +192,7 @@
       "options.html",
       "options.js",
       "page-load-indicator-content.js",
+      "pdf-figure-overview.js",
       "pdf-figure-page-review.js",
       "pdf-native-reader.mjs",
       "pdf-page-annotations.js",

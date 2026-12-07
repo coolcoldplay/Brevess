@@ -1,8 +1,10 @@
 (function attach(root, factory) {
-  const api = factory();
+  const shared = root.SciLLM ||= {};
+  if (typeof require === 'function' && typeof module === 'object' && module.exports) Object.assign(shared, require('./researcher-highlights.js'));
+  const api = factory(shared);
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
-})(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const PRESENTATION_SCHEMA_VERSION = 1;
   const PRESENTATION_MODES = Object.freeze([
     'inline_highlight', 'inline_badge', 'relation_card', 'audit_warning', 'special'
@@ -40,6 +42,8 @@
   }
 
   const CATEGORY_PRESENTATION = Object.freeze({
+    ...Object.fromEntries((shared.RESEARCHER_HIGHLIGHT_CATEGORIES || []).map(rule =>
+      [rule.id, presentation(rule.family, 'inline_highlight', rule.name, rule.english)])),
     known_background: presentation('context', 'inline_highlight', '背景', 'Background'),
     scientific_question: presentation('question', 'inline_highlight', '问题', 'Question'),
     review_question: presentation('boundary', 'inline_highlight', '原文存疑', 'Author concern'),

@@ -5,6 +5,8 @@
     Object.assign(shared, require('./llm-task-catalog.js'));
     Object.assign(shared, require('./token-budget.js'));
     Object.assign(shared, require('./tts-service.js'));
+    Object.assign(shared, require('./researcher-identity.js'), require('./researcher-highlights.js'));
+    Object.assign(shared, require('./reading-tools.js'));
     Object.assign(shared, require('./literature-url.js'));
   }
   const api = factory(shared);
@@ -284,7 +286,15 @@
     const defaults = createDefaultAnalysisModes();
     const source = Array.isArray(value) && value.length ? value : defaults;
     const seen = new Set();
-    const normalized = source.slice(0, 30).map((item, index) => {
+    // Reserved discipline presets do not displace any of the 30 existing reading scenarios.
+    const fieldIds = new Set();
+    let ordinary = 0;
+    const permitted = source.filter(mode => {
+      if (!shared.researcherHighlightPreset(mode?.id)) return ++ordinary <= 30;
+      if (fieldIds.has(mode.id)) return false;
+      fieldIds.add(mode.id); return true;
+    });
+    const normalized = permitted.map((item, index) => {
       const raw = item && typeof item === 'object' ? item : {};
       const fallback = defaults[index] || {};
       let id = String(raw.id || fallback.id || `mode_${index + 1}`)
@@ -844,12 +854,17 @@
     return !Number.isFinite(version) || version < 4;
   }
 
+  const {normalizeReaderPrompt, readerPromptInstruction} = shared;
+
   function createDefaultSettings() {
     const profiles = { profile_default_openai: createDefaultProfile() };
     return {
       version: 6,
       mode: 'regex',
       language: 'zh-CN',
+      readerPrompt: normalizeReaderPrompt(),
+      researcherTemplateCatalogVersion: 1,
+      researcherHighlightCatalogVersion: 1,
       consentGranted: false,
       autoAnalyze: false,
       literatureUrlWhitelist: [],
@@ -858,6 +873,7 @@
       saveArticleWebSnapshot: true,
       confidenceThreshold: shared.DEFAULT_CONFIDENCE_THRESHOLD || 0.8,
       readingViewId: 'quick_story',
+      manualReadingViewId: '',
       analysisModes: normalizeAnalysisModes(),
       viewCategoryOverrides: createDefaultViewOverrides(),
       categoryOverrides: {},
@@ -877,7 +893,7 @@
       displayQuickPrompts: normalizeArticleChatQuickPrompts(undefined, DEFAULT_DISPLAY_QUICK_PROMPTS),
       literatureNoteTemplates: shared.normalizeLiteratureNoteTemplates
         ? shared.normalizeLiteratureNoteTemplates() : [],
-      lastLiteratureNoteTemplateId: 'basic_research',
+      lastLiteratureNoteTemplateId: 'general_paper',
       selectionLlmActions: shared.normalizeSelectionActions
         ? shared.normalizeSelectionActions() : [],
       keyboardShortcuts: normalizeStoredKeyboardShortcuts({})
@@ -897,6 +913,7 @@
     const merged = Object.assign({}, defaults, saved);
     const savedVersion = Number(saved.version);
     merged.version = 6;
+    merged.readerPrompt = normalizeReaderPrompt(saved.readerPrompt);
     merged.selectedCategoryIds = Array.isArray(saved.selectedCategoryIds) ?
       [...saved.selectedCategoryIds] : defaults.selectedCategoryIds;
     merged.customCategories = Array.isArray(saved.customCategories) ?
@@ -967,6 +984,7 @@
     const availableModeIds = new Set(merged.analysisModes.map(mode => mode.id));
     merged.readingViewId = availableModeIds.has(String(saved.readingViewId || ''))
       ? String(saved.readingViewId) : (merged.analysisModes[0]?.id || 'quick_story');
+    merged.manualReadingViewId = saved.manualReadingViewId === merged.readingViewId ? merged.readingViewId : '';
     if (Number(saved.version) < 3 && Array.isArray(saved.selectedCategoryIds)) {
       merged.viewCategoryOverrides.quick_story = deriveViewOverride(
         'quick_story', saved.selectedCategoryIds
@@ -980,6 +998,15 @@
     merged.deletedBuiltInCategoryIds = normalizeDeletedBuiltInCategoryIds(
       saved.deletedBuiltInCategoryIds
     );
+    const quickView = merged.analysisModes.find(row => row.id === 'quick_story');
+    const originalQuickView = shared.READING_VIEWS?.quick_story;
+    if (!saved.researcherHighlightCatalogVersion && merged.readerPrompt.followIdentity &&
+        merged.readingViewId === 'quick_story' && quickView && originalQuickView &&
+        quickView.name === originalQuickView.name && quickView.description === originalQuickView.description &&
+        JSON.stringify(quickView.categoryIds) === JSON.stringify(originalQuickView.categoryIds)) {
+      shared.applyResearcherHighlight(merged);
+    }
+    merged.researcherHighlightCatalogVersion = 1;
     merged.studyTypeOverrides = normalizeStudyTypeOverrides(saved.studyTypeOverrides);
     merged.autoCacheFigureImages = saved.autoCacheFigureImages !== false;
     merged.saveArticleWebSnapshot = saved.saveArticleWebSnapshot !== false;
@@ -1012,13 +1039,20 @@
     merged.literatureNoteTemplates = shared.normalizeLiteratureNoteTemplates
       ? shared.normalizeLiteratureNoteTemplates(saved.literatureNoteTemplates)
       : defaults.literatureNoteTemplates;
+    if (saved.researcherTemplateCatalogVersion !== 1 && Array.isArray(saved.literatureNoteTemplates)) {
+      const known = new Set(merged.literatureNoteTemplates.map(item => item.id));
+      for (const template of shared.RESEARCHER_NOTE_TEMPLATES) {
+        if (!known.has(template.id)) merged.literatureNoteTemplates.push(cloneJsonLike(template));
+      }
+    }
+    merged.researcherTemplateCatalogVersion = 1;
     const availableNoteTemplateIds = new Set(
       merged.literatureNoteTemplates.map(template => template.id)
     );
     merged.lastLiteratureNoteTemplateId = availableNoteTemplateIds.has(
       String(saved.lastLiteratureNoteTemplateId || '')
     ) ? String(saved.lastLiteratureNoteTemplateId) :
-      (merged.literatureNoteTemplates[0]?.id || '');
+      (Array.isArray(saved.literatureNoteTemplates) ? merged.literatureNoteTemplates[0]?.id : defaults.lastLiteratureNoteTemplateId) || '';
     merged.selectionLlmActions = shared.normalizeSelectionActions
       ? shared.normalizeSelectionActions(saved.selectionLlmActions)
       : defaults.selectionLlmActions;
@@ -1211,6 +1245,7 @@
     normalizeArticleChatQuickPrompts,
     DEFAULT_PANEL_FOLLOWUP_PRESETS,
     normalizePanelFollowupPresets,
+    normalizeReaderPrompt, readerPromptInstruction,
     createDefaultSettings,
     createDefaultViewOverrides,
     createDefaultAnalysisModes,

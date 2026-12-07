@@ -5,7 +5,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const figureConcurrency = typeof shared.createFigureDispatchScheduler === 'function' ? shared
     : (typeof require === 'function' ? require('./figure-concurrency.js') : null);
-  const RUNTIME_REVISION = '1.0.1-build1-store-release';
+  const RUNTIME_REVISION = globalThis.chrome?.runtime?.getManifest?.()?.version_name || '1.0.3';
   const popupUiIdentity = typeof shared.isPopupUiDocumentUrl === 'function' ? shared
     : (typeof require === 'function' ? require('./page-tools.js') : null);
   const pdfFigureRequests = typeof shared.validatePdfFigureRequest === 'function'
@@ -383,6 +383,11 @@
 
   // Local storage is deliberate: unknown outcomes and cumulative expenditure
   // survive the retirement of an owner and the end of storage.session.
+  function pdfFigureBodyReferenceMetadata(figure) {
+    return figure.pdfEvidenceBinding?.bodyReferenceStatus === 'not-found-in-index'
+      ? { pdfBodyReferenceStatus: 'not-found-in-index' } : {};
+  }
+
   function figureLogicalInputProjection(value) {
     if (Array.isArray(value)) return value.map(figureLogicalInputProjection);
     if (!value || typeof value !== 'object') return value;
@@ -2705,7 +2710,7 @@
   const MECHANISM_EDGE_BATCH_CONCURRENCY =
     EVIDENCE_FIRST_POLICY?.maxInFlightProviderRequests || 2;
   const PREFERENCE_KEYS = new Set([
-    'mode', 'language', 'providerId', 'consentGranted', 'autoAnalyze',
+    'mode', 'language', 'readerPrompt', 'providerId', 'consentGranted', 'autoAnalyze',
     'autoCacheFigureImages', 'saveArticleWebSnapshot',
     'selectedCategoryIds',
     'confidenceThreshold', 'readingViewId', 'viewCategoryOverrides',
@@ -3335,7 +3340,7 @@
       PDF_FIGURE_PANEL_INVENTORY_DUPLICATED: '模型返回的 Panel 标签重复，请重新解图。',
       PDF_FIGURE_PANEL_INVENTORY_EFFECTIVE_LIMIT: '当前 Figure 的 Panel 数量超过单图支持范围。',
       PDF_FIGURE_CONTEXT_INVALID: 'PDF 解图上下文不完整，请刷新图目录后重试。',
-      PDF_FIGURE_CONTEXT_INCOMPLETE: '尚未找到可核验的图注和相关正文，请等待索引完成。',
+      PDF_FIGURE_CONTEXT_INCOMPLETE: '解图所需的原文证据不完整。请核对图注并重新检查 PDF 索引。',
       PDF_FIGURE_CAPTION_INCOMPLETE: '这张图的跨页图注尚不完整，请等待后续页面读取完成后重试。',
       PDF_FIGURE_CONTEXT_DIGEST_MISMATCH: 'PDF 解图证据已变化，请重新解图。',
       PDF_FIGURE_EVIDENCE_UNVERIFIED: '图注或正文尚未定位到 PDF 原文，请等待索引完成。',
@@ -4703,11 +4708,17 @@
       const abort = () => { if (!entry.settled) { entry.settled=true;figureVisionPausedOperations.add(internalId);resolveDecision(false); } };
       const signal = operationRegistry?.getOrCreate?.(internalId)?.controller?.signal;
       signal?.addEventListener('abort',abort,{once:true});
-      context.onProgress?.({ taskType:'figure',phase:'figure_vision_confirmation',operationId:publicDecision.operationId,
+      const notification = { taskType:'figure',phase:'figure_vision_confirmation',operationId:publicDecision.operationId,
         workspaceLifecycle:publicDecision.workspaceLifecycle,figureId:figure.figureId,figureLabel:publicDecision.figureLabel,
-        running:true,visionConfirmation:publicDecision });
+        running:true,visionConfirmation:publicDecision };
       let approved;
-      try { approved = await promise; }
+      try {
+        if (signal?.aborted || typeof context.onProgress !== 'function') abort();
+        else Promise.resolve().then(() => context.onProgress(notification)).then(receipt => {
+          if (receipt?.delivered === false) abort();
+        }, abort);
+        approved = await promise;
+      }
       finally { clearTimeout(timer);signal?.removeEventListener('abort',abort);
         if (figureVisionBarriers.get(internalId) === entry) figureVisionBarriers.delete(internalId); }
       if (!approved) throw figureVisionPaused();
@@ -6090,7 +6101,8 @@
           viewVisibilityOverrides: cloneJsonLike(shared.VIEW_VISIBILITY_OVERRIDES || {}),
           studyViewRecommendations: cloneJsonLike(shared.STUDY_VIEW_RECOMMENDATIONS || {})
         },
-        analysisModeDefaults: shared.createDefaultAnalysisModes(),
+        analysisModeDefaults: [...shared.createDefaultAnalysisModes(),
+          ...settings.analysisModes.map(mode => shared.researcherHighlightPreset(mode.id)).filter(Boolean)],
         availableCategories: Object.values(categoryMap).map(publicCategory)
       };
     }
@@ -6615,8 +6627,15 @@
       const tokenManagedAdapter = shared.createTokenManagedAdapter(tokenManagedOptions);
       const singleDispatchAdapter = shared.createTokenManagedAdapter({ ...tokenManagedOptions,
         maxTokenLimitRetries: 0, maxTruncationRetries: 0 });
-      const withLanguage = request => typeof shared.applyOutputLanguageContract === 'function'
-        ? shared.applyOutputLanguageContract(request, outputLanguage) : request;
+      const withLanguage = request => {
+        const localized = typeof shared.applyOutputLanguageContract === 'function'
+          ? shared.applyOutputLanguageContract(request, outputLanguage) : request;
+        if (!shared.readerPromptInstruction) return localized;
+        const instruction = shared.readerPromptInstruction(settings.readerPrompt);
+        const append = prompt => [prompt, instruction].filter(Boolean).join('\n');
+        return { ...localized, systemPrompt: append(localized.systemPrompt),
+          ...(localized.webSystemPrompt ? { webSystemPrompt: append(localized.webSystemPrompt) } : {}) };
+      };
       const generateJsonAtLimit = request => {
         const localized = withLanguage(request);
         const upstreamTelemetry = localized.onProviderTelemetry;
@@ -7757,7 +7776,8 @@
         const start = match.index;
         const end = start + value.length;
         if (!wholeWord || (
-          !isWordCharacter(text[start - 1]) && !isWordCharacter(text[end])
+          (!isWordCharacter(text[start - 1]) || /^[\u3400-\u9fff]/u.test(value)) &&
+          (!isWordCharacter(text[end]) || /[\u3400-\u9fff]$/u.test(value))
         )) {
           matches.push({ expressionRow, start, end, text: value });
         }
@@ -7781,6 +7801,9 @@
           `excludePhrase:${index}`,
           category.regex.wholeWord
         ));
+      });
+      (category.regex.excludeExpressions || []).forEach((expression, index) => {
+        exclusions.push(...regexMatches(new RegExp(expression, flags), text, `excludeExpression:${index}`, false));
       });
       category.regex.phrases.forEach((phrase, index) => {
         if (!phrase) return;
@@ -7815,7 +7838,7 @@
 
     function validFigureAnalysisId(value) {
       const figureId = String(value || '');
-      return /^figure-(?:s|ed)?\d{1,3}$/.test(figureId) ||
+      return /^figure-(?:(?:s|ed)?\d{1,3}|[a-rt-z][1-9]\d{0,2})$/.test(figureId) ||
         /^supp-[a-z0-9](?:[a-z0-9-]{0,47})-[a-z0-9](?:[a-z0-9-]{0,23})$/
           .test(figureId);
     }
@@ -8809,6 +8832,8 @@
         completePhase,
         details = {}
       }) {
+        // Evidence scope belongs to the signed checkpoint and the delivered result.
+        result = { ...result, ...pdfFigureBodyReferenceMetadata(figure) };
         if (figure.panelInventory) result = {
           ...result,
           pdfPanelInventory: figure.panelInventory,
@@ -10678,7 +10703,7 @@
         if(continuationField.present && !historicalContinuation) return null;
         return {
           providerProofDigest,
-          result: { ...validated, ...modality, cacheHit: true,
+          result: { ...validated, ...pdfFigureBodyReferenceMetadata(record.figure), ...modality, cacheHit: true,
             ...(historicalContinuation
               ? {pdfTextContinuation:continuationField.value,
                 ...(requiredProofDigest ? {panels:resultField.value.panels} : {})} : {}) }
@@ -10807,6 +10832,7 @@
           });
           result = {
             ...analyzed.result,
+            ...pdfFigureBodyReferenceMetadata(record.figure),
             ...(context.figureTextConsents?.get(record.figure.figureId)?.pdfTextContinuation
               ? {pdfTextContinuation:context.figureTextConsents.get(record.figure.figureId).pdfTextContinuation} : {}),
             visionFallback: analyzed.visionFallback,
@@ -14591,13 +14617,29 @@
         ? template.fields.filter(field => message.requestedFieldIds.includes(field.id)) : template.fields;
       const requestedFieldIds = requestedFields.map(field => field.id);
       const subsetRequest = requestedFields.length < template.fields.length;
-      const originalEvidenceDocument = shared.buildResearchEvidenceDocument({
+      // The compact numbered-source contract also works for edited academic fields.
+      // Keep their current instructions, including user-defined field names and prompts.
+      const academicField = requestedFields.length === 1 &&
+        (template.studyFamily === 'custom' || shared.RESEARCHER_NOTE_TEMPLATES.some(row => row.id === template.id)) &&
+        ['html-canonical', 'pdf-semantic'].includes(message.document?.sourceKind) ? requestedFields[0] : null;
+      const articleEvidence = shared.buildResearchEvidenceDocument({
         sourceKind: message?.document?.sourceKind,
         title: message?.document?.title || '',
         documentHash: message?.document?.documentHash || message?.documentHash || '',
         paragraphs
-      }, { maxCharacters: noteEvidencePolicy.captionFirst ? 128000 : 36000,
+      }, { maxCharacters: noteEvidencePolicy.captionFirst || academicField ? 128000 : 36000,
         noteEvidencePolicy, evidencePurpose: 'literature-note' });
+      const focusedPdf = message.document?.sourceKind === 'pdf-semantic' && template.fields.length === 1 &&
+        template.id === builtinTemplate.id && template.studyFamily === builtinTemplate.studyFamily &&
+        builtinTemplate.fields.some(field => ['id', 'label', 'prompt', 'placeholder', 'multiline', 'required']
+          .every(key => field[key] === template.fields[0][key]));
+      const focusedRecords = requestedFields.length === 1 && ((preserveHtmlNoteEvidence && hasRequestedFields) || focusedPdf || academicField)
+        ? shared.selectFocusedNoteRecords(articleEvidence, requestedFieldIds[0], message.document?.sourceKind, academicField) : [];
+      const focusedField = focusedRecords.length ? requestedFields[0] : null;
+      const focusedIds = new Set(focusedRecords.map(record => record.paragraphId));
+      const originalEvidenceDocument = focusedField ? shared.buildResearchEvidenceDocument({
+        ...message.document, paragraphs: paragraphs.filter(p => focusedIds.has(p.paragraphId))
+      }, { maxCharacters: focusedPdf ? 36000 : 128000, noteEvidencePolicy, evidencePurpose: 'literature-note' }) : articleEvidence;
       if (!originalEvidenceDocument.records.length) throw invalidSettings(['document.paragraphs']);
       const requestEvidenceDocument = originalEvidenceDocument;
       const requireCompleteFindingsCoverage = preserveHtmlNoteEvidence && noteEvidencePolicy.captionFirst === true;
@@ -14642,7 +14684,8 @@
         template, originalEvidenceDocument, { noteEvidencePolicy }
       );
       const cacheKey = `literature-note:${shared.stableHash({
-        version: 5,
+        version: 6,
+        ...(focusedField ? { focusedField: focusedField.id, referenceFormat: 'numbered-excerpts-v1' } : {}),
         inlineSourceContract: 'paragraph-inline-v1',
         scientificScopeGuidance: shared.LITERATURE_NOTE_SCIENTIFIC_SCOPE_GUIDANCE_VERSION,
         findingsReviewVersion: noteReviewTools.LITERATURE_NOTE_FINDINGS_REVIEW_VERSION,
@@ -14763,6 +14806,8 @@
           runtimeOperations?.update(operation, 'validating');
           if (operation) operation.noteSave = {
             documentKey: String(message.noteDocumentKey || ''), templateId: template.id,
+            identityView: settings.readerPrompt?.followIdentity === true ||
+              Boolean(settings.readerPrompt?.mode && settings.readerPrompt.mode !== 'general'),
             values: noteSourceStorage.prepareLiteratureNoteSaveValues({ normalized, template, noteEvidencePolicy,
               sourceKind: message.document?.sourceKind, documentHash: originalEvidenceDocument.documentHash, evidenceReceipt })
           };
@@ -14819,8 +14864,10 @@
       let providerAttempts = 0;
       const fieldOutputTokens = new Map();
       const fieldOutputCeilings = new Map();
-      const request = requestPrompt => {
+      const request = async (requestPrompt, repair = false) => {
         const requestedIds = requestPrompt.responseSchema.properties.values.required;
+        if (focusedField) requestPrompt = shared.compileFocusedNotePrompt(focusedField,
+          requestEvidenceDocument, outputLanguage, repair);
         const outputUnits = Math.max(2, Math.ceil(requestedIds.length / 4),
           // One long field needs room for its prose, inline IDs and source map.
           requestedIds.some(id => longHtmlNoteFields.has(id)) ? 6 : 0,
@@ -14864,7 +14911,7 @@
           }
         }
         providerAttempts += 1;
-        return task.adapter.generateJson({
+        const response = await task.adapter.generateJson({
           ...requestPrompt,
           outputUnits,
           ...(preserveHtmlNoteEvidence ? {
@@ -14883,6 +14930,7 @@
           } : {}),
           signal: operation?.controller?.signal
         });
+        return focusedField ? shared.bindFocusedNoteResponse(response, focusedField.id, requestEvidenceDocument) : response;
       };
       const batchFields = [];
       let currentFields = [];
@@ -14936,7 +14984,7 @@
         return failed;
       };
       const reviewGeneratedFields = async () => {
-        if (!preserveHtmlNoteEvidence || !noteEvidencePolicy.captionFirst || findingsReview ||
+        if (focusedField || !preserveHtmlNoteEvidence || !noteEvidencePolicy.captionFirst || findingsReview ||
             !Object.values(normalized.statuses).includes('supported')) return;
         const fields = template.fields.filter(field => normalized.statuses[field.id] === 'supported')
           .map(field => ({ id: field.id, label: field.label, value: normalized.values[field.id],
@@ -15131,7 +15179,7 @@
               ? shared.compileLiteratureNoteSchemaRepairGuidance(template, requestEvidenceDocument, raw,
                 { noteEvidencePolicy, requestedFieldIds: failed.map(field => field.id) }) : '';
             const repaired = await request({ ...repairPrompt,
-              systemPrompt: `${repairPrompt.systemPrompt}\nSCHEMA_REPAIR_PASS: Return exactly values, statuses, and sources for every requested field id. supported requires non-empty value plus supplied paragraphIds; missing requires value="" and sources=[]. Keep values, statuses, and sources as sibling maps in one top-level JSON object. Respect these source limits: ${JSON.stringify(limits)}.${outputContractRepair ? `\n${outputContractRepair}` : ''}` });
+              systemPrompt: `${repairPrompt.systemPrompt}\nSCHEMA_REPAIR_PASS: Return exactly values, statuses, and sources for every requested field id. supported requires non-empty value plus supplied paragraphIds; missing requires value="" and sources=[]. Keep values, statuses, and sources as sibling maps in one top-level JSON object. Respect these source limits: ${JSON.stringify(limits)}.${outputContractRepair ? `\n${outputContractRepair}` : ''}` }, true);
             await waitForOperation(operation);
             failed = collect(repaired, failed, error => { batchError = error; });
             await publishCheckpoint();
@@ -15206,6 +15254,8 @@
       runtimeOperations?.update(operation, 'validating');
       if (operation) operation.noteSave = {
         documentKey: String(message.noteDocumentKey || ''), templateId: template.id,
+        identityView: settings.readerPrompt?.followIdentity === true ||
+          Boolean(settings.readerPrompt?.mode && settings.readerPrompt.mode !== 'general'),
         values: noteSourceStorage.prepareLiteratureNoteSaveValues({ normalized, template, noteEvidencePolicy,
           sourceKind: message.document?.sourceKind, documentHash: originalEvidenceDocument.documentHash, evidenceReceipt })
       };
@@ -16147,7 +16197,7 @@
         if (confirmedDuringRead) return confirmedDuringRead;
         const state=stored?.[LITERATURE_NOTE_STORAGE_KEY]?.entries?.[expected.documentKey];
         const ids=Object.keys(receipt.fieldUpdatedAt);
-        if (state?.templateId !== expected.templateId || ids.some(id =>
+        if (!state || (!expected.identityView && state.templateId !== expected.templateId) || ids.some(id =>
             !Object.hasOwn(expected.values,id) || !task.capture().scopeIds.includes(id) ||
             !Number.isSafeInteger(receipt.fieldUpdatedAt[id]) || receipt.fieldUpdatedAt[id] <= 0 ||
             state.fieldUpdatedAtByTemplate?.[expected.templateId]?.[id] !== receipt.fieldUpdatedAt[id] ||
@@ -18940,6 +18990,11 @@
           }
           upsertProfile(latest, { profile: { ...profile, id: profileId } });
           latest.globalProfileId = profileId;
+          if (message.readerPrompt !== undefined) {
+            const previousReader = latest.readerPrompt;
+            latest.readerPrompt = shared.updateResearcherIdentity(previousReader, message.readerPrompt);
+            shared.applyResearcherHighlight(latest, previousReader);
+          }
           latest.consentGranted = true;
           latest.mode = 'llm';
           // Keep existing task-specific routes, voice settings and analysis preferences.
@@ -19195,8 +19250,8 @@
             }
             const templates = shared.normalizeLiteratureNoteTemplates(settings.literatureNoteTemplates);
             if (!templates.some(template => template.id === 'general_web')) {
-              if (templates.length >= 20) {
-                throw invalidSettings(['literatureNoteTemplates'], '最多保留 20 个笔记模板，请先在设置中删除一个模板。');
+              if (templates.length >= shared.MAX_NOTE_TEMPLATES) {
+                throw invalidSettings(['literatureNoteTemplates'], '最多保留 64 个笔记模板，请先在设置中删除一个模板。');
               }
               const preset = shared.DEFAULT_LITERATURE_NOTE_TEMPLATES.find(template => template.id === 'general_web');
               if (!preset) throw invalidSettings(['addLiteratureNoteTemplateId']);
@@ -19208,6 +19263,32 @@
             return publicState(settings);
           }
           const preferences = { ...message.preferences };
+          for (const [key, draftBase] of [
+            ['literatureNoteTemplates', message.noteTemplateBase],
+            ['analysisModes', message.analysisModeBase]
+          ]) {
+            if (draftBase === undefined || !Array.isArray(preferences[key])) continue;
+            if (!Array.isArray(draftBase)) throw invalidSettings([key]);
+            const base = new Map(draftBase.map(row => [row.id, row]));
+            const next = new Map(preferences[key].map(row => [row.id, row]));
+            const current = new Map(settings[key].map(row => [row.id, row]));
+            for (const id of new Set([...base.keys(), ...next.keys()])) {
+              const before = base.get(id), after = next.get(id);
+              if (jsonLikeEqual(before, after) || jsonLikeEqual(current.get(id), after)) continue;
+              if (!jsonLikeEqual(before, current.get(id))) throw invalidSettings([key], '此模板刚在其他窗口修改，请重新打开模板后重试。');
+              if (after) current.set(id, after); else current.delete(id);
+            }
+            preferences[key] = [...current.values()];
+            if (!current.size || (key === 'literatureNoteTemplates' && current.size > shared.MAX_NOTE_TEMPLATES) ||
+                (key === 'analysisModes' && shared.normalizeAnalysisModes(preferences[key]).length !== current.size)) {
+              throw invalidSettings([key]);
+            }
+            if (key === 'analysisModes' && !current.has(settings.readingViewId) && preferences.readingViewId === undefined) {
+              preferences.readingViewId = preferences[key][0].id;
+            }
+          }
+          const previousReader = settings.readerPrompt;
+          if (preferences.readerPrompt !== undefined) preferences.readerPrompt = shared.updateResearcherIdentity(previousReader, preferences.readerPrompt);
           for (const key of ['articleChatQuickPrompts', 'displayQuickPrompts']) {
             if (!Object.hasOwn(preferences, key)) continue;
             const limit = key === 'displayQuickPrompts' ? 30 : 40;
@@ -19259,6 +19340,7 @@
             throw invalidSettings(['globalProfileId']);
           }
           if (!Array.isArray(settings.selectedCategoryIds)) throw invalidSettings(['selectedCategoryIds']);
+          if (preferences.readerPrompt !== undefined && preferences.readingViewId === undefined) shared.applyResearcherHighlight(settings, previousReader);
           const normalizedModes = shared.normalizeAnalysisModes(settings.analysisModes);
           if (preferences.analysisModes === undefined && preferences.readingViewId === 'mechanism_chain' &&
               !normalizedModes.some(mode => mode.id === 'mechanism_chain')) {
@@ -19279,6 +19361,7 @@
           if (!normalizedModes.some(mode => mode.id === settings.readingViewId)) {
             throw invalidSettings(['readingViewId']);
           }
+          if (message.preferences.readingViewId !== undefined) settings.manualReadingViewId = settings.readingViewId;
           if (Array.isArray(preferences.selectedCategoryIds)) {
             if (preferences.analysisModes === undefined) {
               normalizedModes.find(mode => mode.id === settings.readingViewId).categoryIds = [...new Set(preferences.selectedCategoryIds)];
@@ -19586,20 +19669,23 @@
           const documentId = String(message.documentId || '').trim();
           if (!documentId) throw invalidSettings(['documentId']);
           if (!isPlainObject(message.annotation)) throw invalidSettings(['annotation']);
-          const categoryId = String(message.annotation.categoryId || '');
-          const { categoryMap } = await loadAllCategories(settings);
-          const category = categoryMap[categoryId];
-          if (!category) throw invalidSettings(['categoryId']);
+          const categoryId = message.annotation.categoryId === null ? null : String(message.annotation.categoryId || '');
+          let categorySnapshot = null;
+          if (categoryId !== null) {
+            const { categoryMap } = await loadAllCategories(settings);
+            if (!categoryMap[categoryId]) throw invalidSettings(['categoryId']);
+            categorySnapshot = shared.makeCategorySnapshot(categoryMap[categoryId]);
+          }
           const trustedAnnotation = {
             ...message.annotation,
             categoryId,
-            categorySnapshot: shared.makeCategorySnapshot(category)
+            categorySnapshot
           };
           if (context.assertLibraryHtmlCurrent) {
             const identity = await context.assertLibraryHtmlCurrent();
             if (identity.documentId !== documentId) throw invalidSettings(['documentId']);
           }
-          const record = await documentStore.upsertAnnotation(documentId, trustedAnnotation, undefined, message.expectedUpdatedAt);
+          const record = await documentStore.upsertAnnotation(documentId, trustedAnnotation, undefined, message.expectedUpdatedAt, message.selectionMembers);
           context.onAnnotationCommitted?.(record);
           await mirrorDocumentRecord(record);
           return {
@@ -19623,7 +19709,7 @@
             const identity = await context.assertLibraryHtmlCurrent();
             if (identity.documentId !== documentId) throw invalidSettings(['documentId']);
           }
-          const record = await documentStore.deleteAnnotation(documentId, annotationId, message.expectedUpdatedAt);
+          const record = await documentStore.deleteAnnotation(documentId, annotationId, message.expectedUpdatedAt, message.selectionMembers);
           context.onAnnotationCommitted?.(record);
           await mirrorDocumentRecord(record);
           return { record };

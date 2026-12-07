@@ -759,6 +759,48 @@
     });
   }
 
+  // Keep the broader alignments for selection and annotation. A hover cue
+  // points to one complete original sentence, even when the translation splits it.
+  function hoverSentenceMatches(source, target, matches, citations) {
+    const originals = sentenceRanges(source, citations);
+    const hoverMatch = (translated, original) => ({
+      start: translated.start, end: translated.end, sourceStart: original.start, sourceEnd: original.end
+    });
+    return matches.flatMap(match => {
+      const spans = match.sourceSpans || [{start: match.sourceStart, end: match.sourceEnd}];
+      const candidates = originals.filter(row =>
+        spans.some(span => span.start < row.end && row.start < span.end));
+      if (candidates.length === 1) return [hoverMatch(match, candidates[0])];
+      if (!candidates.length) return [];
+
+      // A translator can join two original sentences with a comma. Resolve
+      // their clauses using the same terminology, numbers and order as the aligner.
+      const clauses = [];
+      let start = match.start, depth = 0;
+      for (let i = start; i < match.end; i++) {
+        const ch = target[i];
+        if ('（([【「'.includes(ch)) depth++;
+        else if ('）)]】」'.includes(ch)) depth = Math.max(0, depth - 1);
+        const comma = ch === ',' && !(/\d/u.test(target[i-1] || '') && /\d/u.test(target[i+1] || ''));
+        if (!depth && ('，；;'.includes(ch) || comma) && i + 1 < match.end) {
+          clauses.push({start, end: i + 1});
+          start = i + 1;
+        }
+      }
+      clauses.push({start, end: match.end});
+      const en = alignmentRows(source, candidates), zh = alignmentRows(target, clauses);
+      const enKeys = anchorOwners(en), zhKeys = anchorOwners(zh);
+      const partners = uniquePartners(en, enKeys, zhKeys);
+      const aligned = alignSentenceRows(en, zh, enKeys, zhKeys, partners);
+      return clauses.flatMap((clause, index) => {
+        const owners = aligned[index];
+        if (owners.size === 1) return [hoverMatch(clause, owners.values().next().value)];
+        const known = en.find(row => partners.get(row.index) === index);
+        return known ? [hoverMatch(clause, known)] : [];
+      });
+    });
+  }
+
   // A single Range across inline elements could paint a hidden tooltip or a note.
   // Coalesce only adjacent offsets within the same original text node.
   function sourceRanges(document, segments, start, end) {
@@ -779,5 +821,6 @@
     return ranges;
   }
   return { extractSource, paragraphAtPoint, indexHoverSentences, paintScientific, sourceNotation, sourceAppearance, addColor,
-    includeUnicodeScripts, scriptNotation, readSourceText, readRangeText, citationPeriods, sentenceRanges, alignSentences, sourceRanges };
+    includeUnicodeScripts, scriptNotation, readSourceText, readRangeText, citationPeriods, sentenceRanges, alignSentences,
+    hoverSentenceMatches, sourceRanges };
 });

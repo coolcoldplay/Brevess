@@ -400,6 +400,9 @@ Panel 名称	Panel name
 提取与校正 Panel	Extract and review panels
 原图与 Panel	Original figure and panels
 校正边界	Adjust bounds
+正在按新范围提取 Panel…	Extracting panels within the new bounds…
+已更新 Figure 和 Panel 范围	Figure and panel bounds updated
+已保存整图范围。未识别到 Panel，可手动补选。	Figure bounds saved. No panels detected. You can add a panel manually.
 补选 Panel	Add a missing panel
 带图提问	Ask about this image
 保存框选	Save selection
@@ -589,6 +592,7 @@ Figure 草稿版本无效	Invalid Figure draft version
 预填候选物理页码；尚未确认为完整图像范围。	Candidate physical page numbers are prefilled. The complete image range is not confirmed yet.
 修改图像页	Edit image pages
 核对图像页	Verify image pages
+重新框选	Redraw bounds
 完整图像的 PDF 页码（最多 4 页）	PDF pages containing the complete image (up to 4)
 例如 5-6 或 5,6	For example, 5-6 or 5,6
 完整图像的 PDF 页码	PDF pages containing the complete image

@@ -263,7 +263,8 @@ const PaperPDF=(()=>{
       const ops=await page.getOperatorList({annotationMode:0}),{rects,pics,exact}=pageGraphics(lib,ops,page.recordedBBoxes,vp);
       const pageArea=meta.w*meta.h;
       meta.blocks=visualBlocks(meta,c,rects,pics);
-      meta.proseCount=lines.filter(l=>l.prose).length;
+      meta.proseBoxes=lines.filter(l=>l.prose).map(l=>l.b);
+      meta.proseCount=meta.proseBoxes.length;
       meta.form=lines.some(l=>/reporting summary|life sciences study design|corresponding author\(s\)|reporting on sex and gender/i.test(l.s));
       for(const img of exact.filter(im=>!meta.scan&&area(im.box)>pageArea*.074&&area(im.box)<pageArea*.87 && im.iw>90&&im.ih>50)){
         const b=img.box,existing=meta.blocks.find(block=>overlap(block.b,b)>.55*area(b));
@@ -285,6 +286,29 @@ const PaperPDF=(()=>{
         b.b[3]-b.b[1]<meta.h*.14&&b.letterCount<2)))&&(!b.native?!(number===1&&meta.proseCount>9&&b.letterCount<2):true));
     }finally{c.width=c.height=1;if(doc.releasePage)doc.releasePage(page);else page.cleanup();}
     delete meta.lines;delete meta.marginText;return meta;
+  }
+  // In a two-column paper a full-width band can win on graphic density
+  // even though the first labelled panel is above it and the other column is prose.
+  function labelledColumnBox(page,caption,box) {
+    if (!box || !page.proseBoxes) return box;
+    const x=caption.b[0], half=page.w/2, right=x>=half-4;
+    if ((!right && x>page.w*.18) || (right && x>page.w*.64)) return box;
+    const start=right ? half : 0, end=right ? page.w : half;
+    const inColumn=b=>b[0]>=start-4 && b[0]<end;
+    const ceiling=Math.max(0,...page.caps.filter(c=>c!==caption && inColumn(c.b) && c.b[3]<caption.b[1]-10).map(c=>c.b[3]));
+    const anchors=page.letters.filter(l=>Math.abs(l.b[0]-x)<=8 && l.b[1]>ceiling && l.b[3]<caption.b[1]-4);
+    const pairs=anchors.filter(a=>/^a$/i.test(a.s)).flatMap(a=>anchors.filter(b=>b.s===(a.s==='a'?'b':'B') &&
+      a.font===b.font && Math.abs(a.size-b.size)<.4 && b.b[1]>a.b[3]+10).map(b=>[a,b]));
+    if (pairs.length!==1) return box;
+    const [a,b]=pairs[0], top=Math.max(0,a.b[1]-3), bottom=caption.b[1]-2;
+    if (box[1]<=top+5 && box[0]>=start-5 && box[2]<=end+5 || box[1]>bottom || box[3]<b.b[1]) return box;
+    const opposite=page.proseBoxes.filter(b=>(right ? b[2]<half+3 : b[0]>half-3) && b[1]>=top && b[3]<=bottom);
+    if (opposite.length<5 || Math.max(...opposite.map(b=>b[3]))-Math.min(...opposite.map(b=>b[1]))<(bottom-top)*.45) return box;
+    const content=page.textBoxes.filter(t=>inColumn(t.b) && t.b[1]>=top && t.b[3]<=bottom);
+    const candidates=page.blocks.filter(r=>r.b[0]>=start-4 && r.b[2]<=end+4 && r.b[3]>=top && r.b[1]<bottom);
+    const left=Math.max(start,Math.min(x-3,...content.map(t=>t.b[0]-2),...candidates.map(r=>r.b[0]))),
+      edge=right ? Math.min(end,Math.max(box[2],...content.map(t=>t.b[2]+3),...candidates.map(r=>r.b[2]))) : end-2;
+    return edge-left>page.w*.25 ? [left,top,edge,bottom] : box;
   }
   function collect(pages){
     const blocks=pages.flatMap(p=>p.blocks||[]), anchors=pages.flatMap(p=>p.caps.map(c=>({...c,page:p.page})));
@@ -351,7 +375,7 @@ const PaperPDF=(()=>{
       const hit=chosen.get(key);
       if(!hit&&c.strength<2)continue;
       results.push({name:c.name+(c.continued?' (续 P'+c.page+')':''),groupId:c.kind+c.n,group:c.name,kind:c.kind,n:c.n,page:hit?.b.page??c.page,
-        box:hit?.b.b??null,resolution:hit?.b.resolution,captionPage:hit?.c.page??c.page,caption:(hit?.c??c).s,
+        box:hit && hit.b.page===hit.c.page ? labelledColumnBox(pages[hit.b.page-1],hit.c,hit.b.b) : hit?.b.b??null,resolution:hit?.b.resolution,captionPage:hit?.c.page??c.page,caption:(hit?.c??c).s,
         panelRun:serialPlates?(hit?.c??c).panelRun:null,uncertain:!hit||hit.score<79});
     }
     // Standalone graphical pages with no usable caption stay visible for review.

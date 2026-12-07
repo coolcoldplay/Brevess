@@ -13,7 +13,8 @@
         field.disabled = false;
         if (window.parent === window) field.focus();
       } else if (m.type === 'focus') field.focus();
-      else if (m.type === 'read') connection.postMessage({type:'value',id:m.id,value:field.value});
+      else if (m.type === 'mirror' && field.value !== m.value) field.value = m.value;
+      else if (m.type === 'read') connection.postMessage({type:'value',id:m.id,value:field.value,unready:field.disabled});
     });
     connection.onDisconnect.addListener(() => {port = null; field.disabled = true; field.value = '';});
     connection.postMessage({type:'bind',key});

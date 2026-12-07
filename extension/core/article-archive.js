@@ -886,13 +886,23 @@
     return `articles/${hash}.json`;
   }
 
+  function sanitizeArchiveDocumentRecord(source) {
+    const record = sanitizePortableValue(source || {});
+    const annotations = ownData(source, 'annotations');
+    if (isPlainObject(record) && Array.isArray(annotations)) {
+      // Quote offsets count the original characters, including surrounding whitespace.
+      record.annotations = sanitizePortableValue(annotations, 1, true);
+    }
+    return record;
+  }
+
   function validateArticleArchive(input) {
     if (!isPlainObject(input) || input.kind !== ARTICLE_ARCHIVE_KIND ||
         input.schemaVersion !== ARTICLE_ARCHIVE_SCHEMA_VERSION) {
       fail('INVALID_ARCHIVE_SCHEMA');
     }
     const documentId = normalizeDocumentId(input.documentId);
-    const documentRecord = sanitizePortableValue(input.documentRecord || {});
+    const documentRecord = sanitizeArchiveDocumentRecord(input.documentRecord);
     if (!isPlainObject(documentRecord) ||
         normalizeDocumentId(documentRecord.documentId) !== documentId) {
       fail('ARCHIVE_IDENTITY_MISMATCH');
@@ -928,7 +938,7 @@
 
   function createArticleArchive(input = {}) {
     const identity = isPlainObject(input.identity) ? input.identity : {};
-    const documentRecord = sanitizePortableValue(input.documentRecord || {});
+    const documentRecord = sanitizeArchiveDocumentRecord(input.documentRecord);
     const documentId = normalizeDocumentId(identity.documentId || documentRecord.documentId);
     if (!isPlainObject(documentRecord) ||
         normalizeDocumentId(documentRecord.documentId) !== documentId) {

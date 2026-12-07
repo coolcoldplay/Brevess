@@ -30,7 +30,7 @@
     const labels=new Map((ui.libraryTagOptions||[]).map(tag=>[tag.key,tag]));
     for(const key of selected)if(!labels.has(key))labels.set(key,{key,name:key,count:0});
     const buttons=[...labels.values()].map(({key,name,count})=>`<button type="button" data-action-icon="none" data-filter-tag="${E(key)}" aria-pressed="${selected.has(key)}" ${key.includes(term)?'':'hidden'}><span data-i18n-ignore>${E(name)}</span><small>${count}</small></button>`).join('');
-    return `<section class="library-tag-filter" aria-label="标签筛选"><div class="library-tag-heading"><strong>标签筛选</strong>${selected.size?'<button type="button" data-filter-tags-clear data-action-icon="none">清除</button>':''}</div><input type="search" data-filter-tags-search aria-label="搜索标签" placeholder="搜索标签" value="${E(search)}"><div class="library-tag-options">${buttons}</div><small data-filter-tags-empty ${[...labels.keys()].some(key=>key.includes(term))?'hidden':''}>${labels.size?'没有匹配的标签':'当前范围暂无标签'}</small></section>`;
+    return `<section class="library-tag-filter" aria-label="标签筛选"><div class="library-tag-heading"><strong>标签筛选</strong>${selected.size?'<button type="button" data-filter-tags-clear data-action-icon="none">清除</button>':''}</div><input type="search" data-filter-tags-search aria-label="搜索标签" placeholder="搜索标签" value="${E(search)}"><div class="library-tag-options">${buttons}</div><small data-filter-tags-empty ${!labels.size||[...labels.keys()].some(key=>key.includes(term))?'hidden':''}>没有匹配的标签</small></section>`;
   }
   function searchEvidence(entry){
     const scopes=entry.hitScopes||[],snippets=entry.snippets||[];

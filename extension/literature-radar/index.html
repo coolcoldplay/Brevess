@@ -26,7 +26,7 @@
       <div class="side-note"><button id="connections" type="button">来源连接</button><details><summary>运行条件</summary><p id="schedule-mode">正在读取运行状态…</p></details></div>
     </aside>
     <main id="feed" aria-label="文献时间流">
-      <div id="empty" class="empty"><span class="empty-mark" aria-hidden="true">⌁</span><h2>从一个研究问题开始</h2><p>新建文献追踪任务，保存对应来源的检索式。首次检索建立基线，后续新增按时间汇集在这里。</p><p class="muted">每个来源使用自己的检索语法；需要授权的来源请先配置连接。</p></div>
+      <div id="empty" class="empty"><span class="empty-mark" aria-hidden="true">⌁</span><h2>从一个研究问题开始</h2><p>新建文献追踪任务，保存对应来源的检索式。首次检索建立基线，后续新增按时间汇集在这里。</p></div>
       <section id="radar-detail" hidden>
         <div class="detail-heading"><div><p class="eyebrow" id="source-label"></p><h2 id="radar-name"></h2></div><div class="actions"><button id="edit-radar" type="button">编辑检索式</button><button id="check-radar" class="primary" type="button">立即检查</button></div></div>
         <p id="query-preview" class="query"></p>
@@ -46,7 +46,7 @@
           <p id="score-status" role="status"></p><p id="score-model" class="hint"></p><label for="score-history">已保存的评分任务</label><select id="score-history"><option value="">选择已保存的评分任务</option></select>
         </details>
         <div class="feed-meta"><span id="feed-description"></span><label><input type="checkbox" id="unread-only"> 仅未读</label></div>
-        <div class="enrichment-controls"><button id="backfill-abstracts" type="button">补齐摘要</button><label for="paper-sort">排序</label><select id="paper-sort"><option value="time">时间从新到旧</option><option value="relevance">相关性从高到低</option></select><span class="hint">指向标题或摘要，按 Alt 查看中文对照</span></div>
+        <div class="enrichment-controls"><button id="backfill-abstracts" type="button">补齐摘要</button><label for="paper-sort">排序</label><select id="paper-sort"><option value="time">时间从新到旧</option><option value="relevance">相关性从高到低</option></select></div>
         <div id="paper-list" class="waterfall"></div>
         <button id="load-more" class="load-more" type="button" hidden>加载更多</button>
       </section>
@@ -63,8 +63,8 @@
   <dialog id="editor" aria-labelledby="editor-title">
     <form id="radar-form">
       <div class="editor-heading"><div><p class="eyebrow">SAVED SEARCH</p><h2 id="editor-title">新建文献追踪任务</h2></div><button id="close-editor" type="button" aria-label="关闭编辑">×</button></div>
-      <label for="name">雷达名称</label><input id="name" name="name" maxlength="120" required placeholder="例如：胶质母细胞瘤免疫治疗">
-      <label for="source">文献来源</label><select id="source" name="source"></select><p id="source-hint" class="hint"></p><label for="query">检索式</label><textarea id="query" name="query" rows="5" maxlength="4000" required spellcheck="false" placeholder="glioblastoma[tiab] AND immunotherapy[tiab]"></textarea>
+      <label for="name">雷达名称</label><input id="name" name="name" maxlength="120" required>
+      <label for="source">文献来源</label><select id="source" name="source"></select><p id="source-hint" class="hint"></p><label for="query">检索式</label><textarea id="query" name="query" rows="5" maxlength="4000" required spellcheck="false"></textarea>
       <details class="ai-panel" id="query-ai-panel"><summary>AI 生成检索式</summary>
         <p class="hint">使用全局默认模型为所选来源分别生成候选，填写到对应检索框；可继续编辑，再手动保存。生成期间的人工修改优先保留。</p>
         <label for="query-need">研究需求或已有检索式</label><textarea id="query-need" rows="3" maxlength="4000" placeholder="用中文或英文描述希望追踪的研究"></textarea>
@@ -78,10 +78,10 @@
         <a id="seed-preview" target="_blank" rel="noopener noreferrer" hidden>在 PubMed 核对命中的种子论文 ↗</a>
         <span id="seed-error" role="status"></span>
       </details>
-      <div class="form-grid"><div><label for="frequency">监测间隔（小时）</label><input id="frequency" name="frequency" type="number" min="0" max="720" step="1" value="24" required><p class="hint">1–720 小时；0 表示仅手动检查。</p></div><div><label for="baseline">基线起始日期</label><input id="baseline" name="baseline" type="date"><p class="hint">按发表日期纳入，留空包括全部年份。</p></div></div>
+      <div class="form-grid"><div><label for="frequency">监测间隔（小时）</label><input id="frequency" name="frequency" type="number" min="0" max="720" step="1" value="24" required></div><div><label for="baseline">基线起始日期</label><input id="baseline" name="baseline" type="date"></div></div>
       <section class="radar-years" aria-label="年度文献分布"><button type="button" id="preview-years">检索年度分布</button><span id="years-status" role="status"></span><div id="years-results"></div></section>
       <label class="checkbox-label"><input id="enabled" name="enabled" type="checkbox" checked> 启用自动检查</label>
-      <p id="edit-note" class="hint">启用后，在运行条件允许时检查到期任务。</p><p id="form-error" role="alert"></p>
+      <p id="edit-note" class="hint" hidden></p><p id="form-error" role="alert"></p>
       <div class="form-actions"><button id="cancel-editor" type="button">取消</button><button class="primary" type="submit">保存雷达</button></div>
     </form>
   </dialog>

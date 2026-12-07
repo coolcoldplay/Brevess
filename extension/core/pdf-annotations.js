@@ -6,6 +6,7 @@
   const geometry = typeof module === 'object' && module.exports
     ? require('./pdf-text-projection.js') : null;
   const pdfGeometry = () => geometry || globalThis.SciLLM;
+  const categories = typeof module === 'object' && module.exports ? require('./category-store.js') : null;
   const MAX_PDF_ANCHOR_QUADS = 64;
   const MAX_PDF_COORDINATE = 20000;
   const MAX_PDF_QUOTE_LENGTH = 12000;
@@ -236,9 +237,9 @@
     const color = String(annotation.categorySnapshot?.color || '#F2D978').trim().toUpperCase();
     if (!name || !/^#[A-F0-9]{6}$/.test(color)) fail('INVALID_PDF_ANNOTATION_CATEGORY');
     const note = String(annotation.note ?? annotation.comment ?? '').slice(0, MAX_PDF_NOTE_LENGTH);
-    const suppliedOpacity = annotation.opacity === undefined ? 0.35 : Number(annotation.opacity);
+    const suppliedOpacity = annotation.opacity === undefined ? (categories || globalThis.SciLLM).MANUAL_HIGHLIGHT_OPACITY : Number(annotation.opacity);
     if (!Number.isFinite(suppliedOpacity)) fail('INVALID_PDF_ANNOTATION_OPACITY');
-    const opacity = Math.min(1, Math.max(0, suppliedOpacity));
+    const opacity = annotation.categoryId === null ? 0 : Math.min(1, Math.max(0, suppliedOpacity));
     let pdfAnchor;
     if (annotation.pdfAnchor !== undefined && annotation.pdfAnchor !== null) {
       pdfAnchor = normalizePdfAnchor(annotation.pdfAnchor);
@@ -247,7 +248,7 @@
     }
     return {
       annotationId,
-      categorySnapshot: { name, color },
+      ...(annotation.categoryId === null ? { categoryId: null, categorySnapshot: null } : { categorySnapshot: { name, color } }),
       ...(pdfAnchor ? { pdfAnchor } : {}),
       note,
       opacity,
@@ -540,7 +541,7 @@
   }
 
   function syncPdfAnnotationOverlay({
-    layer, annotations = [], pageNumber, viewport, documentHash, onActivate, textLayer
+    layer, annotations = [], pageNumber, viewport, documentHash, onActivate, textLayer, visualRows = []
   } = {}) {
     if (!layer?.ownerDocument?.createElement || typeof layer.replaceChildren !== 'function') {
       fail('INVALID_PDF_ANNOTATION_LAYER');
@@ -573,24 +574,29 @@
       const rects = pdfGeometry()?.mergePdfRectsWithTextLayer?.(
         projected, textLayer, textLayer?.getBoundingClientRect?.()
       ) || projected;
-      for (const [quadIndex, rect] of rects.entries()) {
+      const noteOnly = annotation.categoryId === null;
+      const fill = noteOnly ? 'transparent' : (categories || globalThis.SciLLM).manualHighlightColor(annotation.categorySnapshot?.color);
+      for (const [quadIndex, originalRect] of rects.entries()) {
+        // Stored PDF quads remain full fidelity. Fit only their painted area
+        // to this zoom level and this text layer's actual line spacing.
+        const rect = pdfGeometry()?.clipPdfAnnotationPaint?.(originalRect, visualRows) || originalRect;
         const hit = layer.ownerDocument.createElement('button');
         hit.type = 'button';
-        hit.className = 'pdf-native-annotation-hit';
+        hit.className = noteOnly ? 'pdf-native-annotation-hit sci-note-only' : 'pdf-native-annotation-hit';
+        if (noteOnly && quadIndex === rects.length - 1) hit.dataset.noteEnd = '';
         hit.dataset.annotationId = String(annotation.annotationId || '');
         hit.dataset.pdfQuadIndex = String(quadIndex);
-        hit.dataset.categoryColor = String(annotation.categorySnapshot?.color || '#F2D978');
+        hit.dataset.categoryColor = noteOnly ? '' : String(annotation.categorySnapshot?.color || '#F2D978');
         hit.style.left = `${rect.left}px`;
         hit.style.top = `${rect.top}px`;
         hit.style.width = `${rect.right - rect.left}px`;
         hit.style.height = `${rect.bottom - rect.top}px`;
-        hit.style.setProperty?.('--pdf-annotation-color',
-          String(annotation.categorySnapshot?.color || '#F2D978'));
+        hit.style.setProperty?.('--sci-manual-color', fill);
         const t = value => globalThis.SciLLM?.translateInterfaceText?.(value) || value;
         hit.setAttribute('data-i18n-ignore', '');
         hit.title = String(annotation.note || annotation.categorySnapshot?.name || t('PDF 高亮'));
         hit.setAttribute('aria-label',
-          t(`${annotation.categorySnapshot?.name || 'PDF'}高亮：${normalized.quote.slice(0, 100)}`));
+          noteOnly ? t('仅备注') + ' · ' + normalized.quote.slice(0, 100) : t(`${annotation.categorySnapshot?.name || 'PDF'}高亮：${normalized.quote.slice(0, 100)}`));
         hit.addEventListener('click', event => {
           event.preventDefault?.();
           event.stopPropagation?.();

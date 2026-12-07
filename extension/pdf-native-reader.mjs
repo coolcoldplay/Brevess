@@ -961,6 +961,7 @@ function renderPdfAnnotationOverlay(record) {
     viewport: record.viewport,
     documentHash: pdfAnnotationSnapshot.documentHash,
     textLayer: record.textLayer,
+    visualRows: record.selectionVisualGeneration === renderGeneration.current() ? record.selectionVisualRows || [] : [],
     onActivate(payload, target) {
       target.dispatchEvent(new CustomEvent('brevess:pdf-annotation-activate', {
         bubbles: true,
@@ -1066,6 +1067,7 @@ async function verifyAnnotatedPdf(bytes, context) {
   });
   if (!validSnapshot) throw new Error('PDF_SAVE_CONTEXT_INVALID');
   return globalThis.SciLLM.verifySavedPdfAnnotations({
+    ops: OPS,
     bytes,
     annotations: context.annotationsSnapshot,
     getDocument: options => getDocument({
@@ -1412,30 +1414,49 @@ function cancelNativeSelectionPaint() {
 function paintNativeSelection() {
   nativeSelectionPaintFrame = 0;
   clearNativeSelectionPaint();
-  // Native Selection supplies immediate feedback and retains every endpoint.
-  // This optional background pass reads one browser Range, using row geometry
-  // cached at mount time. It does not walk leaves or create character Ranges.
-  if (!active || disposed || lifecycle.isTerminal()) return;
-  const selection = document.getSelection();
-  if (selection?.isCollapsed ||
-      selection?.rangeCount !== 1 || !globalThis.SciLLM?.pdfSelectionVisualRects) return;
-  const range = selection.getRangeAt(0);
-  const layerOf = node => (node?.nodeType === 1 ? node : node?.parentElement)
-    ?.closest?.('.pdf-native-text-layer');
-  if (!layerOf(range.startContainer) || !layerOf(range.endContainer)) return;
-  let clientRects;
-  try { clientRects = [...range.getClientRects()]; } catch (_) { return; }
+  if (!active || disposed || lifecycle.isTerminal() || !globalThis.SciLLM?.pdfSelectionVisualRects) return;
+  const marks = globalThis.CSS?.highlights;
+  const drag = marks?.get('brevess-pdf-drag');
+  const collected = marks?.get('brevess-pdf-collected');
+  const toolbar = marks?.get('brevess-active-selection');
+  const scoped = [...(collected || []), ...(drag || [])];
+  if (!scoped.length && toolbar) scoped.push(...toolbar);
+  const layerOf = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.pdf-native-text-layer');
+  const ranges = scoped.filter(range => layerOf(range.startContainer) && layerOf(range.endContainer));
+  const projected = ranges.length > 0;
+  if (!projected) {
+    const selection = document.getSelection();
+    if (selection?.isCollapsed || selection?.rangeCount !== 1) return;
+    const range = selection.getRangeAt(0);
+    if (!layerOf(range.startContainer) || !layerOf(range.endContainer)) return;
+    ranges.push(range);
+  }
+  const rectsByLayer = new Map();
+  const acrossPages = [];
+  for (const range of ranges) {
+    const layer = layerOf(range.startContainer);
+    if (layer !== layerOf(range.endContainer)) {
+      acrossPages.push(range);
+      continue;
+    }
+    if (!rectsByLayer.has(layer)) rectsByLayer.set(layer, []);
+    rectsByLayer.get(layer).push(...range.getClientRects());
+  }
   for (const record of pageRecords.values()) {
     if (!record.mounted || !record.textLayerReady || !record.textLayer?.isConnected ||
         record.documentGeneration !== nativeDocumentGeneration ||
         record.selectionVisualGeneration !== renderGeneration.current() ||
         !record.selectionVisualRows?.length) continue;
-    try { if (!range.intersectsNode(record.textLayer)) continue; } catch (_) { continue; }
+    const clientRects = rectsByLayer.get(record.textLayer) || [];
+    for (const range of acrossPages) {
+      if (range.intersectsNode(record.textLayer)) clientRects.push(...range.getClientRects());
+    }
+    if (!clientRects.length) continue;
     const pageRect = record.section.getBoundingClientRect();
     const localRects = clientRects.map(rect => ({ left: rect.left - pageRect.left,
-      top: rect.top - pageRect.top, right: rect.right - pageRect.left,
-      bottom: rect.bottom - pageRect.top }));
-    const rectangles = globalThis.SciLLM.pdfSelectionVisualRects(localRects, record.selectionVisualRows);
+      top: rect.top - pageRect.top, right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top }));
+    const rectangles = globalThis.SciLLM.pdfSelectionVisualRects(localRects, record.selectionVisualRows,
+      { bridgeSpaces: !projected });
     if (!rectangles.length) continue;
     const layer = document.createElement('div');
     layer.className = 'pdf-native-selection-layer';
@@ -1454,7 +1475,6 @@ function paintNativeSelection() {
 
 function scheduleNativeSelectionPaint() {
   if (nativeSelectionPaintFrame) return;
-  clearNativeSelectionPaint();
   nativeSelectionPaintFrame = requestAnimationFrame(paintNativeSelection);
 }
 
@@ -1573,17 +1593,19 @@ async function ensureMountedPageTextLayer(record, token, signal) {
       const measuredLeaves = new Map((furnitureGeometry?.segments || [])
         .map(item => [item.node, item.rect]));
       let sourceLineId = 0;
+      let indexedRows = false;
       const rectangles = [...ownedLayer.querySelectorAll('span, br')].flatMap(span => {
         if (span.tagName === 'BR') { sourceLineId += 1; return []; }
         if (span.childElementCount || span.dataset.pdfPageFurniture || !span.textContent?.trim()) return [];
         const rect = measuredLeaves.get(span) || span.getBoundingClientRect();
+        const visualLine = globalThis.SciLLM.pdfVisualLineIndex?.(span);
+        if (visualLine !== undefined) indexedRows = true;
         return [{ left: rect.left - pageRect.left, top: rect.top - pageRect.top,
-          right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top, sourceLineId }];
+          right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top,
+          sourceLineId: visualLine === undefined ? sourceLineId : 'visual-' + visualLine }];
       });
-      // Without a real EOL marker, every leaf has the default line ID 0.
-      // That ID cannot prove a shared row across a narrow column gutter. Keep
-      // native Selection feedback until source line boundaries are available.
-      if (sourceLineId > 0) {
+      // Geometric lines are available even when the PDF omits explicit EOLs.
+      if (indexedRows || sourceLineId > 0) {
         record.selectionVisualRows = globalThis.SciLLM.buildPdfSelectionVisualRows(rectangles);
         record.selectionVisualGeneration = token.generation;
       }
@@ -2142,10 +2164,12 @@ async function renderPanelCrop(pageNumber, rect, pageSize, documentHash, edge = 
     throw Error('PDF_PANEL_SOURCE_CHANGED');
   return imageRenderQueue.schedule(async ({signal}) => {
     const page = await source.getPage(pageNumber);
-    const image = await globalThis.SciLLM.PdfPanelEvidence.renderCrop(page,rect,pageSize,edge,signal,false,mask);
+    const viewport = page.getViewport({scale:1});
+    const size = pageSize || [viewport.width,viewport.height];
+    const image = await globalThis.SciLLM.PdfPanelEvidence.renderCrop(page,rect,size,edge,signal,false,mask);
     if (signal.aborted || !nativeDocumentOwnerMatches(source,documentHash,generation))
       throw Error('PDF_PANEL_SOURCE_CHANGED');
-    return {...image,documentHash};
+    return {...image,documentHash,documentGeneration:generation,pageSize:size};
   });
 }
 
@@ -2214,7 +2238,11 @@ async function updatePageWindow(firstVisible, lastVisible) {
   viewportWantedPages = new Set(pages);
   refreshNativeWantedPages();
   pageRecords.forEach((record, number) => {
-    if (!wantedPages.has(number)) unmountHeavyLayers(record);
+    if (wantedPages.has(number) || !record.mounted) return;
+    if (record.textLayer?.matches('.brevess-pdf-collected,.brevess-pdf-toolbar-source')) {
+      // Keep just the selected text nodes while the reader visits another page.
+      releaseNativePdfCanvas(record);
+    } else unmountHeavyLayers(record);
   });
   const current = currentPageRecord()?.pageNumber || Math.max(1, Number(firstVisible) || 1);
   activatePdfSemanticView(current);
@@ -3234,6 +3262,7 @@ document.addEventListener('brevess:focus-native-pdf-page', event => {
 document.addEventListener('brevess:pdf-page-unmounted',event=>clearNativeSelectionPaint(event.detail?.pageNumber));
 document.addEventListener('brevess:pdf-source-changing',cancelNativeSelectionPaint);
 document.addEventListener('selectionchange', scheduleNativeSelectionPaint);
+document.addEventListener('brevess:pdf-selection-paint', scheduleNativeSelectionPaint);
 globalThis.addEventListener('blur', cancelNativeSelectionPaint);
 globalThis.addEventListener('pointercancel', cancelNativeSelectionPaint, true);
 document.addEventListener('brevess:pdf-selection-anchor-request',

@@ -204,7 +204,7 @@
         const selectedSources = new Set(), displaySources = new WeakMap();
         const sentenceApi = view.BrevessTranslationSource || globalThis.BrevessTranslationSource;
         const pairColor = 'brevess-bilingual-pair';
-        let readingPair = null;
+        let readingPair = null, hoverFrame = 0;
         let wholePageScope = false;
         const standaloneTranslationAllowed = () => view.__brevessPageToolsReaderActivated === true ||
             view.__brevessPageToolsPreferences?.pageTranslation !== false;
@@ -914,11 +914,11 @@
             clearTimeout(pair.leaveTimer);
             pair.tip?.remove();
             pair.tip = null;
-            pair.selectionOverlay?.remove();
-            pair.selectionOverlay = null;
+            for (const overlay of pair.sourceOverlays || []) overlay.remove();
+            pair.sourceOverlays = [];
             if (pair.gutter) {
                 pair.record.translation.style.removeProperty('--sci-original-gutter');
-                pair.record.translation.classList.remove('sci-bilingual-with-gutter');
+                pair.record.translation.classList.remove('sci-bilingual-with-gutter', 'sci-bilingual-gutter-left');
                 pair.gutter = false;
             }
         }
@@ -928,15 +928,22 @@
             clearTimeout(pair.leaveTimer);
             pair.leaveTimer = setTimeout(() => { if (readingPair === pair) clearSentencePair(); }, 180);
         }
-        function showSentenceTip(pair, originalText, chineseRanges, pointer) {
+        function showSentenceTip(pair, match, chineseRanges, pointer) {
             const tip = document.createElement('div');
             tip.className = 'sci-bilingual-source-tip';
             tip.dataset.sciPluginUi = '';
             tip.dataset.brevessTranslationUi = '';
             tip.lang = 'en'; tip.dir = 'auto'; tip.translate = false;
             tip.setAttribute('role', 'tooltip');
-            if (sentenceApi?.paintScientific) sentenceApi.paintScientific(tip,originalText,pair.record.scientificContext);
-            else tip.textContent = originalText;
+            // The inline reader's cue follows the pointer across sentences.
+            // Its own box must not steal the next sentence's pointer event.
+            if (!pair.record.selectionSource && !view.__brevessPdfBilingualReading) tip.style.pointerEvents = 'none';
+            const {sourceStart, sourceEnd} = match;
+            const {text, scientificContext} = pair.record;
+            const notation = sentenceApi.sourceNotation(text, scientificContext, sourceStart, sourceEnd);
+            const context = (scientificContext || []).filter(span =>
+                span.sourceStart >= sourceStart && span.sourceEnd <= sourceEnd);
+            sentenceApi.paintScientific(tip, notation, context);
             if (!tip.textContent.trim()) return;
             pair.tip = tip;
             tip.addEventListener('pointerenter', () => clearTimeout(pair.leaveTimer));
@@ -945,51 +952,87 @@
             const left = (viewport?.offsetLeft || 0) + 8, top = (viewport?.offsetTop || 0) + 8;
             const right = left + (viewport?.width || view.innerWidth) - 16;
             const bottom = top + (viewport?.height || view.innerHeight) - 16;
-            const rects = chineseRanges.flatMap(range => [...range.getClientRects()]).filter(r =>
-                r.bottom > top && r.top < bottom && r.right > left && r.left < right);
-            if (!rects.length) { pair.tip = null; return; }
-            const bounds = {top:Math.min(...rects.map(r=>r.top)), bottom:Math.max(...rects.map(r=>r.bottom)),
-                left:Math.min(...rects.map(r=>r.left)), right:Math.max(...rects.map(r=>r.right))};
-            const gap = 7;
+            // Links, scientific notation and line wrapping can each split one sentence into many rectangles.
+            const sentenceBounds = () => {
+                const rects = chineseRanges.flatMap(range => [...range.getClientRects()]).filter(r =>
+                    r.width > 0 && r.height > 0 && r.bottom > top && r.top < bottom && r.right > left && r.left < right);
+                if (!rects.length) return null;
+                return {
+                    top: Math.max(top, Math.min(...rects.map(r => r.top))),
+                    bottom: Math.min(bottom, Math.max(...rects.map(r => r.bottom))),
+                    left: Math.max(left, Math.min(...rects.map(r => r.left))),
+                    right: Math.min(right, Math.max(...rects.map(r => r.right)))
+                };
+            };
+            let bounds = sentenceBounds();
+            if (!bounds) { pair.tip = null; return; }
+            const gap = 12;
             const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
             tip.style.width = Math.min(420, right-left) + 'px';
             tip.setAttribute('popover','manual');
             document.documentElement.append(tip);
             tip.showPopover?.();
-            const need = Math.min(tip.scrollHeight + 2, (bottom-top)*0.42);
+            const need = Math.min(tip.scrollHeight + 2, (bottom-top)*0.5);
             const above = bounds.top-gap-top, below = bottom-bounds.bottom-gap;
             const position = (x,y,h) => {
-                tip.style.maxHeight = Math.max(1, h) + 'px';
+                tip.style.maxHeight = h + 'px';
                 tip.style.left = x + 'px'; tip.style.top = y + 'px';
+                if (tip.scrollHeight > tip.clientHeight + 1) {
+                    tip.style.pointerEvents = 'auto';
+                    tip.tabIndex = 0;
+                }
             };
             const width = tip.getBoundingClientRect().width;
             const x = clamp(pointer.clientX-width/3, left, right-width);
-            if (below >= need || below >= 56 && below >= above) {
+            const sideSpace = Math.max(right-bounds.right-gap, bounds.left-left-gap);
+            if (below >= need || sideSpace < 160 && below >= 64 && below >= above) {
                 position(x,bounds.bottom+gap,Math.min(need,below));
-            } else if (above >= 56 || above >= need) {
+            } else if (above >= need || sideSpace < 160 && above >= 64) {
                 tip.style.maxHeight = Math.min(need,above) + 'px';
                 position(x,bounds.top-gap-tip.getBoundingClientRect().height,Math.min(need,above));
             } else {
-                let spaceRight = right-bounds.right-gap, spaceLeft = bounds.left-left-gap;
-                let side = spaceRight >= spaceLeft ? bounds.right+gap : left;
-                let space = Math.max(spaceRight,spaceLeft);
-                if (space < 128) {
-                    // A sentence can fill the entire viewport. Reserve a column beside the
-                    // translation so the English never covers the line being read.
+                if (sideSpace < 160) {
+                    // When the sentence fills the screen, reserve a margin opposite the pointer.
+                    // Measure the actual text again because adding padding changes its line breaks.
                     const block = pair.record.translation, blockRect = block.getBoundingClientRect();
-                    const gutter = Math.min(230, Math.max(72, blockRect.width*0.34));
-                    block.style.setProperty('--sci-original-gutter', gutter + 'px');
-                    block.classList.add('sci-bilingual-with-gutter'); pair.gutter = true;
-                    side = Math.min(blockRect.right,right)-gutter+gap;
-                    space = gutter-gap;
+                    const visibleLeft = Math.max(left, blockRect.left), visibleRight = Math.min(right, blockRect.right);
+                    const reserveLeft = pointer.clientX > (visibleLeft + visibleRight) / 2;
+                    const clipped = reserveLeft ? visibleLeft - blockRect.left : blockRect.right - visibleRight;
+                    const gutter = Math.min(240, (visibleRight - visibleLeft) * 0.42);
+                    block.style.setProperty('--sci-original-gutter', clipped + gutter + 'px');
+                    block.classList.toggle('sci-bilingual-gutter-left', reserveLeft);
+                    block.classList.add('sci-bilingual-with-gutter');
+                    pair.gutter = true;
+                    bounds = sentenceBounds();
+                    if (!bounds) { removeSentenceTip(pair); return; }
                 }
+                const spaceRight = right-bounds.right-gap, spaceLeft = bounds.left-left-gap;
+                const onRight = spaceRight >= spaceLeft;
+                const space = Math.max(spaceRight,spaceLeft);
+                if (space < 28) { removeSentenceTip(pair); return; }
                 tip.style.width = Math.min(420,space) + 'px';
+                const sideWidth = tip.getBoundingClientRect().width;
                 const height = Math.min(tip.scrollHeight+2,(bottom-top)*0.5);
-                position(clamp(side,left,right-tip.getBoundingClientRect().width),clamp(pointer.clientY-height/2,top,bottom-height),height);
+                position(onRight ? bounds.right+gap : bounds.left-gap-sideWidth,
+                    clamp(pointer.clientY-height/2,top,bottom-height),height);
             }
         }
         function dismissMovedPair(event) {
-            if (readingPair && !readingPair.tip?.contains(event.target?.nodeType ? event.target : null)) clearSentencePair();
+            if (readingPair?.tip?.contains(event.target?.nodeType ? event.target : null)) return;
+            if (readingPair?.record.selectionSource) { clearSentencePair(); return; }
+            if (!hoverPoint || hoverFrame || (!readingPair && !records.size)) return;
+            hoverFrame = view.requestAnimationFrame(() => {
+                hoverFrame = 0;
+                const point = hoverPoint;
+                if (!point || document.hidden || destroyed) return;
+                const hit = document.elementFromPoint(point.x, point.y);
+                if (hit && readingPair?.tip?.contains(hit)) return;
+                const translation = hit?.closest('.sci-bilingual-translation');
+                const record = elements.get(displaySources.get(translation));
+                if (!record || record.translation !== translation) { clearSentencePair(); return; }
+                hoverTranslationSentence(record, {clientX:point.x, clientY:point.y,
+                    buttons:point.buttons || 0, pointerType:point.pointerType}, true);
+            });
         }
         function clearSentencePair() {
             if (!readingPair) return;
@@ -1033,13 +1076,19 @@
                 }
                 en = cut.en; zh = cut.zh;
             }
-            const observer = observe && view.MutationObserver ? new view.MutationObserver(clearSentencePair) : null;
+            const observer = observe && view.MutationObserver ? new view.MutationObserver(() => {
+                clearSentencePair();
+                if (!record.selectionSource && record.translation.isConnected) dismissMovedPair({});
+            }) : null;
             const options = {subtree: true, childList: true, characterData: true};
             observer?.observe(element, options);
             if (record.selectionSource) {
                 for (const {node} of source.segments) observer?.observe(node, {characterData:true});
             } else observer?.observe(record.element, options);
-            return {record, nodes, matches, segments: source.segments, observer, active: null};
+            const hoverMatches = observe && !record.selectionSource
+                ? sentenceApi.hoverSentenceMatches(source.text.slice(0, sourceEnd), text, matches, citations) : matches;
+            return {record, nodes, matches, hoverMatches, segments: source.segments, observer,
+                targetRanges: new Map(), active: null};
         }
         function sourceRangeForTranslation(range) {
             const translation = range.startContainer.parentElement?.closest('.sci-bilingual-translation');
@@ -1065,7 +1114,74 @@
             result.setEnd(ranges.at(-1).endContainer, ranges.at(-1).endOffset);
             return result;
         }
-        function hoverTranslationSentence(record, event) {
+        function sourceSentenceVisible(ranges) {
+            const viewport = view.visualViewport;
+            const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+            const right = x + (viewport?.width || view.innerWidth), bottom = y + (viewport?.height || view.innerHeight);
+            const root = document.documentElement;
+            const rootStyle = view.getComputedStyle(root);
+            const bodyOverflowOnViewport = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
+                && rootStyle.contain === 'none';
+            for (const range of ranges) {
+                const source = range.startContainer.parentElement;
+                if (!source || source.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) === false) continue;
+                let clipLeft=x, clipTop=y, clipRight=right, clipBottom=bottom;
+                // Root overflow clips at the viewport, even after its own border box scrolls off screen.
+                for (let parent=source.parentElement; parent && parent !== root; parent=parent.parentElement) {
+                    if (parent === document.scrollingElement) continue;
+                    const style=view.getComputedStyle(parent);
+                    if (parent === document.body && bodyOverflowOnViewport && style.contain === 'none') continue;
+                    if (style.overflowX==='visible' && style.overflowY==='visible') continue;
+                    const bounds=parent.getBoundingClientRect();
+                    if (style.overflowX!=='visible') {clipLeft=Math.max(clipLeft,bounds.left);clipRight=Math.min(clipRight,bounds.right);}
+                    if (style.overflowY!=='visible') {clipTop=Math.max(clipTop,bounds.top);clipBottom=Math.min(clipBottom,bounds.bottom);}
+                }
+                for (const rect of range.getClientRects()) {
+                    const l = Math.max(clipLeft, rect.left), r = Math.min(clipRight, rect.right);
+                    const t = Math.max(clipTop, rect.top), b = Math.min(clipBottom, rect.bottom);
+                    if (r<=l || b<=t || r-l < Math.min(5,rect.width) || b-t < rect.height * 0.5) continue;
+                    // Hit testing also respects nested scrollports and sticky publisher headers.
+                    for (const pos of [0.5, 0.15, 0.85]) {
+                        const hit = document.elementFromPoint(l+(r-l)*pos,(t+b)/2);
+                        if (hit && (source.contains(hit) || (hit.contains(source) && view.getComputedStyle(source).pointerEvents==='none'))) return true;
+                    }
+                }
+            }
+            return false;
+        }
+        function translationRanges(pair, match) {
+            if (!pair.targetRanges.has(match)) {
+                const ranges = [];
+                for (const [node, base] of pair.nodes) {
+                    const left = Math.max(0, match.start - base), right = Math.min(node.length, match.end - base);
+                    if (right <= left) continue;
+                    const range = node.ownerDocument.createRange();
+                    range.setStart(node, left); range.setEnd(node, right);
+                    ranges.push(range);
+                }
+                pair.targetRanges.set(match, ranges);
+            }
+            return pair.targetRanges.get(match);
+        }
+        function matchInLineSpacing(pair, x, y) {
+            const block = pair.record.translation;
+            if (!block.contains(block.ownerDocument.elementFromPoint(x,y))) return null;
+            const lineHeight = parseFloat(block.ownerDocument.defaultView.getComputedStyle(block).lineHeight) || 0;
+            let nearest = null, distance = Infinity;
+            for (const match of pair.hoverMatches) {
+                for (const range of translationRanges(pair, match)) {
+                    for (const rect of range.getClientRects()) {
+                        if (!rect.width || !rect.height || x < rect.left || x > rect.right) continue;
+                        const dy = Math.abs(y - (rect.top + rect.bottom) / 2);
+                        if (dy <= Math.max(lineHeight, rect.height) / 2 && dy < distance) {
+                            nearest = match; distance = dy;
+                        }
+                    }
+                }
+            }
+            return nearest;
+        }
+        function hoverTranslationSentence(record, event, viewportChanged = false) {
             if (event.pointerType === 'touch' || !view.CSS?.highlights || !view.Highlight || !sentenceApi?.alignSentences) return;
             if (event.buttons || record.translation.isContentEditable || !record.element.isConnected || record.translation.hidden || record.isCurrent?.() === false) { clearSentencePair(); return; }
             if (readingPair?.record !== record) {
@@ -1089,11 +1205,12 @@
                     if (i < 0 || i >= node.length) continue;
                     glyph.setStart(node, i); glyph.setEnd(node, i + 1);
                     if (![...glyph.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) continue;
-                    match = pair.matches.find(s => base + i >= s.start && base + i < s.end) || null;
+                    match = pair.hoverMatches.find(s => base + i >= s.start && base + i < s.end) || null;
                     break;
                 }
             }
-            if (match === pair.active) return;
+            if (!match && !record.selectionSource) match = matchInLineSpacing(pair, x, y);
+            if (match === pair.active && !viewportChanged) return;
             view.CSS.highlights.delete(pairColor);
             if (targetDoc !== document) targetView.CSS.highlights.delete(pairColor);
             removeSentenceTip(pair);
@@ -1102,43 +1219,55 @@
             const sourceSpans = match.sourceSpans || [{start: match.sourceStart, end: match.sourceEnd}];
             const ranges = sourceSpans.flatMap(span => sentenceApi.sourceRanges(document, pair.segments, span.start, span.end));
             if (!ranges.length) return;
-            // The browser paints an active native selection above custom highlights.
-            // Keep the precise source sentence visible when the full passage is still selected.
-            if (record.selectionSource && !document.getSelection()?.isCollapsed) {
-                const selection = document.getSelection();
-                const overlay = document.createElement('div');
-                overlay.className = 'sci-selection-source-overlay';
-                overlay.dataset.sciPluginUi = '';
-                overlay.setAttribute('aria-hidden', 'true');
-                for (const range of ranges) {
-                    if (!selection?.containsNode(range.startContainer, true)) continue;
-                    for (const rect of range.getClientRects()) {
-                        if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= view.innerHeight) continue;
-                        const mark = document.createElement('i');
-                        Object.assign(mark.style, {left:rect.left+'px', top:rect.top+'px', width:rect.width+'px', height:rect.height+'px'});
-                        overlay.appendChild(mark);
-                    }
+            const visibleSource = record.selectionSource || sourceSentenceVisible(ranges);
+            let nativeVisible = false;
+            if (!visibleSource && view.__brevessPdfBilingualReading) {
+                const nativeRanges = view.__brevessPdfBilingualReading?.originalSentenceRanges?.(
+                    record.element, record.text, match.sourceStart, match.sourceEnd);
+                nativeVisible = !!nativeRanges?.length && sourceSentenceVisible(nativeRanges);
+                if (nativeVisible) ranges.push(...nativeRanges);
+            }
+            // PDF glyphs live on the canvas below the transparent text layer. Paint
+            // the sentence once, in page coordinates, so scrolling preserves alignment.
+            const nativeSelection = record.selectionSource && document.getSelection();
+            const overlays = new Map(), textRanges = [];
+            for (const range of ranges) {
+                const element = range.startContainer.parentElement;
+                const page = element?.closest('.pdf-native-text-layer')?.closest('.pdf-native-page');
+                const selected = nativeSelection && !nativeSelection.isCollapsed && nativeSelection.containsNode(range.startContainer, true);
+                if (!page && !selected) { if (visibleSource) textRanges.push(range); continue; }
+                const parent = page || document.documentElement;
+                let overlay = overlays.get(parent);
+                if (!overlay) {
+                    overlay = document.createElement('div');
+                    overlay.className = 'sci-selection-source-overlay';
+                    overlay.dataset.sciPluginUi = '';
+                    if (page) overlay.dataset.pdfPage = '';
+                    overlay.setAttribute('aria-hidden', 'true');
+                    parent.append(overlay);
+                    overlays.set(parent, overlay);
                 }
-                if (overlay.childElementCount) {
-                    document.documentElement.appendChild(overlay);
-                    pair.selectionOverlay = overlay;
+                const origin = overlay.getBoundingClientRect();
+                const scaleX = overlay.offsetWidth ? origin.width / overlay.offsetWidth : 1;
+                const scaleY = overlay.offsetHeight ? origin.height / overlay.offsetHeight : 1;
+                for (const rect of range.getClientRects()) {
+                    if (!rect.width || !rect.height || !scaleX || !scaleY) continue;
+                    const mark = document.createElement('i');
+                    Object.assign(mark.style, {left:(rect.left-origin.left)/scaleX+'px', top:(rect.top-origin.top)/scaleY+'px',
+                        width:rect.width/scaleX+'px', height:rect.height/scaleY+'px'});
+                    overlay.append(mark);
                 }
             }
-            const chineseRanges = [];
-            for (const [textNode, base] of pair.nodes) {
-                const left = Math.max(0, match.start - base), right = Math.min(textNode.length, match.end - base);
-                if (right <= left) continue;
-                const range = targetDoc.createRange();
-                range.setStart(textNode, left); range.setEnd(textNode, right); chineseRanges.push(range);
-            }
+            pair.sourceOverlays = [...overlays.values()];
+            const chineseRanges = translationRanges(pair, match);
             const highlight = new view.Highlight();
-            for (const range of ranges) highlight.add(range);
+            highlight.priority = 2;
+            for (const range of textRanges) highlight.add(range);
             if (targetDoc === document) for (const range of chineseRanges) highlight.add(range);
             else targetView.CSS.highlights.set(pairColor,new targetView.Highlight(...chineseRanges));
             view.CSS.highlights.set(pairColor, highlight);
-            if (record.selectionSource) return;
-            const original = sourceSpans.map(span => (sentenceApi.sourceNotation?.(record.text,record.scientificContext,span.start,span.end) ?? record.text.slice(span.start, span.end)).trim()).filter(Boolean).join(' ');
-            showSentenceTip(pair, original, chineseRanges, event);
+            if (visibleSource || nativeVisible) return;
+            showSentenceTip(pair, match, chineseRanges, event);
         }
         function linkSelectionTranslation(translation, source, isCurrent, sourceEnd, sentenceBreaks) {
             const element = source.element || source.segments?.[0]?.node?.parentElement;
@@ -1916,8 +2045,11 @@
             const source = closestSourceCandidate(target);
             return source && sourceAnchor(source, true) ? source : null;
         }
-        function onPointer(event) { hoverPoint = {x:event.clientX,y:event.clientY}; hoveredSource = hoveredCandidate(event.target); }
-        function rememberPoint(event) { hoverPoint = {x:event.clientX,y:event.clientY}; }
+        function cancelAltOnPdfDrag(event) {
+            if (event.altKey && event.button === 0 && event.target?.closest?.('.pdf-native-text-layer')) resetShortcut();
+        }
+        function onPointer(event) { rememberPoint(event); hoveredSource = hoveredCandidate(event.target); }
+        function rememberPoint(event) { hoverPoint = {x:event.clientX,y:event.clientY,buttons:event.buttons,pointerType:event.pointerType}; }
         function refreshHoveredSource() {
             // The adapter may be injected while the pointer is already stationary.
             // Resolve the live hover chain instead of requiring a new pointerover.
@@ -2064,6 +2196,7 @@
             document.addEventListener?.(type, continueReaderPreparation, true);
         if (isReaderActive()) preloadForReader();
         document.addEventListener?.('pointerdown', resumeLocalDemand, true);
+        document.addEventListener?.('pointerdown', cancelAltOnPdfDrag, true);
         document.addEventListener?.('keydown', resumeLocalDemand, true);
         document.addEventListener?.('pointerover', onPointer, true);
         document.addEventListener?.('pointermove', rememberPoint, {capture:true,passive:true});
@@ -2073,7 +2206,9 @@
         view.addEventListener('blur', leaveDocument);
         document.addEventListener?.('visibilitychange', clearSentencePair);
         document.addEventListener?.('scroll', dismissMovedPair, true);
-        view.addEventListener?.('resize', clearSentencePair);
+        view.addEventListener?.('resize', dismissMovedPair);
+        view.visualViewport?.addEventListener?.('resize', dismissMovedPair);
+        view.visualViewport?.addEventListener?.('scroll', dismissMovedPair);
         // SPA pushState has no DOM event; a cheap URL check also cancels quiet navigations.
         const navigationTimer = view.setInterval(() => { if (state.active || records.size || selectionTasks.size || selectionPreparation) checkNavigation(); }, 500);
         // A reopened document may display saved output without enabling translation.
@@ -2094,6 +2229,7 @@
             for (const type of ['pointerdown','pointerup','click','keydown'])
                 document.removeEventListener?.(type, continueReaderPreparation, true);
             document.removeEventListener?.('pointerdown', resumeLocalDemand, true);
+            document.removeEventListener?.('pointerdown', cancelAltOnPdfDrag, true);
             document.removeEventListener?.('keydown', resumeLocalDemand, true);
             document.removeEventListener?.('pointerover', onPointer, true);
             document.removeEventListener?.('pointermove', rememberPoint, true);
@@ -2103,7 +2239,10 @@
             view.removeEventListener('blur', leaveDocument);
             document.removeEventListener?.('visibilitychange', clearSentencePair);
             document.removeEventListener?.('scroll', dismissMovedPair, true);
-            view.removeEventListener?.('resize', clearSentencePair);
+            view.removeEventListener?.('resize', dismissMovedPair);
+            view.visualViewport?.removeEventListener?.('resize', dismissMovedPair);
+            view.visualViewport?.removeEventListener?.('scroll', dismissMovedPair);
+            if (hoverFrame) view.cancelAnimationFrame(hoverFrame);
         }
         return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations,
             validateTranslationContext,

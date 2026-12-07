@@ -57,7 +57,6 @@
     $('cancel-check-all').hidden=!batch;
     text('radar-count', String(state.radars.length).padStart(2, '0'));
     const list = $('radar-list'); list.replaceChildren();
-    if (!state.radars.length) list.append(element('p', 'muted', '还没有追踪任务。'));
     for (const radar of state.radars) {
       const unread = R.radarUnreadCount(radar);
       const button = element('button', 'tracker'); button.type = 'button'; button.setAttribute('aria-pressed', String(radar.id === selected));
@@ -221,7 +220,8 @@
     const legacyDate=latest&&!Object.hasOwn(latest,'baselineStartDay')&&(latest.windowStart||R.radarScanWindow(R.radarBaseline(latest),latest.createdAt||radar.createdAt||Date.now()).startDay);
     initialBaseline=radar?.baselineStartDay??legacyDate??'';
     $('baseline').max=R.radarDay(Date.now());$('baseline').value=initialBaseline; $('enabled').checked = radar?.enabled ?? true;
-    text('edit-note', radar ? '修改检索式或回溯范围后，会建立新的基线版本；旧文献记录保留在历史版本中。' : '启用后，在运行条件允许时检查到期任务。');
+    text('edit-note', radar ? '修改检索式或回溯范围后，会建立新的基线版本；旧文献记录保留在历史版本中。' : '');
+    $('edit-note').hidden = !radar;
     text('form-error', ''); preview(); $('editor').showModal(); $('name').focus();
   }
   function sourceHint(id){const def=R.RADAR_SOURCES[id];return T(id==='asta'?'Asta 官方文献检索：输入关键词，按发表日期追踪。不是网页 Deep search；可能含预印本，晚到索引可能漏检。API Key 可在来源连接中配置。':['biorxiv','medrxiv'].includes(id)?'通过 Europe PMC 预印本索引检索。':id==='crossref'?'输入关键词；不使用 PubMed 字段标签或布尔语法。':def.credential?'需要 API Key；可用范围由服务商和机构授权决定。':'使用该来源原生检索语法。')+' '+T('日期口径：')+def.date;}

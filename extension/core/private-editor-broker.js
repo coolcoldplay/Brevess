@@ -45,10 +45,20 @@
           session.popupRequested = true;
           try { await chrome.windows.create({url:editorUrl+'#'+key,type:'popup',width:480,height:260,focused:true}); }
           catch { session.popupRequested = false; post(port,{type:'unavailable'}); }
-        } else if (['present','focus','read'].includes(message.type)) {
+        } else if (message.type === 'read') {
+          const view = session.lastWriter || session.views.values().next().value;
+          if (view) post(view,message);
+          else post(port,{type:'value',id:message.id});
+        } else if (['present','focus'].includes(message.type)) {
           for (const view of session.views) post(view,message);
         }
+      } else if (message.type === 'value' && message.unready) {
+        post(session.client,{type:'value',id:message.id});
       } else if (['input','value'].includes(message.type) && typeof message.value === 'string' && message.value.length <= 10000) {
+        if (message.type === 'input') {
+          session.lastWriter = port;
+          for (const view of session.views) if (view !== port) post(view,{type:'mirror',value:message.value});
+        }
         post(session.client,message);
       }
     });
@@ -59,6 +69,7 @@
         for (const view of session.views) { try { view.disconnect(); } catch {} }
       } else {
         session.views.delete(port);
+        if (session.lastWriter === port) session.lastWriter = null;
         if (sender.frameId === 0) session.popupRequested = false;
         if (!session.views.size) post(session.client,{type:'viewClosed'});
       }

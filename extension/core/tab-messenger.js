@@ -19,7 +19,8 @@
     'core/task-telemetry.js',
     'core/operation-control.js',
     'core/category-store.js',
-    'core/highlight-presentation.js',
+    'core/researcher-highlights.js',
+  'core/highlight-presentation.js',
     'core/confidence-policy.js',
     'core/result-validator.js',
     'core/sentence-boundary.js',
@@ -120,8 +121,14 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.2-reading-tools-r29';
+    '1.0.3-reading-tools-r36';
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r35',
+    '1.0.3-reading-tools-r34',
+    '1.0.3-reading-tools-r33',
+    '1.0.3-reading-tools-r32',
+    '1.0.3-reading-tools-r31',
+    '1.0.2-reading-tools-r29',
     '1.0.2-reading-tools-r28',
     '1.0.2-reading-tools-r27',
     '1.0.2-reading-tools-r26',
@@ -523,11 +530,11 @@
     return recovery;
   }
 
-  async function inspectContentInjection(chromeApi, target, claim, binding, owner = '', deferArticlePreindex = false) {
+  async function inspectContentInjection(chromeApi, target, claim, binding, owner = '', deferArticlePreindex = false, exclusive = false) {
     const results = await chromeApi.scripting.executeScript({
       target, injectImmediately: true,
       func: (shouldClaim, claimKey, readyKey, bindingKeyName, expectedRevision,
-        expectedBinding, expectedUrl, ownerKey, expectedOwner, deferPreindex) => {
+        expectedBinding, expectedUrl, ownerKey, expectedOwner, deferPreindex, ownsLock) => {
         // Content features mount UI in the body. A parser-blocking script later
         // in the page should not hold an already readable article until idle.
         if (shouldClaim && !document.body && document.readyState === 'loading') {
@@ -563,7 +570,7 @@
           // world after reload/update, so it must never suppress reinjection.
           // The sidebar and worker have independent JS maps and caller bindings,
           // but share this document. Neither may replace the other's active claim.
-          if (root.dataset[claimKey] === expectedRevision) {
+          if (root.dataset[claimKey] === expectedRevision && !ownsLock) {
             return 'waiting';
           }
           delete root.dataset[readyKey];
@@ -588,7 +595,7 @@
         binding?.expectedUrl || '',
         CONTENT_INJECTION_OWNER,
         owner,
-        deferArticlePreindex === true
+        deferArticlePreindex === true, exclusive
       ]
     });
     // Keep all subsequent CSS/files/claim commits on this browser-owned
@@ -675,7 +682,7 @@
     }
     const target = options.expectedDocumentId ? { tabId, documentIds: [options.expectedDocumentId] } : { tabId };
     const owner = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-    const recovery = (async () => {
+    const inject = async exclusive => {
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
       const liveRevision = await inspectLiveContentRevision(chromeApi, tabId);
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
@@ -683,7 +690,7 @@
           !CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision)) {
         throw domRevisionError();
       }
-      if (liveRevision === CONTENT_SCRIPT_REVISION) {
+      if (liveRevision === CONTENT_SCRIPT_REVISION || (exclusive && !liveRevision)) {
         // Another recovery may have completed after this caller first observed
         // a missing receiver. A different binding waits for that recovery, so
         // check the live receiver again before claiming a second injection.
@@ -696,7 +703,7 @@
           if (!isMissingReceiverError(error)) throw error;
         }
       }
-      const state = await inspectContentInjection(chromeApi, target, true, binding, owner, options.deferArticlePreindex);
+      const state = await inspectContentInjection(chromeApi, target, true, binding, owner, options.deferArticlePreindex, exclusive);
       try {
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
       } catch (error) {
@@ -743,7 +750,14 @@
         await setContentInjectionState(chromeApi, target, false, binding, owner).catch(() => {});
         throw error;
       }
-    })();
+    };
+    // Sidebar documents can close between claiming an injection and installing
+    // the receiver. The browser releases this per-tab lock when its owner dies.
+    // The next owner probes the real receiver before reclaiming the DOM marker.
+    const locks = globalThis.location?.protocol === 'chrome-extension:' ? globalThis.navigator?.locks : null;
+    const recovery = locks?.request
+      ? locks.request('brevess-content-injection:' + tabId, () => inject(true))
+      : inject(false);
     const entry = { binding: bindingId, epoch, promise: recovery };
     recoveryByTab.set(tabId, entry);
     recovery.finally(() => {

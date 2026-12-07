@@ -37,7 +37,6 @@
         </button>
         <button id="showArticleAbbreviations" class="side-panel-tool-button" type="button"
             aria-label="查看全文缩写表" title="查看全文缩写表">
-            <span class="side-panel-tool-letter" aria-hidden="true">A</span>
           </button>
         <button id="toggleBilingualTranslation" type="button" class="side-panel-tool-button" title="翻译全文" aria-label="翻译全文" ></button>
         <button id="saveCurrentArticleWorkspace" class="side-panel-tool-button" type="button"
@@ -430,6 +429,7 @@
 
         </div>
         <form id="articleChatForm" class="article-chat-composer">
+          <section id="articleChatReadingQuote" class="chat-reading-quote" aria-label="划句引用" hidden></section>
         <button id="articleChatReturnLatest" class="article-chat-return-latest" type="button" aria-label="回到最新" title="回到最新" hidden>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>
         </button>
@@ -443,7 +443,7 @@
               <textarea id="articleChatQuestion" rows="3" maxlength="4000"
                 aria-controls="articleChatCommandMenu" aria-autocomplete="list"
                 aria-describedby="articleChatSearchOption"
-                placeholder="直接提问或者试试输入 / 或者 @ 或者@@"></textarea>
+                placeholder="/填入内置提示词，@引用特定段落，@@跨网页问答"></textarea>
               <div id="articleChatCommandMenu" class="article-chat-command-menu"
                 role="listbox" aria-label="问答输入建议"
                 data-sidebar-focus-escape-priority hidden></div>
@@ -830,9 +830,11 @@
   <script src="core/supplemental-pdf-import-store.js"></script>
   <script src="core/supplemental-pdf-source.js"></script>
     <script src="core/tab-messenger.js"></script>
+    <script src="core/researcher-highlights.js"></script>
     <script src="core/highlight-presentation.js"></script>
     <script src="core/confidence-policy.js"></script>
     <script src="core/keyboard-shortcuts.js"></script>
+    <script src="core/researcher-identity.js"></script>
     <script src="core/reading-tools.js"></script>
     <script src="core/literature-note-format.js"></script>
     <script src="core/literature-note-renderer.js"></script>

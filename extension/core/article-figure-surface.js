@@ -7,6 +7,10 @@
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4Z"/><path d="m6.5 13 3.2-3.3 2.7 2.7 2-2 2.6 2.6"/><circle cx="15.4" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg></button>';
   const reviewButton = '<button type="button" class="image-action" data-review aria-label="核对原图" title="核对原图">' +
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.4" cy="10.4" r="6.7"/><path d="m15.4 15.4 5.1 5.1M6.9 12l2.5-2.6 2.2 2.1 1.8-1.9"/></svg></button>';
+  const pageButton = '<button type="button" class="image-action" data-pages aria-label="核对图像页" title="核对图像页">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3H6a1.5 1.5 0 0 0-1.5 1.5v15A1.5 1.5 0 0 0 6 21h12a1.5 1.5 0 0 0 1.5-1.5V9L13.5 3Z"/><path d="M13 3v6h6m-11 6 2.4 2.4L16 12"/></svg></button>';
+  const cropButton = '<button type="button" class="image-action" data-review aria-label="重新框选" title="重新框选">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3v12a2 2 0 0 0 2 2h12M3 7h12a2 2 0 0 1 2 2v12"/></svg></button>';
   function surface(tag, css, html) {
     const host = document.createElement('div');
     host.dataset.sciPluginUi = 'true';
@@ -79,12 +83,13 @@
     old.host.remove();
   }
   async function showPreview({ token, figureId, label, anchor = 0.5, size, sidebarPixelRatio,
-    sidebarWidth = 0, sidebarScreenLeft, catalogSequence }, reader, onAction, canReview) {
+    sidebarWidth = 0, sidebarScreenLeft, catalogSequence, pdfFigure = false }, reader, onAction, canReview) {
     if (preview && preview.token === token && preview.owner === page()) {
       clearTimeout(closeTimer);
       return;
     }
     hidePreview();
+    const pdfTools = pdfFigure && !label && canReview && catalogSequence === undefined;
     const v = surface(
       'preview',
       `aside{${base}position:fixed;inset:auto 8px auto auto;margin:0;padding:10px;max-width:calc(100vw - 16px);width:min(440px,53vw);max-height:90vh;overflow:auto;border:1px solid var(--bv-line,#d5d7d9);border-radius:10px;box-shadow:0 6px 22px #0002}strong{font-size:14px}p{margin:6px 0;font-size:12px;max-height:6em;overflow:auto}section{display:grid;gap:4px}img{display:block;width:100%;max-height:53vh;object-fit:contain}aside:popover-open{display:flex;flex-direction:column}
@@ -101,7 +106,7 @@
         strong,p,footer{flex:none}footer{display:flex;align-items:center;justify-content:flex-end;gap:3px}
         [data-resize]{margin-right:auto;width:24px;height:24px;padding:4px;touch-action:none;user-select:none;cursor:nesw-resize;color:var(--bv-muted,#555);flex:none}
         [data-resize] svg{display:block;pointer-events:none}`,
-      '<aside popover="manual" aria-label="图像预览"><strong></strong><section></section><p role="status">正在读取原图…</p><footer><button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>' + askButton + reviewButton + '</footer></aside>'
+      '<aside popover="manual" aria-label="图像预览"><strong></strong><section></section><p role="status">正在读取原图…</p><footer><button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>' + askButton + (pdfTools ? pageButton + cropButton : reviewButton) + '</footer></aside>'
     );
     Object.assign(v, { token, owner: page() });
     preview = v;
@@ -425,8 +430,12 @@
     ask.disabled = true;
     ask.hidden = catalogSequence !== undefined;
     review.hidden = !canReview || catalogSequence !== undefined;
+    if (pdfTools) v.el('[data-pages]').onclick = () => {
+      onAction('pages');
+      hidePreview(token);
+    };
     review.onclick = () => {
-      onAction('review');
+      onAction(pdfTools ? 'reframe' : 'review');
       hidePreview(token);
     };
     ask.onclick = () => {
@@ -538,7 +547,8 @@
       pages:figure.pages, attachmentId:'figure:' + [documentId, figureId].map(value =>
         String(value).replace(/[^\w.-]/g, '_').slice(0, 72)).join(':')};
   }
-  async function openGallery({ figureId, label, index: requestedIndex }, reader, onAsk) {
+  async function openGallery({ figureId, label, index: requestedIndex, redrawFigure }, reader, onAsk) {
+    document.dispatchEvent(new Event('brevess:figure-gallery-open'));
     hidePreview();
     gallery?.close();
     const v = surface(
@@ -552,6 +562,7 @@
       [data-stage].drawing{cursor:crosshair}[data-surface]{position:absolute;top:0;left:0;aspect-ratio:1;transform-origin:0 0}
       [data-original]{display:block;width:100%;height:100%;user-select:none;pointer-events:none}
       [data-region]{position:absolute;border:2px solid #2470a8;box-shadow:0 0 0 1px #fff7;pointer-events:none}
+      [data-frame]{position:absolute;box-sizing:border-box;border:2px dashed #996215;pointer-events:none}
       [data-region] i{position:absolute;background:repeating-linear-gradient(135deg,#bb34444a 0 2px,#fff8 2px 6px);outline:1px solid #a83747}
       [data-gesture]{position:absolute;pointer-events:none;border:2px dashed #17649f;background:#2277a922}
       [data-gesture].cut{border-color:#a83747;background:#bb344432}
@@ -560,7 +571,7 @@
       footer{border-top:1px solid var(--bv-line,#ddd)}footer p{margin:0;flex:1;min-width:9em;font-size:12px}nav{padding:0;gap:2px;flex-wrap:nowrap}header{gap:clamp(3px,1vw,14px)}@media(max-width:420px){header{padding:5px;gap:3px}header button{padding-inline:3px}header select{max-width:24vw}}nav output{min-width:3em;text-align:center}
       @media(max-width:520px){main{grid-template-columns:minmax(0,1fr) 83px}aside img{height:44px}}
     `,
-      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-region hidden></span><span data-gesture hidden></span></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button>' + askButton + '</div><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
+      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-frame hidden></span><span data-region hidden></span><span data-gesture hidden></span></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-frame-edit hidden>重选整图</button><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button>' + askButton + '</div><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
     );
     const dialog = v.el('dialog'),
       stage = v.el('[data-stage]'),
@@ -621,11 +632,11 @@
             .filter(Boolean)
             .join(' · ')
         : model
-          ? '可在原图上补选 Panel'
+          ? (model.page ? 'PDF 第 '+model.page+' 页 · 可重选整图或补选 Panel' : '可在原图上补选 Panel')
           : '';
     }
     function edit(mode) {
-      drawing = !!mode;
+      drawing = mode;
       form.hidden = !drawing;
       v.el('[data-actions]').hidden = drawing;
       stage.classList.toggle('drawing', drawing);
@@ -637,7 +648,9 @@
         return;
       }
       const field = form.querySelector('input');
-      field.value =
+      field.disabled = mode === 'frame';
+      field.parentElement.hidden = field.disabled;
+      field.value = mode === 'frame' ? '' :
         mode === 'add'
           ? model.expected.find((l) => !model.panels.some((p) => p.label === l)) || ''
           : selected.label;
@@ -646,11 +659,13 @@
         draft = {rect:selected.rect,cuts:selected.cuts || []}; preserveMask = true;
       }
       redraw();
-      status.textContent = '拖动框选 Panel，可继续框选纳入。按住 Ctrl 或 Option 拖动剪除。';
+      status.textContent = mode === 'frame' ? '在整页上拖动，框住这幅 Figure 的所有 Panel。' : '拖动框选 Panel，可继续框选纳入。按住 Ctrl 或 Option 拖动剪除。';
       if (!field.readOnly) field.focus();
     }
     function render(data, preferred, reset) {
       model = data;
+      placeRect(v.el('[data-frame]'),data.figureRect);
+      v.el('[data-frame-edit]').hidden = !data.figureRect;
       tiles.replaceChildren();
       if (reset) viewport.layout([0, 0, data.width, data.height], 'fit');
       controls.style.visibility = 'visible';
@@ -670,10 +685,11 @@
       edit(false);
       select(preferred || data.panels[0]?.label);
     }
-    async function load(preferred) {
+    async function load(preferred, startDrawing = false) {
       const n = ++serial,
         item = items[Number(figures.value)];
       model = null;
+      placeRect(v.el('[data-frame]'),null); v.el('[data-frame-edit]').hidden=true;
       controls.style.visibility = 'hidden';
       edit(false);
       tiles.replaceChildren();
@@ -684,6 +700,7 @@
         if (active(n)) {
           render(data, preferred, true);
           await reader.drawOriginal(item.figureId, item.index, image, () => active(n));
+          if (active(n) && startDrawing && data.figureRect) edit('frame');
         }
       } catch (e) {
         if (active(n)) status.textContent = e.message;
@@ -693,6 +710,7 @@
     v.el('[data-close]').onclick = () => dialog.close();
     v.el('[data-draw]').onclick = () => edit('draw');
     v.el('[data-add]').onclick = () => edit('add');
+    v.el('[data-frame-edit]').onclick = () => edit('frame');
     v.el('[data-cancel]').onclick = () => edit(false);
     for (const b of v.root.querySelectorAll('[data-zoom]'))
       b.onclick = () => viewport.zoom({ in: 1.25, out: 0.8 }[b.dataset.zoom] || b.dataset.zoom);
@@ -742,7 +760,7 @@
       stage.onpointermove(e);
       if (drawing && drag.rect && drag.rect.width*model.width>=2 && drag.rect.height*model.height>=2) {
         try {
-          const next = geometry.editRegion(!drag.cut && firstInclude ? null : draft, drag.rect, drag.cut);
+          const next = drawing === 'frame' ? {rect:drag.rect,cuts:[]} : geometry.editRegion(!drag.cut && firstInclude ? null : draft, drag.rect, drag.cut);
           if (next && next!==draft) {
             history.push({draft,firstInclude,preserveMask});
             if (!drag.cut) preserveMask=false;
@@ -767,13 +785,19 @@
         return;
       }
       save.disabled = true;
+      const updatingFrame = drawing === 'frame';
+      if (updatingFrame) status.textContent = '正在按新范围提取 Panel…';
       try {
         const data = await reader.inspect(model.figureId, model.index, {
-          label: l,
+          label: l, target:updatingFrame ? 'figure' : 'panel',
           rect:draft.rect, cuts:draft.cuts, preserveMask,
           fingerprint: model.fingerprint
         });
-        if (active(n)) render(data, l, false);
+        if (active(n)) {
+          render(data, l, false);
+          if (updatingFrame) status.textContent = data.panels.length
+            ? '已更新 Figure 和 Panel 范围' : '已保存整图范围。未识别到 Panel，可手动补选。';
+        }
       } catch (err) {
         if (active(n)) status.textContent = err.message;
       } finally {
@@ -828,7 +852,7 @@
         items.findIndex((i) => i.figureId === figureId && (Number.isInteger(requestedIndex) ? i.index === requestedIndex : !i.direct || i.direct === label))
       )
     );
-    void load(label);
+    void load(label, redrawFigure === true);
   }
   addEventListener('pagehide', () => {
     hidePreview();

@@ -25,6 +25,11 @@ function handleOutboundPermission(msg,sender,reply) {
   const permission = async () => {
     const {rules}=await outboundPrivacy.assertSources(sources);
     const result={allowed:true,minimize:rules.minimize};
+    if (msg.researcherIdentity === true && ['workbench/index.html', 'popup.html', 'options.html'].some(
+      path => String(sender.url || '').split(/[?#]/)[0] === chrome.runtime.getURL(path))) {
+      const settings = await SciLLM.loadSettings(chrome.storage.local);
+      result.researcherInstruction = SciLLM.readerPromptInstruction(settings.readerPrompt);
+    }
     if (['semantic_find','selection_chat'].includes(msg.pageAction)) {
       const settings=await SciLLM.loadSettings(chrome.storage.local);
       if (settings.mode!=='llm' || settings.consentGranted!==true) return {allowed:false};
@@ -40,7 +45,6 @@ function handleOutboundPermission(msg,sender,reply) {
 SciLLM.outboundPrivacy = outboundPrivacy;
 importScripts(
   'core/navigation-outline.js',
-  'core/sharing-background.js',
   'core/literature-radar-model.js',
   'core/literature-radar-store.js',
   'core/literature-radar-pubmed.js',
@@ -72,6 +76,7 @@ importScripts(
   'core/library-html-reader.js',
   'core/pdf-figure-engine.js',
   'core/tab-messenger.js',
+  'core/researcher-highlights.js',
   'core/category-store.js',
   'core/adaptive-catalog.js',
   'core/highlight-presentation.js',
@@ -136,6 +141,7 @@ importScripts(
   'core/literature-note-sources.js',
   'core/literature-note-findings-review.js',
   'core/literature-note-review-execution.js',
+  'core/researcher-identity.js',
   'core/reading-tools.js',
   'core/literature-note-source-storage.js',
   'core/selection-ai.js',
@@ -1649,8 +1655,7 @@ function createRoutedLlmProgressTransport(
     ? dependencies.recordTokenUsageProgress : recordTokenUsageProgress;
   const sendTabProgress = typeof dependencies.sendTabProgress === 'function'
     ? dependencies.sendTabProgress
-    : (tabId, payload, options) => chrome.tabs.sendMessage(tabId, payload, options)
-      .catch(() => {});
+    : (tabId, payload, options) => chrome.tabs.sendMessage(tabId, payload, options);
   const publishReverse = typeof dependencies.publishCodexReverseEvent === 'function'
     ? dependencies.publishCodexReverseEvent : publishCodexReverseEvent;
   let expectedRuntimeId = typeof dependencies.expectedRuntimeId === 'string'
@@ -1686,7 +1691,10 @@ function createRoutedLlmProgressTransport(
       Promise.resolve().then(() => publishReverse(
         'progress', message, sender, nativeProgress, reverseState
       ))
-    ]);
+    ]).then(outcomes => progress?.phase === 'figure_vision_confirmation'
+      ? { delivered: Boolean(deliveryTarget) && outcomes[1].status === 'fulfilled' &&
+          outcomes[1].value?.success !== false && outcomes[1].value?.ignored !== true }
+      : outcomes);
   };
 }
 
@@ -3521,7 +3529,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({
       success: true,
       data: {
-        version: '1.0.1',
+        version: chrome.runtime.getManifest().version,
         categoryIds: Object.keys(SciLLM.createAdaptiveCategoryCatalog()),
         providerReady: true,
         adaptiveReadingReady: true
@@ -3988,7 +3996,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // RADAR-001: rebuild alarms on worker activation and resume due literature checks.
 BrevessRadar.installRadarBackground({ fetch:async (url,options) => {await outboundPrivacy.assertSources([String(url)]);return fetch(url,options);}, keepAlive: task => SciLLM.keepAliveUntil(task, chrome) });
-BrevessSharingBackground.install(chrome);
 
 importScripts('core/reading-focus-model.js','core/reading-focus-classifier.js','core/reading-focus-background.js','core/web-reading-core.js','core/web-reading-background.js','core/page-storage-policy.js','core/workspace-storage.js');
 const BrevessExperimentSharedStore=BrevessWebReading.createStore({store:articleWorkspaceStore,workspaceApi:SciLLM,directorySync});

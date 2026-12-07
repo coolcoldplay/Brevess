@@ -1,5 +1,5 @@
 (function(root,factory){
-  if(root.SciLLM?.ACTION_ICONS_REVISION==='r18'&&!(typeof module==='object'&&module.exports))return;
+  if(root.SciLLM?.ACTION_ICONS_REVISION==='r19'&&!(typeof module==='object'&&module.exports))return;
   const api=factory(root);if(typeof module==='object'&&module.exports)module.exports=api;
   Object.assign(root.SciLLM ||= {},api);
 })(globalThis,function(root){
@@ -69,6 +69,16 @@
   // Phosphor Icons 2.1.2 regular outlines, extracted from the existing bundled
   // font. MIT license: vendor/phosphor/LICENSE.
   const filledPaths={"refresh":"M21 4.5V9Q21 9.305 20.777 9.527Q20.555 9.75 20.25 9.75H15.75Q15.445 9.75 15.223 9.527Q15 9.305 15 9Q15 8.695 15.223 8.473Q15.445 8.25 15.75 8.25H18.445L17.062 6.867Q16.055 5.859 14.707 5.273Q13.359 4.688 11.812 4.688H11.766Q11.766 4.688 11.754 4.688Q11.742 4.688 11.742 4.688Q10.219 4.688 8.871 5.262Q7.523 5.836 6.516 6.82Q6.422 6.914 6.293 6.961Q6.164 7.008 6.023 7.008Q5.695 7.008 5.484 6.797Q5.273 6.586 5.273 6.258Q5.273 6.117 5.32 5.977Q5.367 5.836 5.484 5.742Q6.703 4.547 8.32 3.867Q9.938 3.188 11.766 3.188Q13.641 3.188 15.281 3.891Q16.922 4.594 18.141 5.812L19.5 7.195V4.5Q19.5 4.195 19.723 3.973Q19.945 3.75 20.25 3.75Q20.555 3.75 20.777 3.973Q21 4.195 21 4.5ZM17.484 17.18Q16.453 18.164 15.105 18.738Q13.758 19.312 12.234 19.312Q10.688 19.312 9.316 18.727Q7.945 18.141 6.938 17.133L5.555 15.75H8.25Q8.555 15.75 8.777 15.527Q9 15.305 9 15Q9 14.695 8.777 14.473Q8.555 14.25 8.25 14.25H3.75Q3.445 14.25 3.223 14.473Q3 14.695 3 15V19.5Q3 19.805 3.223 20.027Q3.445 20.25 3.75 20.25Q4.055 20.25 4.277 20.027Q4.5 19.805 4.5 19.5V16.805L5.883 18.188Q7.078 19.406 8.707 20.109Q10.336 20.812 12.188 20.812H12.234Q12.234 20.812 12.246 20.812Q12.258 20.812 12.258 20.812Q14.086 20.812 15.703 20.133Q17.32 19.453 18.516 18.258Q18.633 18.164 18.691 18.023Q18.75 17.883 18.75 17.742Q18.75 17.414 18.527 17.203Q18.305 16.992 18 16.992Q17.836 16.992 17.707 17.039Q17.578 17.086 17.484 17.18Z","retry":"M21 12Q21 12 21 12Q21 12 21 12Q21 13.852 20.297 15.469Q19.617 17.109 18.41 18.328Q17.203 19.547 15.586 20.25Q13.969 20.977 12.117 21H12Q12 21 11.988 21Q11.977 21 11.977 21Q10.195 21 8.613 20.344Q7.031 19.688 5.812 18.539Q5.719 18.445 5.648 18.305Q5.578 18.164 5.578 18Q5.578 17.695 5.801 17.473Q6.023 17.25 6.328 17.25Q6.492 17.25 6.621 17.309Q6.75 17.367 6.844 17.461Q7.852 18.398 9.176 18.949Q10.5 19.5 12 19.5Q13.547 19.5 14.93 18.914Q16.289 18.328 17.309 17.309Q18.328 16.289 18.914 14.906Q19.5 13.547 19.5 12Q19.5 10.453 18.914 9.07Q18.328 7.711 17.309 6.691Q16.289 5.672 14.93 5.086Q13.547 4.5 12 4.5Q10.453 4.5 9.082 5.086Q7.711 5.672 6.703 6.703Q6.68 6.703 6.68 6.703Q6.68 6.703 6.68 6.727L4.172 9H6.75Q7.055 9 7.277 9.223Q7.5 9.445 7.5 9.75Q7.5 10.055 7.277 10.277Q7.055 10.5 6.75 10.5H2.25Q1.945 10.5 1.723 10.277Q1.5 10.055 1.5 9.75V5.25Q1.5 4.945 1.723 4.723Q1.945 4.5 2.25 4.5Q2.555 4.5 2.777 4.723Q3 4.945 3 5.25V8.039L5.648 5.625Q6.867 4.406 8.508 3.703Q10.148 3 12 3Q13.875 3 15.492 3.703Q17.133 4.406 18.363 5.637Q19.594 6.867 20.297 8.508Q21 10.125 21 12Z"};
+  function createGlossaryIcon(doc, size = 20) {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const attributes = {viewBox:'0 0 24 24', width:size, height:size, fill:'none', stroke:'currentColor',
+      'stroke-width':'1.75', 'stroke-linecap':'round', 'stroke-linejoin':'round', 'aria-hidden':'true', focusable:'false'};
+    for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, String(value));
+    const path = doc.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', 'm2 20 6.5-16L15 20M4.5 14h8.1M17 6h5M17 12h4M17 18h5');
+    svg.appendChild(path);
+    return svg;
+  }
   const exact=new Map(Object.entries(labels).flatMap(([icon,values])=>values.map(value=>[value,icon])));
   let translator,translated;
   function invalidateActionIconTranslations(){translated=null;}
@@ -270,5 +280,5 @@
       if(event.target?.matches?.('dialog[open]'))prepareDialog(event.target);
     },true);
   }
-  return{ACTION_ICONS_REVISION:'r18',actionIconForLabel,decorateActionIcons,invalidateActionIconTranslations};
+  return{ACTION_ICONS_REVISION:'r19',createGlossaryIcon,actionIconForLabel,decorateActionIcons,invalidateActionIconTranslations};
 });

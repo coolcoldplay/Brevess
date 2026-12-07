@@ -289,6 +289,40 @@
     return record;
   }
 
+  // All pieces of a gesture share one commit. A stale sibling prevents the
+  // entire change, even when the originally clicked anchor is still current.
+  function writeSelection(current, input, metadata, expectedUpdatedAt, members) {
+    if (!members) return upsertIntoRecord(current, input, metadata, expectedUpdatedAt);
+    if (!Array.isArray(members) || !members.length || members.length > shared.MAX_ANNOTATIONS_PER_DOCUMENT ||
+        !input.selectionGroupId) fail('INVALID_ANNOTATION');
+    const ids = new Set(members.map(m => m.annotation.annotationId));
+    if (ids.size !== members.length || !ids.has(input.annotationId)) fail('INVALID_ANNOTATION');
+    const previous = shared.selectionGroupMembers(current.annotations, input);
+    if (previous.some(m => !ids.has(m.annotationId))) fail('STALE_ANNOTATION');
+    for (const {annotation, expectedUpdatedAt: version} of members) {
+      const old = current.annotations.find(row => row.annotationId === annotation.annotationId);
+      if (annotation.selectionGroupId !== input.selectionGroupId ||
+          annotation.pdfAnchor?.documentHash !== input.pdfAnchor?.documentHash ||
+          old && (old.selectionGroupId !== input.selectionGroupId || version !== old.updatedAt)) fail('STALE_ANNOTATION');
+      current = upsertIntoRecord(current, {...annotation, categoryId:input.categoryId,
+        categorySnapshot:input.categorySnapshot, note:input.note}, metadata, version);
+    }
+    return current;
+  }
+
+  function removeSelection(record, annotationId, version, expectedMembers) {
+    assertAnnotationVersion(record, annotationId, version);
+    const selected = record.annotations.find(row => row.annotationId === annotationId);
+    const members = shared.selectionGroupMembers(record.annotations, selected);
+    if (expectedMembers) {
+      if (!Array.isArray(expectedMembers) || expectedMembers.length !== members.length ||
+          members.some(m => !expectedMembers.some(expected => expected.id === m.annotationId && expected.version === m.updatedAt)))
+        fail('STALE_ANNOTATION');
+    }
+    const ids = new Set(members.map(row => row.annotationId));
+    return {...record, annotations:record.annotations.filter(row => !ids.has(row.annotationId))};
+  }
+
   function newerAnnotatedSource(current, record, sourceUrl) {
     const source = shared.normalizeAnnotationSourceUrl(sourceUrl);
     if (!source || !record?.annotations?.length) return current;
@@ -392,12 +426,15 @@
       const annotation = sourceRecord.annotations.find(row => row.annotationId === input.annotationId);
       if (!annotation) fail('INVALID_ANNOTATION');
       const next = cloneJsonLike(sourceRecord);
-      if (operation === 'delete') {
-        next.annotations = next.annotations.filter(row => row.annotationId !== annotation.annotationId);
+      const group = new Set(shared.selectionGroupMembers(next.annotations, annotation).map(row => row.annotationId));
+      const clearedNote = operation === 'edit' && annotation.categoryId === null && !input.categoryId &&
+        typeof input.note === 'string' && !input.note.trim();
+      if (operation === 'delete' || clearedNote) {
+        next.annotations = next.annotations.filter(row => !group.has(row.annotationId));
       } else {
         if (typeof input.note !== 'string') fail('INVALID_ANNOTATION');
         if (annotation.note === input.note && (!input.categoryId || input.categoryId === annotation.categoryId)) return { association, record: sourceRecord };
-        next.annotations = next.annotations.map(row => row.annotationId === annotation.annotationId
+        next.annotations = next.annotations.map(row => group.has(row.annotationId)
           ? shared.normalizeManualAnnotation({ ...row, note: input.note, updatedAt: nextTimestamp(row.updatedAt),
             ...(input.categoryId ? {categoryId:input.categoryId, categorySnapshot:input.categorySnapshot} : {}) }) : row);
       }
@@ -478,24 +515,22 @@
       });
     }
 
-    async function upsertAnnotation(documentId, annotation, metadata, expectedUpdatedAt) {
+    async function upsertAnnotation(documentId, annotation, metadata, expectedUpdatedAt, members) {
       return serialize(async () => {
         const id = normalizeDocumentId(documentId);
         const current = records.get(id) || baseRecord(id, metadata);
-        const next = upsertIntoRecord(cloneJsonLike(current), annotation, metadata, expectedUpdatedAt);
+        const next = writeSelection(cloneJsonLike(current), annotation, metadata, expectedUpdatedAt, members);
         const saved = finishMutation(next, current.revision, current.updatedAt);
         records.set(id, saved);
         return cloneJsonLike(saved);
       });
     }
 
-    async function deleteAnnotation(documentId, annotationId, expectedUpdatedAt) {
+    async function deleteAnnotation(documentId, annotationId, expectedUpdatedAt, members) {
       return serialize(async () => {
         const id = normalizeDocumentId(documentId);
         const current = records.get(id) || baseRecord(id);
-        assertAnnotationVersion(current, annotationId, expectedUpdatedAt);
-        const next = cloneJsonLike(current);
-        next.annotations = next.annotations.filter(item => item.annotationId !== String(annotationId));
+        const next = removeSelection(current, annotationId, expectedUpdatedAt, members);
         const saved = finishMutation(next, current.revision, current.updatedAt);
         records.set(id, saved);
         return cloneJsonLike(saved);
@@ -681,25 +716,21 @@
       });
     }
 
-    async function upsertAnnotation(documentId, annotation, metadata, expectedUpdatedAt) {
+    async function upsertAnnotation(documentId, annotation, metadata, expectedUpdatedAt, members) {
       return mutateDocument(documentId, (current, id) => {
         const base = current || baseRecord(id, metadata);
         return finishMutation(
-          upsertIntoRecord(cloneJsonLike(base), annotation, metadata, expectedUpdatedAt),
+          writeSelection(cloneJsonLike(base), annotation, metadata, expectedUpdatedAt, members),
           base.revision,
           base.updatedAt
         );
       });
     }
 
-    async function deleteAnnotation(documentId, annotationId, expectedUpdatedAt) {
+    async function deleteAnnotation(documentId, annotationId, expectedUpdatedAt, members) {
       return mutateDocument(documentId, (current, id) => {
         const base = current || baseRecord(id);
-        assertAnnotationVersion(base, annotationId, expectedUpdatedAt);
-        const next = cloneJsonLike(base);
-        next.annotations = next.annotations.filter(item =>
-          item.annotationId !== String(annotationId)
-        );
+        const next = removeSelection(base, annotationId, expectedUpdatedAt, members);
         return finishMutation(next, base.revision, base.updatedAt);
       });
     }

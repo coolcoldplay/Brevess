@@ -1,7 +1,7 @@
 /* PDF artwork is addressed by the SHA-256 of its original bytes. The index
  * stores page-space geometry and author text. Pixels are rendered on demand. */
 (() => {
-  const revision = 'panel-extract-8f90c70-2';
+  const revision = 'panel-extract-8f90c70-3';
   const hashPattern = /^[a-f0-9]{64}$/;
   function open() {
     return new Promise((resolve, reject) => {

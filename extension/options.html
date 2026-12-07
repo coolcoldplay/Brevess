@@ -177,7 +177,7 @@
             </article>
             <article id="setupStorageRow" class="setup-check-row" role="listitem">
               <span class="setup-check-icon"><i class="ph ph-folder-open" aria-hidden="true"></i></span>
-              <div><strong>选择本地保存目录</strong><p>可选；用于目录镜像、离线阅读和跨设备手动备份。</p></div>
+              <div><strong>选择本地保存目录</strong></div>
               <span id="setupStorageState" class="setup-check-state">可选</span>
               <div class="setup-check-actions">
                 <button id="overviewConfigureStorage" class="button secondary compact-button" type="button">选择目录</button>
@@ -186,7 +186,7 @@
             </article>
             <article id="setupApiRow" class="setup-check-row" role="listitem">
               <span class="setup-check-icon"><i class="ph ph-chats-circle" aria-hidden="true"></i></span>
-              <div><strong>连接 AI 模型</strong><p>用于问答、解图、翻译和释义；可随时更换模型。</p></div>
+              <div><strong>连接 AI 模型</strong></div>
               <span id="setupApiState" class="setup-check-state">待检查</span>
               <div class="setup-check-actions">
                 <button id="overviewConfigureApi" class="button secondary compact-button" type="button">去配置</button>
@@ -375,6 +375,10 @@
               <span>黑名单固定短语（匹配即排除，每行一条）</span>
               <textarea id="categoryRegexExcludePhrases" data-category-field rows="5" spellcheck="false"></textarea>
             </label>
+            <label class="field full-width">
+              <span>排除表达式（例如排除未来计划或仅陈述假设，每行一条）</span>
+              <textarea id="categoryRegexExcludeExpressions" data-category-field rows="4" spellcheck="false"></textarea>
+            </label>
           </div>
           <div class="regex-options">
             <label><input id="categoryRegexCaseSensitive" data-category-field type="checkbox"> 区分大小写</label>
@@ -448,6 +452,13 @@
             <span id="analysisModeCategoryCount" class="rail-count">0</span>
           </div>
           <div id="analysisModeCategoryList" class="analysis-mode-category-list"></div>
+          <div class="analysis-mode-category-heading">
+            <label class="field" for="modeRegexRule">此模板的离线正则规则
+              <select id="modeRegexRule"></select>
+            </label>
+            <button id="editModeRegexRule" class="button secondary compact-button" type="button">编辑并试跑规则</button>
+          </div>
+          <p class="field-hint">修改一条规则后，所有引用它的模板都会使用新规则。</p>
           <div class="settings-actions">
             <button id="deleteAnalysisMode" class="button danger quiet" type="button">删除当前场景</button>
             <button id="saveAnalysisModes" class="button primary" type="button">保存阅读场景</button>
@@ -514,7 +525,10 @@
           <div class="section-heading"><div><h3 id="ttsSettingsHeading">选区朗读</h3><p>在网页或 PDF 中选中文字后点击朗读。默认使用浏览器内置朗读，无需 API Key 或部署模型。</p></div></div>
           <div class="form-grid two-columns">
             <label class="field"><span>朗读服务</span><select id="ttsMode"><option value="browser">浏览器内置（免费，无需密钥）</option><option value="local">本地 Kokoro</option><option value="deepseek">DeepSeek 云端语音</option><option value="online">在线兼容接口</option></select></label>
-            <label class="field"><span>语速</span><input id="ttsSpeed" type="number" min="0.25" max="4" step="0.05" value="1"><small>1 为原速，范围 0.25–4。</small></label>
+            <div class="field tts-speed-field">
+              <div class="tts-speed-label"><label for="ttsSpeed">语速</label><output id="ttsSpeedValue" for="ttsSpeed" aria-hidden="true">1×</output></div>
+              <input id="ttsSpeed" type="range" min="0.25" max="4" step="0.05" value="1" aria-valuetext="1×">
+            </div>
             <label id="ttsEndpointField" class="field tts-wide" hidden><span>语音接口地址</span><input id="ttsEndpoint" type="url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8880/v1/audio/speech"><small id="ttsEndpointHint">本地模式只连接本机回环地址；请先启动 Kokoro。</small></label>
             <label id="ttsModelField" class="field" hidden><span>语音模型</span><input id="ttsModel" type="text" maxlength="120" autocomplete="off" value="kokoro"></label>
             <label id="ttsTransportField" class="field" hidden><span>本地传输方式</span><select id="ttsTransport"><option value="auto">自动兼容（优先 JSON）</option><option value="json-pcm">JSON（避免音频下载接管）</option><option value="standard">标准音频（兼容旧服务）</option></select><small>自动模式探测本机 Kokoro 的 JSON 支持；旧服务沿用标准音频，可能被下载工具接管。</small></label>
@@ -523,7 +537,6 @@
             <div class="field"><label for="ttsVoiceZh">中文音色</label><select id="ttsVoiceZh"><option value="zf_xiaoxiao">zf_xiaoxiao</option></select><input id="ttsVoiceZhCustom" type="text" maxlength="80" autocomplete="off" aria-label="自定义中文音色 ID" placeholder="手动输入音色 ID" hidden></div>
           </div>
           <p id="ttsDeepSeekHint" class="tts-note" hidden>使用 DeepSeek 官方语音服务，支持中英文。语速在本机播放时调整；首次使用可直接沿用已配置的 DeepSeek 密钥。本地 Kokoro 配置会保留。</p>
-          <p id="ttsBrowserHint" class="tts-note">自动选择优先使用对应语言的本机朗读音色。标为“联网”的音色可能需要网络。</p>
           <label class="tts-auto-play"><input id="ttsAutoPlay" type="checkbox"><span>选中文字后自动朗读（默认关闭）</span></label>
           <p class="tts-note">音色可选择或手动填写。含中文的选区使用中文音色；中英混排及专业缩写的读音以服务支持为准。</p>
           <p id="ttsVoicesStatus" class="tts-note" role="status" aria-live="polite">正在准备音色列表…</p>
@@ -646,6 +659,10 @@
               <p class="support-message">Token 预算根据任务与模型容量自动分配。</p>
                       </div>
           </div>
+        </div>
+        <div class="form-grid" id="readerPromptSettings">
+          <div id="readerIdentityFields"></div>
+          <div class="settings-actions"><button type="button" id="saveReaderPrompt" class="button primary">保存研究者身份</button><span id="readerPromptStatus" role="status"></span></div>
         </div>
         <div class="privacy-section connection-consent">
           <h4>正文发送许可</h4>
@@ -815,9 +832,11 @@
           </div>
           <div class="section-heading-actions">
             <span id="literatureNoteTemplateEditState" class="editor-status" data-state="saved" role="status" aria-live="polite">已保存</span>
+            <button id="saveResearchNoteTemplates" class="button primary compact-button" type="button">保存笔记模板</button>
             <button id="addLiteratureNoteTemplate" class="button secondary compact-button" type="button">新增模板</button>
             <button id="addGeneralWebNoteTemplate" class="button secondary compact-button" type="button" hidden>添加通用网页模板</button>
-            <button id="resetLiteratureNoteTemplates" class="button quiet compact-button" type="button">恢复预设</button>
+            <button id="resetCurrentNoteTemplate" class="button quiet compact-button" type="button">恢复当前模板预设</button>
+            <button id="resetLiteratureNoteTemplates" class="button quiet compact-button" type="button">恢复全部模板预设</button>
           </div>
         </div>
         <label class="field literature-note-template-select"><span>当前模板</span><select id="literatureNoteTemplateSelector"></select></label>
@@ -829,8 +848,8 @@
       <div id="selectionLlmActionSettings" class="settings-section selection-llm-action-settings">
         <div class="section-heading">
           <div>
-            <h3>选中文段后的分析按钮</h3>
-            <p>“翻译”和“释义”为默认动作；可自定义更多按钮及发送到全文问答的内置提示词。</p>
+            <h3>划句问答提示词</h3>
+            <p>划选原文后，在侧栏问答中点击「翻译」「解读」或自定义动作。可在此修改按钮名称和提示词。</p>
           </div>
           <div class="section-heading-actions">
             <button id="addSelectionLlmAction" class="button secondary compact-button" type="button">新增动作</button>
@@ -855,7 +874,6 @@
         <div class="section-heading">
           <div>
             <h3>离线内容与高清原图</h3>
-            <p>控制需要长期保存在浏览器本地的完整正文网页与 Figure 高清原图。</p>
           </div>
         </div>
         <label class="check-field">
@@ -1143,7 +1161,7 @@
     <button type="button" class="btn btn-secondary" data-reading-import><i class="ph ph-download-simple" aria-hidden="true"></i> 导入模块</button>
     <input type="file" accept=".json,application/json" data-reading-file hidden>
   </div>
-  <div class="wfg-preferences-summary"><span data-reading-count>正在读取偏好…</span><span>仅保存在本机 · 文件分享</span></div>
+  <div class="wfg-preferences-summary"><span data-reading-count>正在读取偏好…</span></div>
   <p class="wfg-preferences-status" data-reading-status role="status"></p>
   <div data-reading-list class="wfg-preferences-list"></div>
   <div class="wfg-preferences-footer"><p>内置模块也可以编辑或删除。删除后不会自动恢复，批注、笔记和归档会保留。</p><button type="button" class="btn btn-secondary" data-reading-restore>添加内置模块副本</button></div>
@@ -1233,7 +1251,10 @@
   </dialog>
   <script src="core/migration-bundle.js"></script>
   <script src="core/keyboard-shortcuts.js"></script>
-  <script src="core/reading-tools.js"></script>
+  <script src="core/researcher-highlights.js"></script>
+    <script src="core/researcher-identity.js"></script>
+    <script src="core/researcher-identity-editor.js"></script>
+    <script src="core/reading-tools.js"></script>
   <script src="core/tts-service.js"></script>
   <script src="core/literature-url.js"></script>
   <script src="core/selection-tts.js"></script>

@@ -252,6 +252,8 @@
     config.reasoningEffort = effectiveReasoning.effort;
     const model = String(config.model || '');
     const profileSignature = shared.stableHash({
+      ...(shared.readerPromptInstruction
+        ? { readerPrompt: shared.readerPromptInstruction(settings?.readerPrompt) } : {}),
       profileId: effectiveProfileId,
       providerId: effectiveProfile.providerId,
       model,

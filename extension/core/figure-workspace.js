@@ -3110,7 +3110,7 @@ function r16FigureMapContextForProof(context, supplied) {
 
   function normalizeGeneratedPanelKey(value) {
     const panelKey = strictGeneratedText(value, 100);
-    return /^(?:figure-(?:(?:s)?\d+|ed\d+)(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*):(?:[A-Z]\d{0,2}|\d{1,2})$/u
+    return /^(?:figure-(?:(?:s)?\d+|ed\d+|[a-rt-z][1-9]\d{0,2})(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*):(?:[A-Z]\d{0,2}|\d{1,2})$/u
       .test(panelKey) ? panelKey : '';
   }
 

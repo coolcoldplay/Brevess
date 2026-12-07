@@ -133,9 +133,13 @@
         return { url: url.href, ...(hash ? { documentHash: hash } : {}) };
       }
     } catch { /* A trusted native PDF may have no public URL. */ }
+    const localPdf = /^brevess-pdf:/iu.test(binding?.pageUrl || '');
+    const pdfBinding = localPdf && scientificApi.stableBinding(binding);
+    if (localPdf && !pdfBinding) throw fault('TRANSLATION_DOCUMENT_IDENTITY_REQUIRED');
     if (hash && typeof binding?.documentId === 'string' && binding.documentId && binding.documentId.length <= 512) {
       return { documentId: binding.documentId, documentHash: hash };
     }
+    if (pdfBinding) return pdfBinding;
     throw fault('TRANSLATION_DOCUMENT_IDENTITY_REQUIRED');
   }
   function createTranslationTaskService({ storageArea, cryptoImpl = globalThis.crypto,

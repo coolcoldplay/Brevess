@@ -117,6 +117,7 @@
     return response.data;
   }
   globalThis.BrevessNotePanels = {
+    editFigure: (scope,id) => editor(scope,id),
     list: scope => request(scope,'listNoteFigures'),
     labels: (scope,item) => request(scope,'listNotePanels',{figureId:item.figureId,index:item.index}),
     crop: (scope,item,label) => request(scope,scope.pdfMode ? 'readPdfPanelCrop' : 'readWebPanelCrop',
@@ -247,10 +248,10 @@
       button.removeAttribute('aria-busy');
     }
   }
-  async function editor(scope, figureId, label, index) {
+  async function editor(scope, figureId, label, index, redrawFigure = false) {
     const token = crypto.randomUUID();
     gallery = { scope, token };
-    await request(scope, 'openArticleFigureGallery', { figureId, label, index, token });
+    await request(scope, 'openArticleFigureGallery', { figureId, label, index, token, redrawFigure });
   }
   open.onclick = () => editor(capturePanelContext()).catch((e) => showStatus(e.message, 'error'));
   chrome.runtime.onMessage.addListener((m, sender) => {
@@ -269,9 +270,18 @@
         .catch(() => showStatus('预览尺寸未保存', 'error'));
       return;
     }
-    if (m.kind === 'review') {
+    if (m.kind === 'pages' && item === selection && item.scope.pdfMode && !item.label && item.figureId === m.figureId) {
+      const figure = currentWorkspaceSnapshot?.figures?.figures?.find(f => f.figureId === item.figureId);
+      if (figure?.sourceKind !== 'pdf-page-caption') return;
+      const trigger = target;
       hide();
-      void editor(item.scope, m.figureId, m.label, m.index).catch((e) => showStatus(e.message, 'error'));
+      void openPdfFigureArtworkDialog(figure, trigger);
+    }
+    const reframe = m.kind === 'reframe' && item === selection && item.scope.pdfMode &&
+      !item.label && item.figureId === m.figureId;
+    if (m.kind === 'review' || reframe) {
+      hide();
+      void editor(item.scope, m.figureId, m.label, m.index, reframe).catch((e) => showStatus(e.message, 'error'));
     }
     if (m.kind === 'ask') void askWithImage(item.scope, m.figureId, m.label, m.index);
   });
@@ -290,6 +300,10 @@
 // Keep the edge itself available to the scrollbar and the article view.
 (() => {
   const nav = document.getElementById('figureQuickNav');
+  const workspace = document.querySelector('.workspace-main');
+  if (!nav || !workspace) return;
+  const edgeWidth = 3;
+  const margin = 8;
   let anchor = null;
   let renderedSnapshot = null;
 
@@ -298,26 +312,31 @@
     anchor = null;
   }
 
-  function place(y) {
+  function workspaceBounds() {
+    const rect = workspace.getBoundingClientRect();
+    return {top: Math.max(0, rect.top) + margin, bottom: Math.min(innerHeight, rect.bottom) - margin};
+  }
+
+  function place(y, bounds = workspaceBounds()) {
     const count = nav.querySelectorAll('.figure-quick-nav-marker').length;
-    if (!count || nav.hidden || document.querySelector('dialog:modal')) return close();
-    const margin = 8;
-    const available = Math.max(1, innerHeight - 2 * margin - 8);
+    const available = Math.floor(bounds.bottom - bounds.top - 8);
+    if (!count || available < 16 || nav.hidden || document.querySelector('dialog:modal')) return close();
     const columnWidth = parseFloat(nav.style.getPropertyValue('--figure-nav-width')) || 34;
     const maxColumns = Math.max(1, Math.floor((innerWidth - margin - 2) / columnWidth));
     const rowHeight = Math.max(16, Math.min(25, Math.floor(available / Math.ceil(count / maxColumns))));
     const maxRows = Math.max(1, Math.floor(available / rowHeight));
     const columns = Math.ceil(count / maxRows);
     const rows = Math.ceil(count / columns);
-    const height = rows * rowHeight + 8;
+    const height = Math.min(available, rows * rowHeight) + 8;
     nav.style.setProperty('--edge-rows', rows);
     nav.style.setProperty('--edge-row-height', rowHeight + 'px');
-    nav.style.top = Math.max(margin, Math.min(innerHeight - margin - height, y - height / 2)) + 'px';
+    nav.style.maxHeight = (available + 8) + 'px';
+    nav.style.top = Math.max(bounds.top, Math.min(bounds.bottom - height, y - height / 2)) + 'px';
     nav.dataset.edgeOpen = 'true';
     anchor = y;
   }
 
-  function openAt(y) {
+  function openAt(y, bounds = workspaceBounds()) {
     if (anchor === null) {
       const data = currentWorkspaceSnapshot?.figures;
       if (!data?.figures?.length) return close();
@@ -328,13 +347,19 @@
         renderedSnapshot = currentWorkspaceSnapshot;
       }
     }
-    place(y);
+    place(y, bounds);
   }
 
   document.addEventListener('pointermove', event => {
     if (event.pointerType === 'touch' || event.buttons) return;
     if (anchor !== null && nav.contains(event.target)) return;
-    if (event.clientX >= innerWidth - 8) openAt(event.clientY);
+    if (event.clientX < innerWidth - edgeWidth ||
+        event.target.closest?.('#sidePanelHeader, #sidePanelDocumentStatus, .workspace-bottom-nav, [role="menu"], dialog')) {
+      if (anchor !== null) close();
+      return;
+    }
+    const bounds = workspaceBounds();
+    if (event.clientY >= bounds.top && event.clientY < bounds.bottom) openAt(event.clientY, bounds);
     else if (anchor !== null) close();
   }, { passive: true });
   document.addEventListener('pointerout', event => { if (!event.relatedTarget) close(); });
@@ -349,7 +374,7 @@
       nav.querySelector('button')?.focus();
     }
   });
-  window.addEventListener('resize', () => { if (anchor !== null) place(Math.min(innerHeight, anchor)); });
+  new ResizeObserver(() => { if (anchor !== null) place(anchor); }).observe(workspace);
   new MutationObserver(() => {
     if (nav.hidden) close();
     else if (anchor !== null) place(anchor);

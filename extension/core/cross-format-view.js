@@ -119,7 +119,7 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
         clearPaint();
         const colors = new Map();
         for (const [key, entry] of entries) {
-          const {row, parts} = entry, color = colorOf(row);
+          const {row, parts} = entry, color = colorOf(row), noteOnly = row.source?.categoryId === null;
           if (row.local && !parts[0].range.startContainer.parentElement?.closest('.textLayer')) {
             let group = marks.get(key);
             if (!group) {
@@ -130,13 +130,14 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
               if (group.length) marks.set(key, group);
             }
             for (const mark of group) {
-              mark.style.setProperty('--sci-manual-color', pastelColor(color));
+              mark.classList.toggle('sci-note-only', noteOnly);
+              mark.style.setProperty('--sci-manual-color', noteOnly ? 'transparent' : pastelColor(color));
               const label = row.source.categorySnapshot?.name || row.source.categoryName || row.source.categoryId || '';
               const privateReader = /^(chrome|moz)-extension:$/.test(doc.location?.protocol || '');
               mark.title = privateReader ? row.text || label : 'BREVESS';
               mark.setAttribute('aria-label', privateReader ? [label,row.text || row.source.quote].filter(Boolean).join(' · ') : 'BREVESS');
             }
-          } else if (registry && win.Highlight) {
+          } else if (!noteOnly && registry && win.Highlight) {
             if (!colors.has(color)) colors.set(color, []);
             colors.get(color).push(...parts.map(part => part.range));
           }
@@ -144,7 +145,7 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
         if (registry && win.Highlight) {
           // Reconstruct after wrapping. A DOM Range may have moved to its former
           // parent when its text node was wrapped. PDF text layers remain untouched.
-          const ranges = [...entries.values()].flatMap(entry => marks.get(entry.row.key)?.map(mark => {
+          const ranges = [...entries.values()].filter(entry => entry.row.source?.categoryId !== null).flatMap(entry => marks.get(entry.row.key)?.map(mark => {
             const range = doc.createRange(); range.selectNodeContents(mark); return range;
           }) || entry.parts.map(part => part.range));
           registry.set(name, new win.Highlight(...ranges));

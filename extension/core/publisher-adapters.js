@@ -113,6 +113,7 @@
       ],
       excludedSelectors: [
         '.video-player',
+        '.axel-related-articles',
         '.video-playback',
         '.video-player-modal',
         '.video-content',
@@ -149,6 +150,7 @@
       paragraphSelectors: ['.c-article-section__content p'],
       excludedSelectors: [
         '.c-article-header', '.c-article-author-list', '.c-article-metrics',
+        '#rightslink-section,#article-info-section,#article-comments-section,#researcher-profile-container',
         '.c-article-access', '.c-article-related', '[data-test*="access" i]',
         '[data-test*="related" i]', '[data-test*="recommend" i]',
         '[data-track-component*="related" i]',

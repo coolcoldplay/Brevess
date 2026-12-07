@@ -191,7 +191,11 @@
     if (envelope.route !== expectedRoute) fail('PDF_FIGURE_ROUTE_CHANGED');
     if (envelope.textualEvidence?.version !== 2) fail('PDF_FIGURE_CONTEXT_INVALID');
     const captions = verifiedEvidence(envelope.textualEvidence.captions, 'caption');
-    const body = verifiedEvidence(envelope.textualEvidence.body, 'body');
+    const captionOnly = envelope.textualEvidence.bodyReferenceStatus === 'not-found-in-index';
+    if (captionOnly && (!Array.isArray(envelope.textualEvidence.body) || envelope.textualEvidence.body.length)) {
+      fail('PDF_FIGURE_CONTEXT_INVALID');
+    }
+    const body = captionOnly ? [] : verifiedEvidence(envelope.textualEvidence.body, 'body');
     const userCaption = envelope.textualEvidence.userCaption;
     if (userCaption != null && (userCaption.source !== 'user' || userCaption.confirmed !== true ||
         userCaption.documentHash !== binding.documentHash ||
@@ -295,7 +299,8 @@
         : captions.map(item => item.text).join('\n'),
       ...(userCaption ? { pdfUserCaption: userCaption } : {}),
       contextParagraphs: [...bodyByParagraph.values()],
-      images, imageVariants: [], pdfEvidenceBinding: query }, assertCurrent,
+      images, imageVariants: [], pdfEvidenceBinding: captionOnly
+        ? { ...query, bodyReferenceStatus: 'not-found-in-index' } : query }, assertCurrent,
       async validateDispatchImages(requestImages) {
         const actualImages = Array.isArray(requestImages) ? requestImages : [];
         // A verified vision request may explicitly fall back to caption/body;

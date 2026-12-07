@@ -20,6 +20,23 @@
 撤销人工图注	Remove manual caption
 核对图像页	Review artwork pages
 重新检查全部图	Recheck all figures
+PDF 解图概览	PDF figure overview
+勾选本轮要解读的图。点击原页可放大核对，长按侧栏 Fig 色块可重新框选。	Select the figures for this run. Click a page to enlarge it, or hold a Fig badge in the sidebar to change its crop.
+解图依据	Evidence for interpretation
+重新框选	Adjust crop
+附件来源	From an attachment
+解图依据检查通过	Evidence checks passed
+图注已核验；未找到正文对该图的明确引用。	Caption verified. No explicit reference to this figure was found in the indexed article text.
+文字依据来自图注。全文索引中未找到正文对该图的明确引用。	Text evidence comes from the caption. No explicit reference to this figure was found in the indexed article text.
+全文索引中未找到正文对该图的明确引用。	No explicit reference to this figure was found in the indexed article text.
+解图所需的原文证据不完整。请核对图注并重新检查 PDF 索引。	Source evidence is incomplete. Check the caption and recheck the PDF index.
+图像目录尚未就绪。请在目录更新后重新打开。	The figure list is still loading. Reopen the overview when it is ready.
+图像目录已变化，请重新打开预览。	The figure list changed. Reopen the overview.
+全选	Select all
+已选	Selected
+放大或缩小原页	Enlarge or reduce the original page
+开始解图	Start interpretation
+正在确认所选图像页…	Confirming selected figure pages…
 图注与正文检查通过	Caption and body checks passed
 可解读 · 使用人工图注	Ready with user caption
 图注含无法识别的字符，请对照原页修正。	The caption contains unreadable characters. Correct them using the original page.

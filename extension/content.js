@@ -14,7 +14,7 @@
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.2-reading-tools-r29';
+    '1.0.3-reading-tools-r36';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
@@ -641,15 +641,16 @@ class SciPaperHighlighter {
         const regexes = [];
         
         Object.entries(categories).forEach(([key, category]) => {
+            const flags = category.caseSensitive ? 'g' : 'gi';
             const excludeRegexes = (Array.isArray(category.excludePatterns)
                 ? category.excludePatterns : [])
                 .map(pattern => {
-                    try { return new RegExp(pattern, 'gi'); } catch (_) { return null; }
+                    try { return new RegExp(pattern, flags); } catch (_) { return null; }
                 })
                 .filter(Boolean);
             if (category.isRegex) {
                 // 正则表达式模式
-                const regex = new RegExp(category.patterns[0], 'gi');
+                const regex = new RegExp(category.patterns[0], flags);
                 regexes.push({
                     regex: regex,
                     category: key,
@@ -6222,12 +6223,9 @@ let currentManualCategories = [];
 let currentManualActiveCategories = [];
 let currentManualAnalysisModes = [];
 let currentManualAnalysisModeId = '';
+let pendingManualModeChoice = null;
 let currentManualPreparedAnalysisModeId = '';
-let currentManualSelectionActions = [];
 let manualSelectionAutoRead;
-let currentManualSelectionProfileId = '';
-let currentManualSelectionWebSearchEnabled = false;
-let currentManualSelectionWebSearchSupported = false;
 let currentManualUnresolved = [];
 let currentManualSelection = null;
 let currentManualSelectionUi = null;
@@ -6241,6 +6239,7 @@ let manualPreparePromise = null;
 let manualPreparedHref = '';
 let manualStatusTimer = null;
 let manualPointerSelecting = false;
+let pdfPick = null;
 let manualSelectionPointerCompletion = null;
 let manualPointerGesture = null;
 let manualSelectionDismissalGesture = null;
@@ -6774,13 +6773,12 @@ function getManualDocumentInputAndBlocks({forceRefresh = false} = {}) {
     };
 }
 
-async function sendManualMessage(message, options = {}) {
+async function sendManualMessage(message) {
     sendManualMessage.restoreOperationSequence =
         (sendManualMessage.restoreOperationSequence || 0) + 1;
     sendManualMessage.restorePendingOperations =
         (sendManualMessage.restorePendingOperations || 0) + 1;
     try {
-        if (message?.type === 'LLM_ASK_SELECTION') return await sendSelectionMessageWithCheckpoint(message, options);
         if (['ANNOTATION_UPSERT', 'ANNOTATION_UPDATE', 'ANNOTATION_REANCHOR'].includes(message?.type) &&
             message.annotation?.sourceType !== 'regex') await admitArticleWorkspacePersistence();
         const response = await chrome.runtime.sendMessage(message);
@@ -6821,19 +6819,7 @@ function applyManualAnalysisSettings(publicState = {}, { prepared = false } = {}
     const toolbarSettings = ManualAnnotationUiHelpers.resolveManualToolbarSettings(publicState);
     currentManualCategories = uniqueManualCategories(toolbarSettings.categories);
     currentManualAnalysisModes = toolbarSettings.modes;
-    currentManualAnalysisModeId = toolbarSettings.selectedModeId;
-    currentManualSelectionActions = SciLLM.normalizeSelectionActions?.(
-        (SciLLM.localizeBuiltinSettings?.(publicState?.settings || {}, publicState?.settings?.language)
-            || publicState?.settings)?.selectionLlmActions
-    ) || [];
-    const selectionPolicy = publicState?.settings?.taskPolicies?.selection_chat || {};
-    currentManualSelectionProfileId = String(selectionPolicy.mode === 'profile'
-        ? selectionPolicy.profileId || '' : publicState?.settings?.globalProfileId || '');
-    const selectionProfile = publicState?.settings?.profiles?.[currentManualSelectionProfileId];
-    const selectionConfig = { ...selectionProfile?.config };
-    selectionConfig.model = SciLLM.taskModelForProfile?.(selectionPolicy, selectionProfile, currentManualSelectionProfileId) || selectionConfig.model;
-    currentManualSelectionWebSearchSupported = SciLLM.supportsTaskWebSearch?.(selectionProfile?.providerId, selectionConfig, 'selection_chat') === true;
-    currentManualSelectionWebSearchEnabled = currentManualSelectionWebSearchSupported && selectionPolicy.webSearchEnabled === true;
+    currentManualAnalysisModeId = pendingManualModeChoice?.id || toolbarSettings.selectedModeId;
     currentManualActiveCategories = manualCategoriesForAnalysisMode(
         currentManualAnalysisModeId
     );
@@ -6855,12 +6841,7 @@ async function refreshManualAnalysisSettings() {
     try {
         const publicState = await sendManualMessage({ type: 'LLM_GET_SETTINGS' });
         applyManualAnalysisSettings(publicState);
-        if (currentManualSelection?.anchor) {
-            showManualSelectionToolbar({
-                ...currentManualSelection,
-                manualAnalysisModeId: currentManualAnalysisModeId
-            });
-        }
+        currentManualSelectionUi?.syncReadingMode?.();
     } catch (_) {
         // Keep the last valid mode and categories while settings are being rewritten.
     }
@@ -6966,10 +6947,7 @@ function freezeManualDocumentInteraction({ preserveReadOnly = false } = {}) {
 }
 
 function pastelManualColor(color) {
-    const value = /^#[0-9a-f]{6}$/i.test(String(color || '')) ? color.slice(1) : 'F2D978';
-    const channels = [0, 2, 4].map(index => parseInt(value.slice(index, index + 2), 16));
-    const mixed = channels.map(channel => Math.round(channel * 0.42 + 255 * 0.58));
-    return `rgb(${mixed.join(', ')})`;
+    return SciLLM.manualHighlightColor(color);
 }
 
 function manualAnnotationById(annotationId) {
@@ -7067,19 +7045,20 @@ function renderManualAnnotation(annotation, location) {
     const range = document.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
-    const mark = document.createElement('mark');
-    mark.className = 'sci-manual-highlight';
+    const noteOnly = annotation.categoryId === null;
+    const mark = document.createElement(noteOnly ? 'span' : 'mark');
+    mark.className = noteOnly ? 'sci-manual-highlight sci-note-only' : 'sci-manual-highlight';
     if (annotation.sourceType === 'regex') mark.classList.add('sci-automatic-annotation');
     if (annotation.sourceType === 'semantic') mark.classList.add(
         'sci-automatic-annotation', 'sci-semantic-annotation'
     );
     mark.dataset.annotationId = annotation.annotationId;
-    mark.dataset.categoryId = annotation.categoryId;
-    mark.dataset.categoryName = annotation.categorySnapshot?.name || annotation.categoryId;
+    mark.dataset.categoryId = annotation.categoryId || '';
+    mark.dataset.categoryName = annotation.categorySnapshot?.name || readerInterfaceText('仅备注');
     mark.dataset.categoryColor = annotation.categorySnapshot?.color || '';
     mark.dataset.source = annotation.sourceType || 'manual';
     mark.dataset.sourceQuery = String(annotation.sourceQuery || '');
-    mark.style.setProperty('--sci-manual-color', pastelManualColor(annotation.categorySnapshot?.color));
+    mark.style.setProperty('--sci-manual-color', noteOnly ? 'transparent' : pastelManualColor(annotation.categorySnapshot?.color));
     mark.style.setProperty(
         '--sci-annotation-color',
         annotation.categorySnapshot?.color || '#2F80ED'
@@ -7087,7 +7066,7 @@ function renderManualAnnotation(annotation, location) {
     mark.tabIndex = 0;
     mark.setAttribute('role', 'button');
     mark.setAttribute('aria-label',
-        `${annotation.categorySnapshot?.name || '手动'}高亮：${annotation.quote.slice(0, 100)}。按回车编辑`
+        `${noteOnly ? readerInterfaceText('仅备注') : (annotation.categorySnapshot?.name || '手动') + '高亮'}：${annotation.quote.slice(0, 100)}。按回车编辑`
     );
     mark.addEventListener('click', event => {
         event.preventDefault();
@@ -7101,6 +7080,7 @@ function renderManualAnnotation(annotation, location) {
         showHighlightContextPopover(mark);
     });
     mark.addEventListener('mouseenter', () => {
+        if (noteOnly) return;
         highlighter.showTooltip(mark, {
             name: annotation.categorySnapshot?.name || annotation.categoryId,
             color: annotation.categorySnapshot?.color || '#F2D978',
@@ -7723,7 +7703,6 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
     abbreviationInput.type = 'text';
     abbreviationInput.maxLength = 30;
     abbreviationInput.value = draft.abbreviation;
-    abbreviationInput.placeholder = '例如 TNF';
     abbreviationInput.setAttribute('aria-label', '手动缩写');
     abbreviationLabel.appendChild(abbreviationInput);
     const fullNameLabel = document.createElement('label');
@@ -7801,12 +7780,12 @@ function releaseSelectionAfterManualAction() {
     clearManualBrowserSelection();
 }
 
-async function saveManualAnnotation(annotation, { openNote = false, expectedUpdatedAt } = {}) {
+async function saveManualAnnotation(annotation, { openNote = false, expectedUpdatedAt, selectionMembers } = {}) {
     const documentId = currentManualDocument?.documentId;
     if (!documentId) return null;
     const response = await sendManualMessage({
         type: 'ANNOTATION_UPSERT',
-        documentId, annotation, expectedUpdatedAt
+        documentId, annotation, expectedUpdatedAt, selectionMembers
     });
     if (currentManualDocument?.documentId !== documentId) return null;
     updateCurrentManualRecord(response.record);
@@ -7962,28 +7941,10 @@ async function createManualAnnotation(category, openNote = false) {
         createdAt: timestamp,
         updatedAt: timestamp
     }));
-    const savedIds = [];
     try {
-        for (let index = 0; index < annotations.length; index += 1) {
-            await saveManualAnnotation(annotations[index], {
-                openNote: openNote && index === annotations.length - 1
-            });
-            savedIds.push(annotations[index].annotationId);
-        }
+        await saveManualAnnotation(annotations[0], {openNote, selectionMembers:selectionGroupId
+            ? annotations.map(annotation => ({annotation})) : undefined});
     } catch (error) {
-        for (const annotationId of savedIds.reverse()) {
-            try {
-                const response = await sendManualMessage({
-                    type: 'ANNOTATION_DELETE',
-                    documentId: currentManualDocument?.documentId,
-                    annotationId
-                });
-                updateCurrentManualRecord(response.record);
-                restoreManualAnnotations(currentManualDocument.record.annotations);
-            } catch (_) {
-                // Preserve the original failure; a later reload reconciles the saved record.
-            }
-        }
         showManualStatus(error.message, 'error');
     } finally {
         releaseSelectionAfterManualAction();
@@ -8022,7 +7983,7 @@ function appendUnresolvedManualList(toolbar) {
         panel.replaceChildren();
         const page = currentManualUnresolved.slice(offset, offset + MANUAL_UNRESOLVED_RENDER_LIMIT);
         page.forEach(annotation => {
-            const categoryName = annotation.categorySnapshot?.name || '未分类';
+            const categoryName = annotation.categoryId === null ? readerInterfaceText('仅备注') : annotation.categorySnapshot?.name || '未分类';
             const button = makeManualButton('', 'sci-manual-unresolved-item');
             const summary = document.createElement('span');
             summary.className = 'sci-manual-unresolved-summary';
@@ -8150,75 +8111,17 @@ async function appendManualFixedPhrase(categoryId, listType, descriptor, control
     }
 }
 
-async function runManualSelectionLlmAction(action, descriptor, controls = []) {
-    const prompt = SciLLM.compileSelectionActionPrompt?.(action, descriptor?.text || '');
-    if (!prompt) {
-        showManualStatus('所选文段为空，无法发送到全文问答。', 'error');
-        return;
-    }
-    if (!currentManualSelectionProfileId) {
-        showManualStatus('请先在插件设置中配置全文问答模型。', 'error');
-        return;
-    }
-    controls.forEach(control => { control.disabled = true; });
-    try {
-        let selectionEvidence = null;
-        const pdfAnchor = descriptor?.anchor?.pdfAnchor;
-        if (pdfAnchor) {
-            const pdfSegments = (Array.isArray(descriptor?.anchorSegments) &&
-                descriptor.anchorSegments.length
-                ? descriptor.anchorSegments
-                : [{ anchor: descriptor.anchor }]).map(segment => ({
-                text: String(segment?.anchor?.quote || ''),
-                pageNumber: Number(segment?.anchor?.pdfAnchor?.pageNumber) || 0,
-                contextHash: String(segment?.anchor?.pdfAnchor?.contextHash || ''),
-                documentHash: String(segment?.anchor?.pdfAnchor?.documentHash || ''),
-                documentGeneration: descriptor?.pdfDocumentGeneration,
-                selectionGeneration: descriptor?.pdfSelectionGeneration
-            }));
-            const selectionInput = pdfSegments.length > 1 ? {
-                documentHash: pdfAnchor.documentHash,
-                documentGeneration: descriptor?.pdfDocumentGeneration,
-                selectionGeneration: descriptor?.pdfSelectionGeneration,
-                segments: pdfSegments
-            } : pdfSegments[0];
-            selectionEvidence = await SciLLM.prepareNativePdfSelectionEvidence({
-                selection: selectionInput,
-                ensurePageIndexed: (pageNumber, expected) =>
-                    globalThis.__brevessPdfReaderBridge?.command?.(
-                        'ensurePageIndexed', pageNumber, expected
-                    ),
-                getNativeDocument: () => globalThis.__brevessNativePdfDocument
-            });
-            selectionEvidence = upgradePreparedPdfSelectionEvidence(selectionEvidence);
-            extractCurrentArticleStructure({ forceRefresh: true });
-        }
-        await askArticleWithLLM(prompt, currentManualSelectionProfileId, {
-            selectionEvidence
-        });
-        chrome.runtime.sendMessage({
-            type: 'ARTICLE_CHAT_OPEN_REQUESTED',
-            actionId: String(action?.id || '')
-        }).catch(() => undefined);
-        releaseSelectionAfterManualAction();
-        showManualStatus(`已发送“${action?.name || '分析'}”到全文问答。`, 'success');
-    } catch (error) {
-        controls.forEach(control => { control.disabled = false; });
-        showManualStatus(`发送到全文问答失败：${error.message}`, 'error');
-    }
-}
-
 async function saveSelectionSurfaceAnnotations(surface, category, note) {
-    if (!surface.canMutate() || !category) throw new Error('页面正文已变化或标注尚未就绪，请重新选择文字');
+    if (!surface.canMutate()) throw new Error('页面正文已变化或标注尚未就绪，请重新选择文字');
     const descriptor = surface.descriptor;
     if (descriptor.paperRow) {
         const row = descriptor.paperRow;
         const record = await crossFormatNoteAction('edit', row, { note,
-            ...(category.categoryId !== row.source.categoryId ? { categoryId:category.categoryId } : {}) });
+            ...(category && category.categoryId !== row.source.categoryId ? { categoryId:category.categoryId } : {}) });
         const updated = record?.annotations.find(item => item.annotationId === row.annotationId);
         if (!updated || !surface.current()) throw Error('当前文献已变化');
         descriptor.paperRow = { ...row, source:{...row.source,...updated}, text:updated.note };
-        surface.annotations = [updated];
+        surface.annotations = SciLLM.selectionGroupMembers(record.annotations, updated);
         return;
     }
     const segments = descriptor.anchorSegments?.length
@@ -8234,18 +8137,16 @@ async function saveSelectionSurfaceAnnotations(surface, category, note) {
             status: 'located', createdAt: now
         }));
     }
-    // Retain these IDs on partial failure: retry updates the same anchors, never duplicates them.
-    for (const annotation of surface.annotations) {
-        if (!surface.validSource()) throw new Error('页面正文已变化，请重新选择文字');
-        const input = { ...annotation,
-            categoryId: category.categoryId,
-            categorySnapshot: { name: category.name, color: category.color },
-            note, updatedAt: now
-        };
-        const saved = await saveManualAnnotation(input, { expectedUpdatedAt:annotation.updatedAt });
-        if (!saved || !surface.current()) throw new Error('当前文献已变化，已停止保存');
-        Object.assign(annotation, saved);
-    }
+    if (!surface.validSource()) throw new Error('页面正文已变化，请重新选择文字');
+    const input = { ...surface.annotations[0], categoryId: category?.categoryId ?? null,
+        categorySnapshot: category ? {name:category.name, color:category.color} : null, note, updatedAt:now };
+    const selectionMembers = input.selectionGroupId ? surface.annotations.map(annotation => ({
+        annotation, expectedUpdatedAt:annotation.updatedAt
+    })) : undefined;
+    const saved = await saveManualAnnotation(input, {expectedUpdatedAt:surface.annotations[0].updatedAt, selectionMembers});
+    if (!saved || !surface.current()) throw new Error('当前文献已变化，已停止保存');
+    surface.annotations = SciLLM.selectionGroupMembers(currentManualDocument.record.annotations, saved).map(row => ({...row}));
+
 }
 
 function manualAnnotationDraftKey(documentId, annotationId) {
@@ -8958,68 +8859,16 @@ function selectionSurfaceExistingAnnotationCurrent(descriptor) {
 
 function openManualAnnotationSurface(annotation, mark, llmMark, paperRow = null) {
     const fragment = paperRow?.location?.fragments?.[0];
+    const sourceRows = paperRow ? crossFormatLocalView.rows.filter(row => row.local && row.sourceDocumentId === paperRow.sourceDocumentId && !row.derived)
+        .map(row => row.source) : currentManualDocument?.record?.annotations || [];
+    const members = SciLLM.selectionGroupMembers(sourceRows, annotation);
     showManualSelectionToolbar({
         documentId: currentManualDocument?.documentId || '', existingAnnotation: { ...annotation },
-        text: annotation.quote || '', anchor: fragment ? { ...fragment, quote:annotation.quote } : { ...annotation },
+        existingMembers: members, text: members.map(row => row.quote).join(' ').replace(/ +([,.;:!?，。；：！？)\]])/gu,'$1') || annotation.quote || '', anchor: fragment ? { ...fragment, quote:annotation.quote } : { ...annotation },
         blockId:fragment?.blockId, openNote: true, llmMark, paperRow,
         pdfDocumentGeneration: Number(globalThis.__brevessNativePdfDocument?.documentGeneration) || 0,
         rect: mark.getBoundingClientRect(), validation: { valid: true }
     });
-}
-
-let selectionWindowCss;
-async function styleSelectionWindow(pip, toolbar) {
-    const doc = pip.document;
-    if (doc.documentElement.hasAttribute('data-brevess-selection-window')) return;
-    selectionWindowCss ||= fetch(chrome.runtime.getURL('content.css')).then(response => {
-        if (!response.ok) throw Error('无法读取划句窗口样式');
-        return response.text();
-    }).catch(error => { selectionWindowCss = null; throw error; });
-    const sheet = new pip.CSSStyleSheet();
-    sheet.replaceSync(await selectionWindowCss);
-    doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
-    const theme = getComputedStyle(toolbar);
-    for (const property of theme) {
-        if (property.startsWith('--bv-')) doc.documentElement.style.setProperty(property,theme.getPropertyValue(property));
-    }
-    doc.documentElement.lang = document.documentElement.lang || navigator.language;
-    installReadingControlModality(doc);
-    doc.title = toolbar.getAttribute('aria-label');
-    doc.documentElement.dataset.brevessSelectionWindow = '';
-}
-
-function fitSelectionWindowToScreen(pip,onTooSmall) {
-    const root=pip.document.documentElement;
-    let previous='', tooSmallSince=0;
-    function fit() {
-        if (pip.closed) return;
-        const screen=pip.screen, width=pip.innerWidth, height=pip.innerHeight;
-        if (!width || !height || !screen.availWidth || !screen.availHeight) return;
-        const border=Math.min(12,Math.max(0,(pip.outerWidth-width)/2));
-        const scale=(pip.outerWidth-2*border)/width || 1;
-        const x=pip.screenX+border, y=pip.screenY+pip.outerHeight-height*scale-border;
-        const availableX=screen.availLeft || 0, availableY=screen.availTop || 0;
-        const left=Math.max(0,Math.ceil((availableX-x)/scale)), top=Math.max(0,Math.ceil((availableY-y)/scale));
-        const right=Math.min(width,Math.floor((availableX+screen.availWidth-x)/scale));
-        const bottom=Math.min(height,Math.floor((availableY+screen.availHeight-y)/scale));
-        const visibleWidth=Math.max(0,right-left), visibleHeight=Math.max(0,bottom-top);
-        // If a native title-bar drag leaves too little space even for the pin
-        // and rail, keep the same pinned reader accessible inside the source tab.
-        if (visibleWidth<Math.min(180,width) || visibleHeight<Math.min(104,height)) {
-            tooSmallSince ||= performance.now();
-            if (performance.now()-tooSmallSince>420) {onTooSmall(); return;}
-        } else tooSmallSince=0;
-        const signature=[left,top,visibleWidth,visibleHeight].join(',');
-        if (signature===previous) return;
-        previous=signature;
-        for (const [key,value] of Object.entries({left,top,width:visibleWidth,height:visibleHeight}))
-            root.style.setProperty('--sci-window-'+key,value+'px');
-    }
-    fit();
-    pip.addEventListener('resize',fit);
-    // Browsers expose resize events but no move event for a native PiP title bar.
-    const timer=pip.setInterval(fit,100);
-    return () => {pip.clearInterval(timer);pip.removeEventListener('resize',fit);};
 }
 
 function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph, t) {
@@ -9104,7 +8953,7 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
     const modifier = event => {
         if (!pinned || !pointer || toolbar.dataset.mode !== 'translation' ||
             (event.key !== 'Control' && event.key !== 'Alt')) return;
-        if (event.key === 'Alt' && event.view !== floatingWindow && !event.isComposing) event.preventDefault();
+        if (event.key === 'Alt' && !event.isComposing) event.preventDefault();
         const next = event.ctrlKey || event.altKey;
         if (next !== sentenceMode) { sentenceMode = next; track(true); }
     };
@@ -9114,76 +8963,7 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
     document.addEventListener('pointerout',event => { if (!event.relatedTarget) leave(); },{signal});
     document.addEventListener('scroll',track,{capture:true,passive:true,signal});
     window.addEventListener('blur',leave,{signal});
-    let floatingWindow = null, windowRequest = 0, inlineResized = false, stopScreenFit = null;
-    let sourceScreenPoint;
-    function rememberSourcePoint(event) {
-        if (!event.isTrusted || event.view !== window) return;
-        sourceScreenPoint = { x: event.clientX, y: event.clientY,
-            offsetX: event.screenX - window.screenX, offsetY: event.screenY - window.screenY };
-        if (floatingWindow) floatingWindow.brevessSourceScreenPoint = sourceScreenPoint;
-    }
-    handle.addEventListener('pointerdown', rememberSourcePoint, {capture: true, signal});
-    document.addEventListener('pointerenter', event => {
-        if (floatingWindow) rememberSourcePoint(event);
-    }, {signal});
-    function restoreInline() {
-        if (!floatingWindow) return;
-        stopScreenFit?.(); stopScreenFit=null;
-        floatingWindow = null;
-        document.documentElement.append(toolbar);
-        delete toolbar.dataset.detached;
-        if (!inlineResized) delete toolbar.dataset.resized;
-    }
-    async function float(request, reused, rect) {
-        let pip;
-        try {
-            pip = reused || await window.documentPictureInPicture.requestWindow({
-                width:Math.max(250,Math.round(rect.width)), height:Math.max(180,Math.round(rect.height))
-            });
-            if (!pip || pip.closed) return;
-            await styleSelectionWindow(pip,toolbar);
-            if (!pinned || signal.aborted || request !== windowRequest) {pip.close(); return;}
-            floatingWindow = pip;
-            if (sourceScreenPoint) pip.brevessSourceScreenPoint = sourceScreenPoint;
-            inlineResized = toolbar.dataset.resized === 'true';
-            toolbar.removeAttribute('popover');
-            toolbar.dataset.detached = toolbar.dataset.resized = 'true';
-            pip.document.body.append(toolbar);
-            document.dispatchEvent(new Event('brevess:pinned-reader-window'));
-            stopScreenFit=fitSelectionWindowToScreen(pip,()=>{
-                if (floatingWindow!==pip) return;
-                restoreInline(); pip.close();
-                toolbar.setAttribute('popover','manual'); toolbar.showPopover();
-                const area=manualVisibleViewport();
-                clampManualFloating(toolbar,area.right-toolbar.offsetWidth,area.top);
-                handle.title=t('已停靠在页面边缘；拖动图钉可移动弹窗');
-                handle.setAttribute('aria-label',handle.title);
-            });
-            handle.title = t('拖动窗口标题栏可移到侧栏上方；单击图钉返回正文');
-            handle.setAttribute('aria-label',handle.title);
-            pip.addEventListener('pagehide',() => {
-                if (floatingWindow !== pip) return;
-                restoreInline();
-                setPin(false);
-            },{once:true,signal});
-            pip.addEventListener('keydown',modifier,{capture:true,signal});
-            pip.addEventListener('keyup',modifier,{capture:true,signal});
-        } catch (_) {
-            if (pip && !pip.closed) pip.close();
-            if (pinned && !signal.aborted && request === windowRequest) {
-                handle.title = t('当前页面使用页内固定，拖动图钉可移动弹窗');
-                handle.setAttribute('aria-label',handle.title);
-            }
-        }
-    }
-    function setPin(value, reused = null, fromGesture = false) {
-        const request = ++windowRequest;
-        const returning = !value && !!floatingWindow;
-        if (!value && floatingWindow) {
-            const pip = floatingWindow;
-            restoreInline();
-            pip.close();
-        }
+    function setPin(value) {
         pinned = value;
         const rect = toolbar.getBoundingClientRect();
         if (pinned) {
@@ -9199,12 +8979,9 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
         handle.setAttribute('aria-label',handle.title);
         glyph.setAttribute('d', pinned ? pinPath : movePath);
         clampManualFloating(toolbar,rect.left,rect.top); onPin(pinned);
-        if (returning) handle.focus({preventScroll:true});
-        if (pinned && (reused || (fromGesture && window.documentPictureInPicture && window === window.top))) {
-            void float(request,reused,rect);
-        }
+        handle.focus({preventScroll:true});
     }
-    const disposeDrag = bindManualFloatingDrag(toolbar, handle, () => setPin(!pinned,null,true));
+    const disposeDrag = bindManualFloatingDrag(toolbar, handle, () => setPin(!pinned));
     handle.setAttribute('aria-pressed','false');
     handle.title = t('单击固定后可悬停翻译文段，拖动可移动弹窗'); handle.setAttribute('aria-label',handle.title);
     toolbar.addEventListener('wheel',event => {
@@ -9239,15 +9016,8 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
         event.preventDefault(); event.stopPropagation();
         const rect=toolbar.getBoundingClientRect(); changeSize(rect.width+axis[0],rect.height+axis[1]);
     },{signal});
-    return {reset, setPin, get floatingWindow() {return floatingWindow;}, dispose({keepFloatingWindow = false} = {}) {
-        reset(); controller.abort(); disposeDrag(); windowRequest++;
-        if (floatingWindow) {
-            stopScreenFit?.(); stopScreenFit=null;
-            toolbar.remove();
-            if (!keepFloatingWindow) floatingWindow.close();
-            floatingWindow = null;
-        }
-    }};
+    return {reset, setPin, dispose() { reset(); controller.abort(); disposeDrag(); }};
+
 }
 
 function manualSelectionOpeningPolicy(descriptor, language, pinnedMode, rebind) {
@@ -9257,27 +9027,198 @@ function manualSelectionOpeningPolicy(descriptor, language, pinnedMode, rebind) 
     if (descriptor.readOnly && !descriptor.pendingAnnotation) mode = 'translation';
     else if (descriptor.openNote) mode = 'note';
     else if (rebind) mode = 'addition';
-    else if (pinnedMode) mode = pinnedMode;
+    else if (['translation', 'note', 'addition'].includes(pinnedMode)) mode = pinnedMode;
     else mode = !/^en(?:-|$)/i.test(language) && /\p{Script=Latin}/u.test(text.normalize('NFKC')) ? 'translation' : 'note';
     return { mode, translationAllowed: true };
 }
 
+// A reader owns its pending quote until the selection is dismissed or submitted.
+let articleChatReadingSelection = null;
+
+function readingQuoteDocumentKey() {
+    return globalThis.__brevessNativePdfDocument?.structure?.documentHash ||
+        'web-' + SciLLM.stableHash(contentNavigationIdentity(effectiveArticlePageUrl()));
+}
+
+function readingQuoteRangeAnchor(range, projections) {
+    const start = manualElementForNode(range.startContainer);
+    if (!start) return null;
+    const layer = start.closest('.pdf-native-text-layer');
+    if (layer) {
+        let projection = projections.get(layer);
+        if (!projection) {
+            projection = SciLLM.readPdfTextProjection(layer);
+            projections.set(layer,projection);
+        }
+        const offsets = SciLLM.pdfProjectionSelectionOffsets(projection, range);
+        if (!offsets) return null;
+        const end = offsets.endOffset;
+        return {page:Number(layer.dataset.pdfPageNumber), start:offsets.startOffset, end,
+            fragment:projection.text.slice(offsets.startOffset,end), paragraphId:'pdf-page-'+layer.dataset.pdfPageNumber};
+    }
+    const common = manualElementForNode(range.commonAncestorContainer);
+    const block = common?.closest('[data-sci-llm-paragraph-id],p,li,figcaption,td,th,h1,h2,h3,h4,h5,h6,blockquote') || common;
+    if (!block) return null;
+    const fragment = range.toString();
+    if (!fragment) return null;
+    const prefix = document.createRange();
+    prefix.selectNodeContents(block); prefix.setEnd(range.startContainer,range.startOffset);
+    const indices = [];
+    for (let el=block; el && el!==document.documentElement && el.parentElement; el=el.parentElement) {
+        indices.unshift(Array.prototype.indexOf.call(el.parentElement.children,el));
+    }
+    return {paragraphId:block.closest('[data-sci-llm-paragraph-id]')?.dataset.sciLlmParagraphId || '',
+        path:indices, start:prefix.toString().length, fragment};
+}
+
+function stageArticleChatReadingSelection(descriptor) {
+    const ranges = descriptor.sourceRanges?.length ? descriptor.sourceRanges :
+        descriptor.selectionRange ? [descriptor.selectionRange] : [];
+    const text = String(descriptor.text || '').trim();
+    if (!ranges.length || !text || descriptor.existingAnnotation) return;
+    const key = readingQuoteDocumentKey();
+    const first = ranges[0];
+    if (articleChatReadingSelection?.quote.documentKey===key && articleChatReadingSelection.quote.text===text &&
+        articleChatReadingSelection.ranges[0]?.compareBoundaryPoints(Range.START_TO_START,first)===0) return;
+    const tooLong = text.length > SciLLM.CHAT_READING_QUOTE_LIMIT;
+    const projections = new Map();
+    const anchors = tooLong ? [] : ranges.map(range=>readingQuoteRangeAnchor(range, projections)).filter(Boolean);
+    const quote = {id:automaticAnnotationId('quote'), documentKey:key, text:tooLong ? '' : text, tooLong,
+        anchor:anchors[0] || null, ...(anchors.length>1 ? {additionalAnchors:anchors.slice(1)} : {})};
+    articleChatReadingSelection = {quote, ranges:ranges.map(range=>range.cloneRange()), sourceCurrent:descriptor.sourceCurrent};
+    notifyArticleChatReadingSelection();
+}
+
+function notifyArticleChatReadingSelection() {
+    void chrome.runtime.sendMessage({type:'ARTICLE_CHAT_READING_SELECTION_CHANGED'}).catch(()=>{});
+}
+
+function currentReadingQuote(id) {
+    const quote=articleChatReadingSelection?.quote;
+    if (!quote || quote.documentKey!==readingQuoteDocumentKey() || (id && id!==quote.id)) return null;
+    return quote;
+}
+
+function submittedReadingQuote(id) {
+    if (!id) return null;
+    const quote=currentReadingQuote(id);
+    if (!quote || quote.tooLong) throw new Error('划句引用已变化或超出长度，请重新选择原文。');
+    return SciLLM.normalizeChatReadingQuote(quote);
+}
+
+function clearReadingQuote(id) {
+    if (id && articleChatReadingSelection?.quote.id===id) {
+        articleChatReadingSelection=null;
+        notifyArticleChatReadingSelection();
+    }
+}
+
+function resolveReadingQuoteRange(anchor, documentKey, projections) {
+    if (!anchor?.fragment) return null;
+    if (anchor.page) {
+        const page = globalThis.__brevessPdfReaderBridge?.command?.('getPageProjection', anchor.page);
+        if (page?.documentHash !== documentKey || !page?.textLayer?.isConnected) return null;
+        let projection = projections.get(page.textLayer);
+        if (!projection) {
+            projection = SciLLM.readPdfTextProjection(page.textLayer);
+            projections.set(page.textLayer, projection);
+        }
+        return SciLLM.pdfProjectionRange(projection, {start:anchor.start, end:anchor.end, quote:anchor.fragment}, document);
+    }
+    const byId = anchor.paragraphId && findManualBlockElement(anchor.paragraphId);
+    const byPath = anchor.path?.reduce((parent,index)=>parent?.children[index], document.documentElement);
+    for (const block of new Set([byId, byPath])) {
+        if (!block) continue;
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        const text = nodes.map(node=>node.data).join('');
+        let at = anchor.start;
+        if (text.slice(at, at + anchor.fragment.length) !== anchor.fragment) {
+            at = text.indexOf(anchor.fragment);
+            if (at < 0 || at !== text.lastIndexOf(anchor.fragment)) continue;
+        }
+        const from = locateArticleSourceTextOffset(nodes, at, true);
+        const to = locateArticleSourceTextOffset(nodes, at + anchor.fragment.length, false);
+        if (from && to) {
+            const range = document.createRange();
+            range.setStart(from.node, from.offset);
+            range.setEnd(to.node, to.offset);
+            return range;
+        }
+    }
+    return null;
+}
+
+let readingQuoteFocusSequence = 0;
+async function focusReadingQuote(quote) {
+    if (!quote || quote.documentKey !== readingQuoteDocumentKey()) return false;
+    const sequence = ++readingQuoteFocusSequence;
+    const current = () => sequence === readingQuoteFocusSequence && quote.documentKey === readingQuoteDocumentKey();
+    const live = articleChatReadingSelection?.quote.id === quote.id ? articleChatReadingSelection : null;
+    if (quote.anchor?.page) await globalThis.__brevessNativePdfDocument?.focusPage(quote.anchor.page);
+    if (!current()) return false;
+    const anchors = [quote.anchor, ...(quote.additionalAnchors || [])];
+    const projections = new Map();
+    const resolve = anchor => resolveReadingQuoteRange(anchor, quote.documentKey, projections);
+    const liveRanges = live?.ranges.every(range=>range.startContainer.isConnected && range.endContainer.isConnected) &&
+        (!live.sourceCurrent || live.sourceCurrent()) ? live.ranges : null;
+    let first = liveRanges?.[0] || resolve(anchors[0]);
+    if (!first && quote.anchor?.page) {
+        first = await new Promise(done=>{
+            const finish = range => {
+                clearTimeout(timeout);
+                document.removeEventListener('brevess:pdf-page-rendered', rendered);
+                done(range);
+            };
+            const rendered = () => {
+                const range = current() && resolve(anchors[0]);
+                if (range || !current()) finish(range);
+            };
+            const timeout = setTimeout(()=>finish(null),3500);
+            document.addEventListener('brevess:pdf-page-rendered', rendered);
+            rendered();
+        });
+    }
+    if (!current() || !first || first.collapsed) return false;
+    const rest = liveRanges ? liveRanges.slice(1) : anchors.slice(1).map(resolve).filter(Boolean);
+    const source = manualElementForNode(first.startContainer);
+    source.scrollIntoView({block:'center', inline:'nearest'});
+    return highlightArticleSourceRange(source, first, false, rest);
+}
+
 function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) {
+    if (currentManualSelectionUi?.dismissPending) {
+        currentManualSelectionUi.nextSelection = {descriptor, event:selectionEvent};
+        return;
+    }
     const selectionInterfaceLanguage=SciLLM.getInterfaceLanguage?.() ||
         (typeof llmPresentationState === 'undefined' ? 'zh-CN' : llmPresentationState.language || 'zh-CN');
     const translateUi = value => selectionInterfaceLanguage === 'en' ?
         SciLLM.translateInterfaceText?.(String(value || ''),selectionInterfaceLanguage) || String(value || '') : String(value || '');
     const previousPin = currentManualSelectionUi?.pinnedLayout?.();
-    closeManualSelectionToolbar({keepFloatingWindow:!!previousPin?.floatingWindow});
+    closeManualSelectionToolbar();
     const toolbarDescriptor = { ...descriptor,
-        manualAnalysisModeId: descriptor.manualAnalysisModeId || currentManualAnalysisModeId || '' };
+        manualAnalysisModeId: currentManualAnalysisModeId || descriptor.manualAnalysisModeId || '' };
     currentManualSelection = toolbarDescriptor;
+    stageArticleChatReadingSelection(toolbarDescriptor);
     manualUiLifecycle.retain({ selection: toolbarDescriptor });
     const ranges = descriptor.sourceRanges || (descriptor.selectionRange ? [descriptor.selectionRange] : []);
     const selectionMark = ranges.length && globalThis.Highlight && globalThis.CSS?.highlights
         ? new Highlight(...ranges) : null;
+    const retainedLayers = new Set();
+    for (const range of ranges) {
+        for (const node of [range.startContainer,range.endContainer]) {
+            const layer=pdfPickerLayer(node);
+            if (layer) { layer.classList.add('brevess-pdf-toolbar-source'); retainedLayers.add(layer); }
+        }
+    }
     const markName = 'brevess-active-selection';
-    if (selectionMark) { selectionMark.priority = -2; CSS.highlights.set(markName, selectionMark); }
+    if (selectionMark) {
+        selectionMark.priority = -2;
+        CSS.highlights.set(markName, selectionMark);
+        if (retainedLayers.size) refreshPdfSelectionPaint();
+    }
     // Chromium exposes a single native range even when PDF text runs across
     // columns in the DOM. Copy the full logical selection while that range owns focus.
     const copyProjectedSelection = event => {
@@ -9292,7 +9233,11 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     };
     if (ranges.length > 1) document.addEventListener('copy', copyProjectedSelection);
     const clearSelectionMark = () => {
-        if (selectionMark && CSS.highlights.get(markName) === selectionMark) CSS.highlights.delete(markName);
+        for (const layer of retainedLayers) layer.classList.remove('brevess-pdf-toolbar-source');
+        if (selectionMark && CSS.highlights.get(markName) === selectionMark) {
+            CSS.highlights.delete(markName);
+            if (retainedLayers.size) refreshPdfSelectionPaint();
+        }
         if (ranges.length > 1) document.removeEventListener('copy', copyProjectedSelection);
     };
     const toolbar = document.createElement('div');
@@ -9305,7 +9250,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const navigationIdentity = contentNavigationIdentity();
     const workspaceLifecycle = articleWorkspaceLifecycleGeneration;
     const pdfGeneration = globalThis.__brevessNativePdfDocument?.documentGeneration;
-    let epoch = 0, translationController = null, operationId = '', saving = false, speechController = null;
+    let epoch = 0, translationController = null, saving = false, speechController = null;
     let cancelAfterPaint = () => {}, unlinkTranslation, stopTranslationMeter, controls, hoverSource = null, annotationPreparation = null;
     const speechLease = Object.freeze({ selectionId: automaticAnnotationId('selection'),
         documentId: toolbarDescriptor.documentId, navigationIdentity, workspaceLifecycle });
@@ -9313,12 +9258,18 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const rebindAnnotation = !existingAnnotation && currentManualRebindId && manualAnnotationById(currentManualRebindId);
     const opening = manualSelectionOpeningPolicy(descriptor, selectionInterfaceLanguage, previousPin?.mode, rebindAnnotation);
     const draftKey = existingAnnotation && manualAnnotationDraftKey(toolbarDescriptor.paperRow?.sourceDocumentId || toolbarDescriptor.documentId, existingAnnotation.annotationId);
-    let selectedCategory = existingAnnotation ? manualCategoryById(existingAnnotation.categoryId) || {
+    let selectedCategory = existingAnnotation?.categoryId ? manualCategoryById(existingAnnotation.categoryId) || {
         categoryId: existingAnnotation.categoryId, ...existingAnnotation.categorySnapshot
     } : toolbarDescriptor.initialCategory || null;
     let savedNote = existingAnnotation?.note || '';
+    let requestedCategory = selectedCategory, colorChosen = false, hasSavedAnnotation = Boolean(existingAnnotation), saveTask;
     const surface = {
-        descriptor: toolbarDescriptor, annotations: existingAnnotation ? [{ ...existingAnnotation }] : [],
+        descriptor: toolbarDescriptor, annotations: existingAnnotation ? (toolbarDescriptor.existingMembers?.length ? toolbarDescriptor.existingMembers : [existingAnnotation]).map(row => ({...row})) : [],
+        dismissOutside,
+        syncReadingMode() {
+            toolbarDescriptor.manualAnalysisModeId=currentManualAnalysisModeId;
+            updateModes();renderCategories();
+        },
         restoreAfterLegacyClick() {
             if (toolbar.isConnected || toolbar.ownerDocument !== document || currentManualSelectionUi !== surface) return;
             document.documentElement.appendChild(toolbar);
@@ -9349,14 +9300,10 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             epoch += 1;
             translationController?.abort(); translationController = null;
             if (stopSpeech) speechController?.stop();
-            if (operationId) {
-                void chrome.runtime.sendMessage({ type: 'LLM_CONTROL_OPERATION', operationId, command: 'cancel' }).catch(() => {});
-                operationId = '';
-            }
+
         },
         pinnedLayout: () => toolbar.dataset.pinned === 'true' && {left:toolbar.style.left, top:toolbar.style.top,
-            width:toolbar.style.width, height:toolbar.style.height, font:toolbar.style.getPropertyValue('--sci-selection-font'), mode:toolbar.dataset.mode,
-            floatingWindow:controls?.floatingWindow},
+            width:toolbar.style.width, height:toolbar.style.height, font:toolbar.style.getPropertyValue('--sci-selection-font'), mode:toolbar.dataset.mode},
         dispose: options => { clearSelectionMark(); globalThis.__brevessBilingualTranslation?.releaseSelectionPreparation?.(); unlinkTranslation?.(); controls?.dispose(options); cancelAfterPaint(); surface.cancelTasks(); speechController?.destroy(); clearInterval(leaseTimer); }
     };
     currentManualSelectionUi = surface;
@@ -9531,7 +9478,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const panes = {}, tabs = {};
     for (const [mode, label, icon] of [
         ['translation', '本地翻译', 'translate'], ['note', '手写备注', 'note-pencil'],
-        ['ai', 'AI 解读', 'magnifying-glass'], ['addition', '规则与缩略词', '']
+        ['addition', '缩略词表与高亮规则', 'glossary']
     ]) {
         const pane = node('section', 'sci-selection-pane');
         pane.id = 'sci-selection-pane-' + mode; pane.setAttribute('role', 'tabpanel');
@@ -9540,7 +9487,8 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         tab.id = 'sci-selection-tab-' + mode; tab.dataset.selectionMode = mode;
         tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', pane.id);
         pane.setAttribute('aria-labelledby', tab.id);
-        if (icon) {
+        if (icon === 'glossary') tab.appendChild(SciLLM.createGlossaryIcon(document, 18));
+        else {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
             svg.setAttribute('width', '18'); svg.setAttribute('height', '18');
@@ -9548,12 +9496,10 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', {
                 translate: 'M3 5h12M9 2v3M12 5c-1 6-4 9-9 11M5 8c2 4 5 6 9 8m0 5 4-11 4 11m-7-3h6',
-                'note-pencil': 'M13 3H4v18h16V11M8 17h8m-4-8 6-6 3 3-6 6-4 1 1-4Z',
-                'magnifying-glass': 'M15 15l6 6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z'
+                'note-pencil': 'M13 3H4v18h16V11M8 17h8m-4-8 6-6 3 3-6 6-4 1 1-4Z'
             }[icon]);
             svg.appendChild(path); tab.appendChild(svg);
         }
-        else { const letter = node('span', 'side-panel-tool-letter', 'A'); letter.setAttribute('aria-hidden', 'true'); tab.append(letter); }
         tabs[mode] = tab; rail.appendChild(tab);
         if (mode === 'translation' && !opening.translationAllowed) tab.disabled = true;
         if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation && mode !== 'translation') tab.disabled = true;
@@ -9566,20 +9512,12 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const translate = button('重新翻译', 'sci-selection-translate');
     translate.hidden = true;
     const translateHint = node('p', 'sci-selection-hint', '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
-    const chooseAiTranslation = button('切换到 AI 翻译', 'sci-selection-choose-ai-translation');
-    chooseAiTranslation.hidden = true;
-    chooseAiTranslation.addEventListener('click', () => {
-        if (!surface.validSource() || !actions.some(action => action.id === 'translate')) return;
-        switchMode('ai');
-        actionSelect.value = 'translate'; selectPrompt(); web.checked = false;
-        runAi.focus({ preventScroll: true });
-    });
     const meter = node('div', 'sci-selection-progress'), meterLabel = node('span'), meterDetail = node('span');
     const track = document.createElement('progress'); track.max = 1;
     const meterLine = node('div', 'sci-selection-progress-line');
     meterLabel.setAttribute('role','status');
     meterLine.append(meterLabel, meterDetail); meter.append(meterLine, track); meter.hidden = true;
-    panes.translation.append(translationResult, meter, translateHint, translate, chooseAiTranslation);
+    panes.translation.append(translationResult, meter, translateHint, translate);
     const resize = button('', 'sci-selection-resize', '拖动或用方向键调整宽高，Ctrl / Option 加滚轮可调整字号');
     toolbar.append(resize);
     const sourceApi = globalThis.BrevessTranslationSource;
@@ -9601,7 +9539,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     }
     let selectedProjection = toolbarDescriptor.selectionProjection;
     const runTranslation = async () => {
-        if (!opening.translationAllowed) return;
+        if (!opening.translationAllowed && !hoverSource) return;
         if (translationController) return;
         const reading = hoverSource;
         const valid = () => reading ? surface.current() && reading === hoverSource && reading.element.isConnected && (!reading.isCurrent || reading.isCurrent()) &&
@@ -9626,7 +9564,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             unlinkTranslation = adapter.linkSelectionTranslation?.(translationResult, source,
                 () => valid() && ticket === epoch && toolbar.dataset.mode === 'translation', sourceEnd, sentenceBreaks);
         }
-        translate.hidden = true; translateHint.hidden = true; chooseAiTranslation.hidden = true;
+        translate.hidden = true; translateHint.hidden = true;
         translate.disabled = true; translate.setAttribute('aria-busy', 'true');
         translationResult.replaceChildren();
         const translationStartedAt = Date.now();
@@ -9697,8 +9635,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
                 translateHint.textContent = translateUi(unavailable
                     ? '可在浏览器右键菜单中翻译选区，或稍后重试本地翻译。'
                     : '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
-                chooseAiTranslation.hidden = !unavailable || (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation) || !currentManualSelectionProfileId ||
-                    !actions.some(action => action.id === 'translate');
+
             }
         } finally {
             stopMeter();
@@ -9724,49 +9661,51 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         if (!draftKey) return;
         manualAnnotationDrafts.set(draftKey, { note: note.value, sourceIdentity: manualAnnotationSourceIdentity(existingAnnotation) });
     });
-    const noteHint = node('p', 'sci-selection-hint', toolbarDescriptor.translationSelection
-        ? '备注会关联到译句对应的原文。' : '备注随所选原文保存；未选颜色时使用当前情境第一个类别。');
-    const save = button('保存', 'sci-selection-save');
-    const noteFooter = node('div', 'sci-selection-note-footer'); noteFooter.append(save);
+    async function deleteSelectedAnnotations() {
+        if (toolbarDescriptor.paperRow) {
+            await crossFormatNoteAction('delete', toolbarDescriptor.paperRow);
+            surface.annotations = [];
+        } else {
+            if (!surface.current()) throw new Error('当前文献已变化');
+            const item = surface.annotations[0];
+            if (item && manualAnnotationById(item.annotationId)) {
+                const response = await sendManualMessage({type:'ANNOTATION_DELETE', documentId:toolbarDescriptor.documentId,
+                    annotationId:item.annotationId, expectedUpdatedAt:item.updatedAt, selectionMembers:item.selectionGroupId
+                        ? surface.annotations.map(row => ({id:row.annotationId, version:row.updatedAt})) : undefined});
+                if (currentManualDocument?.documentId !== toolbarDescriptor.documentId ||
+                    articleWorkspaceLifecycleGeneration !== workspaceLifecycle || contentNavigationIdentity() !== navigationIdentity) return;
+                updateCurrentManualRecord(response.record);
+                restoreManualAnnotations(currentManualDocument.record.annotations); scheduleCurrentArticleArchiveSave();
+            }
+            surface.annotations = [];
+        }
+        if (draftKey) manualAnnotationDrafts.delete(draftKey);
+    }
     if (existingAnnotation) {
-        const quote = node('blockquote', 'sci-selection-note-quote'); quote.textContent = existingAnnotation.quote || '';
+        const quote = node('blockquote', 'sci-selection-note-quote'); quote.textContent = toolbarDescriptor.text || existingAnnotation.quote || '';
             quote.setAttribute('translate', 'no');
-        const categoryLabel = node('div', 'sci-selection-note-category');
-        categoryLabel.textContent = selectedCategory.name || selectedCategory.categoryId;
-        panes.note.append(quote, categoryLabel);
+        const meta = node('div', 'sci-selection-note-meta');
+        const categoryLabel = node('span', 'sci-selection-note-category');
+        categoryLabel.textContent = selectedCategory?.name || translateUi('仅备注');
         const remove = button('删除标注', 'sci-selection-delete');
         remove.addEventListener('click', async event => {
             if (!event.isTrusted) return;
-            if (saving || !surface.validSource()) return;
-            saving = true; remove.disabled = true; save.disabled = true;
+            if (saving || surface.dismissPending || !surface.validSource()) return;
+            saving = true; remove.disabled = true;
             try {
-                if (toolbarDescriptor.paperRow) {
-                    await crossFormatNoteAction('delete', toolbarDescriptor.paperRow);
-                    manualAnnotationDrafts.delete(draftKey);
-                    if (surface.current()) closeManualSelectionToolbar();
-                    return;
-                }
-                const response = await sendManualMessage({ type: 'ANNOTATION_DELETE',
-                    documentId: toolbarDescriptor.documentId, annotationId: existingAnnotation.annotationId,
-                    expectedUpdatedAt:surface.annotations[0].updatedAt });
-                // A durable ACK belongs to the document, not the transient editor.
-                // Closing/replacing the surface must not leave a deleted mark locally.
-                if (currentManualDocument?.documentId !== toolbarDescriptor.documentId ||
-                    articleWorkspaceLifecycleGeneration !== workspaceLifecycle ||
-                    contentNavigationIdentity() !== navigationIdentity) return;
-                manualAnnotationDrafts.delete(draftKey);
-                updateCurrentManualRecord(response.record);
-                if (surface.current() || currentManualSelectionUi?.descriptor.existingAnnotation?.annotationId ===
-                    existingAnnotation.annotationId) closeManualSelectionToolbar();
-                restoreManualAnnotations(currentManualDocument.record.annotations); scheduleCurrentArticleArchiveSave();
+                await deleteSelectedAnnotations();
+                if (surface.current() || (currentManualDocument?.documentId === toolbarDescriptor.documentId &&
+                    currentManualSelectionUi?.descriptor.existingAnnotation?.annotationId === existingAnnotation.annotationId)) closeManualSelectionToolbar();
                 showManualStatus('手动标注已删除', 'success');
             } catch (error) { announce('删除失败：' + error.message, true, 'note'); }
-            finally { saving = false; remove.disabled = false; save.disabled = false; }
+            finally { saving = false; remove.disabled = false; }
         });
-        noteFooter.append(remove);
+        meta.append(categoryLabel, remove); panes.note.append(quote, meta);
     }
     const noteSharing = node('div', 'sci-selection-note-sharing-controls');
-    panes.note.append(SciLLM.privateTextField(note), noteHint, noteFooter, noteSharing);
+    panes.note.append(SciLLM.privateTextField(note));
+    if (toolbarDescriptor.translationSelection) panes.note.append(node('p', 'sci-selection-hint', '点击弹窗外即可将备注保存到对应原文。'));
+    panes.note.append(noteSharing);
     appendManualNoteSharingControls(noteSharing, surface, note, announce, translateUi);
     const prepareAnnotation = () => {
         if (!toolbarDescriptor.pendingAnnotation) return Promise.resolve();
@@ -9777,142 +9716,79 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             if (!resolved?.validation?.valid || !resolved.documentId || !resolved.anchor) {
                 throw new Error(resolved?.validation?.message || '标注位置尚未准备好，请稍后重试');
             }
-            Object.assign(toolbarDescriptor, resolved, { readOnly: false, pendingAnnotation: false });
+            Object.assign(toolbarDescriptor, resolved, { readOnly:false, pendingAnnotation:false, manualAnalysisModeId:currentManualAnalysisModeId || toolbarDescriptor.manualAnalysisModeId });
             updateModes();
             renderCategories();
             announce('', false, 'note');
         })().finally(() => { annotationPreparation = null; });
         return annotationPreparation;
     };
-    const persist = async (category, text) => {
-        if (saving) return;
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'note'); return; }
-        saving = true; save.disabled = true; contextSelect.disabled = true;
+    const writeAnnotation = async (category, text) => {
+        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'note'); return false; }
+        saving = true; contextSelect.disabled = true;
         palette.querySelectorAll('button').forEach(item => { item.disabled = true; });
         try {
             if (toolbarDescriptor.pendingAnnotation) announce('正在准备标注位置，备注已保留…', false, 'note');
             await prepareAnnotation();
-            category = category || manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId)[0];
-            if (!category) throw new Error('当前情境没有可用高亮类别，请先选择其他情境');
-            await saveSelectionSurfaceAnnotations(surface, category, text);
-            if (!surface.current()) return;
-            selectedCategory = category; savedNote = text;
+            const clearNote = !category && !text.trim();
+            if (clearNote) await deleteSelectedAnnotations();
+            else await saveSelectionSurfaceAnnotations(surface, category, text);
+            if (!surface.current()) return false;
+            selectedCategory = requestedCategory = category; savedNote = text; hasSavedAnnotation = !clearNote;
             if (draftKey && note.value === text) manualAnnotationDrafts.delete(draftKey);
             const categoryLabel = panes.note.querySelector('.sci-selection-note-category');
-            if (categoryLabel) categoryLabel.textContent = category.name || category.categoryId;
-            palette.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.categoryId === category.categoryId)));
+            if (categoryLabel) categoryLabel.textContent = category?.name || translateUi('仅备注');
+            palette.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.categoryId === category?.categoryId)));
             appendManualNoteSharingControls(noteSharing, surface, note, announce, translateUi);
             announce('已保存', false, 'note');
-        } catch (error) { announce('保存失败：' + error.message + '。草稿仍保留，可重试。', true, 'note'); }
+            return true;
+        } catch (error) { announce('保存失败：' + error.message + '。草稿仍保留，可重试。', true, 'note'); return false; }
         finally {
             saving = false;
             if (surface.current()) {
-                save.disabled = false; contextSelect.disabled = !currentManualAnalysisModes.length;
+                contextSelect.disabled = !currentManualAnalysisModes.length;
                 palette.querySelectorAll('button').forEach(item => { item.disabled = false; });
             }
         }
     };
-    save.addEventListener('click', event => {
-        if (!event.isTrusted) return;
-        const category = selectedCategory || manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId)[0];
-        void persist(category, note.value);
-    });
-
-    let actions = currentManualSelectionActions.filter(action => action.enabled !== false);
-    const actionSelect = node('select', 'sci-selection-action-select');
-    actionSelect.setAttribute('aria-label', translateUi('AI 划词动作'));
-    actions.forEach(action => actionSelect.appendChild(new Option(action.name, action.id)));
-    actionSelect.value = (actions.find(action => action.id === 'explain') || actions[0])?.id || '';
-    const promptDetails = node('details', 'sci-selection-prompt-options');
-    const promptSummary = node('summary', '', '当前提示词');
-    const prompt = node('textarea', 'sci-selection-prompt');
-    prompt.setAttribute('aria-label', translateUi('本次临时提示词')); prompt.rows = 4; prompt.maxLength = 3000;
-    const drafts = new Map();
-    const selectPrompt = () => { prompt.value = drafts.get(actionSelect.value) ?? actions.find(action => action.id === actionSelect.value)?.prompt ?? ''; };
-    selectPrompt();
-    prompt.addEventListener('input', () => drafts.set(actionSelect.value, prompt.value));
-    actionSelect.addEventListener('change', selectPrompt);
-    const webLabel = node('label', 'sci-selection-web-label');
-    const web = node('input', 'sci-selection-web'); web.type = 'checkbox';
-    web.checked = currentManualSelectionWebSearchEnabled;
-    web.disabled = !currentManualSelectionWebSearchSupported;
-    webLabel.append(web, document.createTextNode(translateUi('允许联网检索')));
-    promptDetails.append(promptSummary, SciLLM.privateTextField(prompt),
-        node('p', 'sci-selection-hint', '仅用于本次请求。默认提示词请在设置中修改。'), webLabel);
-    const aiResult = node('div', 'sci-selection-ai-result', '点击 AI 解读所选文字。');
-    aiResult.setAttribute('aria-live', 'polite');
-    const runAi = button('AI', 'sci-selection-run-ai', '执行 AI 解读');
-    runAi.disabled = !actions.length;
-    const cancelAi = button('取消', 'sci-selection-cancel-ai'); cancelAi.hidden = true;
-    const aiActions = node('div', 'sci-selection-ai-actions'); aiActions.append(runAi, cancelAi);
-    panes.ai.append(actionSelect, promptDetails, aiResult, aiActions);
-    function refreshSelectionActions() {
-        if (operationId) return;
-        const id=actionSelect.value;
-        actions=currentManualSelectionActions.filter(action=>action.enabled!==false);
-        actionSelect.replaceChildren(...actions.map(action=>new Option(action.name,action.id)));
-        actionSelect.value=(actions.find(action=>action.id===id) || actions.find(action=>action.id==='explain') || actions[0])?.id || '';
-        selectPrompt(); runAi.disabled=!actions.length;
-        web.disabled=!currentManualSelectionWebSearchSupported;
+    function persist(category, text) {
+        if (!saveTask) saveTask = writeAnnotation(category, text).finally(() => { saveTask = null; });
+        return saveTask;
     }
-    const resetTasks = () => {
-        translate.disabled = false; translate.removeAttribute('aria-busy');
-        runAi.disabled = !actions.length; runAi.removeAttribute('aria-busy'); cancelAi.hidden = true;
-        actionSelect.disabled = false; prompt.disabled = false; web.disabled = false;
-    };
-    cancelAi.addEventListener('click', () => { surface.cancelTasks(); resetTasks(); aiResult.textContent = translateUi('已取消'); });
-    runAi.addEventListener('click', async event => {
-        if (!event.isTrusted) return;
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'ai'); return; }
-        if (!currentManualSelectionProfileId) { announce('请先在插件设置中配置划词动作模型。', true, 'ai'); return; }
-        if (!prompt.value.trim()) { announce('请输入本次提示词。', true, 'ai'); return; }
-        if (!await SciLLM.confirmPageModelAction('selection_chat','selection','当前选区、相关论文上下文和本次提示词')) {
-            announce('本次未获发送许可，未调用模型。',true,'ai');return;
+    async function dismissOutside(pinned) {
+        if (surface.dismissPending || (saving && !saveTask)) return;
+        if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation) {
+            if (!pinned) closeManualSelectionToolbar();
+            return;
         }
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字',true,'ai');return; }
-        surface.cancelTasks(); const ticket = epoch; const id = automaticAnnotationId('selection');
-        operationId = id; runAi.disabled = true; runAi.setAttribute('aria-busy', 'true'); cancelAi.hidden = false;
-        actionSelect.disabled = true; prompt.disabled = true; web.disabled = true;
-        aiResult.textContent = translateUi('正在解读…');
+        surface.dismissPending = true;
+        if (!pinned) { closeCategoryTip(); toolbar.hidden = true; }
+        let saved = false;
         try {
-            if (toolbarDescriptor.pendingAnnotation) await prepareAnnotation();
-            if (!surface.validSource() || ticket !== epoch || operationId !== id) return;
-            const response = await sendManualMessage({
-                type: 'LLM_ASK_SELECTION', operationId: id, turnId: id,
-                prompt: prompt.value, selectedText: toolbarDescriptor.text,
-                profileId: currentManualSelectionProfileId, webSearch: { enabled: web.checked },
-                document: { title: document.title, url: navigationIdentity, documentId: toolbarDescriptor.documentId },
-                workspaceLifecycle
-            }, { isCurrent: () => surface.validSource() && ticket === epoch && operationId === id });
-            if (!surface.validSource() || ticket !== epoch) return;
-            if (response.operationId !== id || response.message?.status !== 'completed') throw new Error('选区解读未完成，请重试。');
-            const blocks = response.message.answerBlocks || [];
-            const text = blocks.map(block => String(block.markdown || '')).filter(Boolean).join('\n\n');
-            if (!text) throw new Error('模型未返回可显示的结果。');
-            // Model output is data, never HTML; links are only from the grounded response below.
-            aiResult.textContent = text;
-            const receipt = response.webGrounding || response.message.webGrounding;
-            if (receipt?.receiptId && Array.isArray(receipt.grounding?.sources)) {
-                const links = node('div', 'sci-selection-sources', '联网来源：');
-                const seen = new Set();
-                for (const source of receipt.grounding.sources.slice(0, 16)) {
-                    let url; try { url = new URL(source.url); } catch (_) { continue; }
-                    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || seen.has(url.href)) continue;
-                    seen.add(url.href);
-                    const link = node('a', ''); link.textContent = String(source.title || url.hostname);
-            link.setAttribute('translate', 'no');
-                    link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.referrerPolicy = 'no-referrer';
-                    links.appendChild(link);
+            if (saveTask && !await saveTask) return;
+            const text = await SciLLM.readPrivateTextField(note);
+            if (!surface.current()) return;
+            const needsWrite = hasSavedAnnotation
+                ? text !== savedNote || requestedCategory?.categoryId !== selectedCategory?.categoryId
+                : Boolean(text.trim() || colorChosen || surface.annotations.some(item => item.updatedAt));
+            saved = !needsWrite || await persist(requestedCategory, text);
+        } catch (error) { announce(error.message, true, 'note'); }
+        finally {
+            surface.dismissPending = false;
+            if (surface.current()) {
+                const next = surface.nextSelection; surface.nextSelection = null;
+                if (saved) {
+                    if (!pinned || (existingAnnotation && !hasSavedAnnotation)) closeManualSelectionToolbar();
+                    if (next && next.descriptor.sourceCurrent?.() !== false) {
+                        showManualSelectionToolbar(next.descriptor, {event:next.event});
+                    }
+                } else {
+                    toolbar.hidden = false; switchMode('note');
+                    note.focus({preventScroll:true});
                 }
-                if (seen.size) aiResult.appendChild(links);
             }
-        } catch (error) {
-            if (surface.current() && ticket === epoch) aiResult.textContent = translateUi('解读失败：' + error.message);
-        } finally {
-            void chrome.runtime.sendMessage({ type: 'LLM_CONTROL_OPERATION', operationId: id, command: 'release' }).catch(() => {});
-            if (surface.current() && ticket === epoch) { operationId = ''; resetTasks(); }
         }
-    });
+    }
 
     const ruleDetails = node('details', 'sci-selection-rule-options');
     ruleDetails.appendChild(node('summary', '', '加入高亮规则'));
@@ -9939,6 +9815,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const renderCategories = () => {
         const categories = manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId);
         closeCategoryTip();
+        palette.style.setProperty('--sci-color-count', String(Math.max(1, categories.length)));
         palette.replaceChildren(); ruleCategory.replaceChildren();
         categories.forEach(category => {
             const dot = button('', 'sci-selection-color', category.name);
@@ -9946,7 +9823,12 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             dot.dataset.categoryId = category.categoryId;
             dot.style.setProperty('--sci-category-color', category.color);
             dot.setAttribute('aria-pressed', String(selectedCategory?.categoryId === category.categoryId));
-            dot.addEventListener('click', event => { if (event.isTrusted) void persist(category, note.value); });
+            dot.addEventListener('click', event => {
+                if (!event.isTrusted || saving || surface.dismissPending) return;
+                colorChosen = true;
+                requestedCategory = category;
+                void persist(category, note.value);
+            });
             palette.appendChild(dot); ruleCategory.appendChild(new Option(category.name, category.categoryId));
         });
         include.disabled = exclude.disabled = !categories.length;
@@ -9956,8 +9838,20 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         void prepareAnnotation().catch(error => announce(error.message + '；备注草稿仍保留。',true,'note'));
     };
     contextSelect.addEventListener('change', () => {
-        toolbarDescriptor.manualAnalysisModeId = contextSelect.value;
-        if (!surface.annotations.length) selectedCategory = null;
+        const choice={id:contextSelect.value};
+        pendingManualModeChoice=choice;
+        currentManualAnalysisModeId=toolbarDescriptor.manualAnalysisModeId=choice.id;
+        currentManualActiveCategories=manualCategoriesForAnalysisMode(choice.id);
+        void sendManualMessage({type:'LLM_UPDATE_PREFERENCES',preferences:{readingViewId:choice.id}}).then(state=>{
+            if (pendingManualModeChoice!==choice) return;
+            pendingManualModeChoice=null;applyManualAnalysisSettings(state);
+            currentManualSelectionUi?.syncReadingMode?.();
+        }).catch(error=>{
+            if (pendingManualModeChoice!==choice) return;
+            pendingManualModeChoice=null;void refreshManualAnalysisSettings();
+            announce('阅读情境未保存：'+error.message,true);
+        });
+        if (!surface.annotations.length) { selectedCategory = requestedCategory = null; colorChosen = false; }
         renderCategories(); positionManualFloating(toolbar, toolbarDescriptor.rect);
     });
     function switchMode(mode) {
@@ -9969,8 +9863,8 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
                 translationResult.textContent = translateUi('已取消，可重新翻译。');
                 translate.hidden = false; translate.textContent = translateUi('重新翻译');
             }
-            if (operationId) aiResult.textContent = translateUi('已取消');
-            surface.cancelTasks(); resetTasks();
+            surface.cancelTasks();
+            translate.disabled = false; translate.removeAttribute('aria-busy');
         }
         toolbar.dataset.mode = mode;
         if (mode==='addition' && !abbreviation) {
@@ -9996,7 +9890,16 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     });
     toolbar.addEventListener('keydown', event => { if (globalThis.BrevessInputTools?.isEditingEvent(event)) return; if (event.key === 'Escape') { event.preventDefault(); closeManualSelectionToolbar(); } });
     toolbar.addEventListener('toggle', () => positionManualFloating(toolbar, toolbarDescriptor.rect), true);
-    controls = bindSelectionReaderControls(toolbar,dragHandle,resize, pinned => { if (!pinned) stopHover(); }, source => {
+    controls = bindSelectionReaderControls(toolbar,dragHandle,resize, pinned => {
+        if (!pinned) {
+            stopHover(); tabs.translation.disabled=!opening.translationAllowed;
+            if (!opening.translationAllowed) switchMode('note');
+            return;
+        }
+        tabs.translation.disabled=false;closeCategoryTip();
+        if (!opening.translationAllowed) {translationResult.textContent=toolbarDescriptor.text; translateHint.hidden=true;}
+        if (toolbar.dataset.mode !== 'translation') { switchMode('translation'); void runTranslation(); }
+    }, source => {
         if (!surface.current()) return;
         clearSelectionMark(); surface.cancelTasks({stopSpeech:false}); hoverSource=source;
         void runTranslation();
@@ -10012,10 +9915,10 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         Object.assign(toolbar.style,{left:previousPin.left,top:previousPin.top,width:previousPin.width,height:previousPin.height});
         if (previousPin.height) toolbar.dataset.resized='true';
         if (previousPin.font) toolbar.style.setProperty('--sci-selection-font',previousPin.font);
-        controls.setPin(true,previousPin.floatingWindow);
+        controls.setPin(true);
     }
-    if (descriptor.llmMark) appendAiFeedbackEditor(panes.ai, descriptor.llmMark);
-    (toolbar.dataset.mode==='note' ? note : descriptor.focusModeSelect ? contextToggle : tabs[toolbar.dataset.mode]).focus({ preventScroll: true });
+    if (descriptor.llmMark) appendAiFeedbackEditor(panes.note, descriptor.llmMark);
+    (previousPin ? dragHandle : toolbar.dataset.mode==='note' ? note : descriptor.focusModeSelect ? contextToggle : tabs[toolbar.dataset.mode]).focus({ preventScroll: true });
     cancelAfterPaint = scheduleManualAfterPaint(() => {
         if (!surface.current()) return;
         if (toolbar.dataset.mode === 'translation' && !toolbarDescriptor.translationSelection) void runTranslation();
@@ -10026,7 +9929,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             // independently; preparing an editable document may index a whole paper.
             void sendManualMessage({type:'LLM_GET_SETTINGS'}).then(settings=>{
                 if (!surface.current()) return;
-                applyManualAnalysisSettings(settings); updateModes(); renderCategories(); refreshSelectionActions();
+                applyManualAnalysisSettings(settings); updateModes(); renderCategories();
             }).catch(()=>{});
         }
         if (manualSelectionAutoRead !== false && selectionEvent?.isTrusted === true && !existingAnnotation && speechController) {
@@ -10179,6 +10082,7 @@ function describeReadOnlySelection(scope) {
 }
 
 function inspectManualSelection(event, scope) {
+    if (pdfPick) return;
     if (globalThis.__brevessCancelNoteCitation) return;
     if (!pageToolEnabled('selection')) return;
     if (isManualSelectionUiTarget(document.activeElement)) return;
@@ -10578,19 +10482,27 @@ function isInsideManualTransientUi(target) {
 }
 
 function dismissManualSelectionFromOutside(event) {
-    if (currentManualSelectionUi?.pinnedLayout?.()) return false;
-    const hadSurface = Boolean(document.getElementById('sci-manual-toolbar') ||
-        document.getElementById('sci-highlight-context-popover'));
+    if (!event.isTrusted || event.button !== 0 || event.isPrimary === false) return false;
+    const surface = currentManualSelectionUi;
+    clearReadingQuote(articleChatReadingSelection?.quote.id);
+    if (surface?.dismissPending) surface.nextSelection = null;
+    const pinned = Boolean(surface?.pinnedLayout?.());
+    if (pinned) { void surface.dismissOutside(true); return false; }
+    const hadSurface = Boolean(surface || document.getElementById('sci-highlight-context-popover'));
     clearTimeout(manualSelectionTimer);
     manualSelectionTimer = null;
     manualSelectionPointerCompletion = null;
-    closeManualTransientUi();
     if (hadSurface) {
         manualSelectionDismissalRevision += 1;
-        clearManualBrowserSelection();
         manualSelectionDismissalGesture = {
             target: event.target, timeStamp: event.timeStamp, pointerId: event.pointerId
         };
+        closeHighlightContextPopover();
+        // Release the browser range for the next drag, retaining the captured
+        // source and document lease until this annotation has a durable ACK.
+        if (!surface?.dismissPending) document.getSelection()?.removeAllRanges();
+        if (surface) void surface.dismissOutside(false);
+        else clearManualBrowserSelection();
     }
     return hadSurface;
 }
@@ -10600,6 +10512,198 @@ function isManualSelectionDismissalClick(event) {
     return Boolean(gesture && event.timeStamp >= gesture.timeStamp &&
         event.timeStamp - gesture.timeStamp < 1000 &&
         (event.target === gesture.target || event.target?.contains?.(gesture.target)));
+}
+
+function refreshPdfSelectionPaint() {
+    document.dispatchEvent(new Event('brevess:pdf-selection-paint'));
+}
+
+function pdfPickerLayer(node) {
+    return manualElementForNode(node)?.closest?.('.pdf-native-text-layer');
+}
+
+function discardPdfPick(clearNative = false) {
+    if (!pdfPick) return;
+    for (const layer of pdfPick.layers) layer.classList.remove("brevess-pdf-collected");
+    pdfPick = null;
+    CSS.highlights?.delete('brevess-pdf-collected');
+    refreshPdfSelectionPaint();
+    if (clearNative) document.getSelection()?.removeAllRanges();
+}
+
+let pdfDrag = null;
+function clearPdfDrag() {
+    if (!pdfDrag) return;
+    if (pdfDrag.frame) cancelAnimationFrame(pdfDrag.frame);
+    pdfDrag.layer.classList.remove('brevess-pdf-dragging');
+    globalThis.CSS?.highlights?.delete('brevess-pdf-drag');
+    refreshPdfSelectionPaint();
+    pdfDrag = null;
+}
+function beginPdfDrag(event) {
+    clearPdfDrag();
+    const layer = pdfPickerLayer(event.target);
+    if (!layer || event.button!==0 || event.isPrimary===false || !pageToolEnabled('selection')) return;
+    const from = pdfPickCaret(event);
+    if (from) pdfDrag = {from,layer,x:event.clientX,y:event.clientY,id:event.pointerId};
+}
+function dragPartAt(event) {
+    if (!pdfDrag || pdfDrag.id!==event.pointerId ||
+        Math.hypot(event.clientX-pdfDrag.x,event.clientY-pdfDrag.y)<3) return null;
+    return pdfVisualDragPart(pdfDrag.from,pdfPickCaret(event));
+}
+function previewPdfDrag(event) {
+    if (!pdfDrag || pdfDrag.id!==event.pointerId) return;
+    pdfDrag.latest=event;
+    if (pdfDrag.frame || !globalThis.Highlight || !globalThis.CSS?.highlights) return;
+    const current=pdfDrag;
+    current.frame=requestAnimationFrame(() => {
+        current.frame=0;
+        if (pdfDrag!==current) return;
+        const part=dragPartAt(current.latest);
+        current.layer.classList.toggle('brevess-pdf-dragging',!!part);
+        if (part) CSS.highlights.set('brevess-pdf-drag',new Highlight(...part.ranges));
+        else CSS.highlights.delete('brevess-pdf-drag');
+        refreshPdfSelectionPaint();
+    });
+}
+
+function pdfPickCaret(event) {
+    const x=event.clientX,y=event.clientY;
+    const hit = document.caretPositionFromPoint?.(x,y) || document.caretRangeFromPoint?.(x,y);
+    const node = hit?.offsetNode || hit?.startContainer;
+    const native = node?.nodeType===3 && pdfPickerLayer(node) ? {node,offset:hit.offset ?? hit.startOffset} : null;
+    const glyph = document.createRange();
+    function glyphBox(text, index) {
+        glyph.setStart(text,index); glyph.setEnd(text,index+1);
+        return glyph.getBoundingClientRect();
+    }
+    if (native) {
+        for (const index of [native.offset,native.offset-1]) {
+            if (index<0 || index>=node.length) continue;
+            const r=glyphBox(node,index);
+            if (r.width && x>=r.left-0.4 && x<=r.right+0.4 && y>=r.top && y<=r.bottom) return native;
+        }
+    }
+    // In stacked spans (superscripts or a blank text run), the browser may
+    // return a caret from another line. Resolve the glyph under the pointer.
+    let best=null, distance=Infinity;
+    for (const span of document.elementsFromPoint(x,y)) {
+        if (!span.matches?.('.pdf-native-text-layer span') || span.closest('[data-pdf-page-furniture]')) continue;
+        for (const text of span.childNodes) {
+            if (text.nodeType!==3 || !text.length || !text.textContent.trim()) continue;
+            glyph.selectNodeContents(text);
+            const box=glyph.getBoundingClientRect();
+            if (x<box.left-1 || x>box.right+1 || y<box.top || y>box.bottom) continue;
+            if (box.height>box.width*2 && text.length>2) continue;
+            const rtl=getComputedStyle(span).direction==='rtl';
+            let lo=0, hi=text.length-1;
+            while(lo<hi) {
+                const mid=(lo+hi)>>>1, r=glyphBox(text,mid);
+                if (rtl ? x<r.left : x>r.right) lo=mid+1; else hi=mid;
+            }
+            const r=glyphBox(text,lo), midpoint=(r.left+r.right)/2;
+            const score=Math.max(0,r.left-x,x-r.right)*4 + Math.abs(y-(r.top+r.bottom)/2);
+            if (score<distance) {distance=score;best={node:text,offset:lo+Number(rtl ? x<midpoint : x>midpoint)};}
+        }
+    }
+    return best || globalThis.SciLLM?.pdfVisualLineEdge?.(pdfDrag?.from,x,y) || native;
+}
+
+function updatePdfControlDrag(event) {
+    // On macOS Control-click invokes a context menu and the browser never starts native selection.
+    if (!pdfPick?.dragging || !pdfPick.controlOrigin || event.pointerId !== pdfPick.pointerId) return;
+    const start = pdfPick.controlOrigin, end = pdfPickCaret(event);
+    if (end && start.node.isConnected) document.getSelection()?.setBaseAndExtent(start.node,start.offset,end.node,end.offset);
+}
+
+function beginPdfPick(event) {
+    if (!pageToolEnabled('selection') || !pdfPickerLayer(event.target) || event.button !== 0 ||
+        !(event.ctrlKey || event.altKey) || event.metaKey || event.getModifierState?.('AltGraph')) return false;
+    if (!pdfPick) pdfPick = {parts:[], layers:new Set(), generation:globalThis.__brevessNativePdfDocument?.documentGeneration};
+    pdfPick.dragging = true;
+    pdfPick.pointerId = event.pointerId;
+    pdfPick.controlOrigin = event.ctrlKey ? pdfPickCaret(event) : null;
+    pdfPick.held = true;
+    // Chromium owns one native range. The painted copies survive the next drag.
+    document.getSelection()?.removeAllRanges();
+    return true;
+}
+
+function pdfVisualDragPart(from, to) {
+    const projection = globalThis.SciLLM?.readPdfVisualSelection?.(from,to);
+    if (!projection?.text.trim()) return null;
+    const ranges = globalThis.BrevessTranslationSource.sourceRanges(document,projection.segments,0,projection.text.length);
+    if (!ranges.length) return null;
+    return {...projection,ranges};
+}
+
+function pdfPickPart(range) {
+    if (!range || range.collapsed || !pdfPickerLayer(range.startContainer) || !pdfPickerLayer(range.endContainer)) return null;
+    const api = globalThis.BrevessTranslationSource;
+    const visual = pdfVisualDragPart({node:range.startContainer,offset:range.startOffset},
+        {node:range.endContainer,offset:range.endOffset});
+    if (visual) return visual;
+    const source = api?.extractSource(range);
+    return source?.text.trim() ? {...source, ranges:[range.cloneRange()]} : null;
+}
+
+function collectPdfPick(part) {
+    if (!part) return;
+    // A repeated drag across the same glyphs should add the passage only once.
+    const covered = pdfPick.parts.flatMap(p => p.ranges);
+    if (part.ranges.every(r => covered.some(old =>
+        old.compareBoundaryPoints(Range.START_TO_START,r) <= 0 && old.compareBoundaryPoints(Range.END_TO_END,r) >= 0))) return;
+    pdfPick.parts.push(part);
+    for (const range of part.ranges) {
+        for (const node of [range.startContainer,range.endContainer]) {
+            const layer=pdfPickerLayer(node);
+            if (layer) { layer.classList.add('brevess-pdf-collected'); pdfPick.layers.add(layer); }
+        }
+    }
+    if (globalThis.Highlight && CSS.highlights) CSS.highlights.set('brevess-pdf-collected',
+        new Highlight(...pdfPick.parts.flatMap(p => p.ranges)));
+    refreshPdfSelectionPaint();
+}
+
+function finishPdfPick(event) {
+    if (!pdfPick || pdfPick.held || pdfPick.dragging) return;
+    const {parts,generation} = pdfPick;
+    discardPdfPick();
+    const ranges = parts.flatMap(p => p.ranges);
+    if (!ranges.length || generation !== globalThis.__brevessNativePdfDocument?.documentGeneration ||
+        ranges.some(r => r.collapsed || !r.startContainer.isConnected || !r.endContainer.isConnected)) return;
+    const source = {text:'',segments:[],scientificContext:[]};
+    const colors=[];
+    for (const part of parts) {
+        if (source.text) source.text += '\n\n';
+        const at = source.text.length;
+        source.text += part.text;
+        for (const s of part.segments) source.segments.push({...s,textStart:at+s.textStart,textEnd:at+s.textEnd});
+        for (const s of part.scientificContext || []) source.scientificContext.push({...s,sourceStart:at+s.sourceStart,sourceEnd:at+s.sourceEnd});
+        if (part.appearance?.base) colors.push({start:at,end:at+part.text.length,color:part.appearance.base});
+        for (const c of part.appearance?.runs || []) colors.push({...c,start:at+c.start,end:at+c.end});
+    }
+    source.appearance=globalThis.BrevessTranslationSource.sourceAppearance(source.text,colors);
+    const selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(ranges[0]);
+    inspectManualSelection(event,{source,ranges});
+}
+
+function releasePdfPickKey(event) {
+    if (!pdfPick || !['Alt','Control'].includes(event.key)) return;
+    pdfPick.held = event.ctrlKey || event.altKey;
+    finishPdfPick(event);
+}
+
+function cancelPdfPick() {
+    clearPdfDrag();
+    if (pdfPick) {
+        if (manualPointerGesture) manualPointerGesture.inspected = true;
+        manualPointerSelecting = false;
+        discardPdfPick(true);
+    }
 }
 
 function handleManualPointerDown(event) {
@@ -10620,6 +10724,9 @@ function handleManualPointerDown(event) {
     const insideSurface = isInsideManualTransientUi(event.target);
     if (!insideSurface) dismissManualSelectionFromOutside(event);
     const mayInspect = !insideSurface && !isManualSelectionUiTarget(event.target);
+    if (mayInspect && event.isTrusted) beginPdfDrag(event);
+    if (pdfPick && (!mayInspect || !event.isTrusted || !(event.ctrlKey || event.altKey))) cancelPdfPick();
+    if (mayInspect && event.isTrusted) beginPdfPick(event);
     if (event.isTrusted === true && event.button === 0 && event.isPrimary !== false &&
         ['pointerdown', 'mousedown'].includes(event.type)) {
         manualPointerGesture = {
@@ -10679,9 +10786,27 @@ function handleManualPointerUp(event) {
         isManualSelectionUiTarget(event.target)) return;
     if (gesture) gesture.inspected = true;
     // Focusing the note textarea can collapse the native selection before the drag's click.
+    if (pdfPick) updatePdfControlDrag(event);
     const selection = document.getSelection?.();
-    const scope = gesture?.clickCount >= 2 ? expandManualMultiClick(event, gesture, selection) : null;
+    const visual = gesture?.clickCount >= 2 ? null : dragPartAt(event);
+    clearPdfDrag();
+    const scope = gesture?.clickCount >= 2 ? expandManualMultiClick(event, gesture, selection)
+        : visual ? {source:visual, ranges:visual.ranges} : null;
+    if (visual && !pdfPick) {
+        selection.removeAllRanges();
+        selection.addRange(visual.ranges[0]);
+    }
     const completedRange = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+    if (pdfPick) {
+        collectPdfPick(visual || pdfPickPart(completedRange));
+        pdfPick.dragging = false;
+        pdfPick.held = event.altKey || event.ctrlKey;
+        if (!pdfPick.held) {
+            // A compatibility click follows this release. Let it finish before opening the menu.
+            queueMicrotask(() => setTimeout(() => finishPdfPick(event), 0));
+        }
+        return;
+    }
     // Preserve the actual pointer gesture for official local-model initialization.
     inspectManualSelection(event, scope);
     // For a drag across inline nodes, the browser clicks their nearest common
@@ -10704,17 +10829,20 @@ function handleManualPointerUp(event) {
 
 function handleManualSelectionChange() {
     if (isManualSelectionUiTarget(document.activeElement)) return;
-    if (!manualPointerSelecting) scheduleManualSelectionInspection(0);
+    if (!manualPointerSelecting && !pdfPick) scheduleManualSelectionInspection(0);
 }
 
 function handleManualKeyDown(event) {
     if (globalThis.BrevessInputTools?.isEditingEvent(event)) return;
     if (event.key !== 'Escape') return;
+    cancelPdfPick();
     if (globalThis.BrevessArticleFigures?.handleEscape?.(event)) return;
+    clearReadingQuote(articleChatReadingSelection?.quote.id);
     closeManualTransientUi({ restoreFocus: true });
 }
 
 function handleManualOutsideClick(event) {
+    if (pdfPick) return;
     if (manualClosest(event.target, '.sci-shared-note-sentence')) return;
     if (isInsideManualTransientUi(event.target)) return;
     // A drag's click follows pointerup/mouseup. It completes this selection,
@@ -10777,6 +10905,7 @@ function handleNativePdfAnnotationActivate(event) {
 }
 
 function disableManualAnnotationUi() {
+    cancelPdfPick();
     stopSharedHighlightNotes();
     stopManualPageRestoreObserver();
     manualPageRestoreHint = null;
@@ -10822,6 +10951,15 @@ function initializeManualAnnotationUi() {
         { target: releaseTarget, type: 'touchend', handler: handleManualPointerUp, options: true },
         { target: document, type: 'selectionchange', handler: handleManualSelectionChange },
         { target: document, type: 'keydown', handler: handleManualKeyDown, options: true },
+        { target: window, type: 'keyup', handler: releasePdfPickKey, options: true },
+        { target: document, type: 'pointermove', handler: updatePdfControlDrag, options: true },
+        { target: document, type: 'pointermove', handler: previewPdfDrag, options: {capture:true,passive:true} },
+        { target: window, type: 'blur', handler: cancelPdfPick },
+        { target: document, type: 'pointercancel', handler: cancelPdfPick, options: true },
+        { target: document, type: 'brevess:pdf-source-changing', handler: cancelPdfPick },
+        { target: document, type: 'contextmenu', handler: event => {
+            if (pdfPick && pdfPickerLayer(event.target)) event.preventDefault();
+        }, options: true },
         { target: document, type: 'click', handler: handleManualOutsideClick, options: true },
         { target: document, type: 'brevess:pdf-annotation-activate',
             handler: handleNativePdfAnnotationActivate },
@@ -13818,7 +13956,8 @@ async function prepareFigurePanelImageVariants(
         assertCurrentPanelSource();
         const extractedRect = nativePdf && !extractedPanel?.panel.ambiguous &&
             extractedPanel?.row.hash === parentImage?.documentHash && extractedPanel?.row.page === parentImage?.sourcePage &&
-            parentImage?.sourceKind === 'pdf-original-page' ? extractedPanel.panel.rect : null;
+            ['pdf-original-page','pdf-page-crop'].includes(parentImage?.sourceKind)
+            ? (parentImage.sourceKind==='pdf-page-crop' ? SciLLM.PdfPanelEvidence.relative(extractedPanel.panel.rect,parentImage.rect) : extractedPanel.panel.rect) : null;
         const webPanel = !nativePdf && !dedicated && imageElement && globalThis.SciLLM?.webPanelReader
             ? await SciLLM.webPanelReader.geometry(figure,panelId,imageElement,sourceImage).catch(() => null) : null;
         const detectedRect = extractedRect || webPanel?.rect;
@@ -18034,7 +18173,7 @@ async function buildPdfFigureProductionEnvelope(figure, options = {}) {
     if (!currentFigure) throw pdfFigureProductionError('PDF_FIGURE_ID_INVALID');
     const userCaptionSignature = JSON.stringify(currentFigure.userCaption ?? null);
     const artworkSourceSignature = JSON.stringify([currentFigure.artworkPageNumbers,
-        currentFigure.artworkCoverage, currentFigure.artworkPageEvidence]);
+        currentFigure.artworkCoverage, currentFigure.artworkPageEvidence, currentFigure.artworkCropRevision || '']);
     const route = options.route === 'vision' ? 'vision' :
         options.route === 'text-only' ? 'text-only' : '';
     if (!route) throw pdfFigureProductionError('PDF_FIGURE_ROUTE_INVALID');
@@ -18069,7 +18208,7 @@ async function buildPdfFigureProductionEnvelope(figure, options = {}) {
             inventory.find(item => String(item?.figureId || '') === figureId) !== currentFigure ||
             JSON.stringify(currentFigure.userCaption ?? null) !== userCaptionSignature ||
             artworkSourceSignature !== JSON.stringify([currentFigure.artworkPageNumbers,
-                currentFigure.artworkCoverage, currentFigure.artworkPageEvidence])) {
+                currentFigure.artworkCoverage, currentFigure.artworkPageEvidence, currentFigure.artworkCropRevision || ''])) {
             throw pdfFigureProductionError('PDF_FIGURE_CONTEXT_STALE');
         }
     };
@@ -18110,9 +18249,9 @@ async function buildPdfFigureProductionEnvelope(figure, options = {}) {
             currentFigure.artworkPageNumbers || [currentFigure.pageNumber];
         const multiAsset = suppliedImages.length > 1;
         if (!options.assetProof && (multiAsset ||
-            suppliedImages[0]?.sourceKind === 'pdf-original-page')) {
+            ['pdf-original-page','pdf-page-crop'].includes(suppliedImages[0]?.sourceKind))) {
             if (suppliedImages.length !== artworkPages.length ||
-                suppliedImages.some((image, index) => image?.sourceKind !== 'pdf-original-page' ||
+                suppliedImages.some((image, index) => !['pdf-original-page','pdf-page-crop'].includes(image?.sourceKind) ||
                     Number(image.sourcePage) !== artworkPages[index])) {
                 throw pdfFigureProductionError('PDF_FIGURE_ARTWORK_PAGES_INVALID');
             }
@@ -18126,7 +18265,7 @@ async function buildPdfFigureProductionEnvelope(figure, options = {}) {
         const bytes = image?.bytes instanceof ArrayBuffer || ArrayBuffer.isView(image?.bytes)
             ? image.bytes : decodePdfFigureProductionBytes(image?.dataUrl);
         const sourcePage = Number(image?.sourcePage);
-        const completeNativePage = image?.sourceKind === 'pdf-original-page' &&
+        const completeNativePage = ['pdf-original-page','pdf-page-crop'].includes(image?.sourceKind) &&
             artworkPages.length === 1 && Number(artworkPages[0]) === sourcePage &&
             context.visualCoverage?.artworkCoverage === 'complete';
         // Caption pages never determine the visual extent. Each page of a
@@ -18147,7 +18286,7 @@ async function buildPdfFigureProductionEnvelope(figure, options = {}) {
                 sourceSlot: sourceType === 'page-region' ? `page-${sourcePage}` : 'figure-main',
                 ...(sourceType === 'page-region' ? {
                     pageNumber: sourcePage,
-                    rect: { x: 0, y: 0, width: 1, height: 1 }
+                    rect: image?.sourceKind==='pdf-page-crop' ? image.rect : { x: 0, y: 0, width: 1, height: 1 }
                 } : {}),
                 mimeType: String(image?.mimeType || image?.mediaType || 'image/png'),
                 width: Number(image?.width || image?.pixelWidth),
@@ -18274,7 +18413,7 @@ function recordPdfFigureProductionEnvelope(figureId, envelope, sourceFigure = nu
         throw pdfFigureProductionError('PDF_FIGURE_CONTEXT_STALE');
     }
     const artworkSignature = JSON.stringify([currentFigure.artworkPageNumbers,
-        currentFigure.artworkCoverage, currentFigure.artworkPageEvidence]);
+        currentFigure.artworkCoverage, currentFigure.artworkPageEvidence, currentFigure.artworkCropRevision || '']);
     if ((envelope.userCaptionSignature || 'null') !== JSON.stringify(currentFigure.userCaption ?? null))
         throw pdfFigureProductionError('PDF_FIGURE_CONTEXT_STALE');
     if (envelope.route === 'vision' && envelope.artworkSourceSignature !== artworkSignature) {
@@ -18390,7 +18529,7 @@ function getPdfFigureProductionEnvelope(figureId, expected = null) {
         (owner.userCaptionSignature || 'null') !== JSON.stringify(currentFigure?.userCaption ?? null) ||
         (envelope.route === 'vision' && (!imagesCurrent || !mappingCurrent || owner.artworkSignature !==
             JSON.stringify([currentFigure?.artworkPageNumbers,
-                currentFigure?.artworkCoverage, currentFigure?.artworkPageEvidence]))) ||
+                currentFigure?.artworkCoverage, currentFigure?.artworkPageEvidence, currentFigure?.artworkCropRevision || '']))) ||
         envelope.binding?.documentHash !== currentBinding.documentHash ||
         Number(envelope.binding?.documentGeneration) !== currentBinding.documentGeneration ||
         Number(envelope.binding?.semanticRevision) !== currentBinding.semanticRevision) {
@@ -18422,7 +18561,7 @@ function selectPdfFigureProductionImage(images, figure = null) {
     const pages = figure?.artworkPageNumbers;
     if (Array.isArray(pages) && pages.length >= 2 && pages.length <= 4 &&
         candidates.length === pages.length && new Set(pages).size === pages.length &&
-        candidates.every((image, index) => image?.sourceKind === 'pdf-original-page' &&
+        candidates.every((image, index) => ['pdf-original-page','pdf-page-crop'].includes(image?.sourceKind) &&
             Number(image.sourcePage) === pages[index])) return candidates;
     throw pdfFigureProductionError('PDF_FIGURE_MULTI_ASSET_UNSUPPORTED');
 }
@@ -18444,7 +18583,7 @@ function restorePdfFigurePreparedImageMetadata(figure, image) {
     const sha256 = String(source.sha256 || source.imageContentHash || '').toLowerCase();
     const pageNumbers = Array.isArray(figure.artworkPageNumbers)
         ? figure.artworkPageNumbers : [figure.pageNumber];
-    const originalPage = sourceKind === 'pdf-original-page' &&
+    const originalPage = (sourceKind === 'pdf-original-page' || sourceKind === 'pdf-page-crop' && SciLLM.PdfPanelEvidence?.validCuts([source.rect])) &&
         Number.isSafeInteger(sourcePage) && sourcePage > 0 && pageNumbers.includes(sourcePage);
     const wholeFigure = /^[a-f0-9]{64}$/u.test(sha256) &&
         (/^pdf\/figures\//u.test(workspacePath) ||
@@ -18457,7 +18596,7 @@ function restorePdfFigurePreparedImageMetadata(figure, image) {
         pdfSourceSignature: pdfFigureProductionSourceSignature(source),
         width: validated.dimensions.width,
         height: validated.dimensions.height,
-        ...(originalPage ? { sourcePage, sourceKind: 'pdf-original-page' }
+        ...(originalPage ? {sourcePage,sourceKind,...(sourceKind==='pdf-page-crop' ? {rect:source.rect} : {})}
             : { sourceKind: 'pdf-whole-figure', workspacePath, sha256 })
     };
 }
@@ -18950,6 +19089,14 @@ async function readImportedPdfFigureImage(figure) {
     return { dataUrl: data.dataUrl, mediaType: ref.mimeType, ...dimensions };
 }
 
+document.addEventListener('brevess:pdf-artwork-edited', event => {
+    const figure=globalThis.__brevessNativePdfFigures?.figures?.find(f=>f.figureId===event.detail?.figureId);
+    if (!figure) return;
+    figure.artworkCropRevision=event.detail.edit; figure.analysisImages=[];
+    pdfFigureProductionEnvelopes.delete(figure.figureId);pdfFigureProductionEnvelopeOwners.delete(figure.figureId);
+    notifyFigureWorkspaceStateChanged('pdf_artwork_bounds',figure);
+});
+
 async function ensureNativePdfFigureImages(figure) {
     if (figure?.sourceExternal && figure.imageAssetPath && !figure.analysisImages?.length) {
         const original = await readImportedPdfFigureImage(figure);
@@ -18978,16 +19125,20 @@ async function ensureNativePdfFigureImages(figure) {
             (native.pageCount && page > native.pageCount))) {
         throw new Error('PDF_FIGURE_ARTWORK_PAGES_INVALID');
     }
-    if (figure.analysisImages?.length === pages.length && figure.analysisImages.every((image, index) =>
-        image?.mediaType === 'image/png' &&
-        image?.sourceKind === 'pdf-original-page' && pages[index] === image?.sourcePage &&
-        image?.documentGeneration === native.documentGeneration &&
-        image?.documentHash === native.structure.documentHash &&
-        String(image?.dataUrl || '').startsWith('data:image/png;base64,'))) return;
+    const corrections=await globalThis.__brevessPdfPanels?.correctedArtwork?.(figure.figureId,pages) || [];
+    const cropRevision=JSON.stringify(corrections.map(row=>row?.edit || ''));
+    if (figure.analysisImages?.length === pages.length && figure.analysisImages.every((image,index)=>
+        image?.sourcePage===pages[index] && image.sourceKind===(corrections[index] ? 'pdf-page-crop' : 'pdf-original-page') &&
+        (image.cropRevision || '')===(corrections[index]?.edit || '') && image.documentGeneration===native.documentGeneration &&
+        image.documentHash===native.structure.documentHash && /^data:image\/(?:png|jpeg);base64,/.test(image.dataUrl))) return;
     const images = [];
-    for (const page of pages) {
+    for (const [index,page] of pages.entries()) {
+        const correction=corrections[index];
         let result;
-        try { result = await globalThis.__brevessPdfReaderBridge.command('renderPageImage', page, { scale: 1.5 }); }
+        try {
+            result=correction ? await globalThis.__brevessPdfReaderBridge.command('renderPanelCrop',page,correction.rect,correction.pageSize,native.structure.documentHash,1500)
+                : await globalThis.__brevessPdfReaderBridge.command('renderPageImage',page,{scale:1.5});
+        }
         catch(error) {
             if(figureOperationState.active?.cancelled || error?.code==='CANCELLED')throw cancelledOperationError();
             const current=globalThis.__brevessNativePdfDocument;
@@ -19004,9 +19155,13 @@ async function ensureNativePdfFigureImages(figure) {
             throw new Error('PDF_FIGURE_DOCUMENT_CHANGED');
         }
         images.push({ dataUrl: result.dataUrl, width: result.width, height: result.height,
-            mediaType: 'image/png', mimeType: 'image/png', sourcePage: page, sourceKind: 'pdf-original-page',
+            mediaType:result.mediaType || 'image/png', mimeType:result.mediaType || 'image/png', sourcePage:page,
+            sourceKind:correction ? 'pdf-page-crop' : 'pdf-original-page', ...(correction ? {rect:correction.rect,cropRevision:correction.edit} : {}),
             documentHash: result.documentHash, documentGeneration: result.documentGeneration });
     }
+    if (globalThis.__brevessPdfPanels?.correctedArtwork &&
+        JSON.stringify((await globalThis.__brevessPdfPanels.correctedArtwork(figure.figureId,pages)).map(r=>r?.edit || ''))!==cropRevision)
+        throw pdfFigureProductionError('PDF_FIGURE_CONTEXT_STALE');
     figure.analysisImages = images;
     return images;
 }
@@ -24218,6 +24373,7 @@ function publicArticleChatTurn(turn = {}) {
         ...(turn.agentDialogue && SciLLM.articlePresentation?.dialogue(turn.agentDialogue,turn.turnId) ? {agentDialogue:SciLLM.articlePresentation.dialogue(turn.agentDialogue,turn.turnId)} : {}),
         ...(turn.presentation && SciLLM.articlePresentation?.receipt(turn.presentation) ? {presentation:SciLLM.articlePresentation.receipt(turn.presentation)} : {}),
         question: String(turn.question || '').slice(0, 4000),
+        ...(turn.readingQuote ? {readingQuote:SciLLM.normalizeChatReadingQuote(turn.readingQuote)} : {}),
         intent: turn.intent === 'highlight' ? 'highlight' : 'answer',
         highlightCategoryId: String(turn.highlightCategoryId || '').slice(0, 160),
         highlightCategoryName: String(turn.highlightCategoryName || '').slice(0, 160),
@@ -24345,7 +24501,8 @@ function cloneArticleChatTurnForMutation(turn) {
 
 function notifyArticleChatStateChanged(kind, turn = null, extra = {}) {
     const event = {
-        kind,
+        kind, navigationIdentity:contentNavigationIdentity(), documentIdentity:contentDocumentIdentity,
+        pdfDocumentHash:globalThis.__brevessNativePdfDocument?.structure?.documentHash || '',
         turnId: String(turn?.turnId || extra.turnId || ''),
         turn: turn ? publicArticleChatTurn(turn) : null,
         loading: articleChatState.loading === true,
@@ -25001,6 +25158,7 @@ function createArticleChatTurn(question, selectedProfileId, options = {}) {
         turnId: String(options.turnId ||
             `turn-${createdAt.toString(36)}-${articleChatTurnSequence.toString(36)}`),
         question: normalizedQuestion,
+        ...(options.readingQuote ? {readingQuote:options.readingQuote} : {}),
         intent,
         highlightCategoryId: String(options.categoryId || '').slice(0, 160),
         highlightCategoryName: String(options.categoryName || '').normalize('NFKC')
@@ -25233,6 +25391,10 @@ function resolveCurrentArticleChatScope(contextScope, snapshot = getCanonicalArt
         paragraphs: sourceParagraphs,
         contextScope: resolution.requested ? resolution.contextScope : normalized
     };
+}
+
+function readingQuoteParagraph(quote) {
+    return {paragraphId:'selection-'+quote.id, text:quote.text, sectionTitle:'Selected passage'};
 }
 
 function articleChatRequestQuestion(turn) {
@@ -25684,9 +25846,10 @@ async function runArticleChatTurn(turn) {
         }
         const privacy = await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[effectiveArticlePageUrl()]});
         if (!privacy?.allowed) throw Object.assign(new Error('隐私设置已禁止发送这篇文献。'), {code:'OUTBOUND_DENIED'});
-        const history = privacy.minimize || turn.intent === 'highlight' || scopedContext.resolution.requested
+        const history = privacy.minimize || turn.readingQuote || turn.intent === 'highlight' || scopedContext.resolution.requested
             ? [] : articleChatHistoryForTurn(turn.turnId);
-        const documentInputs = turn.intent === 'highlight' ? {} : await currentArticleChatDocumentInputs(turn, snapshot, scopedContext, privacy.minimize);
+        const textOnlyQuote = turn.readingQuote && !scopedContext.resolution.requested;
+        const documentInputs = textOnlyQuote || turn.intent === 'highlight' ? {} : await currentArticleChatDocumentInputs(turn, snapshot, scopedContext, privacy.minimize);
         if (!isCurrentTurn()) return;
         articleChatState.memoryNeedsRebuild = false;
         const selectionTurnGuard = selectionEvidence
@@ -25705,6 +25868,8 @@ async function runArticleChatTurn(turn) {
             profileId: turn.selectedProfileId,
             agentOptions: turn.agentOptions,
             question: articleChatRequestQuestion(turn),
+            ...(turn.readingQuote ? {selectedPassage:turn.readingQuote.text,
+                selectedPassageId:'selection-'+turn.readingQuote.id} : {}),
             ...(turn.agentDialogue?.documentHash===snapshot.documentHash ? {readerInteractions:[...turn.agentDialogue.previous,turn.agentDialogue.interaction].slice(-6)} : {}),
             webSearch: turn.webSearch,
             attachments: turn.attachments || [],
@@ -25719,7 +25884,8 @@ async function runArticleChatTurn(turn) {
                 revision: Math.max(1, Number(snapshot.revision) || 1),
                 ...currentArticleChatAuthorContext(scopedContext),
                 ...documentInputs,
-                paragraphs
+                paragraphs:turn.readingQuote ? [readingQuoteParagraph(turn.readingQuote),
+                    ...(textOnlyQuote ? [] : paragraphs)] : paragraphs
             }
         });
         const response = selectionTurnGuard
@@ -25937,12 +26103,14 @@ async function askArticleWithLLM(question, profileId = '', options = {}) {
         error.code = 'ARTICLE_CHAT_BUSY';
         throw error;
     }
+    const readingQuote = submittedReadingQuote(options.readingQuoteId);
     const scopedContext = resolveCurrentArticleChatScope(options.contextScope);
     const turn = createArticleChatTurn(question, profileId, {
-        ...options,
+        ...options, readingQuote,
         contextScope: scopedContext.contextScope
     });
     articleChatState.turns.push(turn);
+    clearReadingQuote(readingQuote?.id);
     notifyArticleChatStateChanged('turn_added', turn);
     void persistArticleChatCheckpoint(turn, { append: true }).catch(() => undefined);
     scheduleCurrentArticleArchiveSave();
@@ -27395,6 +27563,7 @@ async function autofillLiteratureNoteWithLLM(template, {
     const evidenceReceipt = {
         ...(productionEvidence.noteEvidencePolicyId
             ? { noteEvidencePolicyId: String(productionEvidence.noteEvidencePolicyId) } : {}),
+        ...(productionEvidence.noteSourceBudget ? { noteSourceBudget: productionEvidence.noteSourceBudget } : {}),
         documentHash: String(productionEvidence.documentHash || ''),
         evidenceSignature: String(productionEvidence.evidenceSignature || ''),
         templateSignature: String(productionEvidence.templateSignature || ''),
@@ -29613,7 +29782,8 @@ async function prepareNativePdfWorkspace() {
         // Other extension pages may close or never acknowledge this broadcast.
         void Promise.resolve().then(() => chrome.runtime.sendMessage({ type: 'PDF_WORKSPACE_INDEXED',
             workspaceId: workspace.workspaceId, paragraphCount: structure.paragraphs.length,
-            figureCount: 0, source: 'pdf-native' })).catch(() => {});
+            figureCount: 0, source: 'pdf-native', documentHash: structure.documentHash,
+            documentGeneration: native.documentGeneration })).catch(() => {});
         return { workspace, paragraphCount: structure.paragraphs.length };
     })().catch(error => {
         if (current()) {
@@ -31154,13 +31324,13 @@ function focusArticleSourceQuote(anchor, quote) {
     return highlightArticleSourceRange(source,range);
 }
 
-function highlightArticleSourceRange(source,range,outline = true) {
+function highlightArticleSourceRange(source,range,outline = true,additionalRanges = []) {
     clearArticleChatCitationHighlight();
     articleChatCitationHighlightSource = source;
     if (outline) source.classList.add('sci-article-source-focus');
     if (globalThis.CSS?.highlights && typeof globalThis.Highlight === 'function') {
         try {
-            CSS.highlights.set(ARTICLE_CHAT_CITATION_HIGHLIGHT_NAME, new Highlight(range));
+            CSS.highlights.set(ARTICLE_CHAT_CITATION_HIGHLIGHT_NAME, new Highlight(range, ...additionalRanges));
         } catch (_) {
             // The element outline remains as the fallback focus indication.
         }
@@ -31335,6 +31505,7 @@ function buildNativePdfHighlightOccurrences({ structure = {}, navigation = null,
     });
     const savedGroups = new Map();
     manualAnnotations.forEach(item => {
+        if (item.categoryId === null) return;
         if (!item.pdfAnchor || !currentHash(item.pdfAnchor.documentHash) ||
             item.deleted === true || item.deletedAt) return;
         const key = JSON.stringify([item.sourceType, item.categoryId,
@@ -31410,7 +31581,8 @@ function collectPageHighlightOccurrences(structure) {
         '.sci-highlight,.sci-llm-highlight,.sci-manual-highlight'
     )];
     marks.forEach((mark, markIndex) => {
-        const enclosingManualMark = mark.closest?.('.sci-manual-highlight');
+        if (mark.classList.contains('sci-note-only')) return;
+        const enclosingManualMark = mark.closest?.('.sci-manual-highlight:not(.sci-note-only)');
         if (enclosingManualMark && enclosingManualMark !== mark) return;
         const highlightId = (mark.dataset.annotationId && 'annotation:'+mark.dataset.annotationId) || mark.dataset.sciDistributionId ||
             `sci-distribution-${markIndex + 1}`;
@@ -31475,7 +31647,7 @@ function collectPageHighlightOccurrences(structure) {
     // must not erase its saved note from the sidebar.
     if (isWebMediaPage() || structure?.publisherFamily === 'generic') {
         for (const record of currentManualDocument?.record?.annotations || []) {
-            if (represented.has(record.annotationId)) continue;
+            if (record.categoryId === null || represented.has(record.annotationId)) continue;
             const paragraph = paragraphsBySource.get(record.blockFingerprint);
             occurrences.push({highlightId:'annotation:'+record.annotationId,annotationId:record.annotationId,
                 paragraphId:paragraph?.paragraphId || '',sectionId:paragraph?.sectionId || '',
@@ -31697,7 +31869,10 @@ function buildFigureWorkspaceSnapshot({
         return {
             figureId: String(figure?.figureId || ''),
             figureLabel: String(figure?.figureLabel || ''),
-            ...(figure.figureTitle ? { figureTitle: String(figure.figureTitle) } : {}),
+            ...(figure.figureTitle ? { figureTitle: String(figure.figureTitle),
+                figureTitleSource: figure.figureTitleSource || 'heading' } :
+                figure.sourceKind === 'pdf-page-caption'
+                    ? SciLLM.extractFigureCaptionTitle?.(figure.caption, figure) : {}),
             ...(figure.figureSeries ? { figureSeries: figure.figureSeries } : {}),
             ...(figure.webMedia ? {webMedia:{...figure.webMedia}} : {}),
             ...(figure.nativeTiffSource ? {nativeTiffSource:{...figure.nativeTiffSource},
@@ -31722,6 +31897,7 @@ function buildFigureWorkspaceSnapshot({
                 captionPageNumbers: [...(figure.captionPageNumbers || figure.pageNumbers || [])],
                 userCaption: figure.userCaption ? { text: figure.userCaption.text, source: 'user' } : null,
                 artworkPageNumbers: [...(figure.artworkPageNumbers || [figure.pageNumber])],
+                artworkPageRecommendation: [...(figure.artworkPageRecommendation || figure.artworkPageCandidates || [])],
                 artworkPageEvidence: String(figure.artworkPageEvidence || ''),
                 artworkCoverage: figure.artworkCoverage === 'complete' ? 'complete' : 'partial'
             } : {}),
@@ -32672,54 +32848,6 @@ async function admitArticleWorkspacePersistence() {
     articleWorkspaceAdmission = pending;
     try { return await pending.promise; }
     finally { if (articleWorkspaceAdmission === pending) articleWorkspaceAdmission = null; }
-}
-
-async function sendSelectionMessageWithCheckpoint(message, { isCurrent = () => true } = {}) {
-    const lifecycle = articleWorkspaceLifecycleGeneration;
-    const url = location.href;
-    const sameDocument = () => lifecycle === articleWorkspaceLifecycleGeneration && url === location.href;
-    const assertCurrent = () => {
-        if (!sameDocument() || !isCurrent()) throw Object.assign(new Error('Selection request cancelled or source changed'), { code: 'CANCELLED' });
-    };
-    const input = SciLLM.normalizeSelectionAiInput(message);
-    const question = SciLLM.compileSelectionAiPrompt(input).userPrompt;
-    let turn = null;
-    const save = async (value, append = false) => {
-        const receipt = await persistWorkspaceTurnCheckpoint(value, { append, force: true });
-        if (receipt?.saved !== true) throw Object.assign(new Error('ARTICLE_WORKSPACE_TURN_SAVE_FAILED'), { code: 'ARTICLE_WORKSPACE_TURN_SAVE_FAILED' });
-    };
-    try {
-        assertCurrent();
-        await admitArticleWorkspacePersistence();
-        assertCurrent();
-        turn = { turnId: input.turnId, operationId: input.operationId, question,
-            status: 'generating', answerBlocks: [], selectedProfileId: input.profileId,
-            webSearch: { enabled: input.webSearch?.enabled === true, searched: false }, createdAt: Date.now() };
-        await save(turn, true);
-        assertCurrent();
-        const response = await chrome.runtime.sendMessage(message);
-        assertCurrent();
-        if (!response?.success) throw Object.assign(new Error(response?.error?.message || 'Selection AI failed'), { code: response?.error?.code || 'SELECTION_AI_FAILED' });
-        const data = response.data;
-        if (data?.operationId !== input.operationId || data?.message?.status !== 'completed') {
-            throw Object.assign(new Error('Selection AI result is unconfirmed'), { code: 'SELECTION_AI_FAILED' });
-        }
-        turn = { ...turn, ...data.message, route: data.route, status: 'completed', completedAt: Date.now(),
-            webSearch: { ...data.message.webSearch, completedOperationId: input.operationId } };
-        await save(turn);
-        assertCurrent();
-        return data;
-    } catch (error) {
-        // The original owner retains the question even when the view has moved on.
-        // Never redirect its result/checkpoint into the new page's workspace.
-        if (turn && sameDocument()) {
-            const failed = { ...turn, answerBlocks: [], status: error?.code === 'CANCELLED' ? 'cancelled' : 'error',
-                errorCode: error?.code || 'SELECTION_AI_FAILED', error: error?.message || 'Selection AI failed', completedAt: Date.now() };
-            try { await save(failed); }
-            catch (saveError) { error.checkpointError = saveError?.code || saveError?.message; }
-        }
-        throw error;
-    }
 }
 
 async function refreshUnifiedReadingSourceKind(forceRefresh) {
@@ -39299,6 +39427,11 @@ function focusArticleChatCaptionRecord(record) {
 
 async function verifyAndFocusArticleChatCitation(target = {}) {
     const evidenceInput = target?.evidence || target;
+    if (String(evidenceInput?.paragraphId || '').startsWith('selection-')) {
+        const quote = SciLLM.chatReadingQuoteForEvidence(articleChatState.turns, evidenceInput);
+        const focused = await focusReadingQuote(quote);
+        return {focused, status:focused?'verified':'missing', target:focused?{paragraphId:evidenceInput.paragraphId}:null};
+    }
     const semanticContext = refreshActivePdfSemanticNavigationContext();
     const nativePdf = globalThis.__brevessNativePdfDocument;
     const pdfRequested = evidenceInput?.locatorKind === 'pdf-semantic' ||
@@ -43395,7 +43528,8 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             else if(request.action==='openArticleFigureGallery'){
                 surface.openGallery(request,pdf ? reader.galleryReader() : reader,(id,panel,index)=>notify('ask',id,panel,index));
             } else {
-                void surface.showPreview(request,reader,(kind,size,panel=request.label,index)=>notify(kind,request.figureId,panel,index,size),!saved).catch(()=>{});
+                const pdfFigure = pdf && globalThis.__brevessNativePdfFigures?.figures?.some(f => f.figureId === request.figureId);
+                void surface.showPreview({...request, pdfFigure},reader,(kind,size,panel=request.label,index)=>notify(kind,request.figureId,panel,index,size),!saved).catch(()=>{});
             }
             respond(true);
         } catch(error){respond(false,error.message);}
@@ -44618,12 +44752,21 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             sendResponse({success:false,error:'CHAT_SENDER_INVALID'});return false;
         }
         BrevessConnectedArticleChat.handle(request).then(sendResponse,error=>sendResponse({success:false,error:error.message}));
+    } else if (['getArticleChatReadingQuote','clearArticleChatReadingQuote','focusArticleChatReadingQuote'].includes(request.action)) {
+        if (sender?.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) {
+            sendResponse({success:false,error:'CHAT_SENDER_INVALID'}); return false;
+        }
+        if (request.action === 'clearArticleChatReadingQuote') clearReadingQuote(request.quoteId);
+        if (request.action === 'focusArticleChatReadingQuote') {
+            const quote = request.turnId ? articleChatState.turns.find(turn=>turn.turnId===request.turnId)?.readingQuote : currentReadingQuote(request.quoteId);
+            focusReadingQuote(quote).then(focused=>sendResponse({success:focused}),()=>sendResponse({success:false}));
+        } else sendResponse({success:true,quote:currentReadingQuote()});
     } else if (request.action === 'askArticleWithLLM') {
         askArticleWithLLM(
             String(request.question || ''),
             String(request.profileId || ''),
             {
-                agentOptions: request.agentOptions,
+                agentOptions: request.agentOptions, readingQuoteId:request.readingQuoteId,
                 contextScope: request.contextScope,
                 attachments: request.attachments,
                 webSearch: request.webSearch
@@ -45002,17 +45145,19 @@ globalThis.BrevessConnectedArticleChat = (() => {
             const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[source]});
             if (!policy?.allowed) throw Error('隐私设置已禁止发送这篇文献。');
             if(articleChatState.loading)throw Error('请等待当前问答完成。');
-            const turn=createArticleChatTurn(request.question,'profile_connected_agent',{contextScope:request.contextScope,attachments:request.attachments});
+            const readingQuote=submittedReadingQuote(request.readingQuoteId);
+            const turn=createArticleChatTurn(request.question,'profile_connected_agent',{contextScope:request.contextScope,attachments:request.attachments,readingQuote});
             const scope=resolveCurrentArticleChatScope(turn.contextScope,snapshot);
             const id=crypto.randomUUID(),owner=articleWorkspaceLifecycleGeneration;
             turn.status='generating';turn.route={providerId:request.source,model:request.model,reasoningEffort:String(request.reasoningEffort||'auto').slice(0,64)};
-            const history=(policy.minimize||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
+            const history=(policy.minimize||readingQuote||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
             articleChatState.turns.push(turn);jobs.set(id,{turn,owner,hash:snapshot.documentHash});
             articleChatState.loading=true;articleChatState.activeTurnId=turn.turnId;articleChatState.operationId='connected-'+id;
             try{await persistArticleChatCheckpoint(turn,{append:true,force:true,requireTurnSave:true});}
             catch(error){jobs.delete(id);articleChatState.turns=articleChatState.turns.filter(t=>t!==turn);articleChatState.loading=false;articleChatState.activeTurnId='';articleChatState.operationId='';throw error;}
+            clearReadingQuote(readingQuote?.id);
             notifyArticleChatStateChanged('turn_added',turn);
-            return {success:true,id,source,documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,paragraphs:scope.paragraphs.map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history,question:request.question}};
+            return {success:true,id,source,documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,...(readingQuote?{selected_passage:readingQuote.text}:{}),paragraphs:(readingQuote && !scope.resolution.requested?[readingQuoteParagraph(readingQuote)]:scope.paragraphs).map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history,question:request.question}};
         }
         const job=jobs.get(request.id);
         if(!job||job.owner!==articleWorkspaceLifecycleGeneration||job.hash!==snapshot.documentHash)throw Error('论文已切换，本次回复未写入其他论文。');

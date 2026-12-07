@@ -11,7 +11,7 @@
   const day = at => new Date(at).toISOString().slice(0, 10);
   const RADAR_SOURCES = Object.freeze({
     asta:{name:'Asta',example:'glioblastoma immunotherapy',date:'Asta publicationDate',help:'https://allenai.org/asta/resources/mcp'},
-    pubmed:{name:'PubMed',example:'glioblastoma[tiab] AND immunotherapy[tiab]',date:'PubMed CRDT',help:'https://pubmed.ncbi.nlm.nih.gov/help/'},
+    pubmed:{name:'PubMed',example:'',date:'PubMed CRDT',help:'https://pubmed.ncbi.nlm.nih.gov/help/'},
     biorxiv:{name:'bioRxiv',example:'glioma AND synapse',date:'Europe PMC FIRST_IDATE',preprint:true,help:'https://europepmc.org/searchsyntax'},
     medrxiv:{name:'medRxiv',example:'glioma AND survival',date:'Europe PMC FIRST_IDATE',preprint:true,help:'https://europepmc.org/searchsyntax'},
     arxiv:{name:'arXiv',example:'all:protein AND all:structure',date:'arXiv submittedDate',preprint:true,help:'https://info.arxiv.org/help/api/user-manual.html'},

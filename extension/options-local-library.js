@@ -59,7 +59,7 @@
   function createShell(root) {
     root.replaceChildren(); root.classList.add('local-library');
     const heading = element('div', 'local-library__heading'), copy = element('div');
-    copy.append(element('h3', '', '本机阅读资料与缩略词'), element('p', '', '文献搜索、标签与附件请到文献总库。这里保留本机阅读资料概况与全局缩略词管理。'));
+    copy.append(element('h3', '', '本机阅读资料与缩略词'));
     const actions = element('div', 'local-library__heading-actions');
     const add = button('新增词条', 'button secondary compact-button', () => openAbbreviationEditor(root)); add.dataset.libraryAdd = '';
     actions.append(workbenchLink(), add, button('刷新', 'button quiet compact-button', () => load(root))); heading.append(copy, actions);
@@ -374,7 +374,7 @@
       stat.append(element('dt', '', label), element('dd', '', value));
       facts.append(stat);
     }
-    container.append(facts, element('p', 'local-library__summary-note', '此处统计本机阅读工作区；PDF / HTML 为来源数量，不代表所有原件均完整。文献总库还可包含手工、导入和雷达元数据。'));
+    container.append(facts);
   }
   function parseLibraryDirectoryHash(hash) {
     const params = new URLSearchParams(String(hash || '').replace(/^#/, ''));
@@ -443,7 +443,7 @@
       if (kind === 'articles') {
         const summary = await currentSummary(); if (sequence !== state.sequence) return;
         results.replaceChildren(); renderSummary(results, summary); root.querySelector('[data-library-pagination]').replaceChildren();
-        status.textContent = `本机共 ${summary.papers} 篇已保存文献、${summary.abbreviations} 个全局缩略词。`;
+        status.textContent = '';
       } else {
         const response = await chrome.runtime.sendMessage({ type: 'LOCAL_READING_LIBRARY_QUERY', kind: 'abbreviations', query: state.query, page: state.pages.abbreviations, pageSize: 25 });
         if (sequence !== state.sequence) return;

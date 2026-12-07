@@ -78,28 +78,32 @@ const PaperCaption=(()=>{
           sources.push(...continuation);bare=bareSections(sources);
         }
       }
-      const e=rec.evidence={figureId:f.figureId,figureLabel:f.figureLabel,fingerprint,
-        text:[f.caption,...continuation.map(s=>s.text)].join(' '),title:title(f.caption,f.figureLabel),
-        expected:f.panelHints.filter(l=>/^[A-Z]$/.test(l)),complete:f.captionComplete,
-        sources,issues:f.captionComplete?[]:['图注可能跨页或截断，请核对完整原文。']};
-      if(continuation.length)e.continuationPage=continuation[0].page;
-      if(bare){
-        Object.assign(e,bare);
-        const declared=bare.lineSections.flatMap(s=>s.labels);
-        e.expected=[...new Set([...e.expected,...declared.map(upper)])].sort();
-        const repeats=[...new Set(declared.filter((v,i)=>declared.indexOf(v)!==i))];
-        if(repeats.length)e.issues.push('作者原图注重复标注 '+repeats.join('、')+'，请从原页核对对应段落。');
-        if(bare.lineLegend)e.title=title(bare.lineLegend,f.figureLabel);
-      }
-      // Use author punctuation/case, never manufacture a run from missing letters.
-      const forms=e.expected.map(l=>panel(e,l).targetText.match(/^\s*\(?([A-Za-z])(?:\b|,|–|\))/u)?.[1]).filter(Boolean);
-      const expected=e.expected.join('');
-      e.run=forms.length&&forms.every(l=>l===l.toUpperCase())?expected:
-        forms.length&&forms.every(l=>l===l.toLowerCase())?expected.toLowerCase():'';
-      e.sequential=expected.length>=2&&expected==='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0,expected.length);
+      rec.evidence=fromFigure(f,fingerprint,sources,continuation,bare);
     }
     // Text items can be large; the durable evidence above retains only caption lines.
     for(const p of pages)delete p.captionInput;
+  }
+  function fromFigure(f, fingerprint, sources = [], continuation = [], bare = bareSections(sources)) {
+    const e={figureId:f.figureId,figureLabel:f.figureLabel,fingerprint,
+      text:[f.caption,...continuation.map(s=>s.text)].join(' '),title:title(f.caption,f.figureLabel),
+      expected:(f.panelHints || []).filter(l=>/^[A-Z]$/.test(l)),complete:f.captionComplete,
+      sources,issues:f.captionComplete?[]:['图注可能跨页或截断，请核对完整原文。']};
+    if(continuation.length)e.continuationPage=continuation[0].page;
+    if(bare){
+      Object.assign(e,bare);
+      const declared=bare.lineSections.flatMap(s=>s.labels);
+      e.expected=[...new Set([...e.expected,...declared.map(upper)])].sort();
+      const repeats=[...new Set(declared.filter((v,i)=>declared.indexOf(v)!==i))];
+      if(repeats.length)e.issues.push('作者原图注重复标注 '+repeats.join('、')+'，请从原页核对对应段落。');
+      if(bare.lineLegend)e.title=title(bare.lineLegend,f.figureLabel);
+    }
+    // Use author punctuation/case, never manufacture a run from missing letters.
+    const forms=e.expected.map(l=>panel(e,l).targetText.match(/^\s*\(?([A-Za-z])(?:\b|,|–|\))/u)?.[1]).filter(Boolean);
+    const expected=e.expected.join('');
+    e.run=forms.length&&forms.every(l=>l===l.toUpperCase())?expected:
+      forms.length&&forms.every(l=>l===l.toLowerCase())?expected.toLowerCase():'';
+    e.sequential=expected.length>=2&&expected==='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0,expected.length);
+    return e;
   }
   function forItem(evidence,item){
     const labels=item.members||[item.label];
@@ -109,5 +113,5 @@ const PaperCaption=(()=>{
       sharedLegend:[...new Set(values.map(v=>v.sharedLegend).filter(Boolean))].join('\n\n'),
       recovered:values.filter(v=>v.matched&&!evidence?.expected.includes(upper(v.label))).map(v=>v.label)};
   }
-  return {attach,panel,forItem};
+  return {attach,panel,forItem,fromFigure};
 })();

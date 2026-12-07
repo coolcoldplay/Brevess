@@ -113,7 +113,7 @@
   }
   function figureIdOf(item) {
     const id = String(item.figureId || '').toLowerCase();
-    return /^figure-(?:s|ed)?[1-9]\d{0,2}$/.test(id) ? id : SciLLM.parseFigureLabel(item.name)?.figureId;
+    return /^figure-(?:ed|[a-z])?[1-9]\d{0,2}$/.test(id) ? id : SciLLM.parseFigureLabel(item.name)?.figureId;
   }
   async function resolvePanelMention(job, valid) {
     const scope = job.context.panel;

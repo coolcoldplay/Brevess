@@ -978,6 +978,79 @@
   // Geometry is in unzoomed PDF space. Build column-local lines from glyph runs,
   // keeping note numbers and exponents with the baseline they visually touch.
   const translationParagraphBySpan = new WeakMap();
+  // Reuse the page's geometric line index. PDF paint order and text selection order
+  // frequently disagree for two-column articles and separately painted citations.
+  const pdfLineBySpan = new WeakMap();
+  function pdfVisualLineIndex(span) {
+    return pdfLineBySpan.get(span)?.index;
+  }
+
+  function pdfVisualLineEdge(from, x, y) {
+    const startSpan=from?.node?.parentElement?.closest('span');
+    const location=startSpan && pdfLineBySpan.get(startSpan);
+    if (!location || location.line.angle!==0) return null;
+    let nearest=null, distance=Infinity, left=Infinity, right=-Infinity;
+    for (const line of location.group) {
+      const first=line.runs[0].span, last=line.runs.at(-1).span;
+      if (!first?.isConnected || !last?.isConnected) continue;
+      const a=first.getBoundingClientRect(), b=last.getBoundingClientRect();
+      left=Math.min(left,a.left);right=Math.max(right,b.right);
+      const gap=Math.abs(y-(a.top+a.bottom)/2);
+      if (gap<=a.height*.78 && gap<distance) {nearest={first,last,a,b};distance=gap;}
+    }
+    if (!nearest) return null;
+    const {first,last,a,b}=nearest;
+    if (x<left-a.height || x>right+a.height || (x>a.left && x<b.right)) return null;
+    const before=x<=a.left, nodes=pdfSourceTextNodes(before?first:last);
+    const node=(before?nodes[0]:nodes.at(-1))?.node;
+    return node?{node,offset:before?0:node.length}:null;
+  }
+
+  function readPdfVisualSelection(from, to) {
+    if (!from || !to) return null;
+    const locate = point => {
+      for (let el = point.node?.parentElement; el; el = el.parentElement) {
+        if (pdfLineBySpan.has(el)) return pdfLineBySpan.get(el);
+        if (el.classList?.contains('textLayer')) break;
+      }
+      return null;
+    };
+    const a = locate(from), b = locate(to);
+    if (!a || !b || a.lines !== b.lines || a.line.angle !== b.line.angle) return null;
+    let selectedLines = a.group;
+    if (a.group !== b.group) {
+      const bounds = group => [Math.min(...group.map(l=>l.x)), Math.max(...group.map(l=>l.right))];
+      const [ax, ar] = bounds(a.group), [bx, br] = bounds(b.group);
+      const em = Math.max(a.line.em,b.line.em), width = Math.min(ar-ax,br-bx);
+      if (Math.min(ar,br)-Math.max(ax,bx) < width*.45 || Math.abs(ax-bx)>Math.max(em*3,width*.2)) return null;
+      const first=Math.min(a.index,b.index), last=Math.max(a.index,b.index);
+      const left=Math.min(ax,bx)-em, right=Math.max(ar,br)+em;
+      selectedLines=a.lines.slice(first,last+1).filter(line =>
+        line.angle===a.line.angle && (line===a.line || line===b.line || (line.x>=left && line.right<=right)));
+    }
+    const segments = [];
+    const source = projectPdfTranslationGroup(selectedLines,segments);
+    const offset = point => {
+      const pieces = segments.filter(s => s.node === point.node);
+      if (!pieces.length) return null;
+      const segment = pieces.find(s => point.offset <= s.endOffset) || pieces.at(-1);
+      return Math.max(segment.textStart, Math.min(segment.textEnd, segment.textStart + point.offset-segment.startOffset));
+    };
+    const p=offset(from), q=offset(to);
+    if (p===null || q===null || p===q) return null;
+    const start=Math.min(p,q), end=Math.max(p,q);
+    const text=source.text.slice(start,end);
+    const clipped=segments.filter(s => s.textEnd>start && s.textStart<end).map(s => ({
+      ...s, textStart:Math.max(0,s.textStart-start), textEnd:Math.min(end,s.textEnd)-start,
+      startOffset:s.startOffset+Math.max(0,start-s.textStart), endOffset:s.endOffset-Math.max(0,s.textEnd-end)
+    }));
+    const scientificContext=source.scientificContext.filter(s=>s.sourceStart>=start && s.sourceEnd<=end)
+      .map(s=>({...s,sourceStart:s.sourceStart-start,sourceEnd:s.sourceEnd-start}));
+    const appearance=source.appearance && {...source.appearance,text,runs:source.appearance.runs
+      .filter(c=>c.end>start && c.start<end).map(c=>({...c,start:Math.max(0,c.start-start),end:Math.min(end,c.end)-start}))};
+    return {text,segments:clipped,scientificContext,appearance};
+  }
+
   function indexPdfTranslationParagraphs(items) {
     const runs = [], leftEdges = new Map();
     for (const {sourceItem, span, text} of items) {
@@ -1063,8 +1136,14 @@
       if (!match) { match = []; paragraphs.push(match); nearbyParagraphs.push(match); }
       match.push(line);
     }
-    for (const group of paragraphs) for (const line of group)
-      for (const run of line.runs) if (run.span) translationParagraphBySpan.set(run.span, group);
+    const lineIndex = new Map(lines.map((line,index) => [line,index]));
+    for (const group of paragraphs) for (const line of group) {
+      const location = {line, group, lines, index:lineIndex.get(line)};
+      for (const run of line.runs) if (run.span) {
+        translationParagraphBySpan.set(run.span, group);
+        pdfLineBySpan.set(run.span, location);
+      }
+    }
     return paragraphs;
   }
 
@@ -1569,32 +1648,54 @@
       for (const other of rows) {
         if (other === row) continue;
         const horizontalOverlap = Math.min(row.right, other.right) - Math.max(row.left, other.left);
-        if (horizontalOverlap < Math.min(row.right - row.left, other.right - other.left) * 0.3) continue;
+        if (horizontalOverlap <= 0.25) continue;
         const otherCenter = (other.top + other.bottom) / 2;
-        if (Math.abs(otherCenter - center) > height * 3 || Math.abs(otherCenter - center) < height * 0.5) continue;
+        const distance = Math.abs(otherCenter - center);
+        const otherHeight = other.bottom - other.top;
+        // Apply the same boundary to both rows, even for a heading next to
+        // body text. A small clear strip survives fractional zoom/rasterization.
+        if (distance < Math.min(height, otherHeight) * 0.42 ||
+            distance > Math.max(height, otherHeight) * 3) continue;
         const middle = (center + otherCenter) / 2;
-        if (otherCenter < center) clipTop = Math.max(clipTop, middle);
-        else clipBottom = Math.min(clipBottom, middle);
+        const halfGap = Math.min(0.75, distance * 0.075);
+        if (otherCenter < center) clipTop = Math.max(clipTop, middle + halfGap);
+        else clipBottom = Math.min(clipBottom, middle - halfGap);
       }
       return { ...row, lineId, clipTop, clipBottom };
     });
   }
 
-  function pdfSelectionVisualRects(rectangles = [], rows = []) {
+  function pdfRowForPaint(rect, rows) {
+    const center = (rect.top + rect.bottom) / 2;
+    let nearest = null;
+    let nearestDistance = Infinity;
+    for (const row of rows) {
+      const height = row.bottom - row.top;
+      const distance = Math.abs(center - (row.top + row.bottom) / 2);
+      if (distance >= nearestDistance || distance > height * 0.7 ||
+          rect.bottom - rect.top > height * 2.5 ||
+          rect.right - rect.left > row.right - row.left + Math.max(24, height * 2.8) ||
+          Math.min(rect.right, row.right) <= Math.max(rect.left, row.left)) continue;
+      nearest = row;
+      nearestDistance = distance;
+    }
+    return nearest;
+  }
+
+  function clipPdfAnnotationPaint(rect, rows = []) {
+    const row = pdfRowForPaint(rect, rows);
+    if (!row) return rect;
+    const top = Math.max(rect.top, row.clipTop);
+    const bottom = Math.min(rect.bottom, row.clipBottom);
+    return bottom > top ? { ...rect, top, bottom } : rect;
+  }
+
+  function pdfSelectionVisualRects(rectangles = [], rows = [], { bridgeSpaces = true } = {}) {
     const matched = [];
     for (const value of rectangles) {
       const rect = normalizedRect(value);
       if (!rect) continue;
-      const center = (rect.top + rect.bottom) / 2;
-      const candidates = rows.filter(row => {
-        const height = row.bottom - row.top;
-        return Math.abs(center - (row.top + row.bottom) / 2) <= height * 0.7 &&
-          rect.bottom - rect.top <= height * 2.5 &&
-          rect.right - rect.left <= row.right - row.left + Math.max(24, height * 2.8) &&
-          Math.min(rect.right, row.right) - Math.max(rect.left, row.left) > 0;
-      }).sort((left, right) => Math.abs(center - (left.top + left.bottom) / 2) -
-        Math.abs(center - (right.top + right.bottom) / 2));
-      const row = candidates[0];
+      const row = pdfRowForPaint(rect, rows);
       if (!row) continue;
       const clipped = normalizedRect({ left: Math.max(rect.left, row.left), right: Math.min(rect.right, row.right),
         top: Math.max(rect.top, row.clipTop), bottom: Math.min(rect.bottom, row.clipBottom) });
@@ -1605,7 +1706,7 @@
     for (const rect of matched) {
       const previous = result.at(-1), row = rows[rect.lineId];
       if (previous && previous.lineId === rect.lineId &&
-          rect.left - previous.right <= Math.max(24, (row.bottom - row.top) * 2.8)) {
+          rect.left - previous.right <= (bridgeSpaces ? Math.max(24, (row.bottom - row.top) * 2.8) : 0.5)) {
         previous.right = Math.max(previous.right, rect.right);
         previous.top = Math.min(previous.top, rect.top); previous.bottom = Math.max(previous.bottom, rect.bottom);
       } else result.push({ ...rect });
@@ -1663,7 +1764,7 @@
     createPdfTextSelectionController,
     classifyPdfPageFurnitureSegments,
     createPdfTextProjection,
-    bindPdfTextLayerSourceItems, bindPdfTextPaint, pdfTextNodeColors, readPdfTranslationParagraph, pdfTranslationPageParagraphs, repairPdfScriptSelection,
+    bindPdfTextLayerSourceItems, bindPdfTextPaint, pdfTextNodeColors, readPdfTranslationParagraph, readPdfVisualSelection, pdfVisualLineEdge, pdfVisualLineIndex, pdfTranslationPageParagraphs, repairPdfScriptSelection,
     pdfTranslationParagraphKey: span => !span.closest('[data-pdf-page-furniture]') && translationParagraphBySpan.get(span),
     retainPdfOriginalTextContent,
     readPdfOriginalCrossFormatBlocks,
@@ -1683,6 +1784,6 @@
     pdfProjectionRange,
     readPdfTextProjection,
     pdfProjectionRects,
-    buildPdfSelectionVisualRows, pdfSelectionVisualRects
+    buildPdfSelectionVisualRows, pdfSelectionVisualRects, clipPdfAnnotationPaint
   };
 });

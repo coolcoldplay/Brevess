@@ -36,6 +36,10 @@ body.settings-focus[data-ui-surface="settings"] {
 .settings-focus[data-ui-surface] .settings-shell { margin:0; padding:0; width:100%; }
 .settings-focus[data-ui-surface] .focus-page-heading { display:flex; align-items:center; justify-content:space-between; position:sticky; z-index:3; top:-12px; margin:0 0 20px; padding:16px 0 22px; gap:18px; background:var(--bv-surface, #fff); border:0; border-bottom:1px solid var(--bv-line, #ededee); }
 .settings-focus .focus-page-heading h1 { font-size:21px; font-weight:650; line-height:1.35; letter-spacing:-.45px; }
+.settings-focus #settingsPageSubtitle:empty { display:none; }
+.tts-speed-label { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+.tts-speed-label output { font-variant-numeric:tabular-nums; }
+.settings-focus[data-ui-surface] #ttsSpeed { border:0; box-shadow:none; background:transparent; padding:0; margin:0; width:100%; accent-color:var(--bv-selected, #363b37); cursor:pointer; }
 .settings-focus .focus-page-heading .subtitle { font-size:12px; color:var(--bv-muted, #73777b); line-height:1.6; margin:7px 0 0; }
 .settings-focus .focus-page-heading .eyebrow { display:none; }
 .settings-focus .focus-add-connection { flex:none; display:flex; align-items:center; gap:5px; min-height:32px; padding:6px 10px; border:1px solid var(--bv-line, #e8e8ea); border-radius:18px; color:var(--bv-text, #36383b); background:var(--bv-surface, #fff); font-size:12px; cursor:pointer; }

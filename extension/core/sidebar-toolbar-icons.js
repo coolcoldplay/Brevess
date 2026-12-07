@@ -28,7 +28,6 @@
     collapseAllFigureLevels: 'm7 4 5 5 5-5M7 20l5-5 5 5',
     openSupplementalFigureImport: 'M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M4 17l5-5 3.5 3.5 2-2 5.5 5.5M7.5 8.5h.01M18.5 2v7M15 5.5h7',
     translateNavigationTitles: translate,
-    showArticleAbbreviations: 'm2 20 6.5-16L15 20M4.5 14h8.1M17 6h5M17 12h4M17 18h5',
     saveCurrentArticleWorkspace: 'M4 3h13l4 4v14H3V3h1M7 3v6h10V3M7 21v-8h10v8',
     refreshArticleNavigation: 'M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-14-4M4 14a8 8 0 0 0 14 4',
     refreshFigureInventory: 'M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-14-4M4 14a8 8 0 0 0 14 4',
@@ -37,6 +36,12 @@
     autofillLiteratureNote: 'M5 3h10l4 4v5M5 3v18h8M9 8h4M9 12h3M16 16l2-2 3 3-2 2-4 1z'
   };
   function apply() {
+    const glossary = document.getElementById('showArticleAbbreviations');
+    if (glossary && !glossary.querySelector('[data-toolbar-icon]')) {
+      const svg = SciLLM.createGlossaryIcon(document);
+      svg.setAttribute('data-toolbar-icon', '');
+      glossary.replaceChildren(svg);
+    }
     for (const [id, d] of Object.entries(paths)) {
       const button = document.getElementById(id); if (!button || button.querySelector('[data-toolbar-icon]')) continue;
       const old = button.querySelector(':scope > svg,:scope > i,:scope > .side-panel-tool-letter,:scope > .side-panel-more-glyph,:scope > .figure-panel-header-fields-triangle');

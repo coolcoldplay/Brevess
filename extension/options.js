@@ -139,6 +139,7 @@ let ttsPlayback = null;
 const ttsVoiceDiscovery = { key: '', loaded: false, pending: null, generation: 0, voices: [], open: true };
 let analysisModeEditorDirty = false;
 let analysisModeEditorModes = [];
+let analysisModeEditorBase = [];
 let selectedAnalysisModeId = '';
 const profileActionInFlight = Object.create(null);
 const pendingProfileRenames = new Map();
@@ -215,11 +216,6 @@ const SETTINGS_PAGE_ORDER = [
 ];
 const SETTINGS_PAGE_COPY = Object.freeze({
   'reading-preferences': {eyebrow:'Brevess · 网页滤镜',title:'更适合你的阅读方式',subtitle:'管理自动应用的排版与大纲模块。'},
-  account: {
-    eyebrow: 'BREVESS 账号',
-    title: '账号管理',
-    subtitle: '管理登录、邮箱、密码和课题组，插件各模块共用登录状态。'
-  },
   workbench: {
     eyebrow: 'Brevess · 课题工作台',
     title: '假说梳理与组图规划',
@@ -292,6 +288,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   activateSettingsPage(settingsPageFromHash(), { updateHash: false, animate: false });
   await refreshSettings({ replaceTaskPolicyDrafts: true });
   focusTaskPolicyFromHash({ behavior: 'auto' });
+  const requestedTemplate = new URLSearchParams(location.hash.slice(1)).get('template');
+  if (requestedTemplate) openResearcherTemplateEditor(requestedTemplate);
+  if (new URLSearchParams(location.hash.slice(1)).get('focus') === 'selectionLlmActionSettings') {
+    document.getElementById('selectionLlmActionSettings')?.scrollIntoView({block:'start'});
+  }
+  const requestedHighlight = new URLSearchParams(location.hash.slice(1)).get('highlight');
+  if (requestedHighlight) openResearcherHighlightEditor(requestedHighlight);
   if (new URLSearchParams(location.hash.slice(1)).get('connect') === 'apps') document.getElementById('externalAgentManage')?.click();
   await loadPdfMineruSettings();
   await loadCategoryFromHash();
@@ -307,6 +310,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       ?.scrollIntoView({ block: 'start', behavior: 'auto' });
   }
 });
+
+let researcherIdentityEditor;
+let noteTemplateEditorBase = [];
 
 function bindEvents() {
   document.querySelectorAll('[data-settings-nav]').forEach(button => {
@@ -455,6 +461,10 @@ function bindEvents() {
     renderAnalysisModeList();
     showAnalysisModeStatus('有尚未保存的场景修改。');
   });
+  document.getElementById('editModeRegexRule').addEventListener('click', () => {
+    const categoryId = document.getElementById('modeRegexRule').value;
+    if (categoryId) chrome.tabs.create({url:chrome.runtime.getURL('options.html' + categoryHash(categoryId) + '&editor=regex')});
+  });
   document.getElementById('addAnalysisMode').addEventListener('click', addAnalysisMode);
   document.getElementById('duplicateAnalysisMode')
     .addEventListener('click', duplicateAnalysisMode);
@@ -533,11 +543,21 @@ function bindEvents() {
     .addEventListener('click', addLiteratureNoteTemplate);
   document.getElementById('addGeneralWebNoteTemplate').addEventListener('click', () => {
     const templates = collectLiteratureNoteTemplates(true);
-    if (templates.some(template => template.id === 'general_web') || templates.length >= 20) return;
+    if (templates.some(template => template.id === 'general_web') || templates.length >= SciLLM.MAX_NOTE_TEMPLATES) return;
     const preset = SciLLM.DEFAULT_LITERATURE_NOTE_TEMPLATES.find(template => template.id === 'general_web');
     if (!preset) return;
     renderLiteratureNoteTemplates([...templates, structuredClone(preset)]);
     activateLiteratureNoteTemplate('general_web', { focus: true });
+    markProfileEditorDirty('literatureNoteTemplateList');
+    setLiteratureNoteTemplateEditState('有未保存修改', 'unsaved');
+  });
+  document.getElementById('resetCurrentNoteTemplate').addEventListener('click', () => {
+    const id = document.getElementById('literatureNoteTemplateSelector').value;
+    const preset = state?.literatureNoteTemplateDefaults?.find(template => template.id === id);
+    if (!preset) return;
+    const rows = collectLiteratureNoteTemplates(true).map(template => template.id === id ? structuredClone(preset) : template);
+    renderLiteratureNoteTemplates(rows);
+    activateLiteratureNoteTemplate(id, {focus: true});
     markProfileEditorDirty('literatureNoteTemplateList');
     setLiteratureNoteTemplateEditState('有未保存修改', 'unsaved');
   });
@@ -555,6 +575,19 @@ function bindEvents() {
     }
   });
   document.getElementById('literatureNoteTemplateList').addEventListener('click', event => {
+    const move = event.target.closest('[data-move-literature-field]');
+    if (move) {
+      const row = move.closest('[data-literature-note-field-row]');
+      const previous = move.dataset.moveLiteratureField === 'up';
+      const other = previous ? row.previousElementSibling : row.nextElementSibling;
+      if (!other) return;
+      if (previous) other.before(row); else other.after(row);
+      updateLiteratureNoteDeleteStates();
+      move.focus();
+      setLiteratureNoteTemplateEditState('有未保存修改', 'unsaved');
+      markProfileEditorDirty('literatureNoteTemplateList');
+      return;
+    }
     const addField = event.target.closest('[data-add-literature-field]');
     if (addField) {
       addLiteratureNoteField(addField.closest('.literature-note-template-row'));
@@ -620,6 +653,49 @@ function bindEvents() {
   document.getElementById('codexLogout').addEventListener('click', logoutCodex);
   document.getElementById('harnessRefreshStatus')
     .addEventListener('click', () => refreshHarnessAuthStatus());
+  researcherIdentityEditor = SciLLM.mountResearcherIdentityEditor(
+    document.getElementById('readerIdentityFields'), 'readerPrompt', {
+      onChange: () => markProfileEditorDirty('readerPromptContext'),
+      editTemplate: openResearcherTemplateEditor,
+      editHighlight: openResearcherHighlightEditor
+    });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const saved = changes.sciLlmSettingsV2?.newValue;
+    if (area === 'local' && saved?.analysisModes) {
+      researcherIdentityEditor.setHighlights(saved);
+      researcherIdentityEditor.setTemplates(saved.literatureNoteTemplates);
+    }
+  });
+  document.getElementById('saveReaderPrompt').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const status = document.getElementById('readerPromptStatus');
+    if (!researcherIdentityEditor.validate()) { status.textContent = '请填写身份提示词。'; return; }
+    const snapshot = snapshotSettingsDrafts();
+    snapshot.fields = new Set([...snapshot.fields].filter(id => id === 'readerPromptContext'));
+    button.disabled = true;
+    try {
+      const updated = await callBackground({type: 'LLM_UPDATE_PREFERENCES',
+        preferences: {readerPrompt: researcherIdentityEditor.patch()}});
+      acknowledgeSettingsDrafts(snapshot);
+      applyState(updated);
+      status.textContent = '研究者身份已保存。';
+    } catch (error) { status.textContent = friendlyError(error); }
+    finally { button.disabled = false; }
+  });
+  document.getElementById('saveResearchNoteTemplates').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const snapshot = snapshotSettingsDrafts();
+    snapshot.fields = new Set(['literatureNoteTemplateList']);
+    button.disabled = true;
+    try {
+      const updated = await callBackground({type: 'LLM_UPDATE_PREFERENCES',
+        noteTemplateBase: noteTemplateEditorBase,
+        preferences: {literatureNoteTemplates: collectLiteratureNoteTemplates()}});
+      acknowledgeSettingsDrafts(snapshot); applyState(updated);
+      setLiteratureNoteTemplateEditState('笔记模板已保存', 'saved');
+    } catch (error) { setLiteratureNoteTemplateEditState(friendlyError(error), 'error'); }
+    finally { button.disabled = false; }
+  });
   ['analysisMode', 'autoAnalyze', 'autoCacheFigureImages', 'saveArticleWebSnapshot', 'consentGranted',
     'globalProfileId'].forEach(id => {
       document.getElementById(id).addEventListener('change', markProfileEditorDirty);
@@ -886,6 +962,12 @@ async function saveLiteratureUrlPreferences() {
     ? '已保存提交的规则；新修改尚未保存。' : `已保存 ${parsed.rules.length} 条自定义规则。`;
 }
 
+function showTtsSpeed(speed) {
+  const value = `${speed}×`;
+  document.getElementById('ttsSpeedValue').textContent = value;
+  document.getElementById('ttsSpeed').setAttribute('aria-valuetext', value);
+}
+
 function renderTtsSettings(value) {
   if (ttsEditorDirty || typeof SciLLM.normalizeTtsSettings !== 'function' || !document.getElementById('ttsMode')) return;
   ttsDraft = SciLLM.normalizeTtsSettings(value);
@@ -895,6 +977,7 @@ function renderTtsSettings(value) {
   delete ttsDraft.deepseek.apiKey;
   document.getElementById('ttsMode').value = ttsDraft.mode;
   document.getElementById('ttsSpeed').value = String(ttsDraft.speed);
+  showTtsSpeed(ttsDraft.speed);
   document.getElementById('ttsAutoPlay').checked = ttsDraft.autoPlay;
   document.getElementById('ttsClearApiKey').checked = false;
   renderTtsConnection();
@@ -988,7 +1071,6 @@ function renderTtsConnection() {
   for (const id of ['ttsEndpointField', 'ttsModelField']) {
     const field = document.getElementById(id); if (field) field.hidden = browser || deepseek;
   }
-  const browserHint = document.getElementById('ttsBrowserHint'); if (browserHint) browserHint.hidden = !browser;
   for (const [field, key] of [['ttsEndpoint', 'endpoint'], ['ttsModel', 'model']]) document.getElementById(field).value = config[key] || '';
   const voices = deepseek ? SciLLM.TTS_DEEPSEEK_VOICES : ttsVoiceDiscovery.key === ttsVoiceConnectionKey() ? ttsVoiceDiscovery.voices : [];
   renderTtsVoiceChoices('ttsVoiceEn', config.voiceEn || '', voices);
@@ -1024,7 +1106,6 @@ function captureTtsConnection() {
     else if (key) config.apiKey = key;
     else delete config.apiKey;
   }
-  ttsDraft.speed = Number(document.getElementById('ttsSpeed').value);
   ttsDraft.autoPlay = document.getElementById('ttsAutoPlay').checked;
 }
 
@@ -1085,7 +1166,14 @@ function initializeTtsSettings() {
     ttsEditorDirty = true; ttsEditorRevision += 1; ttsPlayback.stop();
     setTtsStatus('朗读设置已修改，保存后可刷新音色或试听。');
   };
-  section.addEventListener('input', event => { if (event.target.matches('input, select')) dirty(); });
+  section.addEventListener('input', event => {
+    if (!event.target.matches('input, select')) return;
+    if (event.target.id === 'ttsSpeed') {
+      ttsDraft.speed = event.target.valueAsNumber;
+      showTtsSpeed(ttsDraft.speed);
+    }
+    dirty();
+  });
   for (const id of ['ttsVoiceEn', 'ttsVoiceZh']) document.getElementById(id).addEventListener('change', () => {
     const custom = document.getElementById(`${id}Custom`);
     if (custom) { custom.hidden = document.getElementById(id).value !== '__custom__'; if (!custom.hidden) custom.focus(); }
@@ -1207,13 +1295,13 @@ function activateSettingsPage(page, { updateHash = true, animate = true } = {}) 
   const mobileNumber = document.getElementById('settingsMobileNumber');
   if (mobileNumber) mobileNumber.textContent = String(nextIndex + 1).padStart(2, '0');
   document.body.dataset.activeSettingsPage = nextPage;
-  window.dispatchEvent(new CustomEvent('brevess-settings-pagechange', { detail: { page: nextPage } }));
   const copy = SETTINGS_PAGE_COPY[nextPage];
   if (copy) {
     document.getElementById('settingsPageEyebrow').textContent = copy.eyebrow;
     document.getElementById('settingsPageTitle').textContent = copy.title;
     document.getElementById('settingsPageSubtitle').textContent = copy.subtitle;
   }
+  window.dispatchEvent(new CustomEvent('brevess-settings-pagechange', { detail: { page: nextPage } }));
   if (updateHash && location.hash !== settingsPageHash(nextPage)) {
     replaceHash(settingsPageHash(nextPage));
   }
@@ -3293,12 +3381,15 @@ async function loadCategoryFromHash() {
   activateSettingsPage(settingsPageFromHash(), { updateHash: false });
   const categoryId = categoryIdFromHash();
   if (categoryId) {
+    const regexEditor = new URLSearchParams(location.hash.slice(1)).get('editor') === 'regex';
     if (categoryId === categoryEditor.categoryId) {
+      if (regexEditor) activateCategoryTab('regex');
       commitCategoryHash(categoryId);
       return;
     }
     restoreAcceptedCategoryHash();
     await requestCategoryNavigation(categoryId);
+    if (regexEditor && categoryEditor.categoryId === categoryId) activateCategoryTab('regex');
     return;
   }
   if (!categoryEditor.categoryId) {
@@ -3478,6 +3569,7 @@ function populateCategoryEditor(detail) {
   document.getElementById('categoryRegexPhrases').value = category.regex.phrases.join('\n');
   document.getElementById('categoryRegexExcludePhrases').value =
     (category.regex.excludePhrases || []).join('\n');
+  document.getElementById('categoryRegexExcludeExpressions').value = (category.regex.excludeExpressions || []).join('\n');
   document.getElementById('categoryRegexExpressions').value = category.regex.expressions.join('\n');
   document.getElementById('categoryRegexCaseSensitive').checked = category.regex.caseSensitive;
   document.getElementById('categoryRegexWholeWord').checked = category.regex.wholeWord;
@@ -3560,6 +3652,7 @@ function collectCategoryOverride() {
       phrases: linesFrom('categoryRegexPhrases'),
       excludePhrases: linesFrom('categoryRegexExcludePhrases'),
       expressions: linesFrom('categoryRegexExpressions'),
+      excludeExpressions: linesFrom('categoryRegexExcludeExpressions'),
       caseSensitive: checked('categoryRegexCaseSensitive'),
       wholeWord: checked('categoryRegexWholeWord')
     }
@@ -4234,6 +4327,7 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
     document.getElementById('analysisMode').value = state.settings?.mode || 'regex';
     document.getElementById('autoAnalyze').checked = state.settings?.autoAnalyze === true;
     document.getElementById('consentGranted').checked = state.settings?.consentGranted === true;
+    researcherIdentityEditor?.load(state.settings?.readerPrompt, state.settings?.literatureNoteTemplates, state.settings, state.availableCategories);
   }
   const language = state.settings?.language || 'zh-CN';
   if (typeof renderTtsSettings === 'function') renderTtsSettings(state.settings?.tts);
@@ -4258,13 +4352,15 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
     }
   }
   if (!settingsDraftIsDirty('literatureNoteTemplateList')) {
-    renderLiteratureNoteTemplates(state.settings?.literatureNoteTemplates || []);
+    noteTemplateEditorBase = state.settings?.literatureNoteTemplates || [];
+    renderLiteratureNoteTemplates(noteTemplateEditorBase);
   }
   if (!settingsDraftIsDirty('selectionLlmActionList')) {
     renderSelectionLlmActions(state.settings?.selectionLlmActions || []);
   }
   if (!analysisModeEditorDirty) {
-    analysisModeEditorModes = structuredClone(state.settings?.analysisModes || []);
+    analysisModeEditorBase = state.settings?.analysisModes || [];
+    analysisModeEditorModes = structuredClone(analysisModeEditorBase);
     selectedAnalysisModeId = analysisModeEditorModes.some(
       mode => mode.id === selectedAnalysisModeId
     ) ? selectedAnalysisModeId : (
@@ -4770,7 +4866,14 @@ function createLiteratureNoteFieldRow(field = {}, templateRow) {
   remove.className = 'button danger quiet compact-button literature-note-field-delete';
   remove.dataset.deleteLiteratureField = '';
   remove.textContent = '删除字段';
-  row.append(main, advanced, remove);
+  const actions = document.createElement('div');
+  actions.className = 'settings-actions';
+  for (const [direction, label] of [['up', '上移字段'], ['down', '下移字段']]) {
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = 'button quiet compact-button'; button.dataset.moveLiteratureField = direction;
+    button.textContent = label; actions.append(button);
+  }
+  actions.append(remove); row.append(main, advanced, actions);
   return row;
 }
 
@@ -4839,7 +4942,9 @@ function updateLiteratureNoteDeleteStates() {
       templateDelete.title = templateDelete.disabled ? '至少保留一个文献笔记模板' : '';
     }
     const fields = [...templateRow.querySelectorAll('[data-literature-note-field-row]')];
-    fields.forEach(fieldRow => {
+    fields.forEach((fieldRow, index) => {
+      fieldRow.querySelector('[data-move-literature-field="up"]').disabled = index === 0;
+      fieldRow.querySelector('[data-move-literature-field="down"]').disabled = index === fields.length - 1;
       const fieldDelete = fieldRow.querySelector('[data-delete-literature-field]');
       if (!fieldDelete) return;
       fieldDelete.disabled = fields.length <= 1;
@@ -4853,6 +4958,19 @@ function setLiteratureNoteTemplateEditState(message, stateName) {
   if (!target) return;
   target.textContent = interfaceText(message);
   target.dataset.state = stateName;
+}
+
+function openResearcherTemplateEditor(id) {
+  if (!id) return;
+  activateSettingsPage('notes', {updateHash: false});
+  const section = document.getElementById('literatureNoteTemplateSettings');
+  globalThis.BrevessSettingsUI?.reveal(section);
+  const disclosure = section?.closest('details');
+  if (disclosure) disclosure.open = true;
+  activateLiteratureNoteTemplate(id, {focus: false});
+  section?.scrollIntoView({block: 'start'});
+  const name = section?.querySelector('.literature-note-template-row:not([hidden]) [data-literature-template-name]');
+  name?.focus({preventScroll: true});
 }
 
 function activateLiteratureNoteTemplate(templateId, { focus = false } = {}) {
@@ -4872,6 +4990,8 @@ function activateLiteratureNoteTemplate(templateId, { focus = false } = {}) {
   });
   const selector = document.getElementById('literatureNoteTemplateSelector');
   if (selector) selector.value = selectedId;
+  const reset = document.getElementById('resetCurrentNoteTemplate');
+  if (reset) reset.disabled = !state?.literatureNoteTemplateDefaults?.some(template => template.id === selectedId);
   if (focus && target) {
     target.querySelector('[data-literature-template-name]')?.focus();
   }
@@ -4888,7 +5008,7 @@ function syncLiteratureNoteTemplateNavigation(preferredId = '') {
   const addWeb = document.getElementById('addGeneralWebNoteTemplate');
   if (addWeb) {
     addWeb.hidden = rows.some(row => row.dataset.literatureTemplateId === 'general_web');
-    addWeb.disabled = rows.length >= 20;
+    addWeb.disabled = rows.length >= SciLLM.MAX_NOTE_TEMPLATES;
   }
   nav.replaceChildren();
   selector.replaceChildren();
@@ -4926,7 +5046,7 @@ function renderLiteratureNoteTemplates(templates) {
   const description = document.getElementById('literatureNoteTemplateDescription');
   if (description) {
     description.textContent = interfaceText(
-      '为基础研究、临床研究、综述、病例、方法学和指南配置不同模板。每个字段都可设置名称和 AI 提示词，无需填写内部 ID。'
+      '可修改各领域模板的名称、字段顺序和 AI 填写要求，也可新增或删除字段。'
     );
   }
   list.replaceChildren();
@@ -4942,6 +5062,9 @@ function addLiteratureNoteTemplate() {
   const list = document.getElementById('literatureNoteTemplateList');
   if (!list) return;
   list.querySelector('.named-prompt-empty')?.remove();
+  if (list.querySelectorAll('.literature-note-template-row').length >= SciLLM.MAX_NOTE_TEMPLATES) {
+    setLiteratureNoteTemplateEditState('最多可保存 64 个笔记模板', 'error'); return;
+  }
   const row = createLiteratureNoteTemplateRow({
     id: `template_${Date.now().toString(36)}`,
     name: interfaceText('自定义文献'), studyFamily: 'custom',
@@ -5082,6 +5205,18 @@ function collectSelectionLlmActions(includeIncomplete = false) {
   return restoreBuiltinEditorRows('selectionLlmActions', rows);
 }
 
+function openResearcherHighlightEditor(id) {
+  const preset = SciLLM.researcherHighlightPreset(id);
+  if (!analysisModeEditorModes.some(mode => mode.id === id)) {
+    if (!preset) return;
+    analysisModeEditorModes.push(structuredClone(preset));
+  }
+  selectedAnalysisModeId = id;
+  activateSettingsPage('modes');
+  renderAnalysisModeEditor();
+  document.getElementById('analysisModeName')?.focus();
+}
+
 function currentAnalysisModeDraft() {
   return analysisModeEditorModes.find(mode => mode.id === selectedAnalysisModeId) || null;
 }
@@ -5091,7 +5226,7 @@ function analysisModeDefaults() {
 }
 
 function defaultAnalysisMode(modeId) {
-  return analysisModeDefaults().find(mode => mode.id === modeId) || null;
+  return analysisModeDefaults().find(mode => mode.id === modeId) || SciLLM.researcherHighlightPreset(modeId) || null;
 }
 
 function isBuiltInAnalysisMode(modeId) {
@@ -5114,9 +5249,10 @@ function syncAnalysisModeDraftFromEditor() {
   const restored = snapshot?.raw.id === mode.id && SciLLM.restoreBuiltinEdits
     ? SciLLM.restoreBuiltinEdits(edited, snapshot.raw, snapshot.displayed) : edited;
   mode.name = restored.name; mode.description = restored.description;
-  mode.categoryIds = [...document.querySelectorAll(
+  const checked = new Set([...document.querySelectorAll(
     '#analysisModeCategoryList input[type="checkbox"]:checked'
-  )].map(input => input.value);
+  )].map(input => input.value));
+  mode.categoryIds = [...new Set([...mode.categoryIds.filter(id => checked.has(id)), ...checked])];
 }
 
 function renderAnalysisModeList() {
@@ -5188,9 +5324,16 @@ function renderDeletedBuiltInAnalysisModes() {
 function updateAnalysisModeCategoryCount() {
   const target = document.getElementById('analysisModeCategoryCount');
   if (!target) return;
-  target.textContent = String(document.querySelectorAll(
-    '#analysisModeCategoryList input[type="checkbox"]:checked'
-  ).length);
+  const selected = [...document.querySelectorAll('#analysisModeCategoryList input[type="checkbox"]:checked')];
+  target.textContent = String(selected.length);
+  const chooser = document.getElementById('modeRegexRule');
+  const current = chooser.value;
+  const ids = new Set(selected.map(input => input.value));
+  const rules = (state?.availableCategories || []).filter(rule => ids.has(rule.categoryId) && rule.enabledEngines?.includes('regex'));
+  chooser.replaceChildren(...rules.map(rule => new Option(displayBuiltinCategory(rule).name, rule.categoryId)));
+  if (rules.some(rule => rule.categoryId === current)) chooser.value = current;
+  chooser.disabled = !rules.length;
+  document.getElementById('editModeRegexRule').disabled = !rules.length;
 }
 
 function renderAnalysisModeCategoryList(mode) {
@@ -5380,15 +5523,10 @@ async function saveAnalysisModes() {
   const button = document.getElementById('saveAnalysisModes');
   button.disabled = true;
   try {
-    const currentId = state.settings?.readingViewId;
-    const readingViewId = modes.some(mode => mode.id === currentId)
-      ? currentId : modes[0].id;
     const updated = await callBackground({
       type: 'LLM_UPDATE_PREFERENCES',
-      preferences: {
-        analysisModes: modes,
-        readingViewId
-      }
+      analysisModeBase: analysisModeEditorBase,
+      preferences: { analysisModes: modes }
     });
     analysisModeEditorDirty = false;
     applyState(updated);
@@ -6260,7 +6398,7 @@ function updateProviderBindingsForState(nextState) {
 }
 
 function settingsDraftScope(fieldId) {
-  if (['analysisMode', 'autoAnalyze', 'consentGranted'].includes(fieldId)) return 'reading';
+  if (['analysisMode', 'autoAnalyze', 'consentGranted', 'readerPromptMode', 'readerPromptContext'].includes(fieldId)) return 'reading';
   if (['autoCacheFigureImages', 'saveArticleWebSnapshot'].includes(fieldId)) return 'storage';
   if (['panelFollowupPresetList', 'articleChatQuickPromptList', 'displayQuickPromptList',
     'literatureNoteTemplateList', 'selectionLlmActionList'].includes(fieldId)) return fieldId;
@@ -7433,8 +7571,11 @@ async function persistForm(silent) {
     // Freeze every user-edited value before the first asynchronous save.
     // applyState() re-renders the form after saving the Profile and must not
     // replace a preference changed in the same click with its previous value.
+    const noteTemplateBase = noteTemplateEditorBase;
     const preferences = {
       mode: preferredMode,
+      ...(draftSnapshot.fields.has('readerPromptMode') || draftSnapshot.fields.has('readerPromptContext')
+        ? { readerPrompt: researcherIdentityEditor.patch() } : {}),
       autoAnalyze: document.getElementById('autoAnalyze').checked,
       autoCacheFigureImages: document.getElementById('autoCacheFigureImages').checked,
       saveArticleWebSnapshot: document.getElementById('saveArticleWebSnapshot').checked,
@@ -7442,7 +7583,7 @@ async function persistForm(silent) {
       figurePanelFollowupPrompts,
       figurePanelFollowupPresets,
       ...Object.fromEntries(editedPrompts.map(editor => [editor.key, collectArticleChatQuickPrompts(false, editor)])),
-      literatureNoteTemplates,
+      ...(draftSnapshot.fields.has('literatureNoteTemplateList') ? {literatureNoteTemplates} : {}),
       selectionLlmActions
     };
     await requestEndpointPermission(profile.providerId, profile.config);
@@ -7462,6 +7603,7 @@ async function persistForm(silent) {
     const updated = await callBackground({
       type: 'LLM_UPDATE_PREFERENCES',
       quickPromptBases,
+      noteTemplateBase,
       preferences
     });
     const routingUnchanged = settingsDraftScopeUnchanged(draftSnapshot, 'routing');

@@ -3,6 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
+  const categories = typeof module === 'object' && module.exports ? require('./category-store.js') : null;
   const PDFJS_EDITOR_PREFIX = 'pdfjs_internal_editor_';
   const BREVESS_EDITOR_PREFIX = `${PDFJS_EDITOR_PREFIX}brevess:`;
   const MAX_QUADS = 64;
@@ -79,7 +80,7 @@
   }
 
   function normalizeOpacity(value) {
-    const opacity = value === undefined ? 0.35 : Number(value);
+    const opacity = value === undefined ? (categories || globalThis.SciLLM).MANUAL_HIGHLIGHT_OPACITY : Number(value);
     if (!Number.isFinite(opacity)) fail('INVALID_PDF_HIGHLIGHT_OPACITY');
     return Math.min(1, Math.max(0, opacity));
   }
@@ -113,7 +114,7 @@
     const quadPoints = normalizeQuadPoints(anchor?.quadPoints);
     const rect = boundingRect(quadPoints);
     const color = normalizeColor(annotation.color ?? annotation.categorySnapshot?.color ?? '#F2D978');
-    const opacity = normalizeOpacity(annotation.opacity);
+    const opacity = annotation.categoryId === null ? 0 : normalizeOpacity(annotation.opacity);
     const comment = String(annotation.note ?? annotation.comment ?? '').slice(0, MAX_NOTE_LENGTH);
     const record = {
       annotationType: 9,
@@ -255,13 +256,45 @@
         pdfAnnotationSnapshotDigest(current.annotations));
   }
 
-  async function verifySavedPdfAnnotations({ bytes, annotations = [], getDocument } = {}) {
+  // PDF.js reports /CA 0 as 1 in highlight metadata. For zero-opacity marks,
+  // confirm that the saved appearance really uses zero alpha for every fill.
+  async function transparentHighlightIds(page, ops) {
+    const {fnArray, argsArray} = await page.getOperatorList();
+    const result = new Set();
+    let id = null, alpha = 1, painted = false;
+    for (let i = 0; i < fnArray.length; i++) {
+      const op = fnArray[i], args = argsArray[i];
+      if (op === ops.beginAnnotation) {
+        id = args[0];
+        alpha = 1;
+        painted = false;
+      } else if (id) {
+        if (op === ops.endAnnotation) {
+          if (painted) result.add(id);
+          id = null;
+        } else if (op === ops.setGState) {
+          for (const [name, value] of args[0]) if (name === 'ca') alpha = value;
+        } else if (op === ops.constructPath && alpha === 0 &&
+                   (args[0] === ops.fill || args[0] === ops.eoFill)) {
+          painted = true;
+        } else if (op !== ops.setFillRGBColor) {
+          // An opaque draw or an unexpected appearance cannot verify this mark.
+          id = null;
+        }
+      }
+    }
+    return result;
+  }
+
+  async function verifySavedPdfAnnotations({ bytes, annotations = [], getDocument, ops } = {}) {
     if (typeof getDocument !== 'function') fail('PDF_VERIFICATION_UNAVAILABLE');
     const live = (Array.isArray(annotations) ? annotations : [])
       .filter(item => item && item.deleted !== true && !item.deletedAt)
       .map(item => ({ source: item, record: serializePdfHighlight(item) }));
     const pageNumbers = [...new Set(live.map(item => item.record.pageIndex + 1))]
       .sort((left, right) => left - right);
+    const transparentPages = new Set(live.filter(item => item.record.opacity === 0)
+      .map(item => item.record.pageIndex + 1));
     const loadingTask = getDocument({ data: Uint8Array.from(bytes || []) });
     let document;
     try {
@@ -273,7 +306,12 @@
         const brevessHighlights = pageAnnotations.filter(item =>
           Number(item?.annotationType) === 9 && annotationAuthor(item) === 'Brevess'
         );
-        byPage.set(pageNumber, brevessHighlights);
+        const inspectAppearance = ops && transparentPages.has(pageNumber) &&
+          brevessHighlights.some(item => item.opacity === 1);
+        const transparent = inspectAppearance ? await transparentHighlightIds(page, ops) : null;
+        byPage.set(pageNumber, transparent?.size ? brevessHighlights.map(item =>
+          transparent.has(item.id) ? { ...item, opacity: 0 } : item
+        ) : brevessHighlights);
       }
       const verifiedIds = [];
       const missingIds = [];

@@ -262,6 +262,15 @@
     }
   };
 
+  const MANUAL_HIGHLIGHT_OPACITY = 0.42;
+
+  function manualHighlightColor(color) {
+    const hex = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : 'F2D978';
+    const channels = [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16));
+    const mixed = channels.map(channel => Math.round(channel * MANUAL_HIGHLIGHT_OPACITY + 255 * 0.58));
+    return `rgb(${mixed.join(', ')})`;
+  }
+
   function createBuiltInCategories() {
     return Object.fromEntries(BUILT_INS.map(([categoryId, name, definition, color]) => {
       const guidance = BUILT_IN_GUIDANCE[categoryId];
@@ -551,6 +560,7 @@
     if (own(regexSource, 'expressions')) {
       regex.expressions = copyArray(regexSource.expressions);
     }
+    if (own(regexSource, 'excludeExpressions')) regex.excludeExpressions = copyArray(regexSource.excludeExpressions);
     if (own(regexSource, 'caseSensitive')) {
       regex.caseSensitive = Boolean(regexSource.caseSensitive);
     }
@@ -982,7 +992,7 @@
     if (!regex || typeof regex !== 'object' || Array.isArray(regex)) {
       errors.push('regex');
     } else {
-      ['phrases', 'expressions'].forEach(field => {
+      ['phrases', 'expressions', ...(regex.excludeExpressions !== undefined ? ['excludeExpressions'] : [])].forEach(field => {
         if (!Array.isArray(regex[field])) {
           errors.push(`regex.${field}`);
           return;
@@ -998,7 +1008,7 @@
             errors.push(path);
             return;
           }
-          if (field === 'expressions') {
+          if (field !== 'phrases') {
             if (hasUnsafeRegexStructure(value)) {
               errors.push(path);
               return;
@@ -1076,6 +1086,8 @@
     validateCategory,
     toUnifiedCategory,
     normalizeCategoryOverride,
+    manualHighlightColor,
+    MANUAL_HIGHLIGHT_OPACITY,
     mergeCategoryOverrides,
     flattenUnifiedCategory,
     validateUnifiedCategory,

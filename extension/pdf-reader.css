@@ -215,6 +215,8 @@ body.brevess-pdf-reader .pdf-reader-toolbar {
 
 .pdf-reader-local-fallback[hidden] { display: none; }
 
+.pdf-reader-local-fallback p:empty { display: none; }
+
 .pdf-reader-local-fallback p {
   margin: 0;
   color: var(--pdf-muted);
@@ -385,6 +387,8 @@ body.brevess-pdf-reader .pdf-reader-toolbar {
 }
 
 .pdf-native-annotation-layer {
+  /* PDF.js draws the letters on the canvas below this layer. Multiply tints the paper and preserves the ink. */
+  mix-blend-mode: multiply;
   z-index: 1;
   pointer-events: none;
   transform-origin: 0 0;
@@ -396,20 +400,18 @@ body.brevess-pdf-reader .pdf-reader-toolbar {
   min-width: 0;
   min-height: 0;
   padding: 0;
-  border: 0;
-  border-radius: 1px;
+  appearance: none;
   pointer-events: auto;
   cursor: pointer;
-  background: color-mix(in srgb, var(--pdf-annotation-color, #f2d978) 8%, transparent);
-  box-shadow:
-    inset 0 -2px 0 color-mix(in srgb, var(--pdf-annotation-color, #f2d978) 86%, #294a60),
-    inset 0 0 0 1px color-mix(in srgb, var(--pdf-annotation-color, #f2d978) 24%, transparent);
+  box-shadow: none;
 }
 
-.pdf-native-annotation-hit:hover,
-.pdf-native-annotation-hit:focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--pdf-annotation-color, #f2d978) 72%, #174d70);
-  outline-offset: 1px;
+.pdf-native-annotation-hit.sci-note-only {
+  background: transparent; box-shadow: none; color: #555; font-size: 12px;
+}
+.pdf-native-annotation-hit.sci-note-only:not(:focus-visible) { outline: none; }
+.pdf-native-annotation-hit.sci-note-only[data-note-end]::after {
+  position: absolute; inset-inline-start: 100%; top: 0;
 }
 
 .pdf-native-text-layer {
@@ -565,11 +567,9 @@ body.brevess-pdf-reader .pdf-reader-subtitle { max-width: 36vw; }
   display: block;
   margin: 0;
   padding: 0;
-  border: 0;
-  border-radius: 1px;
+  box-sizing: border-box;
+  border-color: var(--pdf-annotation-color);
   pointer-events: auto;
-  background: color-mix(in srgb, var(--pdf-annotation-color) 7%, transparent);
-  box-shadow: inset 0 -2px 0 var(--pdf-annotation-color);
 }
 
 .pdf-native-automatic-hit:focus-visible { outline: 2px solid var(--bv-focus, #126888); }
@@ -585,6 +585,7 @@ body.brevess-pdf-reader .pdf-reader-subtitle { max-width: 36vw; }
 }
 
 .pdf-native-selection-layer {
+  mix-blend-mode: multiply;
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -814,9 +815,8 @@ body.brevess-pdf-reader .pdf-reader-subtitle { max-width: 36vw; }
 
 .pdf-native-regex-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .pdf-native-regex-hit { position: absolute; pointer-events: auto; cursor: pointer;
-  box-sizing: border-box; padding: 0; margin: 0; border: 0; border-radius: 1px;
-  background: color-mix(in srgb, var(--pdf-annotation-color) 5%, transparent);
-  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--pdf-annotation-color) 82%, #294a60); }
+  box-sizing: border-box; padding: 0; margin: 0; border: 0; border-radius: 3px;
+  border-bottom: 3px solid var(--pdf-annotation-color); background: transparent; }
 .pdf-native-regex-hit:focus-visible { outline: 2px solid var(--bv-focus, #126888); }
 
 @media (max-width: 720px) {
@@ -1130,11 +1130,10 @@ html[data-pdf-enhancement-state="cancelled"] .pdf-reader-progress {
 }
 
 @media (forced-colors: active) {
-  .pdf-native-annotation-hit,
   .pdf-native-automatic-hit.sci-llm-highlight,
   .pdf-native-regex-hit {
     background: transparent;
-    box-shadow: inset 0 -2px 0 Highlight;
+    border-bottom-color: Highlight;
     forced-color-adjust: auto;
   }
 
@@ -1455,3 +1454,90 @@ body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilin
 
 .pdf-native-text-layer [data-pdf-whitespace-selection] { pointer-events: none; }
 .pdf-native-text-layer span[data-brevess-script] { z-index: 1; }
+
+.pdf-native-text-layer.brevess-pdf-dragging::selection,
+.pdf-native-text-layer.brevess-pdf-dragging span::selection { background: transparent; }
+.pdf-native-text-layer ::highlight(brevess-pdf-drag) { color: transparent; background: rgba(97,160,225,.42); }
+.pdf-native-page.has-native-selection-paint .pdf-native-text-layer ::highlight(brevess-pdf-drag),
+.pdf-native-page.has-native-selection-paint .pdf-native-text-layer ::highlight(brevess-pdf-collected),
+.pdf-native-page.has-native-selection-paint .pdf-native-text-layer ::highlight(brevess-active-selection) {
+  color: transparent;
+  background-color: transparent;
+}
+
+/* The overview covers the PDF viewport, leaving the browser's side panel available. */
+#pdfFigureInputOverview[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  color: var(--pdf-ink);
+  background: var(--pdf-canvas);
+  font: inherit;
+  overscroll-behavior: contain;
+}
+#pdfFigureInputOverview > header,
+#pdfFigureInputOverview > footer {
+  padding: 14px clamp(12px, 3vw, 32px);
+  background: var(--bv-surface, #fff);
+}
+#pdfFigureInputOverview > header { border-bottom: 1px solid var(--pdf-line); }
+#pdfFigureInputOverview h2 { margin: 0; font-size: clamp(18px, 2.4vw, 24px); }
+#pdfFigureInputOverview header p { margin: 4px 0 0; color: var(--pdf-muted); font-size: 14px; }
+.pdf-figure-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px clamp(12px, 3vw, 32px);
+}
+.pdf-overview-card {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--pdf-line);
+  background: var(--bv-surface, #fff);
+}
+.pdf-overview-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.pdf-overview-card-head label, .pdf-overview-card small { font-size: 13px; color: var(--pdf-muted); }
+.pdf-overview-card input[type="text"] {
+  width: 4em; padding: 2px 5px; font: inherit; color: var(--pdf-ink); background: var(--bv-surface, #fff);
+  border: 1px solid var(--pdf-line); border-radius: 3px;
+}
+.pdf-overview-selection, .pdf-overview-selection label, .pdf-overview-select { display: flex; align-items: center; gap: 6px; }
+.pdf-overview-selection { gap: 14px; margin-top: 6px; font-size: 13px; }
+.pdf-overview-selection label, .pdf-overview-select { cursor: pointer; }
+.pdf-overview-selection input, .pdf-overview-select input { width: 17px; height: 17px; margin: 0; accent-color: var(--pdf-blue); }
+.pdf-overview-title { margin: 5px 0 8px; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.pdf-overview-images { display: grid; gap: 6px; justify-items: center; }
+.pdf-overview-thumb {
+  position: relative; display: block; width: 100%; padding: 0; border: 0;
+  background: #fff; outline: 1px solid var(--pdf-line); cursor: zoom-in;
+}
+.pdf-overview-thumb:focus-visible { outline: 2px solid var(--pdf-blue); outline-offset: 2px; }
+.pdf-overview-thumb img { display: block; width: 100%; height: auto; }
+.pdf-overview-thumb i {
+  position: absolute; border: 2px solid #ad5a06; box-shadow: inset 0 0 0 1px #fff;
+  pointer-events: none;
+}
+.pdf-overview-card[data-expanded] { grid-column: 1 / -1; }
+.pdf-overview-card[data-expanded] .pdf-overview-thumb { max-width: 810px; cursor: zoom-out; }
+#pdfFigureInputOverview > footer {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px;
+  border-top: 1px solid var(--pdf-line);
+}
+#pdfFigureInputOverview fieldset { display: flex; gap: 6px 14px; flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
+#pdfFigureInputOverview fieldset label { display: inline-flex; align-items: center; gap: 4px; }
+#pdfFigureInputOverview output { font-size: 13px; color: var(--pdf-muted); }
+#pdfFigureInputOverview output:empty { display: none; }
+.pdf-overview-actions { display: flex; gap: 8px; margin-inline-start: auto; }
+#pdfFigureInputOverview .btn-primary { background: var(--pdf-blue); color: #fff; border-color: var(--pdf-blue); }

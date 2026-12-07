@@ -4,7 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const splitCaptionHeadings = new WeakMap();
-  const FIGURE_PANEL_DIRECTORY_VERSION = '13-caption-block-boundaries';
+  const FIGURE_PANEL_DIRECTORY_VERSION = '15-publisher-title-boundaries';
   const FIGURE_SELECTOR = [
     'figure',
     '[role="figure"]',
@@ -164,14 +164,22 @@
     return pending;
   }
 
+  let figureUiCache = null;
   function isSourceUi(element) {
-    return Boolean(element?.matches?.(SOURCE_UI_SELECTOR) || element?.closest?.(SOURCE_UI_SELECTOR));
+    if (!element) return false;
+    if (figureUiCache?.has(element)) return figureUiCache.get(element);
+    const isUi = Boolean(element.matches?.(SOURCE_UI_SELECTOR) || element.closest?.(SOURCE_UI_SELECTOR));
+    figureUiCache?.set(element, isUi);
+    return isUi;
   }
 
   // Keep inline source notation and real block boundaries; exclude display UI.
   // This module can load without article-extractor, so filtering is self-contained.
+  let figureTextCache = null;
   function sourceText(element) {
-    if (!element || isSourceUi(element)) return '';
+    if (!element) return '';
+    if (figureTextCache?.has(element)) return figureTextCache.get(element);
+    if (isSourceUi(element)) return '';
     const visit = node => {
       if (node.nodeType === 3) return String(node.nodeValue || '');
       if (node.nodeType && node.nodeType !== 1) return '';
@@ -192,16 +200,20 @@
         if (!inCaption) return part;
         if (/^BR$/i.test(tag)) return '\n';
         return part ? '\n' + part + '\n' : part;
-      }).reduce((text, part) => {
+      }).reduce((text, part, index) => {
         // A Figure label and a separate compact reference can be adjacent DOM
         // nodes (Figure 2 | 2N). Preserve that boundary without changing normal
         // scientific inline notation, numbers, or source quotation spacing.
         const separated = /\bfig(?:ure)?\.?\s*(?:S\s*)?\d{1,3}$/i.test(text) &&
           /^\d{1,3}[A-Z]\b/.test(part);
-        return text + (separated ? ' ' : '') + part;
+        const printedLabel = children[index - 1]?.matches?.('.caption-number,.ltx_tag_figure,.figure__label') &&
+          /^\S/u.test(part) && !/\s$/u.test(text);
+        return text + (separated || printedLabel ? ' ' : '') + part;
       }, '');
     };
-    return visit(element);
+    const value = visit(element);
+    figureTextCache?.set(element, value);
+    return value;
   }
 
   function normalizeText(value) {
@@ -232,10 +244,16 @@
         '$1 '
       );
     if (!text) return null;
-    const extendedMatch = text.match(
-      /\bextended\s+data\s+fig(?:ure)?s?\.?\s*(\d{1,3})(?!\d)/i
-    );
-    if (extendedMatch) {
+    const firstLabel = /(?:\bfig(?:ure)?s?\.?\s*|图\s*)(?:[A-Z]\s*)?\d{1,3}/iu.exec(text);
+    const appendix = /(?:\bfig(?:ure)?s?\.?\s*|图\s*)([A-RT-Z])([1-9]\d{0,2})(?!\d)/iu.exec(text);
+    if (appendix && appendix.index === firstLabel?.index && !EXCLUDED_LABEL.test(text.slice(0, appendix.index))) {
+      const figureNumber = Number(appendix[2]), appendixLetter = appendix[1].toUpperCase();
+      const figureCode = appendixLetter + figureNumber;
+      return {figureNumber, appendixLetter, figureCode, figureSeries:'appendix', isSupplemental:true,
+        figureId:'figure-' + figureCode.toLowerCase(), figureLabel:'Figure ' + figureCode};
+    }
+    const extendedMatch = /\bextended\s+data\s+fig(?:ure)?s?\.?\s*(\d{1,3})(?!\d)/iu.exec(text);
+    if (extendedMatch && (!firstLabel || extendedMatch.index <= firstLabel.index)) {
       const labelPrefix = text.slice(0, extendedMatch.index).trim();
       if (EXCLUDED_LABEL.test(labelPrefix)) return null;
       const figureNumber = Number(extendedMatch[1]);
@@ -283,12 +301,13 @@
     if (value && typeof value === 'object') {
       const figureNumber = Number(value.figureNumber);
       if (!Number.isInteger(figureNumber)) return null;
-      const figureSeries = value.figureSeries === 'extended-data'
+      const appendixLetter = value.figureSeries === 'appendix' && /^[A-RT-Z]$/.test(value.appendixLetter) ? value.appendixLetter : '';
+      const figureSeries = appendixLetter ? 'appendix' : value.figureSeries === 'extended-data'
         ? 'extended-data'
         : Boolean(value.isSupplemental) ? 'supplemental' : 'main';
       return {
         figureNumber,
-        figureSeries,
+        figureSeries, ...(appendixLetter ? {appendixLetter} : {}),
         ...(Number.isInteger(value.supplementNumber) && value.supplementNumber > 0
           ? { supplementNumber: value.supplementNumber } : {}),
         isSupplemental: figureSeries !== 'main'
@@ -346,7 +365,7 @@
 
   function sameFigureIdentity(left, right) {
     return Boolean(left && right && left.figureNumber === right.figureNumber &&
-      left.figureSeries === right.figureSeries &&
+      left.figureSeries === right.figureSeries && left.appendixLetter === right.appendixLetter &&
       (left.supplementNumber || 0) === (right.supplementNumber || 0));
   }
 
@@ -479,7 +498,7 @@
     // plural references, and compact Panel citations cannot create directory
     // entries. References keep their separate permissive public parser.
     if (/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?fig(?:ure)?s(?:[.\s]|$)/i.test(text) ||
-        !/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?(?:fig(?:ure)?\.?\s*|图\s*)(?:S\s*)?\d{1,3}(?!\d|[A-Za-z])/i.test(text)) {
+        !/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?(?:fig(?:ure)?\.?\s*|图\s*)(?:[A-Z]\s*)?\d{1,3}(?!\d|[A-Za-z])/i.test(text)) {
       return null;
     }
     return parseFigureLabel(text);
@@ -515,7 +534,7 @@
     const caption = normalizeText(value);
     const parsed = parseFigureLabel(figureLabel) || parseLeadingFigureLabel(caption);
     if (!caption || !parsed) return { title: '', translatedTitle: '' };
-    const figureCode = `${parsed.isSupplemental ? 'S\\s*' : ''}${parsed.figureNumber}`;
+    const figureCode = `${parsed.appendixLetter || (parsed.isSupplemental ? 'S\\s*' : '')}${parsed.figureNumber}`;
     const chineseMarker = parsed.figureSeries === 'extended-data' || parsed.supplementNumber ? null : new RegExp(
       `(?:^|\\s)图\\s*${figureCode}(?!\\s*[A-Z])\\s*`,
       'i'
@@ -540,7 +559,7 @@
       )
       : new RegExp(
         `(?:^|\\s)(?:fig(?:ure)?\\.?\\s*)${escapePattern(
-          parsed.isSupplemental ? `S${parsed.figureNumber}` : String(parsed.figureNumber)
+          parsed.figureCode || String(parsed.figureNumber)
         ).replace(/^S/, 'S\\s*')}(?![A-Z0-9])\\s*`,
         'i'
       );
@@ -562,6 +581,53 @@
       ));
     }
     return { title, translatedTitle };
+  }
+
+  function extractFigureCaptionTitle(caption, parsed, captionElement, headingTitle) {
+    if (headingTitle) return { figureTitle: headingTitle, figureTitleSource: 'heading' };
+    if (parseLeadingFigureLabel(caption)?.figureId !== parsed.figureId) return {};
+    const withoutLabel = extractFigureTitle(caption, parsed.figureLabel, { heading: true });
+    const prose = (withoutLabel.title || withoutLabel.translatedTitle || '').replace(/^[|：:\s]+/u, '').trim();
+    if (!prose) return {};
+    const leadingPanel = /^[(（][a-z](?:\s*[-–—,、]\s*[a-z])*[)）](?:\s|$)/iu;
+    // An explicit title can itself contain scientific panel letters or multiple sentences.
+    // Require it to belong to the beginning of this figure's own caption.
+    const tagged = '.figure__title__text,.figure_title,.fig-title,.caption-title,.figcaption-title,.ltx_caption_title,h3,h4';
+    for (const node of captionElement?.querySelectorAll?.(tagged) || []) {
+      const raw = normalizeText(sourceText(node));
+      const label = parseLeadingFigureLabel(raw);
+      const title = label ? label.figureId === parsed.figureId && extractFigureTitle(raw, parsed.figureLabel, {heading:true}).title : raw;
+      if (title && prose.startsWith(title) && !leadingPanel.test(title)) {
+        return {figureTitle: title, figureTitleSource: 'heading'};
+      }
+    }
+    for (const node of captionElement?.querySelectorAll?.('strong,b') || []) {
+      const raw = normalizeText(sourceText(node));
+      const label = parseLeadingFigureLabel(raw);
+      const title = label ? label.figureId === parsed.figureId && extractFigureTitle(raw, parsed.figureLabel, {heading:true}).title : raw;
+      if (!title || title.length < 4 || !prose.startsWith(title) || leadingPanel.test(title)) continue;
+      const tail = prose.slice(title.length).trimStart();
+      if (!tail || /^[.!?。！？]$/u.test(title.slice(-1)) || /^(?:\([a-z](?:[-–—,][a-z])?\)|[a-z][,.)]\s|[.。](?:\s|$))/iu.test(tail)) {
+        return {figureTitle: title, figureTitleSource: 'heading'};
+      }
+    }
+    // For a caption without a marked title, keep the lead before the first panel
+    // or the first sentence, whichever ends earlier. Keep the complete caption elsewhere.
+    const legendStart = /(?:^|\s)[(（](?:[A-Za-z](?:\s*[-–—,、]\s*[A-Za-z])*)[)）](?=\s+[\p{Lu}\d\p{Script=Han}]|$)/u.exec(prose);
+    if (leadingPanel.test(prose)) return {figureTitle: '', figureTitleSource: 'panel-legend'};
+    const leadText = prose.slice(0, legendStart?.index ?? prose.length);
+    const stops = /[。！？]|[.!?](?=\s|$)/gu;
+    let end = leadText.length;
+    for (const match of leadText.matchAll(stops)) {
+      const prefix = prose.slice(0, match.index + 1);
+      if (/(?:\b(?:figs?|eqs?|refs?|dr|vs|al|no|e\.g|i\.e)|\b[A-Z])\.$/u.test(prefix) ||
+          /\b(?:Fig|Figs|Eq|Eqs|Ref|Refs|Dr|No)\.$/u.test(prefix)) continue;
+      end = match.index + 1;
+      break;
+    }
+    const lead = leadText.slice(0, end).trim();
+    return lead ? { figureTitle: lead.length <= 320 ? lead : lead.slice(0, 319).trimEnd() + '…',
+      figureTitleSource: 'caption-excerpt' } : {};
   }
 
   function collectFigureIdentities(element) {
@@ -1029,6 +1095,10 @@
     });
     if (scopedMatch) return true;
     if (target.supplementNumber) return false;
+    if (target.appendixLetter) {
+      const matches = text.matchAll(/(?:\bfig(?:ure)?s?\.?\s*|图\s*)([A-RT-Z])([1-9]\d{0,2})(?!\d)/giu);
+      return Array.from(matches).some(match => match[1].toUpperCase() === target.appendixLetter && Number(match[2]) === target.figureNumber);
+    }
     if (target.figureSeries === 'extended-data') {
       const extendedPattern = /\bextended\s+data\s+fig(?:ure)?s?\.?\s*/gi;
       let extendedMatch;
@@ -1073,18 +1143,16 @@
     // Preserve the selected source here. The Figure prompt budget owns the
     // 4000-character windows / 16000-character total and reports omissions;
     // clipping before that stage makes incomplete evidence appear complete.
-    return (Array.isArray(paragraphs) ? paragraphs : [])
-      .filter(item => !item || typeof item !== 'object' ||
-        !Object.hasOwn(item, 'recordType') || item.recordType === 'body')
-      .filter(item => paragraphReferencesFigure(item?.text, figureReference))
-      .map(item => ({
-        paragraphId: String(item?.paragraphId || '').slice(0, 120),
-        sectionTitle: normalizeText(item?.sectionTitle).slice(0, 240),
-        text: normalizeText(item?.text),
-        ...(typeof item?.displayText === 'string' && item.displayText.trim() &&
-          item.displayText.replace(/\s+/gu, ' ').trim() !== normalizeText(item?.text)
-          ? { displayText: item.displayText.replace(/\s+/gu, ' ').trim() } : {})
-      }));
+    return paragraphs.filter(item => paragraphReferencesFigure(item.text, figureReference)).map(item => {
+      const text = normalizeText(item.text);
+      const displayText = typeof item.displayText === 'string' ? item.displayText.replace(/\s+/gu, ' ').trim() : '';
+      return {
+        paragraphId: String(item.paragraphId || '').slice(0, 120),
+        sectionTitle: normalizeText(item.sectionTitle).slice(0, 240),
+        text,
+        ...(displayText && displayText !== text ? {displayText} : {})
+      };
+    });
   }
 
   function rebindFigureContextLocators(boundParagraphs, liveParagraphs) {
@@ -1114,6 +1182,19 @@
   }
 
   function extractArticleFiguresFromRecords(documentLike, records, options = {}) {
+    const previous = figureTextCache, previousUi = figureUiCache;
+    figureTextCache = new WeakMap(); figureUiCache = new WeakMap();
+    const read = () => collectFigures(documentLike, records, options);
+    try { return shared.withArticleSourceReadCache ? shared.withArticleSourceReadCache(read) : read(); }
+    finally { figureTextCache = previous; figureUiCache = previousUi; }
+  }
+
+  function collectFigures(documentLike, records, options) {
+    // Only body paragraphs with a figure reference can supply context. Build this
+    // list once per article, then use the precise series/number matcher for each figure.
+    const citationParagraphs = (Array.isArray(records) ? records : []).filter(item =>
+      item && (!Object.hasOwn(item, 'recordType') || item.recordType === 'body') &&
+      /\bfig|图/iu.test(item.text || ''));
     const byId = new Map();
     const candidates = [];
     const candidateElements = new Set();
@@ -1276,14 +1357,14 @@
       const item = {
         ...parsed,
         caption,
-        ...(figureTitle ? { figureTitle } : {}),
+        ...extractFigureCaptionTitle(caption, parsed, captionElement, figureTitle),
         ...(captionScientificContext ? { captionScientificContext } : {}),
         captionElement: captionElement || element,
         imageElements,
         ...(mediaElements.length ? { mediaElements } : {}),
         panelHints: extractElementPanelHints(separateLegend?.legend || element, caption, parsed),
         panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
-        contextParagraphs: relatedParagraphs(records, parsed),
+        contextParagraphs: relatedParagraphs(citationParagraphs, parsed),
         documentOrder,
         element
       };
@@ -1315,15 +1396,20 @@
         continue;
       }
       const item={...parsed,caption:source.caption,element:source.element,captionElement:source.captionElement,
+        ...extractFigureCaptionTitle(source.caption, parsed, source.captionElement, ''),
         imageElements:[],sourceKind:'publisher-tiff-supplement',isSupplemental:true,
         nativeTiffSource,
         panelHints:extractPanelHints(source.caption,parsed),panelDirectoryVersion:FIGURE_PANEL_DIRECTORY_VERSION,
-        contextParagraphs:relatedParagraphs(records,parsed),documentOrder:candidates.length+byId.size};
+        contextParagraphs:relatedParagraphs(citationParagraphs,parsed),documentOrder:candidates.length+byId.size};
       byId.set(source.figureId,{score:source.caption.length,item});
     }
     return [...byId.values()]
       .map(entry => entry.item)
-      .sort((left, right) => left.documentOrder - right.documentOrder);
+      .sort((left, right) => {
+        const relative = left.element?.compareDocumentPosition?.(right.element);
+        if (relative && !(relative & 1)) return (relative & 4) ? -1 : 1;
+        return left.documentOrder - right.documentOrder;
+      });
   }
 
   function extractArticleFigures(documentLike, paragraphs) {
@@ -1348,6 +1434,7 @@
     STANDALONE_CAPTION_SELECTOR,
     parseFigureLabel,
     extractFigureTitle,
+    extractFigureCaptionTitle,
     extractPanelHints,
     expandCaptionPanelGroup,
     splitFigureCaptionByPanelGroups,

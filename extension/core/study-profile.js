@@ -132,7 +132,7 @@
       schemaName: 'study_profile',
       responseSchema: createStudyProfileSchema(),
       systemPrompt: [
-        'You classify biomedical study design and build a compact paper blueprint.',
+        'You classify study design across research disciplines and build a compact paper blueprint.',
         'Choose exactly one primary_type and zero or one different secondary_type.',
         `Allowed study types: ${Object.keys(shared.STUDY_TYPES || {}).join(', ')}.`,
         'Set review_subtype to not_review unless the primary or secondary type is narrative_review or systematic_review_meta.',

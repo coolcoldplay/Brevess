@@ -103,7 +103,7 @@
     let excludedCount = 0;
 
     for (const item of sourceHeadings) {
-      if (UTILITY_SECTION.test(item.title) &&
+      if (UTILITY_SECTION.test(item.title) && item.sectionKind !== 'abbreviation-list' &&
           !NAVIGABLE_ARTICLE_SECTION.test(item.title)) {
         excludedCount += 1;
         continue;
