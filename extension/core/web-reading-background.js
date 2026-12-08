@@ -10,7 +10,7 @@
    const tab=await active(windowId);if(!tab||!/^https?:|^file:/.test(tab.url||''))fail('WEB_PAGE_UNAVAILABLE');
    if(expected&&(tab.id!==expected.tabId||core.sourceUrl(tab.url)!==expected.sourceUrl))fail('WEB_CONTEXT_CHANGED');
    const site=core.siteInfo?.(tab.url);const preview=site?.conversation||site?.feed?{type:'nonpaper'}:await focus.preview(tab);if(preview.type==='paper'||/\.pdf(?:[?#]|$)|\/pdf(?:\/|[?#]|$)/i.test(tab.url))return{paper:true,tab};
-   await browser.scripting.executeScript({target:{tabId:tab.id},files:['core/web-reading-page.js']});
+   await browser.scripting.executeScript({target:{tabId:tab.id},files:['core/document-uuid.js', 'core/web-reading-page.js']});
    const snapshot=await page(tab,'READ'),again=await active(windowId);
    if(again?.id!==tab.id||again?.url!==tab.url||snapshot.sourceUrl!==core.sourceUrl(tab.url))fail('WEB_CONTEXT_CHANGED');
    if(snapshot.kind==='paper')return{paper:true,tab};
@@ -104,7 +104,7 @@
       const url=core.sourceUrl(tab.url),s={kind:core.siteInfo?.(url).conversation?'conversation':'article',sourceUrl:url,title:tab.title||'',blocks:[]};
       const stored=await persistence.read(s),annotations=stored.asset?.content?.annotations;if(!annotations?.length)return;
       const latest=await browser.tabs.get(tabId);if(core.sourceUrl(latest.url)!==url)return;
-      await browser.scripting.executeScript({target:{tabId},files:['core/web-reading-page.js']});await page(latest,'RESTORE',{annotations});
+      await browser.scripting.executeScript({target:{tabId},files:['core/document-uuid.js', 'core/web-reading-page.js']});await page(latest,'RESTORE',{annotations});
     })().catch(()=>{});
    });
    browser.tabs.onRemoved.addListener(tabId=>invalidate(tabId));

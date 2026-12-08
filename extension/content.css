@@ -52,9 +52,9 @@ html[data-sci-cell-reader-active="true"] {
     --scroll-padding: 48px auto auto !important;
 }
 
-html[data-sci-cell-reader-active="true"] body.website-cell-site
+html[data-sci-cell-reader-active="true"] :is(body.website-cell-site,[data-brevess-archive-body].website-cell-site)
     header.header.base:has(#cpIconLnk):not(:has(h1, article, figure)),
-html[data-sci-cell-reader-active="true"] body.website-cell-site
+html[data-sci-cell-reader-active="true"] :is(body.website-cell-site,[data-brevess-archive-body].website-cell-site)
     .axel-mega-menu.top-padding-handler:has(#mega-menu-nav):not(:has(h1, article, figure)) {
     display: none !important;
 }

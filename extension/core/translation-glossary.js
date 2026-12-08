@@ -194,14 +194,21 @@
     }
     if (refresh) cache.delete(reverse);
     if (!cache.has(reverse)) {
+      const remoteSignature = page && !globalThis.crypto?.subtle;
       const value = page
-        ? runtime.sendMessage({ type: 'ABBREVIATION_MEMORY_GET' }).then((response) => {
+        ? runtime.sendMessage({ type: 'ABBREVIATION_MEMORY_GET',
+            ...(remoteSignature ? { glossaryDirection: reverse ? 'zh-en' : 'en-zh' } : {})
+          }).then((response) => {
             if (!response?.success) throw Error('Terminology library unavailable');
-            return response.data.memory;
+            const index = compile(response.data.memory, reverse);
+            if (remoteSignature && index.identity && /^sha256:[a-f0-9]{64}$/.test(response.data.signature || '')) {
+              const base = reverse ? 'browser-translator:zh:en:validated-prefix-v2' : 'browser-translator:en:zh:validated-prefix-v2';
+              index.signatures.set(base, Promise.resolve(response.data.signature));
+            }
+            return index;
           })
-        : Promise.resolve(storage.get(key)).then((data) => data?.[key]);
+        : Promise.resolve(storage.get(key)).then((data) => compile(data?.[key], reverse));
       const pending = value
-        .then((data) => compile(data, reverse))
         .catch(() => {
           if (cache.get(reverse) === pending) cache.delete(reverse);
           return empty;

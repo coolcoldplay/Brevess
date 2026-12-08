@@ -286,8 +286,22 @@ if($('tool-rail').innerHTML!==toolRailMarkup)$('tool-rail').innerHTML=toolRailMa
   document.addEventListener('pointerup',releaseActionRender,true);
   document.addEventListener('pointercancel',releaseActionRender,true);
   window.addEventListener('blur',releaseActionRender);
+  let surfaceHashReady = !['#library','#radar'].includes(location.hash);
+  function syncWorkbenchSurfaceHash() {
+    if (!surfaceHashReady) return;
+    const hash = ui.library ? '#library' : ui.radar ? '#radar' : '';
+    if (location.hash !== hash && (hash || ['#library','#radar'].includes(location.hash))) {
+      const url = new URL(location.href);
+      url.hash = hash;
+      window.history.replaceState(window.history.state, '', url);
+      if (window === window.top && globalThis.chrome?.runtime?.id) {
+        void chrome.runtime.sendMessage({type:'R20_WORKBENCH_SURFACE_CHANGED'}).catch(()=>{});
+      }
+    }
+  }
   function render(){
     if(!session||holdActionRender)return;
+    syncWorkbenchSurfaceHash();
     document.body.classList.toggle('shared-project-mode',!!ui.sharedProject);
     if(ui.sharedProject){sharedProjectsUI?.syncOptions();$('context-status').textContent='共享课题 · 只读';return;}
     if(session.state.busy)return;
@@ -1388,9 +1402,11 @@ if($('tool-rail').innerHTML!==toolRailMarkup)$('tool-rail').innerHTML=toolRailMa
 
   function splitter(id,property,calculate){$(id).onpointerdown=e=>{if(id==='property-split'&&(ui.libraryCollapsed||ui.inspectorCollapsed))return;e.preventDefault();commitPropertyInput();const start={x:e.clientX,y:e.clientY,value:parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property))},move=e=>document.documentElement.style.setProperty(property,calculate(e,start));const up=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);if(project())run(()=>savePanePatch({[property]:getComputedStyle(document.documentElement).getPropertyValue(property)}));};document.addEventListener('pointermove',move);document.addEventListener('pointerup',up,{once:true});};}
   splitter('left-split','--left',(e,s)=>Math.max(125,Math.min(innerWidth-$('right').getBoundingClientRect().width-58,s.value+e.clientX-s.x))+'px');splitter('right-split','--right',(e,s)=>Math.max(200,Math.min(innerWidth-$('directory').getBoundingClientRect().width-58,s.value-e.clientX+s.x))+'px');splitter('property-split','--library',(e,s)=>Math.max(28,Math.min(72,s.value+(e.clientY-s.y)/$('right').clientHeight*100))+'%');
-  run(async()=>{session=M.createSession(projectStore,{onChange:()=>{r20OwnerChanged();scheduleRender();},onStatus:status,sync,writeGuard:()=>{if(ui.sharedProject)throw Error('共享课题为只读，请先返回我的课题。');if(ui.presentation)throw Object.assign(Error('演示模式只允许平移和缩放'),{code:'WORKBENCH_PRESENTATION_READ_ONLY'});}});await session.init();window.__workbenchRuntime={session,ui,project,sel,scope,navigate,render,strip:renderStrip,modal,toast,adapter,catalogStore,catalogActions,attachmentStore,globalLibraryReader,loadGlobalLibrary,renderLibraryView,renderLibraryDetail,openLibraryUse,openLibraryInMaterial,selectMaterialPaper,loadMaterialPaper,renderResources,editMaterialLink,editEdgeKind,libraryTransfer:{export:buildLibraryTransfer,import:importLibraryTransferBundle}};initAgent();initSharedProjects();render();await hydrateAssets();if(window.chrome?.runtime?.id){await loadLibrary();run(checkSources);if(project())status((await session.store.getSyncStatus(project().id)).state);else status('empty');}else status('请从 BREVESS 扩展入口打开');await openLibraryHash();});
+  run(async()=>{session=M.createSession(projectStore,{onChange:()=>{r20OwnerChanged();scheduleRender();},onStatus:status,sync,writeGuard:()=>{if(ui.sharedProject)throw Error('共享课题为只读，请先返回我的课题。');if(ui.presentation)throw Object.assign(Error('演示模式只允许平移和缩放'),{code:'WORKBENCH_PRESENTATION_READ_ONLY'});}});await session.init();window.__workbenchRuntime={session,ui,project,sel,scope,navigate,render,strip:renderStrip,modal,toast,adapter,catalogStore,catalogActions,attachmentStore,globalLibraryReader,loadGlobalLibrary,renderLibraryView,renderLibraryDetail,openLibraryUse,openLibraryInMaterial,selectMaterialPaper,loadMaterialPaper,renderResources,editMaterialLink,editEdgeKind,libraryTransfer:{export:buildLibraryTransfer,import:importLibraryTransferBundle}};initAgent();initSharedProjects();render();await hydrateAssets();if(window.chrome?.runtime?.id){await loadLibrary();run(checkSources);if(project())status((await session.store.getSyncStatus(project().id)).state);else status('empty');}else status('请从 BREVESS 扩展入口打开');await openLibraryHash();surfaceHashReady=true;syncWorkbenchSurfaceHash();});
   async function openLibraryHash(){
-    if(!session?.state||location.hash!=='#library')return;
+    if(!session?.state)return;
+    if(location.hash==='#radar'){ui.library=false;ui.radar=true;render();return;}
+    if(location.hash!=='#library')return;
     if(window===window.top && globalThis.chrome?.storage?.session && chrome.tabs?.getCurrent){
       const tab=await chrome.tabs.getCurrent();
       if(tab?.id!=null){

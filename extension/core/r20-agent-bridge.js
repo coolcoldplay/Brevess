@@ -1,6 +1,9 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BrevessR20AgentBridge=api;})(globalThis,()=>{
  'use strict';
  const methods=new Set(['connect','start','cancel','conversations']),error=code=>({code,message:'Agent 工作台连接已变化，请在当前工作台重新打开侧栏。'});
+ function isProjectWorkbench(url,base){
+  try{const page=new URL(url);return page.href.split(/[?#]/)[0]===base+'workbench/index.html'&&!['#library','#radar'].includes(page.hash);}catch{return false;}
+ }
  function createBroker({base,verifyHost,verifySidebar,activeTab,frame,id=()=>crypto.randomUUID()}){
   const hosts=new Map(),sides=new Set();const send=(port,message)=>{try{port.postMessage(message)}catch{}};
   function drop(side,reason='WORKBENCH_AGENT_BINDING_EXPIRED'){side.generation++;const b=side.binding;if(b){send(b.host.port,{type:'release',bindingId:b.id});if(b.host.side===side)b.host.side=null;}side.binding=null;send(side.port,{type:'binding_lost',error:error(reason)});}
@@ -10,7 +13,7 @@
     const tab=await activeTab(side.windowId);
     if(!live())return;
     const host=hosts.get(tab?.id);
-    if(side.tabId!=null&&tab?.id!==side.tabId||!host?.ready||![base+'workbench/index.html',base+'options.html'].includes(tab.url?.split(/[?#]/)[0])||tab.windowId!==side.windowId)throw error('WORKBENCH_AGENT_HOST_UNAVAILABLE');
+    if(side.tabId!=null&&tab?.id!==side.tabId||!host?.ready||!isProjectWorkbench(tab.url,base)||tab.windowId!==side.windowId)throw error('WORKBENCH_AGENT_HOST_UNAVAILABLE');
     const sourceSession=host.sourceSession,current=await frame(tab.id);
     if(!live())return;
     if(hosts.get(tab.id)!==host||host.sourceSession!==sourceSession)throw error('WORKBENCH_AGENT_HOST_UNAVAILABLE');
@@ -56,7 +59,7 @@
     if(!b||b.id!==message.bindingId||!methods.has(message.method)||!Number.isSafeInteger(message.seq)||message.seq<1)throw error('WORKBENCH_AGENT_BINDING_EXPIRED');
     if(message.seq<=b.lastSeq)return;b.lastSeq=message.seq;
     if(JSON.stringify(message.args||{}).length>40000)throw error('WORKBENCH_AGENT_REQUEST_INVALID');const tab=await activeTab(side.windowId),current=await frame(b.host.tabId);
-    if(side.binding!==b||tab?.id!==b.host.tabId||current?.documentId!==b.host.documentId||message.projectId!==b.host.projectId)throw error('WORKBENCH_AGENT_BINDING_EXPIRED');
+    if(side.binding!==b||tab?.id!==b.host.tabId||!isProjectWorkbench(tab.url,base)||current?.documentId!==b.host.documentId||message.projectId!==b.host.projectId)throw error('WORKBENCH_AGENT_BINDING_EXPIRED');
     send(b.host.port,{...message,sourceSession:b.host.sourceSession});
    }catch(e){send(port,{type:message.type==='bind'?'error':'response',seq:message.seq,bindingId:message.bindingId,error:error(e.code||'WORKBENCH_AGENT_BRIDGE_FAILED')});}});});
    port.onDisconnect.addListener(()=>{side.alive=false;drop(side,'WORKBENCH_AGENT_SIDEBAR_CLOSED');sides.delete(side)});
@@ -81,5 +84,5 @@
   port.onDisconnect.addListener(()=>{closed=true;if(bindingId)host.release(bindingId);bindingId=null;onDisconnect()});
   return{contextChanged(){if(closed)return;if(bindingId)host.release(bindingId);bindingId=null;history.length=0;send({type:'context',...context()})},close(){if(bindingId)host.release(bindingId);closed=true;port.disconnect();}};
  }
- return {createBroker,connectSource};
+ return {createBroker,connectSource,isProjectWorkbench};
 });

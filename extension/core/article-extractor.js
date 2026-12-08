@@ -16,7 +16,7 @@
     `${SEMANTIC_HEADING_SELECTOR},${SUPPLEMENTAL_HEADING_SELECTOR},p,li,caption,[role="paragraph"]`;
   const STRUCTURAL_TEXT_SELECTOR = `${CONTENT_BLOCK_SELECTOR},figcaption`;
   const PRIMARY_CONTENT_TAGS = new Set(['P', 'LI', 'CAPTION']);
-  const EXTRACTOR_VERSION = '2.1.0-extractor-r19';
+  const EXTRACTOR_VERSION = '2.1.0-extractor-r21';
   const UNRECOGNIZED_BLOCK_TAGS = new Set(['DIV', 'SECTION', 'ARTICLE', 'BLOCKQUOTE', 'DD']);
   const SOURCE_UI_SELECTOR = '[data-sci-plugin-ui],[data-sci-translation],[data-wfg-reading-owned]';
   const INJECTED_TRANSLATION_SELECTOR = [
@@ -125,6 +125,9 @@
 
   function isHeadingElement(element) {
     if (!element) return false;
+    if (element.matches?.('.author-list:has(a.author-affiliation)')) return false;
+    // JATS renders figure names as h4 headings adjacent to the legend.
+    if (element.matches?.('figure.fig > .obj_head')) return false;
     if (/^H[1-6]$/.test(String(element.tagName || '').toUpperCase())) return true;
     if (String(element.getAttribute?.('role') || '').toLowerCase() === 'heading') return true;
     const supplemental = classTokens(element).some(token =>
@@ -495,7 +498,11 @@
       const doi = String(container?.getAttribute?.('data-doi') || '');
       const articleDoi = new URL(locationLike.href).searchParams.get('id');
       const expectedDoi = label && `${articleDoi}.g${String(Number(label[1])).padStart(3, '0')}`;
-      const images = queryAllSafely(container, 'img');
+      // Inline equation glyphs in PLOS caption prose carry a different asset DOI.
+      // Only artwork outside that prose establishes the Figure's identity.
+      const artwork = queryAllSafely(container, ':scope > .img-box img');
+      const images = artwork.length ? artwork : queryAllSafely(container, 'img').filter(image =>
+        !closestSafely(image, '.figcaption,.inline-formula,.inline-graphic,p.caption_target,p.caption_object'));
       const imageIds = images.map(image => {
         try { return new URL(image.getAttribute('src'), locationLike.href).searchParams.get('id'); }
         catch (_) { return ''; }
@@ -600,12 +607,31 @@
   }
 
   function bilingualHeadingDisplayText(element, fallback = '') {
-    const primary = canonicalContentText(element) ||
-      String(fallback || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
-    const primaryKey = primary.toLocaleLowerCase();
+    const primary = scientificDisplayText(element) ||
+      String(fallback || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const primaryKey = (canonicalContentText(element) || primary).toLocaleLowerCase();
     const translations = immersiveTranslationTexts(element)
       .filter(text => text.toLocaleLowerCase() !== primaryKey);
     return [primary, ...translations].filter(Boolean).join('\n');
+  }
+
+  function scientificArticleHeading(doc) {
+    const title = doc?.title || '';
+    const candidates = queryAllSafely(doc, 'h1,[role="heading"][aria-level="1"]')
+      .filter(el => !closestSafely(el, 'nav,aside,footer,[data-sci-plugin-ui]'));
+    const key = value => normalizedText(value).normalize('NFKC').toLowerCase();
+    const cited = key(doc?.querySelector?.('meta[name="citation_title"]')?.content);
+    const tabTitle = key(title);
+    const heading = candidates.find(el => {
+      const plain = key(canonicalContentText(el));
+      return plain && (plain === cited || plain === tabTitle ||
+        tabTitle.startsWith(plain + ' |') || tabTitle.startsWith(plain + ' -'));
+    }) || (candidates.length === 1 && closestSafely(candidates[0], 'article,main,[role="main"]') ? candidates[0] : null);
+    return heading;
+  }
+
+  function scientificArticleDisplayTitle(doc) {
+    return scientificDisplayText(scientificArticleHeading(doc)) || doc?.title || '';
   }
 
   function hashNormalizedText(value) {
@@ -2184,6 +2210,8 @@
     isScientificInlineTextExcluded,
     scientificInlineText,
     scientificDisplayText,
+    scientificArticleDisplayTitle,
+    scientificArticleHeading,
     articleCaptionSource,
     collectArticleCaptionSources,
     immersiveTranslationTexts,

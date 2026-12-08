@@ -99,7 +99,7 @@
   }
   (async()=>{
    const target = {tabId:owner.tabId,frameIds:[0]};
-   const [injection] = await chrome.scripting.executeScript({target,injectImmediately:true,files:['core/web-reading-page.js']});
+   const [injection] = await chrome.scripting.executeScript({target,injectImmediately:true,files:['core/document-uuid.js', 'core/web-reading-page.js']});
    if (currentLive() !== state) return;
    if (injection?.documentId && !firstDocument.has(owner)) firstDocument.set(owner,injection.documentId);
    const port = chrome.tabs.connect(owner.tabId,{name:'brevess-live-outline',...(injection?.documentId ? {documentId:injection.documentId} : {frameId:0})});

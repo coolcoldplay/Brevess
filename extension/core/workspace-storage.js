@@ -26,7 +26,7 @@
    }
    if(choice.user&&!choice.page&&snapshot){
     if(typeof snapshot.content!=='string')fail('WORKSPACE_SNAPSHOT_INVALID');
-    await browser.scripting.executeScript({target:{tabId:tab.id},files:['core/web-reading-page.js']});
+    await browser.scripting.executeScript({target:{tabId:tab.id},files:['core/document-uuid.js', 'core/web-reading-page.js']});
     const cleaned=await browser.tabs.sendMessage(tab.id,{type:'BREVESS_WEB_READING_PAGE',command:'REDACT_SNAPSHOT',html:snapshot.content});if(!cleaned?.success||typeof cleaned.data!=='string')fail('WORKSPACE_SNAPSHOT_REDACTION_FAILED');
     const digest=await rootDigest(JSON.stringify(cleaned.data));options.replacement={content:cleaned.data,contentHash:digest,expectedRevision:snapshot.revision};
     const disk=await directory.readWorkspaceAsset(baseline,snapshot.relativePath);

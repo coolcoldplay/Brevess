@@ -820,7 +820,7 @@
       const displayTitle = heading.displayTitle;
       const plain = value => value.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
       const title = fragments?.title || (typeof displayTitle === 'string' && displayTitle.length <= 180 &&
-        plain(displayTitle) === plain(quote) ? displayTitle : quote);
+        plain(displayTitle) === plain(quote) ? displayTitle : pageText.slice(start,end).normalize('NFC').replace(/\s+/gu,' ').trim());
       candidates.set(headingId, title ? {
         title,
         target: {
@@ -940,7 +940,7 @@
       const pageNumber = Number.isSafeInteger(entry.pageNumber) && entry.pageNumber > 0 &&
         validPageNumbers.has(entry.pageNumber) ? entry.pageNumber : null;
       const node = { sectionId: entry.outlineId, parentSectionId: entry.parentOutlineId,
-        title: entry.title, level: entry.level, source: 'embedded-outline', pageNumber,
+        title: entry.displayTitle || entry.title, level: entry.level, source: 'embedded-outline', pageNumber,
         outlinePath: entry.outlinePath, destinationKind: entry.destinationKind,
         matchStatus: heading ? 'resolved' : 'unresolved', matchReason: entry.reason || '',
         target: heading?.target || (pageNumber ? {

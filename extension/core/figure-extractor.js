@@ -4,7 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const splitCaptionHeadings = new WeakMap();
-  const FIGURE_PANEL_DIRECTORY_VERSION = '15-publisher-title-boundaries';
+  const FIGURE_PANEL_DIRECTORY_VERSION = '16-owned-caption-blocks';
   const FIGURE_SELECTOR = [
     'figure',
     '[role="figure"]',
@@ -206,7 +206,7 @@
         // scientific inline notation, numbers, or source quotation spacing.
         const separated = /\bfig(?:ure)?\.?\s*(?:S\s*)?\d{1,3}$/i.test(text) &&
           /^\d{1,3}[A-Z]\b/.test(part);
-        const printedLabel = children[index - 1]?.matches?.('.caption-number,.ltx_tag_figure,.figure__label') &&
+        const printedLabel = children[index - 1]?.matches?.('.caption-number,.ltx_tag_figure,.figure__label,.fig-label,.figlabel,.label') &&
           /^\S/u.test(part) && !/\s$/u.test(text);
         return text + (separated || printedLabel ? ' ' : '') + part;
       }, '');
@@ -584,19 +584,27 @@
   }
 
   function extractFigureCaptionTitle(caption, parsed, captionElement, headingTitle) {
-    if (headingTitle) return { figureTitle: headingTitle, figureTitleSource: 'heading' };
-    if (parseLeadingFigureLabel(caption)?.figureId !== parsed.figureId) return {};
-    const withoutLabel = extractFigureTitle(caption, parsed.figureLabel, { heading: true });
-    const prose = (withoutLabel.title || withoutLabel.translatedTitle || '').replace(/^[|：:\s]+/u, '').trim();
+    const stripLabel = value => {
+      const text = String(value || '').trim();
+      const id = parseLeadingFigureLabel(text);
+      if (!id) return text;
+      if (id.figureId !== parsed.figureId) return '';
+      if (/^图/u.test(text)) return text.replace(/^图\s*[A-Z]?\s*\d+[.。:：|\s–—-]*/iu, '');
+      return extractFigureTitle(text, parsed.figureLabel, { heading: true }).title.replace(/^[|：:\s]+/u, '');
+    };
+    const leadingPanel = /^(?:[(（][a-z](?:\s*[-–—,、]\s*[a-z])*[)）]|[a-z](?:\s*[-–—,]\s*[a-z])*[,)](?=\s))/iu;
+    if (headingTitle && !leadingPanel.test(headingTitle)) return { figureTitle: headingTitle.replace(/^[|：:\s]+/u, ''), figureTitleSource: 'heading' };
+    // A publisher can put the number next to (outside) the owned figcaption.
+    if (!captionElement && parseLeadingFigureLabel(caption)?.figureId !== parsed.figureId) return {};
+    const prose = stripLabel(caption).trim();
     if (!prose) return {};
-    const leadingPanel = /^[(（][a-z](?:\s*[-–—,、]\s*[a-z])*[)）](?:\s|$)/iu;
     // An explicit title can itself contain scientific panel letters or multiple sentences.
     // Require it to belong to the beginning of this figure's own caption.
-    const tagged = '.figure__title__text,.figure_title,.fig-title,.caption-title,.figcaption-title,.ltx_caption_title,h3,h4';
+    const tagged = '.figure__title__text,.figure_title,.fig-title,.fig-title-content,.caption-title,.figcaption-title,.caption__title,.ltx_caption_title,.captionTitle,[data-test="figure-title"],h3,h4';
     for (const node of captionElement?.querySelectorAll?.(tagged) || []) {
       const raw = normalizeText(sourceText(node));
       const label = parseLeadingFigureLabel(raw);
-      const title = label ? label.figureId === parsed.figureId && extractFigureTitle(raw, parsed.figureLabel, {heading:true}).title : raw;
+      const title = label ? stripLabel(raw) : raw;
       if (title && prose.startsWith(title) && !leadingPanel.test(title)) {
         return {figureTitle: title, figureTitleSource: 'heading'};
       }
@@ -604,7 +612,7 @@
     for (const node of captionElement?.querySelectorAll?.('strong,b') || []) {
       const raw = normalizeText(sourceText(node));
       const label = parseLeadingFigureLabel(raw);
-      const title = label ? label.figureId === parsed.figureId && extractFigureTitle(raw, parsed.figureLabel, {heading:true}).title : raw;
+      const title = label ? stripLabel(raw) : raw;
       if (!title || title.length < 4 || !prose.startsWith(title) || leadingPanel.test(title)) continue;
       const tail = prose.slice(title.length).trimStart();
       if (!tail || /^[.!?。！？]$/u.test(title.slice(-1)) || /^(?:\([a-z](?:[-–—,][a-z])?\)|[a-z][,.)]\s|[.。](?:\s|$))/iu.test(tail)) {
@@ -613,9 +621,10 @@
     }
     // For a caption without a marked title, keep the lead before the first panel
     // or the first sentence, whichever ends earlier. Keep the complete caption elsewhere.
-    const legendStart = /(?:^|\s)[(（](?:[A-Za-z](?:\s*[-–—,、]\s*[A-Za-z])*)[)）](?=\s+[\p{Lu}\d\p{Script=Han}]|$)/u.exec(prose);
+    const legendStart = /(?:^|\s)(?:[(（][A-Za-z](?:\s*[-–—,、]\s*[A-Za-z])*[)）](?=\s*[\p{Lu}\d\p{Script=Han}]|\s+[a-z])|[a-z](?:\s*[-–—,]\s*[a-z])*[,)](?=\s+[\p{Lu}\d]))/u.exec(prose);
     if (leadingPanel.test(prose)) return {figureTitle: '', figureTitleSource: 'panel-legend'};
-    const leadText = prose.slice(0, legendStart?.index ?? prose.length);
+    const control = prose.search(/(?:show|hide)\s+full\s+caption|figure\s+viewer|(?:显示|隐藏)完整图注/iu);
+    const leadText = prose.slice(0, Math.min(legendStart?.index ?? prose.length, control < 0 ? prose.length : control));
     const stops = /[。！？]|[.!?](?=\s|$)/gu;
     let end = leadText.length;
     for (const match of leadText.matchAll(stops)) {
@@ -944,18 +953,19 @@
       }
       const nativeCaption = typeof resolveSharedCaption === 'function'
         ? resolveSharedCaption(figure?.captionElement) : null;
-      const liveCaption = normalizeText(
-        nativeCaption?.text || sourceText(figure?.captionElement) ||
+      const liveSource = (!figure.captionWithBlockBreaks && nativeCaption?.text) || sourceText(figure?.captionElement) ||
         figure?.element?.getAttribute?.('aria-label') ||
-        sourceText(figure?.element)
-      );
+        sourceText(figure?.element);
+      const liveCaption = normalizeText(liveSource);
       if (liveCaption && liveCaption !== normalizeText(figure?.caption)) return true;
+      if (figure.captionWithBlockBreaks && normalizePanelCaption(liveSource) !== figure.captionWithBlockBreaks) return true;
       const liveDisplay = String(nativeCaption?.displayText || '').replace(/\s+/gu, ' ').trim();
-      const expectedDisplay = liveDisplay && liveDisplay !== liveCaption ? liveDisplay : '';
+      const expectedDisplay = normalizeText(nativeCaption?.text) === liveCaption &&
+        liveDisplay !== liveCaption ? liveDisplay : '';
       if (expectedDisplay !== String(figure?.captionScientificContext?.displayText || '')) return true;
       return Boolean(nativeCaption?.panelScope && nativeCaption.element === figure?.element &&
         JSON.stringify(figure.panelHints || []) !==
-          JSON.stringify(extractElementPanelHints(figure.element, liveCaption, figure)));
+          JSON.stringify(extractElementPanelHints(figure.element, figure.captionWithBlockBreaks || liveCaption, figure)));
     });
   }
 
@@ -972,18 +982,24 @@
     add(element);
     let best = null;
     for (const candidate of candidates) {
-      const caption = normalizeText(
+      const captionWithBlockBreaks = normalizePanelCaption(
         sourceText(candidate) || candidate?.getAttribute?.('aria-label')
       );
+      const caption = normalizeText(captionWithBlockBreaks);
       if (!caption) continue;
       const leadingIdentity = parseLeadingFigureLabel(caption);
       if (expectedFigureId && leadingIdentity &&
           leadingIdentity.figureId !== expectedFigureId) continue;
-      const panelCount = extractPanelHints(caption, leadingIdentity || expectedIdentity).length;
+      // A nested legend can start at (A) while its numbered figcaption also
+      // owns the title. Keep that complete source, but allow separate legends.
+      const enclosing = !leadingIdentity && expectedFigureId && candidate.closest?.('figcaption');
+      if (enclosing && enclosing !== candidate && candidates.includes(enclosing) &&
+          parseLeadingFigureLabel(sourceText(enclosing))?.figureId === expectedFigureId) continue;
+      const panelCount = extractPanelHints(captionWithBlockBreaks, leadingIdentity || expectedIdentity).length;
       const hasFigureLabel = Boolean(leadingIdentity);
       const score = panelCount * 100000 + (hasFigureLabel ? 10000 : 0) +
         Math.min(caption.length, 8000) - (candidate === element ? 250 : 0);
-      if (!best || score > best.score) best = { element: candidate, caption, score };
+      if (!best || score > best.score) best = { element: candidate, caption, captionWithBlockBreaks, score };
     }
     return best || { element, caption: '', score: 0 };
   }
@@ -1058,6 +1074,7 @@
       'img,picture img,[data-supp-info-image]'
     ) || [])) {
       if (isSourceUi(image)) continue;
+      if (candidate.matches?.('#artText .figure') && image.closest?.('.figcaption,.inline-formula,.inline-graphic,p.caption_target,p.caption_object')) continue;
       if (candidate.tagName === 'FIGURE' && image.closest?.('figure') !== candidate) continue;
       const imageIdentity = parseFigureLabel(image?.getAttribute?.('alt'));
       if (imageIdentity && figureReference && !sameFigureIdentity(imageIdentity, figureReference)) continue;
@@ -1357,12 +1374,13 @@
       const item = {
         ...parsed,
         caption,
+        ...(captionSource.captionWithBlockBreaks ? { captionWithBlockBreaks: captionSource.captionWithBlockBreaks } : {}),
         ...extractFigureCaptionTitle(caption, parsed, captionElement, figureTitle),
         ...(captionScientificContext ? { captionScientificContext } : {}),
         captionElement: captionElement || element,
         imageElements,
         ...(mediaElements.length ? { mediaElements } : {}),
-        panelHints: extractElementPanelHints(separateLegend?.legend || element, caption, parsed),
+        panelHints: extractElementPanelHints(separateLegend?.legend || element, captionSource.captionWithBlockBreaks || caption, parsed),
         panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
         contextParagraphs: relatedParagraphs(citationParagraphs, parsed),
         documentOrder,

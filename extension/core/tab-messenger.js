@@ -71,7 +71,7 @@
     'core/cross-figure-logic.js',
     'core/pdf-annotations.js',
     'core/manual-annotations.js',
-    'core/web-reading-page.js',
+    'core/document-uuid.js', 'core/web-reading-page.js',
     'core/cross-format-anchors.js',
     'core/paper-reading.js',
     'core/cross-format-view.js',
@@ -121,8 +121,11 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.3-reading-tools-r36';
+    '1.0.3-reading-tools-r39';
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r38',
+    '1.0.3-reading-tools-r37',
+    '1.0.3-reading-tools-r36',
     '1.0.3-reading-tools-r35',
     '1.0.3-reading-tools-r34',
     '1.0.3-reading-tools-r33',

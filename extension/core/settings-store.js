@@ -391,7 +391,7 @@
     anthropic: { apiKey: '', model: 'claude-sonnet-4-6', maxOutputTokens: 4096 },
     gemini: { apiKey: '', model: 'gemini-3.5-flash', maxOutputTokens: 4096 },
     deepseek: {
-      apiKey: '', model: 'deepseek-v4-flash', maxOutputTokens: 4096, thinking: false
+      apiKey: '', model: 'deepseek-flash', maxOutputTokens: 4096, thinking: false
     },
     typesafe: { apiKey: '', model: 'jev-latest', maxOutputTokens: 4096 },
     'codex-local': {
@@ -746,6 +746,7 @@
     delete normalized.id;
     delete normalized.profileId;
     const config = isPlainObject(normalized.config) ? normalized.config : {};
+    if (config.model) config.model = shared.canonicalTaskModel(providerId, config, config.model);
     const name = String(value.name || PROVIDER_NAMES[providerId]).trim() ||
       PROVIDER_NAMES[providerId];
     const hasExplicitVision = isPlainObject(value.capabilities) &&

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "BREVESS",
   "version": "1.0.3",
-  "version_name": "1.0.3 RC14",
+  "version_name": "1.0.3 RC20",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+B4vL4I4bJQVURPfrGIV4YjSJ5h0NQBP3NY72ZyN26DX0ffpmTMlRpc1DKaNj21pjN46/Ig1MYu2b3ReoBdQKgzrKMDPACu1GoOOnF37ei79fJXPCovCaMRBXQrEYgsaYCf6RmTlkU98qQQjV6o211akZO0l7Ba4OrNQzUzULFP+AF88rl45cpjRtVFgsM6/duDnnQVWWCaKv1nLtvJvNRfO2AsydO0354f/iI3Ikirpx61xxWP0y/6uElWsqGI6Sm135IG8E+ahF4juNciziGmX+cgRDz2QN+KAdxL2GVewdmTU5AHC2/r9N5kf5JQkvYKb+5Ar0nLQBb31/ChmEQIDAQAB",
   "description": "__MSG_extensionDescription__",
   "default_locale": "zh_CN",
@@ -63,6 +63,7 @@
       "js": [
         "core/translation-checkpoint.js",
         "core/translation-glossary.js",
+        "core/browser-translation-bridge.js",
         "core/local-translator.js",
         "core/input-tools.js"
       ]
@@ -85,8 +86,13 @@
         "core/i18n-reader-patterns.js",
         "core/i18n-content.js",
         "core/translation-source.js",
+        "core/translation-checkpoint.js",
+        "core/translation-glossary.js",
+        "core/browser-translation-bridge.js",
+        "core/local-translator.js",
         "core/bilingual-translation-controller.js",
-        "bilingual-translation-content.js"
+        "bilingual-translation-content.js",
+        "core/safari-local-reader.js"
       ],
       "css": [
         "ui-theme.css",
@@ -106,6 +112,7 @@
       "run_at": "document_idle",
       "js": [
         "core/credential-boundary.js",
+        "core/document-uuid.js",
         "web-filters-general/schema.js",
         "web-filters-general/engine.js",
         "web-filters-general/reading-modules.js",

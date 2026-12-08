@@ -6,6 +6,7 @@ const workbenchButton = document.getElementById('openWorkbench');
 const pageTitle = document.getElementById('pageTitle');
 const pageStatus = document.getElementById('pageStatus');
 const root = document.querySelector('.action-popup');
+const safariLocalReader = globalThis.location?.protocol === 'safari-web-extension:' && globalThis.BrevessSafariLocalReader;
 
 let currentState = null;
 let pageToolsBusy = false;
@@ -195,6 +196,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 window.addEventListener('pagehide', () => clearTimeout(retryStateTimer), { once: true });
 
 startButton.addEventListener('click', () => {
+  if (safariLocalReader) return;
   if (!currentState || startButton.disabled) return;
   startButton.disabled = true;
   root.classList.add('is-busy');
@@ -239,6 +241,7 @@ workbenchButton.addEventListener('click', () => {
 });
 
 async function initializeActionPopup() {
+  if (safariLocalReader) return safariLocalReader.mount();
   await globalThis.SciLLM?.bootstrapInterfaceLanguage?.();
   await loadState();
 }

@@ -1,5 +1,5 @@
 (function(){
- const base=chrome.runtime.getURL('');const isHost=url=>[base+'workbench/index.html',base+'options.html'].includes(url?.split(/[?#]/)[0]);const context=async tabId=>{const rows=await chrome.runtime.getContexts({contextTypes:['TAB']});const own=rows.filter(c=>c.tabId===tabId&&c.frameId===0&&isHost(c.documentUrl));return own.length===1?own[0]:null;};const bridge=BrevessR20AgentBridge.createBroker({base,
+ const base=chrome.runtime.getURL('');const isHost=url=>url?.split(/[?#]/)[0]===base+'workbench/index.html';const context=async tabId=>{const rows=await chrome.runtime.getContexts({contextTypes:['TAB']});const own=rows.filter(c=>c.tabId===tabId&&c.frameId===0&&isHost(c.documentUrl));return own.length===1?own[0]:null;};const bridge=BrevessR20AgentBridge.createBroker({base,
   verifyHost:async (sender,claimedTabId)=>{
     if(sender?.id!==chrome.runtime.id||sender.frameId!==undefined&&sender.frameId!==0||!isHost(sender.url)||sender.documentLifecycle&&sender.documentLifecycle!=='active')return null;
     const tabId=sender.tab?.id??claimedTabId;

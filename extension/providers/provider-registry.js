@@ -23,7 +23,7 @@
       contextWindowTokens: 128000, maxOutputTokens: 65536
     },
     deepseek: {
-      label: 'DeepSeek', defaultModel: 'deepseek-v4-flash',
+      label: 'DeepSeek', defaultModel: 'deepseek-flash',
       models: [
         'deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'
       ],

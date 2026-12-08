@@ -14,7 +14,7 @@
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.3-reading-tools-r36';
+    '1.0.3-reading-tools-r39';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
@@ -36,7 +36,18 @@ function contentNavigationIdentity(value = globalThis.location?.href || '') {
     }
 }
 
-const contentDocumentIdentity = (() => {
+// The always-injected translator can already be translating a paragraph when
+// the reading workspace first mounts. Both belong to this browser document.
+// Replacing an existing reader still establishes a fresh owner.
+function firstReaderTranslationBinding() {
+    if (takingOverReadingDocument || globalThis.__brevessLocalTranslationTaskNotifications) return null;
+    const binding = globalThis.__brevessBilingualTranslation?.captureDocumentBinding?.();
+    return binding?.pageId && binding.documentIdentity === binding.pageId &&
+        binding.navigationIdentity === contentNavigationIdentity() &&
+        Number.isSafeInteger(binding.workspaceLifecycle) && binding.workspaceLifecycle >= 0 ? binding : null;
+}
+const initialTranslationBinding = firstReaderTranslationBinding();
+const contentDocumentIdentity = initialTranslationBinding?.documentIdentity || (() => {
     try {
         return globalThis.crypto?.randomUUID?.() || '';
     } catch (_) {
@@ -45,7 +56,9 @@ const contentDocumentIdentity = (() => {
 })() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 let mechanismDrawingHost = null;
 function isCellReaderPage() {
-    return /^(?:www\.)?cell\.com$/i.test(String(globalThis.location?.hostname || ''));
+    const saved = activeSavedArticleDocument();
+    const hostname = saved ? new URL(saved.source.canonicalUrl).hostname : globalThis.location?.hostname;
+    return /^(?:www\.)?cell\.com$/i.test(String(hostname || ''));
 }
 
 globalThis.__brevessLocalTranslationTaskNotifications = Object.freeze({
@@ -70,7 +83,7 @@ globalThis.__brevessLocalTranslationTaskNotifications = Object.freeze({
     }
 });
 
-let publisherReaderLayoutPreference = 'focus';
+let publisherReaderLayoutPreference = activeSavedArticleDocument()?.metadata?.readerLayout === 'original' ? 'original' : 'focus';
 let publisherReaderLayoutScopeEnabled = false;
 
 function publisherReaderLayoutSupported() {
@@ -96,6 +109,7 @@ function applyPublisherReaderLayout() {
         delete dataset.sciPublisherFamily;
         delete dataset.sciCellReaderActive;
     }
+    if (activeSavedArticleDocument()) SciLLM.applySavedArticleFilter?.(document, enabled);
     return enabled;
 }
 
@@ -398,7 +412,7 @@ class SciPaperHighlighter {
         const scopeIds = units.map((unit,index)=>String(unit.paragraphId ||
             (unit.closest?.('[data-sci-llm-paragraph-id]') || unit.parentElement?.closest?.('[data-sci-llm-paragraph-id]'))?.dataset?.sciLlmParagraphId || `regex-unit-${index}`));
         const epoch = this.regexEpoch = (this.regexEpoch || 0) + 1;
-        const task = SciLLM.createRuntimeTaskContract({operationId:/^regex-[a-z0-9-]{8,100}$/iu.test(String(options.operationId||''))?options.operationId:`regex-${crypto.randomUUID()}`,epoch,
+        const task = SciLLM.createRuntimeTaskContract({operationId:/^regex-[a-z0-9-]{8,100}$/iu.test(String(options.operationId||''))?options.operationId:`regex-${(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid())}`,epoch,
             module:'highlights',documentId:contentDocumentIdentity,documentGeneration:native?.documentGeneration || 0,
             workspaceLifecycle:lifecycle,scopeIds,
             inputSignature:hashArticleChatParagraphText(JSON.stringify(categories)),configSignature:String(options.analysisModeId || 'regex-default')});
@@ -1536,7 +1550,7 @@ const articleWorkspaceExplicitSaveState = {
 };
 let articleWorkspaceGenerationOverride = 1;
 let articleWorkspaceLifecycleGeneration = 0;
-let bodyTranslationLifecycle = 0;
+let bodyTranslationLifecycle = initialTranslationBinding?.workspaceLifecycle ?? 0;
 let articleWorkspaceSourceRestoreTail = Promise.resolve();
 const articleWorkspaceSourceRestorePending = new Set();
 const figureWorkspaceLifecycleTransitions = [];
@@ -24776,7 +24790,7 @@ function invalidateArticleWorkspaceLifecycle(options = {}) {
         workspaceLifecycle: articleWorkspaceLifecycleGeneration + 1
     });
     articleWorkspaceLifecycleGeneration += 1;
-    if (!options.preserveBodyTranslation) bodyTranslationLifecycle = articleWorkspaceLifecycleGeneration;
+    if (!options.preserveBodyTranslation) bodyTranslationLifecycle = Math.max(bodyTranslationLifecycle + 1, articleWorkspaceLifecycleGeneration);
     if (options.preserveRestoreManualState !== true &&
         typeof clearRestoredHtmlSemanticChatHighlights === 'function') {
         clearRestoredHtmlSemanticChatHighlights();
@@ -25961,7 +25975,7 @@ async function runArticleChatTurn(turn) {
             ? { ...response.data.route } : null;
         if (answer.status==='waiting_agent' && ['codex-local','deepseek-harness'].includes(responseRoute.providerId)) {
             terminalTurn.readerJob=null;
-            const q=SciLLM.articlePresentation.questionSet({...answer.agentQuestion,requestId:crypto.randomUUID()});
+            const q=SciLLM.articlePresentation.questionSet({...answer.agentQuestion,requestId:(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid())});
             if (!q) throw Error('AGENT_QUESTION_INVALID');
             const prior=terminalTurn.agentDialogue;
             const previous=prior && prior.documentHash===snapshot.documentHash
@@ -28228,7 +28242,7 @@ function createFigureContentSourceOwner(operation, sourceTarget, options = {}) {
         prepareTiffSource(figure) {
             return run({ kind: 'tiff', figureId: figure.figureId,
                 sourceUrl: figure.nativeTiffSource?.sourceUrl, materialId: figure.nativeTiffSource?.materialId },
-            () => prepareTiff({ target, figureId: figure.figureId, operationId: 'tiff-source-' + crypto.randomUUID() }), 120000);
+            () => prepareTiff({ target, figureId: figure.figureId, operationId: 'tiff-source-' + (crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()) }), 120000);
         },
         hasPendingSourceWork: () => entries().length > 0,
         captureFailure(error) {
@@ -28303,7 +28317,7 @@ function createFigureSourceJournalBridge({ target: sourceTarget, sendMessage, as
                     entry.writeId = null;
                 } else if (existing?.error?.code !== 'FIGURE_SOURCE_WRITE_NOT_FOUND') throw unknown();
                 assertCurrent();
-                entry.writeId = 'figure-source-write-' + crypto.randomUUID();
+                entry.writeId = 'figure-source-write-' + (crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid());
                 entry.message.figureSourceWriteId = entry.writeId;
                 entry.dispatched = true;
                 let response;
@@ -29618,7 +29632,7 @@ function normalizeArticleNavigatorText(value) {
 
 function normalizeArticleNavigatorDisplayText(value) {
     return String(value || '')
-        .normalize('NFKC')
+        .normalize('NFC')
         .replace(/\r\n?/g, '\n')
         .split(/\n+/)
         .map(line => line.replace(/[^\S\n]+/g, ' ').trim())
@@ -29644,7 +29658,7 @@ function safeArticleQuery(selector) {
 function nativePdfBookmarkPreview() {
     const native = globalThis.__brevessNativePdfDocument;
     const structure = native?.structure;
-    if (!structure?.nodes?.length || !structure.documentHash) return null;
+    if (!structure?.documentHash) return null;
     const paragraphs = structure.paragraphs.map(({paragraphId, sectionId, pageNumber, text}) => ({
         paragraphId, sectionId, pageNumber, text: text.slice(0, 240)
     }));
@@ -29653,11 +29667,29 @@ function nativePdfBookmarkPreview() {
         pageNumber: node.pageNumber, paragraphCount: node.paragraphIds?.length || 0,
         children: node.children.map(project)
     });
+    const catalog = globalThis.__brevessNativePdfFigurePreview;
+    const hasCatalog = catalog?.documentHash === structure.documentHash &&
+        catalog.documentGeneration === native.documentGeneration;
+    const figureCatalog = hasCatalog ? {
+        figures: catalog.figures.map(figure => ({
+            figureId: figure.figureId, figureLabel: figure.figureLabel, isSupplemental: figure.isSupplemental,
+            ...SciLLM.extractFigureCaptionTitle?.(figure.caption, figure),
+            caption: String(figure.caption || '').slice(0, 3000)
+        }))
+    } : null;
+    if (!structure.nodes?.length && !figureCatalog?.figures.length) return null;
     return {documentHash: structure.documentHash, documentId: structure.documentId,
         documentGeneration: native.documentGeneration, revision: structure.revision,
         title: structure.title, url: location.href, pdfBookmarkPreview: true,
-        nodes: structure.nodes.map(project), paragraphs};
+        nodes: (structure.nodes || []).map(project), paragraphs, figureCatalog};
 }
+
+document.addEventListener('brevess:pdf-figure-preview', () => {
+    const preview = nativePdfBookmarkPreview();
+    if (preview?.figureCatalog) {
+        void chrome.runtime.sendMessage({type:'PDF_NATIVE_BOOKMARKS_READY', preview}).catch(() => {});
+    }
+});
 
 function activeNativePdfStructure() {
     if (!SciLLM.isPdfReaderUrl?.(globalThis.location?.href || '')) return null;
@@ -30222,7 +30254,7 @@ async function loadNativePdfRegexRestoreFromWorkspace(workspace, structure, nati
 document.addEventListener('brevess:native-pdf-ready', () => {
     const nativeStructure = activeNativePdfStructure();
     if (!nativeStructure) return;
-    if (globalThis.__brevessNativePdfDocument?.phase === 'outline' ||
+    if (['outline', 'interactive'].includes(globalThis.__brevessNativePdfDocument?.phase) ||
         nativeStructure.diagnostics?.textCoverage?.checkedComplete) {
         const preview = nativePdfBookmarkPreview();
         if (preview) void chrome.runtime.sendMessage({type:'PDF_NATIVE_BOOKMARKS_READY', preview}).catch(() => {});
@@ -30390,6 +30422,12 @@ function runCanonicalArticlePreindex(source) {
     // Reuse the leading pass's records/index for the canonical snapshot instead
     // of scanning the same stable article DOM twice.
     if (indexed?.structure) getCanonicalArticleSnapshot();
+    if (indexed?.structure?.paragraphs?.length && !activeNativePdfStructure() &&
+        !activeLibraryHtmlDocument() && !activeFigureSourceLease() &&
+        document.querySelector(SciLLM.FIGURE_SELECTOR + ',' + SciLLM.CAPTION_SELECTOR)) {
+        if (!articleStructureObserver) startArticleStructureObserver();
+        getFigureWorkspaceInventory({ deferSeed: true });
+    }
     return indexed;
 }
 
@@ -30658,7 +30696,7 @@ function startArticleStructureObserver() {
                 revision: Number(next.revision) || 0,
                 paragraphCount: next.paragraphs?.length || 0
             }).catch(() => {});
-        }, 450);
+        }, 220);
     });
     const roots = getArticleStructureObserveRoots();
     articleStructureObservedRoots = new Set(roots);
@@ -30991,7 +31029,9 @@ function htmlReadingFigureCatalog(inventory, sequence) {
         .map(figure => ({
             figureId: figure.figureId,
             figureLabel: figure.figureLabel,
-            figureTitle: figure.figureTitle || SciLLM.extractFigureTitle(figure.caption, figure.figureLabel).title,
+            figureTitleSource: figure.figureTitleSource,
+            figureTitle: figure.figureTitle || (figure.figureTitleSource === 'panel-legend' ? '' :
+                SciLLM.extractFigureCaptionTitle?.(figure.caption, figure)?.figureTitle || ''),
             caption: String(figure.caption || '').slice(0, 10000),
             isSupplemental: figure.isSupplemental === true
         }));
@@ -31000,6 +31040,25 @@ function htmlReadingFigureCatalog(inventory, sequence) {
 
 async function readArticleWorkspaceSnapshot(request = {}, onReadable = null) {
     if (typeof deferChangedFigureSourceRead === 'function') deferChangedFigureSourceRead();
+    const publishReadable = (structure, inventory, url, sequence) => {
+        if (!onReadable || !structure?.paragraphs?.length) return;
+        onReadable(() => {
+            if (url !== currentArticleWorkspaceReadUrl() || sequence !== articleStructureChangeSequence) return null;
+            const prepared = canonicalArticlePreindexUrl(manualPreparedHref) === url && currentManualDocument;
+            return {
+                url, title: document.title, documentId: prepared?.documentId || '',
+                revision: structure.revision, publisherFamily: structure.publisherFamily,
+                figureCatalog: htmlReadingFigureCatalog(inventory, sequence),
+                ...serializeArticleReadingNavigation({structure, paragraphs: structure.paragraphs})
+            };
+        });
+    };
+    if (onReadable && !request.forceRefresh && !activeNativePdfStructure() &&
+        articlePreindexScheduler.leadingComplete &&
+        articlePreindexScheduler.url === canonicalArticlePreindexUrl() && getCachedArticleExtraction()) {
+        const url = currentArticleWorkspaceReadUrl(), sequence = articleStructureChangeSequence;
+        publishReadable(currentArticleStructure, getFigureWorkspaceInventory({ deferSeed: true }), url, sequence);
+    }
     if (!activeNativePdfStructure() && !activeLibraryHtmlDocument() && !activeFigureSourceLease()) {
         await SciLLM.prepareArticleFigureCaptions?.(document);
     }
@@ -31026,16 +31085,7 @@ async function readArticleWorkspaceSnapshot(request = {}, onReadable = null) {
     clearArticleEmptyBodyWait();
     // Navigation uses the paragraphs already present in this document, even if
     // preparing its saved identity or opening the archive is still pending.
-    if (onReadable) onReadable(() => {
-        if (url !== currentArticleWorkspaceReadUrl() || sequence !== articleStructureChangeSequence) return null;
-        const prepared = canonicalArticlePreindexUrl(manualPreparedHref) === url && currentManualDocument;
-        return {
-            url, title: document.title, documentId: prepared?.documentId || '',
-            revision: structure.revision, publisherFamily: structure.publisherFamily,
-            figureCatalog: htmlReadingFigureCatalog(inventory, sequence),
-            ...serializeArticleReadingNavigation({structure, paragraphs: structure.paragraphs})
-        };
-    });
+    publishReadable(structure, inventory, url, sequence);
     if (typeof deferChangedFigureSourceRead === 'function') deferChangedFigureSourceRead();
     const manual = await prepareManualDocument({
         force: request.forceRefresh === true,
@@ -31168,7 +31218,12 @@ async function readArticleWorkspaceSnapshot(request = {}, onReadable = null) {
         snapshot.figureWorkspaceDraft = null;
         snapshot.warnings = [{ code, scope: 'figures', message: `${message}（${code}）` }];
     } else {
-        snapshot.figures = { ...snapshot.figures, inventoryReady: true };
+        const native = activeNativePdfStructure();
+        const catalog = globalThis.__brevessNativePdfFigures;
+        const inventoryState = document.getElementById('pdfFigureEngineStatus')?.dataset.state;
+        const inventoryReady = !native || catalog?.documentHash === native.documentHash ||
+            inventoryState === 'error' || inventoryState === 'empty';
+        snapshot.figures = { ...snapshot.figures, inventoryReady };
     }
     const accessNotice = articlePublicPreviewNotice(structure);
     if (accessNotice) {
@@ -31856,7 +31911,7 @@ function buildFigureWorkspaceSnapshot({
         const caption = captionScientificContext?.text ||
             normalizeArticleNavigatorText(figure?.caption).slice(0, 12000);
         const captionBlocks = typeof SciLLM.splitFigureCaptionByPanelGroups === 'function'
-            ? SciLLM.splitFigureCaptionByPanelGroups(caption)
+            ? SciLLM.splitFigureCaptionByPanelGroups(figure.captionWithBlockBreaks?.slice(0, 12000) || caption)
                 .slice(0, 60)
                 .map(block => ({
                     kind: block?.kind === 'panels' ? 'panels' : 'overview',
@@ -31869,7 +31924,8 @@ function buildFigureWorkspaceSnapshot({
         return {
             figureId: String(figure?.figureId || ''),
             figureLabel: String(figure?.figureLabel || ''),
-            ...(figure.figureTitle ? { figureTitle: String(figure.figureTitle),
+            ...(figure.figureTitleSource === 'panel-legend' ? { figureTitleSource: 'panel-legend' } :
+                figure.figureTitle ? { figureTitle: String(figure.figureTitle),
                 figureTitleSource: figure.figureTitleSource || 'heading' } :
                 figure.sourceKind === 'pdf-page-caption'
                     ? SciLLM.extractFigureCaptionTitle?.(figure.caption, figure) : {}),
@@ -32731,6 +32787,8 @@ function buildArticleWorkspaceSnapshot({ forceRefresh = false, chatLimit = 0 } =
     const highlightDistribution = buildPageHighlightDistribution(structure);
     return {
         title: document.title,
+        displayTitle: activeSavedArticleDocument()?.snapshot?.displayTitle || (structure.adapterId === 'pdf-native' && structure.displayTitle) ||
+            SciLLM.scientificArticleDisplayTitle?.(document) || document.title,
         url: effectiveArticlePageUrl(),
         readingContentType: isWebMediaPage() ? 'web' : 'paper',
         agentPaper: globalThis.BrevessArticlePpt?.activePaper?.() || null,
@@ -32738,6 +32796,9 @@ function buildArticleWorkspaceSnapshot({ forceRefresh = false, chatLimit = 0 } =
             currentManualDocument?.documentId ||
             lastPreparedStudy?.documentId || ''),
         documentHash: canonicalSnapshot.documentHash,
+        ...(structure.adapterId === 'pdf-native' ? {
+            documentGeneration: globalThis.__brevessNativePdfDocument?.documentGeneration
+        } : {}),
         citationDocumentHashes: canonicalSnapshot.citationDocumentHashes,
         publisherFamily: structure.publisherFamily || 'generic',
         revision: Number(structure.revision) || 0,
@@ -35293,7 +35354,7 @@ function acknowledgeArticleParagraphNoteReveal(request = {}) {
 function requestArticleParagraphNoteReveal(entry, event) {
     if (event?.isTrusted !== true || !isCurrentArticleParagraphNoteEntry(entry)) return false;
     const request = {
-        nonce: crypto.randomUUID(), paragraphId: entry.paragraphId, sourceKey: entry.sourceKey,
+        nonce: (crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()), paragraphId: entry.paragraphId, sourceKey: entry.sourceKey,
         documentId: entry.documentId, documentHash: entry.documentHash,
         navigationRevision: entry.navigationRevision, workspaceLifecycle: entry.workspaceLifecycle,
         ...(entry.pdfSemanticTarget ? { pdfSemanticTarget: entry.pdfSemanticTarget, documentGeneration: entry.documentGeneration } : {})
@@ -35843,6 +35904,7 @@ function buildArticleWorkspaceAssets() {
             documentId: snapshot.documentId,
             documentHash: snapshot.documentHash,
             title: snapshot.title,
+            displayTitle: snapshot.displayTitle,
             url: snapshot.url,
             publisherFamily: snapshot.publisherFamily,
             revision: snapshot.revision,
@@ -35962,6 +36024,7 @@ function buildArticleWorkspaceBaselineAssets() {
             documentId: snapshot.documentId,
             documentHash: snapshot.documentHash,
             title: snapshot.title,
+            displayTitle: snapshot.displayTitle,
             url: snapshot.url,
             publisherFamily: snapshot.publisherFamily,
             revision: snapshot.revision,
@@ -36218,14 +36281,36 @@ function captureOfflineArticleSnapshot(captured = {}) {
         Array.from(figure.imageElements || []).map((image, imageIndex) => [image, {
             figureId: figure.figureId, imageIndex, sourceIdentity: SciLLM.figureOriginalDisplaySourceIdentity(image)
         }])));
+    // The publisher DOM is marked with extraction source keys. The workspace
+    // persists stable paragraph IDs, which can differ after reconciliation.
+    const idsBySource = new Map();
+    for (const row of article.paragraphs) {
+        idsBySource.set(row.paragraphId, row.paragraphId);
+        if (row.sourceKey) idsBySource.set(row.sourceKey, row.paragraphId);
+    }
+    const paragraphElements = new Map();
+    for (const node of document.querySelectorAll('[data-sci-llm-paragraph-id]')) {
+        const id = idsBySource.get(node.dataset.sciLlmParagraphId);
+        if (id) paragraphElements.set(node, id);
+    }
+    const sectionElements = new Map();
+    for (const node of flattenArticleNodes()) {
+        const element = resolveArticleAnchor(node.anchor);
+        if (element) sectionElements.set(element, node.sectionId);
+    }
+    const articleRoot = resolveFaithfulSnapshotArticleRoot();
+    const readingElements = articleRoot ? null : [SciLLM.scientificArticleHeading?.(document),
+        ...sectionElements.keys(), ...paragraphElements.keys(), ...getFigureWorkspaceInventory().flatMap(figure =>
+            [figure.captionElement?.closest?.('figure,[role="figure"]') || figure.captionElement, ...(figure.imageElements || [])])];
     return {
-        ...captured, article, annotations, sourceUrl, lifecycle, originalBindings,
+        ...captured, article, annotations, sourceUrl, lifecycle, originalBindings, readerLayout: publisherReaderLayoutPreference,
         workspace: { ...currentArticleWorkspace },
         documentIdentity: contentDocumentIdentity, navigationIdentity: contentNavigationIdentity(),
         collected: captured.collected || collectCompleteExportFigures(),
         faithfulCapture: SciLLM.captureFaithfulPageSnapshot({
             language: SciLLM.getInterfaceLanguage?.(),
-            document, articleRoot: resolveFaithfulSnapshotArticleRoot(), title: article.title,
+            document, articleRoot, readingElements, sectionElements, paragraphElements,
+            filterForElement: globalThis.BrevessSnapshotFilterPresentation?.(), title: article.title,
             documentUrl: sourceUrl, annotations,
             exportSnapshot: translator?.captureExportSnapshot?.({
                 documentIdentity: contentDocumentIdentity,
@@ -36312,9 +36397,9 @@ async function persistSnapshotFigureOriginalAssets(captured, imageBundle, assert
         const original = { ...resource, bytes: resource.data,
             displayReceipt: { cacheKey: requested, sha256, byteLength: resource.data.length } };
         const figure = captured.collected.inventoryById.get(binding.figureId);
-        if (!figure || !await persistFigureOriginalAsset(figure, image, original, metadata, { requireDirectoryPersistence: true })) {
-            throw Object.assign(new Error('原图尚未确认保存到本地文件夹'), { code: 'FIGURE_ORIGINAL_SAVE_UNCONFIRMED' });
-        }
+        // The HTML embeds these bytes independently of the optional Figure cache.
+        if (!figure || !await persistFigureOriginalAsset(figure, image, original, metadata,
+            { requireDirectoryPersistence: captured.requireDirectoryPersistence === true })) continue;
         assertSource();
         await rememberFigureOriginalDisplay(metadata, pageIdentity, image);
     }
@@ -36395,7 +36480,7 @@ async function persistOfflineArticleSnapshot(captured = null) {
         const metadata = { schemaVersion: 1, workspaceId: workspace.workspaceId,
             workspaceGeneration: Number(workspace.workspaceGeneration) || 1,
             documentHash: article.documentHash, title: article.title, savedAt: new Date().toISOString(),
-            complete, missingResources, warnings: built.report.warnings || [],
+            complete, missingResources, readerLayout: captured.readerLayout, warnings: built.report.warnings || [],
             embeddedImages: built.report.embeddedImages || 0, embeddedFonts: built.report.embeddedFonts || 0,
             preservedStylesheets: built.report.preservedStylesheets || 0 };
         const marker = `<meta name="brevess-offline-snapshot" content="${encodeURIComponent(JSON.stringify(metadata))}">`;
@@ -36412,7 +36497,7 @@ async function persistOfflineArticleSnapshot(captured = null) {
             return { ...result, saved: false, retainedPrevious: true };
         }
         const asset = await persistWorkspaceAssetCheckpoint(OFFLINE_ARTICLE_SNAPSHOT_PATH, html, {
-            requireDirectoryPersistence: true, workspace, expectedLifecycle: lifecycle,
+            requireDirectoryPersistence: captured.requireDirectoryPersistence === true, workspace, expectedLifecycle: lifecycle,
             expectedRevision: previous?.revision || 0, expectedContentHash: previous?.contentHash,
             createOnly: !previous, commitGuard: () => assertSource(true)
         });
@@ -36514,9 +36599,10 @@ async function saveCurrentArticleWorkspaceNow(operationId = '', storageChoice = 
         };
         // Clone source DOM/styles/translation state before the first save await.
         const pdfBridge = SciLLM.isPdfReaderUrl?.(location.href) && globalThis.__brevessPdfReaderBridge;
-        try { if (!pdfBridge && !activeSavedArticleDocument()) offlineCapture = captureOfflineArticleSnapshot(offlineCapture); }
+        try { if (storageChoice.includePage !== false && !pdfBridge && !activeSavedArticleDocument()) offlineCapture = captureOfflineArticleSnapshot(offlineCapture); }
         catch (captureError) { offlineCapture.captureError = captureError; }
-        offlineCapture.userIncludePage=storageChoice.includePage;
+        offlineCapture.userIncludePage = storageChoice.includePage;
+        offlineCapture.requireDirectoryPersistence = storageChoice.requireDirectoryPersistence === true;
         const transaction = SciLLM.createWorkspaceSaveTransactionContext({
             operationId,
             publicationIdentity: workspace,
@@ -36659,7 +36745,7 @@ async function saveCurrentArticleWorkspaceNow(operationId = '', storageChoice = 
             saveEvent = await persistLocalLibrarySaveEvent({
                 workspaceId: workspace.workspaceId, canonicalUrl: workspace.canonicalUrl,
                 workspaceGeneration: transaction.workspaceGeneration,
-                operationId: transaction.operationId || `workspace-save-${crypto.randomUUID()}`,
+                operationId: transaction.operationId || `workspace-save-${(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid())}`,
                 status: saveStatus, scope: 'browser-local', completedAt: new Date().toISOString()
             }, { workspace, expectedLifecycle: lifecycle });
         } catch (error) {
@@ -38471,6 +38557,7 @@ async function resetArticleWorkspaceState({ workspaceGeneration = 1, prepareDocu
 
 document.addEventListener('brevess:pdf-source-changing', () => {
     if (!SciLLM.isPdfReaderUrl?.(location.href)) return;
+    void chrome.runtime.sendMessage({type:'PDF_READING_SOURCE_CHANGED'}).catch(() => {});
     activePdfSemanticNavigationContext = null;
     pdfSemanticFocusSequence += 1;
     // Invalidate old tasks and in-memory state; saved documents remain on disk.
@@ -39771,6 +39858,14 @@ async function focusLiteratureNoteSelection(id) {
 }
 
 async function focusArticleWorkspaceSource(target = {}, options = {}) {
+    if (target.kind === 'native-pdf-preview-figure') {
+        const native = globalThis.__brevessNativePdfDocument;
+        const preview = globalThis.__brevessNativePdfFigurePreview;
+        if (preview?.documentHash !== target.documentHash || preview?.documentGeneration !== target.documentGeneration ||
+            native?.structure?.documentHash !== target.documentHash || native?.documentGeneration !== target.documentGeneration) return false;
+        const figure = preview.figures.find(item => item.figureId === target.figureId);
+        return Boolean(figure && await native.focusPage(figure.pageNumber));
+    }
     if (target.kind === 'native-pdf-preview-page') {
         const native = globalThis.__brevessNativePdfDocument;
         if (!native?.structure || native.structure.documentHash !== target.documentHash ||
@@ -40842,7 +40937,7 @@ async function analyzeReviewParagraphWithLLM(target = {}) {
     assertSource();
     // Same gesture retry joins the same transaction; a new double-click gets a new operation ID.
     const operationId = /^navigation-[a-z0-9-]{8,100}$/iu.test(String(target.operationId || ''))
-        ? target.operationId : `navigation-${crypto.randomUUID()}`;
+        ? target.operationId : `navigation-${(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid())}`;
     const operations = analyzeReviewParagraphWithLLM.operations || (analyzeReviewParagraphWithLLM.operations = new Map());
     const operationKey = JSON.stringify([expectedLifecycle, paragraphId, operationId]);
     if (target.appendToNote === true && operations.has(operationKey)) return operations.get(operationKey);
@@ -41018,7 +41113,7 @@ async function analyzeReviewOutlineWithLLM(options = {}) {
     }
     const workspaceLifecycle = articleWorkspaceLifecycleGeneration;
     const operationId = /^navigation-[a-z0-9-]{8,100}$/iu.test(String(options.operationId || ''))
-        ? options.operationId : `navigation-${crypto.randomUUID()}`;
+        ? options.operationId : `navigation-${(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid())}`;
     const runtimeOperation = { module: 'navigation', operationId, workspaceLifecycle, startedAt: Date.now() };
     const notify = (message, type = 'info', usage = null, status = 'running') => showLlmPageStatus(message, type, usage, { operationId, startedAt: runtimeOperation.startedAt, status, terminal: status !== 'running', ...(status !== 'running' ? {finishedAt:Date.now()} : {}) });
     analyzeReviewOutlineWithLLM.runtimeOperation = runtimeOperation;
@@ -44115,11 +44210,12 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
                 (/^https?:$/u.test(location.protocol) || Boolean(native));
             let previewTimer;
             const onReadable = progressive ? getPreview => {
+                clearTimeout(previewTimer);
                 previewTimer = setTimeout(() => {
                     const preview = native ? nativePdfBookmarkPreview() : getPreview();
                     if (preview) void chrome.runtime.sendMessage({type:'ARTICLE_READING_TEXT_READY',
                         ticket:request.navigationTicket, preview}).catch(() => {});
-                }, 160);
+                }, 0);
             } : null;
             const snapshot = await readArticleWorkspaceSnapshot(request, onReadable)
                 .finally(() => clearTimeout(previewTimer));
@@ -44243,7 +44339,9 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
                 code: error.code || 'FIGURE_RESULT_EDIT_RESTORE_FAILED'
             }));
     } else if (request.action === 'saveArticleWorkspaceNow') {
-        saveCurrentArticleWorkspaceNow(request.operationId, {includePage:request.includePage})
+        saveCurrentArticleWorkspaceNow(request.operationId, {
+            includePage: request.includePage, requireDirectoryPersistence: request.requireDirectoryPersistence
+        })
             .then(sendResponse)
             .catch(error => sendResponse({
                 success: false,
@@ -45058,7 +45156,7 @@ async function handleWebMediaRequest(request,sender) {
         let mediaType='image/png',dataUrl=canvas.toDataURL(mediaType);
         if(dataUrl.length>2700000){mediaType='image/jpeg';dataUrl=canvas.toDataURL(mediaType,.85);}
         if(dataUrl.length>2700000)throw Error('图片附件超过2MB，请手工选择更小图片');
-        assertSource();return {success:true,attachment:{attachmentId:'attachment-'+crypto.randomUUID(),kind:'image',name:figure.figureLabel+(mediaType==='image/png'?'.png':'.jpg'),mediaType,dataUrl},media:{...figure.webMedia}};
+        assertSource();return {success:true,attachment:{attachmentId:'attachment-'+(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()),kind:'image',name:figure.figureLabel+(mediaType==='image/png'?'.png':'.jpg'),mediaType,dataUrl},media:{...figure.webMedia}};
     } finally {URL.revokeObjectURL(url);}
 }
 
@@ -45148,7 +45246,7 @@ globalThis.BrevessConnectedArticleChat = (() => {
             const readingQuote=submittedReadingQuote(request.readingQuoteId);
             const turn=createArticleChatTurn(request.question,'profile_connected_agent',{contextScope:request.contextScope,attachments:request.attachments,readingQuote});
             const scope=resolveCurrentArticleChatScope(turn.contextScope,snapshot);
-            const id=crypto.randomUUID(),owner=articleWorkspaceLifecycleGeneration;
+            const id=(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()),owner=articleWorkspaceLifecycleGeneration;
             turn.status='generating';turn.route={providerId:request.source,model:request.model,reasoningEffort:String(request.reasoningEffort||'auto').slice(0,64)};
             const history=(policy.minimize||readingQuote||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
             articleChatState.turns.push(turn);jobs.set(id,{turn,owner,hash:snapshot.documentHash});

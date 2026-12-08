@@ -7,6 +7,10 @@
 
 * { box-sizing: border-box; }
 
+#safariLocalOutline { max-height: 18rem; overflow: auto; margin: .5rem 0 0; padding-inline-start: 1.6rem; }
+#safariLocalOutline button { font: inherit; color: inherit; text-align: start; background: none; border: 0; cursor: pointer; padding: .3rem; }
+#safariLocalOutline button:hover { text-decoration: underline; }
+
 html,
 body {
   width: 304px;

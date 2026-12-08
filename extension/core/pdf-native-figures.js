@@ -14,6 +14,7 @@
   const CAPTION_BOUNDARY_PATTERN = /^(?:abstract|introduction|results?|discussion|methods?|materials\s+and\s+methods|references?|acknowledg(?:e)?ments?|author\s+contributions?|supplementary\s+information|table\s+\d+)\s*$/iu;
   const BODY_REFERENCE_START = /^(?:shows?|showing|illustrates?|depicts?|demonstrates?|presents?|summari[sz]es?|compares?|indicates?|reveals?|provides?|is|was|were|has|contains?)\b/iu;
   const TERMINAL_CAPTION = /[.!?](?:[)\]}\u201d\u2019'"]+)?\s*$/u;
+  const CAPTION_ON_NEXT_PAGE = /^(?:see|refer to) (?:the )?next page for (?:the )?(?:caption|legend)\.?$/iu;
 
   function normalizedInlineText(value) {
     return String(value || '').normalize('NFKC').replace(/[\t\f\v ]+/g, ' ').trim();
@@ -138,7 +139,10 @@
       return page.text.replace(/\r\n?/g, '\n').split('\n')
         .map(text => ({ text: normalizedInlineText(text), y: null, itemCount: 0 }));
     }
-    const lines = linesFromPdfTextContent(page?.textContent);
+    const text = page?.textContent;
+    // The reading-order projection may split a full-width caption's first
+    // line across columns. Caption flow already uses the physical coordinates.
+    const lines = linesFromPdfTextContent(shared.pdfTextContentInSourceOrder?.(text) || text);
     const view = Array.isArray(page?.view) && page.view.length === 4 ? page.view
       : Number(page?.width) > 0 && Number(page?.height) > 0
         ? [0, 0, Number(page.width), Number(page.height)] : null;
@@ -825,6 +829,9 @@
         if (parseCaptionContinuation(line.text)) return;
         const identity = parseCaptionHeader(line.text);
         if (!identity) return;
+        // An artwork page can print the same number with a pointer to its
+        // legend. Index the numbered legend where it actually appears.
+        if (CAPTION_ON_NEXT_PAGE.test(identity.body)) return;
         const extracted = collectCaptionCandidate(pages, pageIndex, lineIndex, identity, options);
         const candidate = extracted ? { ...extracted, sourceFingerprint } : null;
         if (!candidate) return;
@@ -1057,7 +1064,7 @@
     }
     const result = { version: 'pdf-effective-figure-inventory-v1', documentHash, sourceRevision,
       scope: expectedScope, figureId: figure.figureId,
-      provenance: { extractorVersion: 'native-caption-v4',
+      provenance: { extractorVersion: 'native-caption-v5',
         captionDigest: await digest({ caption: figure.caption, evidence }),
         semanticContextDigest: coverage?.provenance.semanticContextDigest || '',
         imageContentHash: coverage?.provenance.imageContentHash || '',

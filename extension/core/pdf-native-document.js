@@ -3,8 +3,8 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(runtime) {
-  function text(value, maximum = 200000) {
-    return String(value || '').normalize('NFKC')
+  function text(value, maximum = 200000, form = 'NFKC') {
+    return String(value || '').normalize(form)
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
       .replace(/\s+/g, ' ').trim().slice(0, maximum);
   }
@@ -79,7 +79,7 @@
         sourceKey: sectionId,
         parentSectionId,
         title,
-        displayTitle: title,
+        displayTitle: text(item?.title, 500, 'NFC') || title,
         level: depth + 1,
         order: state.order++,
         pageNumber,
@@ -242,6 +242,7 @@
       strategy: 'pdf-outline-text-layer',
       revision: 1,
       title,
+      displayTitle: text(input.title, 1000, 'NFC') || title,
       documentId: stableIdentity ? `sha256:${stableIdentity}` : `pdf-${documentIdentity}`,
       documentHash: stableDocumentHash || signature,
       url,

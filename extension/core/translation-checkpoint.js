@@ -73,6 +73,7 @@
     return { sourceKey: value.sourceKey, sourceText: value.sourceText, translatedText: value.translatedText,
       sourceStart: 0, sourceEnd: value.sourceEnd, partial, sourceLanguage: 'en', targetLanguage: 'zh',
       engineSignature: value.engineSignature, confirmed: true, manuallyEdited: value.manuallyEdited === true,
+      ...(value.localEngine === 'browser' ? {localEngine: 'browser'} : {}),
       ...(scientificContext.length ? { scientificContext } : {}) };
   }
   function error(code) { return Object.assign(new Error(code), { code }); }
@@ -119,7 +120,8 @@
         const old = entries.get(identity(entry));
         // Automatic writes cannot replace manual output or regress a prefix.
         if (old?.sourceText === entry.sourceText && ((old.manuallyEdited && !(entry.manuallyEdited && expectedRevision !== undefined)) ||
-            (!entry.manuallyEdited && old.sourceEnd > entry.sourceEnd))) continue;
+            (!entry.manuallyEdited && ((old.localEngine && !entry.localEngine) ||
+              (old.localEngine === entry.localEngine && old.sourceEnd > entry.sourceEnd))))) continue;
         entries.set(identity(entry), entry);
       }
       const translations = [...entries.values()];

@@ -2,7 +2,7 @@
 'use strict';
 const KEY='brevess.readingPreferences.v1',FORMAT='brevess.reading-module';
 const STYLE_PROPS=S.PORTABLE_STYLE_PROPS;
-const clone=S.clone,uuid=()=>crypto.randomUUID();
+const clone=S.clone,uuid=()=>(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid());
 function fields(v,allowed){if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!allowed.includes(k)))throw Error('MODULE_FIELDS');return v;}
 function text(v,max=160,empty=false){if(typeof v!=='string'||v.length>max||(!empty&&!v.trim())||/[\u0000-\u0008]/.test(v))throw Error('MODULE_STRING');return v;}
 function selectors(a,max=12){if(!Array.isArray(a)||a.length>max)throw Error('MODULE_SELECTORS');for(const s of a){S.selector(s);if(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|[A-Za-z0-9_-]{48,}/i.test(s))throw Error('MODULE_SELECTOR_NOT_PORTABLE');}return a;}

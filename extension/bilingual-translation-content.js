@@ -4,6 +4,7 @@
     if (typeof module === 'object' && module.exports) module.exports = api;
     root.BrevessBilingualTranslationContent = api;
     if (root.document && root.chrome?.runtime?.id && root.top === root &&
+        root.BrevessLocalTranslator?.createProvider && root.BrevessBilingualTranslation?.createController &&
         !root.__brevessBilingualTranslation) {
         root.__brevessBilingualTranslation = api.createPageTranslator({
             document: root.document, window: root
@@ -69,9 +70,11 @@
     function localTranslationErrorMessage(error) {
         const code = typeof error === 'string' ? error : error?.code || error?.name || '';
         const messages = {
-            API_UNAVAILABLE: '当前页面环境没有可用的官方 Translator 接口。请检查浏览器支持与策略；未调用云端服务。',
+            API_UNAVAILABLE: '此浏览器未向扩展提供逐段翻译。可以在浏览器菜单翻译整页，或用 Chrome、Edge 打开本文进行双语阅读。',
             LANGUAGE_UNAVAILABLE: '浏览器暂未提供本地英译中资源，请检查模型与浏览器状态。',
             NATIVE_UNAVAILABLE: '浏览器暂时无法启动本机英译中翻译。',
+            BROWSER_SETUP_REQUIRED: '首次使用需要在扩展页准备语言包。请点击“检查浏览器翻译组件”。',
+            NATIVE_PAIR_REJECTED: '浏览器拒绝了英中翻译请求。请检查浏览器翻译组件，或使用浏览器菜单翻译整页。',
             MODEL_NOT_READY: '浏览器仍在检查设备或准备本地模型，自动重试后仍未就绪；可继续重试。',
             CAPABILITY_TIMEOUT: '浏览器能力检查超时，可继续重试；原文保持不变。',
             INITIALIZATION_TIMEOUT: '本地模型准备长时间无进展或超过时限，可继续重试。',
@@ -250,6 +253,12 @@
             checkpointRevision = key === checkpointRevisionKey ? Math.max(checkpointRevision, revision) : revision;
             checkpointRevisionKey = key;
         }
+        function reusableCheckpoint(entry) {
+            // RC16 stored bundled and browser output under the same signature.
+            // Keep history and edits while regenerating unlabelled automatic text
+            // when the reader asks the current browser engine for a translation.
+            return entry && (entry.manuallyEdited || provider?.getState?.().mode !== 'local' || entry.localEngine === 'browser');
+        }
         function confirmedEntry(record, userEdit = false) {
             const saved = record.checkpoint;
             if (!userEdit || !saved || !record.translation?.isConnected) return saved;
@@ -273,6 +282,7 @@
             }
             const entry = checkpointApi.normalizeEntry({ sourceKey: record.sourceKey, sourceText: record.text, scientificContext: record.scientificContext,
                 translatedText, sourceStart: 0, sourceEnd, confirmed: true,
+                ...(provider?.getState?.().mode === 'local' ? {localEngine:'browser'} : {}),
                 sourceLanguage: 'en', targetLanguage: 'zh', engineSignature: engineSignature() });
             if (!entry) return Promise.resolve();
             // Final output repeats the last validated progress snapshot. Reuse
@@ -348,7 +358,7 @@
             observeRevision(binding, signature, saved.revision);
             for (const value of saved.translations || []) {
                 const entry = checkpointApi.normalizeEntry(value);
-                if (entry?.engineSignature === signature) {
+                if (entry?.engineSignature === signature && reusableCheckpoint(entry)) {
                     checkpoints.set(checkpointIdentity(entry.sourceKey, entry.sourceText, undefined, entry.scientificContext), entry);
                     acknowledgedResults.set(exportIdentity(entry.sourceKey, entry.sourceText, entry.scientificContext), { ...entry });
                 }
@@ -388,7 +398,7 @@
                 if (!anchor || !element.isConnected) continue;
                 const {text, scientificContext, appearance} = readSourceProjection(element), sourceKey = checkpointApi.sourceKey(element);
                 const entry = entries.get(exportIdentity(sourceKey, text, scientificContext));
-                if (!entry) continue;
+                if (!entry || (!snapshot && !reusableCheckpoint(entry))) continue;
                 const existing = elements.get(element);
                 // An explicit history display never overwrites an unsaved/manual edit.
                 if (existing && (confirmedEntry(existing)?.manuallyEdited || existing.persisted === false)) continue;
@@ -567,12 +577,19 @@
                 const hide = document.createElement('button');
                 hide.type = 'button'; hide.className = 'sci-translation-hide';
                 hide.addEventListener('click', () => hideTranslations(!translationsHidden));
-                notice.append(text, progress, initialize, pauseButton, retry, hide, close);
+                const setup = document.createElement('button');
+                setup.type = 'button'; setup.className = 'sci-translation-setup';
+                setup.textContent = '检查浏览器翻译组件';
+                setup.addEventListener('click', () => {
+                    void view.chrome.runtime.sendMessage({type:'BREVESS_OPEN_TRANSLATOR_SETUP', pageId})
+                        .catch(() => update({error:'请刷新网页后重试。'}));
+                });
+                notice.append(text, progress, initialize, setup, pauseButton, retry, hide, close);
                 document.body.appendChild(notice);
             }
             const messages = {
                 checking: '正在检查翻译引擎配置与可用性…',
-                'awaiting-user': '等待网页操作，浏览器允许后自动加载本地翻译资源。',
+                'awaiting-user': '首次使用请点击“开启本地翻译”，浏览器会准备英中语言包。',
                 initializing: '正在初始化浏览器本地翻译模型…',
                 downloading: '浏览器正在准备本地翻译资源：' + Math.round((Number(state.progress) || 0) * 100) + '%（需要时下载）',
                 unavailable: state.error || '当前浏览器的本地英译中接口不可用，未启用云端翻译。',
@@ -596,8 +613,11 @@
                 if (Number.isFinite(step.ratio)) progress.value = step.ratio; else progress.removeAttribute('value');
             }
             const button = notice.querySelector('.sci-translation-initialize');
-            button.hidden = state.phase !== 'awaiting-user' || provider?.getState?.().mode === 'local';
+            button.hidden = state.phase !== 'awaiting-user';
             button.textContent = '开启本地翻译';
+            const setup = notice.querySelector('.sci-translation-setup');
+            setup.hidden = !view.chrome?.runtime?.getURL?.('')?.startsWith('chrome-extension:') ||
+                !['BROWSER_SETUP_REQUIRED','NATIVE_PAIR_REJECTED','CAPABILITY_TIMEOUT','INITIALIZATION_FAILED','INITIALIZATION_TIMEOUT','USER_ACTIVATION_REQUIRED'].includes(state.errorCode);
             const pauseButton = notice.querySelector('.sci-translation-pause');
             const singleParagraph = state.mode === 'paragraph' && !state.enabled;
             pauseButton.hidden = !state.active || singleParagraph;
@@ -624,6 +644,7 @@
             }
             if (!state.active || state.paused) return;
             const patch = {};
+            if (Object.hasOwn(value, 'implementation')) patch.localImplementation = value.implementation;
             if (value.availability) patch.availability = value.availability;
             if (Object.hasOwn(value, 'error')) patch.errorCode = value.error || '';
             if (Object.hasOwn(value, 'diagnostic')) patch.nativeDiagnostic = value.diagnostic ? { ...value.diagnostic } : null;
@@ -1470,7 +1491,7 @@
             const nodeCache = cachedResults.get(element);
             const cached = nodeCache?.url === url && nodeCache.text === text && sameScientificContext(nodeCache.scientificContext, scientificContext) && (nodeCache.manuallyEdited || nodeCache.engineSignature === engineSignature())
                 ? nodeCache : checkpoints.get(checkpointIdentity(record.sourceKey, text, undefined, scientificContext));
-            if ((cached?.manuallyEdited || cached?.engineSignature === engineSignature()) && cached?.sourceText === text && sameScientificContext(cached.scientificContext, scientificContext)) {
+            if (reusableCheckpoint(cached) && (cached.manuallyEdited || cached.engineSignature === engineSignature()) && cached.sourceText === text && sameScientificContext(cached.scientificContext, scientificContext)) {
                 record.checkpoint = { ...cached };
                 record.persisted = cached.persisted !== false;
                 if ((!cached.partial || cached.manuallyEdited) && record.persisted) { record.reused = true; reusedCount++; }
@@ -1752,10 +1773,11 @@
                     reusedCount = 0;
                     for (const record of records.values()) {
                         const confirmed = confirmedEntry(record);
-                        record.reused = Boolean(confirmed && (!confirmed.partial || confirmed.manuallyEdited) && record.persisted !== false);
+                        record.reused = Boolean(reusableCheckpoint(confirmed) && (!confirmed.partial || confirmed.manuallyEdited) && record.persisted !== false);
                         if (!record.reused && !confirmed?.manuallyEdited) {
                             const saved = checkpoints.get(checkpointIdentity(record.sourceKey, record.text, undefined, record.scientificContext));
-                            if (saved) { record.checkpoint = { ...saved }; record.persisted = true; record.reused = !saved.partial || saved.manuallyEdited; }
+                            if (reusableCheckpoint(saved)) { record.checkpoint = { ...saved }; record.persisted = true; record.reused = !saved.partial || saved.manuallyEdited; }
+                            else if (!reusableCheckpoint(confirmed)) record.checkpoint = null;
                         }
                         if (record.reused) reusedCount++;
                     }
@@ -1897,7 +1919,8 @@
             // A saved local route is the user's choice. Create the native session
             // during this gesture, before route revalidation/checkpoint I/O awaits.
             // This never sends text and does not replace the route identity checks.
-            if (provider?.getState?.().mode !== 'local') return;
+            const route = provider?.getState?.();
+            if (route?.mode !== 'local' && !(route?.taskId === 'full_text_translation' && !route.mode)) return;
             try { return Promise.resolve(provider.initialize()).then(() => ({ ready: true }), error => ({ error })); }
             catch (error) { return Promise.resolve({ error }); }
         }
@@ -1950,7 +1973,10 @@
                 for (const record of [...records.values()]) {
                     if (!record.element.isConnected || !sourceMatches(record)) { forget(record); continue; }
                     record.epoch = epoch;
-                    const saved = confirmedEntry(record);
+                    let saved = confirmedEntry(record);
+                    if (saved && !reusableCheckpoint(saved)) {
+                        saved = null; record.checkpoint = null;
+                    }
                     record.reused = Boolean(saved && (!saved.partial || saved.manuallyEdited) && record.persisted !== false);
                     if (record.reused) reusedCount++;
                     if (saved && saved.engineSignature !== engineSignature() && !saved.manuallyEdited && saved.partial) record.checkpoint = null;
@@ -2100,9 +2126,12 @@
                 event.ctrlKey || event.metaKey || event.shiftKey || event.getModifierState?.('AltGraph') || editingEvent(event)) return;
             event.preventDefault();
             if (event.isTrusted === true) requestTranslationPersistence();
-            if (source.closest('.pdf-native-page .textLayer') && view.__brevessPdfBilingualReading?.openParagraph)
+            if (source.closest('.pdf-native-page .textLayer') && view.__brevessPdfBilingualReading?.openParagraph) {
+                // Opening a PDF updates the reader URL. Retiring the previous
+                // document must happen before creating the new companion column.
+                checkNavigation();
                 void view.__brevessPdfBilingualReading.openParagraph(source).then(paragraph => {if (paragraph?.isConnected) toggleParagraph(paragraph);}).catch(()=>{});
-            else toggleParagraph(source);
+            } else toggleParagraph(source);
         }
         function onMessage(message, sender, respond) {
             if (sender?.id && sender.id !== view.chrome?.runtime?.id) return;

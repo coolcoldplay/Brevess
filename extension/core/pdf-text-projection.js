@@ -897,6 +897,11 @@
     return nodes;
   }
 
+  function pdfTextContentInSourceOrder(textContent) {
+    const originals = pdfOriginalTextItems.get(textContent);
+    return originals ? { ...textContent, items: originals.map(entry => entry.item) } : textContent;
+  }
+
   function readPdfOriginalCrossFormatBlocks(textContent, { pageNumber } = {}) {
     const originals = pdfOriginalTextItems.get(textContent);
     const current = textContent?.items;
@@ -1767,7 +1772,7 @@
     bindPdfTextLayerSourceItems, bindPdfTextPaint, pdfTextNodeColors, readPdfTranslationParagraph, readPdfVisualSelection, pdfVisualLineEdge, pdfVisualLineIndex, pdfTranslationPageParagraphs, repairPdfScriptSelection,
     pdfTranslationParagraphKey: span => !span.closest('[data-pdf-page-furniture]') && translationParagraphBySpan.get(span),
     retainPdfOriginalTextContent,
-    readPdfOriginalCrossFormatBlocks,
+    readPdfOriginalCrossFormatBlocks, pdfTextContentInSourceOrder,
     createPdfCrossFormatBlockReader,
     readPdfCrossFormatBlocks,
     pdfCrossFormatFragmentRange,

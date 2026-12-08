@@ -67,6 +67,8 @@
       } catch { return false; }
     })();
 
+    if (officialChat && config.model === 'deepseek-v4-flash') config = { ...config, model: 'deepseek-flash' };
+
     function userContent(request) {
       const images = config.__providerCapabilities?.supportsVision === true
         ? request.images : [];
@@ -121,6 +123,7 @@
       ];
       for await (const event of shared.createProviderTextStream({ fetchImpl, url: chatEndpoint,
         providerId: 'deepseek', model: config.model, protocol: 'openai-chat',
+        publicProcess: deep ? 'deepseek-reasoning' : '',
         request: { ...request, requireResponseIdentity: true, captureDeepSeekTools: true },
         options: { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
           body: JSON.stringify({ model: config.model, messages, tools: [
@@ -129,7 +132,9 @@
           safety_check: { level: 'high' }, max_tokens: Math.max(4096, shared.normalizeOutputTokenLimit(request.maxOutputTokens)),
           stream: true, stream_options: { include_usage: true } }), signal: request.signal, timeoutMs: request.timeoutMs }
       })) {
-        if (event.type === 'provider_tool_event') {
+        if (event.type === 'public_reasoning_delta' || event.type === 'public_summary') {
+          yield event;
+        } else if (event.type === 'provider_tool_event') {
           const call = event.event?.call;
           acceptCall(call);
           if (event.event?.type === 'call_started') {
@@ -137,7 +142,11 @@
             for (const query of queries.slice(0, 6)) if (typeof query === 'string') yield {
               type: 'search_progress', verification: 'provider_verified', stage: 'searching', query: query.slice(0, 200) };
             const url = call?.action?.url;
-            if (shared.isSafeWebSourceUrl(url)) yield { type: 'public_summary', visibility: 'public', text: '读取来源：' + new URL(url).hostname };
+            if (shared.isSafeWebSourceUrl(url)) yield { type: 'search_progress', verification: 'provider_verified',
+              stage: 'reading', sources: [{ url, title: new URL(url).hostname }] };
+          } else if (call?.status === 'completed') {
+            yield { type: 'search_progress', verification: 'provider_verified', stage: 'completed',
+              sources: call.sources || call.action?.sources || (call.page ? [call.page] : []) };
           }
         } else if (event.type === 'provider_tool_result') {
           for (const step of (event.calls || []).slice(0, 30)) for (const call of (step.calls || []).slice(0, 30)) acceptCall(call);
@@ -340,10 +349,13 @@
               if (event.type === 'native_sources') { candidates = event.sources; retrievalUsage = event.usage; }
               else yield event;
             }
+            candidates = candidates.slice(0, 12);
             for (let offset = 0; offset < candidates.length; offset += 3) {
               if (request.signal?.aborted) throw new shared.ProviderRequestError('CANCELLED', 'Cancelled');
               const batch = candidates.slice(offset, offset + 3);
               yield { type: 'public_summary', visibility: 'public', text: `核验来源 ${offset + 1}–${offset + batch.length} / ${candidates.length}` };
+              yield { type: 'search_progress', verification: 'provider_verified', stage: 'reading',
+                sources: batch.map(({ url, title }) => ({ url, title })) };
               const fetched = await Promise.all(batch.map(fetchSource));
               for (let i = 0; i < batch.length; i++) {
                 if (fetched[i]) groups.push([fetched[i]]);
@@ -351,7 +363,7 @@
               }
             }
             if (!groups.length) throw new shared.ProviderRequestError('WEB_SEARCH_GROUNDING_MISSING', 'The retrieved pages could not be verified');
-            yield { type: 'public_summary', visibility: 'public', text: '已完成来源读取，正在核对作者与论文题录。' };
+            yield { type: 'public_summary', visibility: 'public', text: research ? '已完成来源读取，正在核对作者与论文题录。' : '已完成来源读取，正在整理可引用的证据。' };
           }
           if (!native && research?.authors?.length) {
             yield {type:'public_summary',visibility:'public',text:'按作者分别制定检索词，核对姓名、研究主题与发表时间。'};
@@ -429,7 +441,10 @@
           sources = shared.balancedResearchSources(groups, 12);
           if (research) {
             const verificationProgress = [];
-            sources = await shared.enrichAuthorResearchPubmed(sources, {fetchImpl, signal:request.signal, onStatus:text=>verificationProgress.push(text)});
+            const verification = shared.enrichAuthorResearchPubmed(sources, {fetchImpl, signal:request.signal,
+              onStatus:text=>verificationProgress.push(text)});
+            for (const text of verificationProgress.splice(0)) yield {type:'public_summary',visibility:'public',text};
+            sources = await verification;
             for (const text of verificationProgress) yield {type:'public_summary',visibility:'public',text};
             let fetchedCount = 0;
             for (let index = 0; index < sources.length && fetchedCount < 3; index++) {

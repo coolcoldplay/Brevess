@@ -3,7 +3,7 @@
 <p align="center"><strong>Brevity · Evidence · Essence</strong></p>
 <p align="center">面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。</p>
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
-<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc14"><strong>1.0.3 RC14</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
+<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc20"><strong>1.0.3 RC20</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
 读论文时，划线、看图、问答和记笔记往往分散在不同工具里，关掉网页后很难再串回自己的课题。BREVESS 把**单篇精读**和**课题整理**放在同一套浏览器流程里：先在侧栏把单篇论文拆透，保存后的标注、图解和笔记会直接进入本地工作台，供后续梳理假说、规划组图时复用，每一条都能跳回原文核对。
 
@@ -104,14 +104,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 
 ## 五、安装预览版
 
-1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc14/Brevess-v1.0.3-rc14-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
+1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc20/Brevess-v1.0.3-rc20-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
 2. 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 3. 点击工具栏中的 BREVESS 图标 →「开始配置」：
    - **用模型 API**：粘贴 DeepSeek API Key，确认发送给服务商的数据范围，点击「测试连接并完成」（其余模型可在设置页继续添加）。
    - **连本机应用**：点击「连接本机应用」，按界面指引对接已安装的客户端。
    - **先手动阅读**：点击「暂不配置，先手动阅读」，保存文件夹和模型配置都可以稍后再设。
 
-> **1.0.3 RC14 公开预览版**改进网页逐句翻译、PDF 划选和 Figure 导航。快速设置支持多选研究领域与跳过 AI 配置。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc14)和[完整使用教程](docs/使用教程.md)。
+> **1.0.3 RC20 公开预览版**在网页和 BREVESS PDF 阅读器中自动准备大纲和图目录。正文英译中复用 Chrome 或 Edge 的本机翻译组件，首次使用时由浏览器准备语言包。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc20)和[完整使用教程](docs/使用教程.md)。
 
 ---
 
@@ -126,7 +126,7 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 ```sh
 npm ci
 npm run test:chrome-store
-npm run build:public -- --name Brevess-Public-v1.0.3-rc14
+npm run build:public -- --name Brevess-Public-v1.0.3-rc20
 ```
 
 公开预览包保留现有扩展标识，产物输出至 `dist/<名称>/`。需要构建商店上传包时：

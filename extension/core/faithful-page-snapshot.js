@@ -169,8 +169,18 @@
     const message = (parts, ...values) => (api.formatExportBuiltin || fallbackI18n.formatExportBuiltin)?.(parts, values, locale)
       ?? parts.reduce((result, part, index) => result + part + (values[index] ?? ''), '');
     const source = options.document;
-    const article = options.articleRoot;
-    if (!source?.implementation?.createHTMLDocument || !article || ['html', 'body'].includes(tagOf(article)) ||
+    // Some pages put extracted paragraphs directly under body. Copy only those
+    // reading blocks, in DOM order, when the publisher supplies no article root.
+    const selected = !options.articleRoot && Array.isArray(options.readingElements)
+      ? new Set(options.readingElements.filter(node => {
+          if (node?.ownerDocument !== source || !source.body?.contains(node) || node === source.body) return false;
+          for (let el = node; el && el !== source.body; el = el.parentElement) {
+            if (excluded(el) || ['aside','footer','form'].includes(tagOf(el))) return false;
+          }
+          return true;
+        })) : null;
+    const article = options.articleRoot || (selected?.size ? source.body : null);
+    if (!source?.implementation?.createHTMLDocument || !article || (!selected && ['html', 'body'].includes(tagOf(article))) ||
         article.ownerDocument !== source || !source.body?.contains(article) || excluded(article)) {
       throw fail('EXPORT_SNAPSHOT_INVALID_ROOT', 'A trusted article root inside the source document is required.');
     }
@@ -233,6 +243,10 @@
     let nodeCount = 0;
     const cleanAttributes = (live, clone) => {
       const tag = tagOf(live); let inline = attr(live, 'style'); let lostState = false; const frozenStyle = [];
+      const filter = options.filterForElement?.(live);
+      if (filter?.styles?.length) clone.setAttribute('data-brevess-filter-style', JSON.stringify(filter.styles));
+      if (filter?.order) clone.setAttribute('data-brevess-filter-order', filter.order.join(' '));
+      if (filter?.added) clone.setAttribute('data-brevess-filter-added', '');
       const displayedOriginal = options.displayImageByElement?.get?.(live);
       if (displayedOriginal) {
         // Live originals use a temporary CSS blob without changing canonical
@@ -353,6 +367,10 @@
       const node = live.namespaceURI && live.namespaceURI !== 'http://www.w3.org/1999/xhtml'
         ? output.createElementNS(live.namespaceURI, live.localName || tagOf(live)) : output.createElement(tagOf(live));
       cleanAttributes(live, node);
+      const paragraphId = options.paragraphElements?.get(live);
+      if (paragraphId) node.setAttribute('data-brevess-paragraph', paragraphId);
+      const sectionId = options.sectionElements?.get(live);
+      if (sectionId) node.setAttribute('data-brevess-section', sectionId);
       if (live.shadowRoot) warn(capture.report, 'Shadow DOM content is not included in this snapshot.');
       for (const child of Array.from(live.childNodes || [])) { const copy = cloneTree(child); if (copy) node.appendChild(copy); }
       const sourceKey = options.translationSourceByElement?.get?.(live);
@@ -366,11 +384,42 @@
     cleanAttributes(source.documentElement, output.documentElement);
     cleanAttributes(source.body, output.body);
     const ancestors = [];
-    for (let node = article.parentElement; node && node !== source.body; node = node.parentElement) ancestors.unshift(node);
+    if (selected) {
+      const roots = [...selected].filter(node => {
+        for (let el = node.parentElement; el && el !== source.body; el = el.parentElement) {
+          if (selected.has(el)) return false;
+        }
+        return true;
+      }).sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
+      const parents = new Map([[source.body, output.body]]);
+      for (const live of roots) {
+        const path = [];
+        let ancestor = live.parentElement;
+        while (ancestor && !parents.has(ancestor)) {
+          path.push(ancestor);
+          ancestor = ancestor.parentElement;
+        }
+        let parent = parents.get(ancestor);
+        if (!parent) continue;
+        for (const el of path.reverse()) {
+          if (++nodeCount > LIMITS.maxNodes) throw fail('EXPORT_SNAPSHOT_TOO_MANY_NODES', 'Article DOM exceeds the snapshot limit.');
+          const shell = output.createElement(tagOf(el));
+          cleanAttributes(el, shell);
+          parent.appendChild(shell);
+          parents.set(el, shell);
+          parent = shell;
+        }
+        const copy = cloneTree(live);
+        if (copy) parent.appendChild(copy);
+      }
+      warn(capture.report, 'Saved the extracted reading blocks; the page has no identifiable article container.');
+    } else {
+      for (let node = article.parentElement; node && node !== source.body; node = node.parentElement) ancestors.unshift(node);
+    }
     // Keep element positions along the reading path. Empty inert sibling slots
     // preserve grid placement and nth-child selectors without copying account,
     // navigation text, links, images or executable content outside the article.
-    const path = [...ancestors, article];
+    const path = selected ? [] : [...ancestors, article];
     let liveParent = source.body, parent = output.body;
     for (const live of path) {
       if (excluded(live)) throw fail('EXPORT_SNAPSHOT_PRIVATE_ROOT', 'Article root is inside an excluded page region.');

@@ -1,5 +1,30 @@
-(function(){'use strict';if(globalThis.__wfgUXEntry)return;globalThis.__wfgUXEntry=true;const b=chrome;let page,reading,readingSession=null,readingSourcesSignature=null;
-const engine=WFGEngine.create({document,abstractReceipt:()=>{if(!reading)throw Error('PUBMED_RESULTS_REQUIRED');return reading.abstractReceipt();},shadow:el=>b.dom?.openOrClosedShadowRoot?.(el)||el.shadowRoot,closedCapable:typeof b.dom?.openOrClosedShadowRoot==='function',onChange:e=>{if(e.type==='dynamic'||e.type==='failed')void b.runtime.sendMessage({type:'WFG_UX',command:'OUTLINE_CHANGED'}).catch(()=>{});if(e.type==='navigation'){page?.clear();void b.runtime.sendMessage({type:'WFG_UX',command:'PAGE_CHANGED'}).catch(()=>{});}}});
+(function(){'use strict';if(globalThis.__wfgUXEntry)return;globalThis.__wfgUXEntry=true;const b=chrome;let page,reading,readingSession=null,readingSourcesSignature=null,pausedPresentation=null;
+const engine=WFGEngine.create({document,abstractReceipt:()=>{if(!reading)throw Error('PUBMED_RESULTS_REQUIRED');return reading.abstractReceipt();},shadow:el=>b.dom?.openOrClosedShadowRoot?.(el)||el.shadowRoot,closedCapable:typeof b.dom?.openOrClosedShadowRoot==='function',onChange:e=>{if(e.type==='dynamic'||e.type==='failed')void b.runtime.sendMessage({type:'WFG_UX',command:'OUTLINE_CHANGED'}).catch(()=>{});if(e.type==='navigation'){pausedPresentation=null;page?.clear();void b.runtime.sendMessage({type:'WFG_UX',command:'PAGE_CHANGED'}).catch(()=>{});}}});
+if(window===window.top)globalThis.BrevessSnapshotFilterPresentation=()=>{
+ const current=engine.archivePresentation(), paused=pausedPresentation?.url===location.href && pausedPresentation.display;
+ const tx=current || paused, automatic=reading?.archiveStyles();
+ if(!automatic?.size&&!tx?.styles?.size&&!tx?.orders?.size&&!tx?.created?.length)return null;
+ const positions=new WeakMap(),added=new Set(tx?.created || []);
+ for(const [parent,order] of tx?.orders || []){
+  const after=new Map((order.written||[]).map((node,index)=>[node,index]));
+  order.before.forEach((node,index)=>{if(node.parentNode===parent&&after.has(node))positions.set(node,[index,after.get(node)]);});
+ }
+ return node=>{
+  if(!automatic?.has(node)&&!tx?.styles?.has(node)&&!positions.has(node)&&!added.has(node))return null;
+  const rows=new Map();
+  const record=(key,r,beforePriority)=>{
+   if(!WFGSchema.PROPS.has(key)&&!WFGSchema.COLOR_PROPS.has(key))return;
+   // Only simple, local CSS values belong in an archive's filter controls.
+   if([r.before,r.written].some(v=>typeof v!=='string'||v.length>200||/[\\{};@<>]|url\s*\(|image\s*\(|expression|attr\s*\(/i.test(v)))return;
+   const value=node.style?.getPropertyValue(key);
+   if(value!==r.before&&value!==r.written)return;
+   rows.set(key,[key,r.before,beforePriority==='important',r.written]);
+  };
+  for(const [key,r] of automatic?.get(node)||[])record(key,r,r.priority);
+  for(const [key,r] of tx?.styles?.get(node)||[])record(key,r,r.beforePriority);
+  return {styles:[...rows.values()],order:positions.get(node),added:added.has(node)};
+ };
+};
 async function send(command,data={}){const r=await b.runtime.sendMessage({type:'WFG_UX',command,...data});if(!r?.ok)throw Error(r?.error||'REQUEST_FAILED');return r.data;}
 async function readingCall(command,data={}){const r=await b.runtime.sendMessage({type:'WFG_READING',command,...data});if(!r?.ok)throw Error(r?.error||'READING_FAILED');return r.data;}
 // Abstract results update individually; publish one current view per short tick.
@@ -42,10 +67,10 @@ if(m.command==='UX_CLEAR'){page.clear();return true;}
 if(m.command==='OPEN')return true;
 if(m.command==='LOCATE')return engine.locate(m.target,m.quote,m.evidenceKind);
 if(m.command==='UX_LOCATE'){const nodes=engine.resolve(m.target);if(nodes.length!==1)throw Error('TARGET_CHANGED');nodes[0].scrollIntoView({block:'center'});page.setTargets([{target:m.target}]);return true;}
-if(m.command==='UNDO'){const result=engine.undo();reading?.setPreview(false);return result;}
+if(m.command==='UNDO'){pausedPresentation=m.rememberDisplay?{url:location.href,display:engine.archivePresentation()}:null;const result=engine.undo();reading?.setPreview(false);return result;}
 if(m.command==='COMMIT')return engine.commit();
 if(m.command==='ANALYSE'){if(m.session!==engine.session())throw Error('DOCUMENT_CHANGED');return engine.analyse(m.plan);}
-if(m.command==='APPLY'){if(m.plan?.operations.some(op=>op.type==='outline'&&op.extraction)&&reading?.snapshot().reading.outlineDefault)reading.setOutlineDefault(false,reading.snapshot().session);reading?.setPreview(true);try{
+if(m.command==='APPLY'){pausedPresentation=null;if(m.plan?.operations.some(op=>op.type==='outline'&&op.extraction)&&reading?.snapshot().reading.outlineDefault)reading.setOutlineDefault(false,reading.snapshot().session);reading?.setPreview(true);try{
  const paragraphs=reading?.sampleParagraphs()||[],before=reading?.measureParagraphs(paragraphs)||0;
  let result=engine.apply(m.plan,m.session,m.mode,m.guard);
  if(m.plan.operations.some(op=>op.type==='pubmedAbstracts')){

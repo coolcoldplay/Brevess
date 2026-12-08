@@ -4613,14 +4613,14 @@ function isCurrentPublisherReaderLayoutContext(owner, context, token) {
 
 async function readPublisherFilterDetails() {
     let custom = null;
-    try { custom = await globalThis.BrevessUnifiedComposer?.inspectFilter(); }
+    try { if (!activePanelTabContext.offlineMode) custom = await globalThis.BrevessUnifiedComposer?.inspectFilter(); }
     catch (error) { if (error.message !== 'NO_FILTER') throw error; }
     if (custom?.raw) return { ...custom, format: 'json' };
     const response = await fetch(chrome.runtime.getURL('content.css'));
     if (!response.ok) throw new Error('无法读取网页滤镜代码');
     const sheet = new CSSStyleSheet(); sheet.replaceSync(await response.text());
     const rules = [...sheet.cssRules].filter(rule => /data-sci-reader-single-column|data-sci-cell-reader-active/.test(rule.cssText));
-    const url = new URL(activePanelTabContext.url);
+    const url = new URL(activePanelTabContext.offlineMode ? currentWorkspaceSnapshot?.url || activePanelTabContext.url : activePanelTabContext.url);
     return { scope: url.origin + url.pathname, raw: rules.map(rule => rule.cssText).join('\n\n'), format: 'css', basePlan: 'null' };
 }
 
@@ -4745,7 +4745,7 @@ async function refreshPublisherReaderLayoutState() {
         publisherReaderLayoutState = { owner, mode: '', supported: false };
     }
     renderPublisherReaderLayoutToggle();
-    if (!owner.activated || owner.pdfMode || !/^https?:/i.test(context.url)) return;
+    if (!owner.activated || owner.pdfMode || (!owner.offlineMode && !/^https?:/i.test(context.url))) return;
     const options = { expectedUrl: context.url, contextKey: context.key,
         isCurrent: () => isCurrentPublisherReaderLayoutContext(owner, context, token) };
     try {
@@ -4789,7 +4789,7 @@ async function togglePublisherReaderLayout() {
             throw new Error('READER_LAYOUT_CONTEXT_STALE');
         }
         publisherReaderLayoutState = { owner, ...response };
-        await globalThis.BrevessUnifiedComposer?.setFilterOriginal(response.mode === 'original');
+        if (!owner.offlineMode) await globalThis.BrevessUnifiedComposer?.setFilterOriginal(response.mode === 'original');
     } catch (_) {
         if (options.isCurrent()) showStatus('原网页布局切换未完成，请重新连接当前页面后重试。', 'error');
     } finally {
@@ -5914,7 +5914,8 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     if (requestId !== tabContextRequestSequence) return null;
     if (activePanelTabContext.pdfMode) {
         const [, pdfWorkspace] = await Promise.all([refreshPdfReaderNotices(), sendTabMessage(tab.id, {
-            action: 'getPdfWorkspaceState', includeBookmarks: !currentWorkspaceSnapshot?.nodes?.length
+            action: 'getPdfWorkspaceState', includeBookmarks: !currentWorkspaceSnapshot?.nodes?.length ||
+                !currentWorkspaceSnapshot?.figures?.figures?.length
         }).catch(() => null)]);
         if (requestId !== tabContextRequestSequence) return null;
         showPdfBookmarkPreview(pdfWorkspace?.bookmarkPreview);
@@ -6255,10 +6256,12 @@ function setupActiveTabSynchronization() {
             );
             scheduleActiveTabContextSync({ force: true });
         }
-        if (message?.type === 'PDF_NATIVE_BOOKMARKS_READY' && sender.id === chrome.runtime.id &&
+        if (['PDF_NATIVE_BOOKMARKS_READY', 'PDF_READING_SOURCE_CHANGED'].includes(message?.type) &&
+            sender.id === chrome.runtime.id && activePanelTabContext.pdfMode &&
             sender.frameId === 0 && sender.tab?.id === activePanelTabContext.tabId &&
             (!activePanelTabContext.browserDocumentId || activePanelTabContext.browserDocumentId === sender.documentId)) {
-            showPdfBookmarkPreview(message.preview);
+            if (message.type === 'PDF_READING_SOURCE_CHANGED') scheduleActiveTabContextSync({ force: true });
+            else showPdfBookmarkPreview(message.preview);
         }
         if (['PDF_NATIVE_INDEX_FAILED', 'PDF_NATIVE_TEXT_UNAVAILABLE'].includes(message?.type) && isCurrentPdfReaderNoticeSender(sender) &&
             !pdfContextRecovery?.running && pdfContextRecovery?.timer == null) {
@@ -8501,7 +8504,7 @@ function navigationTitleDisplayNode(node, sourceKind) {
     const source=node.translationSource || node;
     const saved = outlineTitleTranslations.get(outlineExpansionKey(sourceKind, source.sectionId));
     return saved?.[2] === String(source.title || '')
-        ? { ...node, displayTitle: `${node.title}\n${globalThis.BrevessTranslationGlossary?.academicHeading(node.title) || saved[3]}` } : node;
+        ? { ...node, displayTitle: `${(node.displayTitle || node.title).split(/\n/)[0]}\n${globalThis.BrevessTranslationGlossary?.academicHeading(node.title) || saved[3]}` } : node;
 }
 
 function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSnapshot) {
@@ -8915,16 +8918,15 @@ function renderWorkspaceBilingualTitle(button, node = {}) {
     let lines = display.split(/\n+/)
         .map(line => line.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
-    if (lines.length === 1 && primary &&
-        lines[0].toLocaleLowerCase().startsWith(primary.toLocaleLowerCase())) {
-        const remainder = lines[0].slice(primary.length).trim();
-        lines = [primary, ...(remainder ? [remainder] : [])];
+    const key = line => line.replace(/<\/?(?:sup|sub)>/gi, '').normalize('NFKC').toLocaleLowerCase();
+    let source = primary;
+    if (lines.length && key(lines[0]) === key(primary)) {
+        source = lines.shift();
+    } else if (lines.length === 1 && lines[0].toLocaleLowerCase().startsWith(primary.toLocaleLowerCase())) {
+        lines = [lines[0].slice(primary.length).trim()].filter(Boolean);
     }
-    const translations = lines.filter(line =>
-        line.toLocaleLowerCase() !== primary.toLocaleLowerCase());
-    const primaryLine = createWorkspaceElement(
-        'span', 'workspace-tree-title-primary', primary || lines[0] || '未命名章节'
-    );
+    const translations = lines.filter(line => key(line) !== key(source));
+    const primaryLine = createWorkspaceElement('span', 'workspace-tree-title-primary', source);
     button.replaceChildren(primaryLine);
     translations.forEach(translation => {
         button.appendChild(createWorkspaceElement(
@@ -13353,24 +13355,23 @@ function figureSummaryPresentation(result, figure, view = null) {
         return value ? render(value, 'coreConclusion')
             : { text: '简要已清空', fullText: '', source: 'coreConclusion', state: 'cleared' };
     }
-    for (const key of ['coreConclusion', 'authorAssembly', 'figureQuestion']) {
-        const value = text(field(key).value);
-        if (/[\u3400-\u9fff]/u.test(value)) return render(value, key);
-    }
     // Source titles name unanalysed figures; they are not model conclusions.
     const caption = figureSourceCaption(figure);
     const parsed = SciLLM.parseFigureLabel?.(figure?.figureLabel || caption);
     const fallback = parsed && SciLLM.extractFigureCaptionTitle?.(caption, parsed);
-    const explicitTitle = text(figure?.figureTitle || figure?.title);
+    const explicitTitle = text(figure?.figureTitle);
     if ((figure?.figureTitleSource === 'panel-legend' || fallback?.figureTitleSource === 'panel-legend') &&
         (!explicitTitle || figure?.figureTitleSource === 'caption-excerpt')) {
         return {text:'仅有分图说明', fullText:'', source:'', state:'missing'};
     }
-    const extracted = SciLLM.extractFigureTitle?.(caption, figure?.figureLabel);
-    const sourceTitle = (figure?.figureTitleSource === 'caption-excerpt' ? text(fallback?.figureTitle) : '') ||
-        explicitTitle || text(fallback?.figureTitle) || text(extracted?.title || extracted?.translatedTitle).split(/(?<=[.!?。])\s+/u)[0];
+    const sourceTitle = explicitTitle || text(fallback?.figureTitle);
     if (sourceTitle) return render(sourceTitle.replace(/^[|:]\s*/u, ''),
         figure?.figureTitleSource === 'caption-excerpt' ? 'captionExcerpt' : 'figureTitle');
+    for (const key of ['coreConclusion', 'authorAssembly', 'figureQuestion']) {
+        const value = text(field(key).value);
+        if (/[\u3400-\u9fff]/u.test(value)) return render(value, key);
+    }
+    if (text(figure?.title)) return render(text(figure.title), 'figureTitle');
     return { text: '暂无图标题', fullText: '', source: '', state: 'missing' };
 }
 
@@ -15033,6 +15034,8 @@ function setupMechanismNetworkExportMenu() {
 
 let mechanismChainRenderTimer = null;
 async function refreshFigureWorkspaceStateEvent(event = {}) {
+    const panelContext = capturePanelContext();
+    const inFlight = workspaceRefreshInFlight?.promise;
     const context = captureFigureWorkspaceEditContext();
     const revision = event?.revision;
     const pending = event?.kind === 'figure_workspace_draft_updated' &&
@@ -15052,7 +15055,11 @@ async function refreshFigureWorkspaceStateEvent(event = {}) {
             return { status: 'integrated' };
         }
     }
-    await refreshArticleWorkspace();
+    await refreshArticleWorkspace({panelContext});
+    if (event.kind === 'inventory_changed' && inFlight && isCurrentPanelContext(panelContext) &&
+        currentWorkspaceSnapshot?.figures?.inventoryReady === false) {
+        await refreshArticleWorkspace({panelContext});
+    }
     return { status: 'refreshed' };
 }
 
@@ -19364,8 +19371,10 @@ async function handleFigureWorkspaceJump(figure, button, panelContext = captureP
         if (!isCurrentPanelContext(panelContext)) return null;
         if (!response?.success || !response?.focused) {
             const reason = response?.error?.message || (typeof response?.error === 'string' && response.error);
+            const message = currentWorkspaceSnapshot?.access?.status === 'public_preview' &&
+                !reason ? '出版社的公开预览未显示该图的原图。' : reason || '当前页面未找到对应图像位置。';
             showStatus(
-                `无法跳转到 ${figure.figureLabel || figure.figureId}：${reason || '当前页面未找到对应图像位置。'}`,
+                `无法跳转到 ${figure.figureLabel || figure.figureId}：${message}`,
                 'error'
             );
         }
@@ -19424,20 +19433,26 @@ function renderReadingFigureCatalog(container, preview) {
         badge.dataset.figureBadge = figure.figureId;
         badge.dataset.catalogDocument = catalog.documentIdentity;
         badge.dataset.catalogSequence = String(catalog.sequence);
-        badge.title = `${figure.figureLabel} · 悬停预览，单击定位原图`;
+        badge.title = preview.pdfBookmarkPreview ? `${figure.figureLabel} · 定位 PDF 图注页`
+            : `${figure.figureLabel} · 悬停预览，单击定位原图`;
         badge.addEventListener('click', async event => {
             event.preventDefault();
             event.stopPropagation();
             if (readingNavigationPreview !== preview || !isCurrentPanelContext(context)) return;
-            const focused = await focusWorkspaceSource({
+            const source = preview.pdfBookmarkPreview ? {
+                kind: 'native-pdf-preview-figure', figureId: figure.figureId,
+                documentHash: preview.documentHash, documentGeneration: preview.documentGeneration
+            } : {
                 kind: 'html-reading-figure', figureId: figure.figureId, url: preview.url,
                 documentIdentity: catalog.documentIdentity, sequence: catalog.sequence
-            }, context).catch(() => false);
+            };
+            const focused = await focusWorkspaceSource(source, context).catch(() => false);
             if (!focused && readingNavigationPreview === preview && isCurrentPanelContext(context)) {
                 showStatus('当前页面暂时无法定位这幅图。', 'error');
             }
         });
-        header.append(badge, createWorkspaceElement('span', 'workspace-figure-summary-conclusion', figure.figureTitle));
+        const title = figure.figureTitle || t(figure.figureTitleSource === 'panel-legend' ? '仅有分图说明' : '暂无图标题');
+        header.append(badge, createWorkspaceElement('span', 'workspace-figure-summary-conclusion', title));
         card.appendChild(header);
         bindFigureWorkspaceCardBody(card, () => {
             if (figure.caption) card.appendChild(createWorkspaceElement('p', 'workspace-figure-caption', figure.caption));
@@ -19889,7 +19904,10 @@ function renderArticleWorkspaceSnapshot(snapshot) {
             showStatus(`笔记加载失败：${error.message}`, 'error'));
     }
     globalThis.BrevessUnifiedReading?.scheduleRefresh?.();
-    readingNavigationPreview = null;
+    if (!readingNavigationPreview?.pdfBookmarkPreview ||
+        readingNavigationPreview.documentHash !== snapshot?.documentHash ||
+        readingNavigationPreview.documentGeneration !== snapshot?.documentGeneration ||
+        snapshot?.figures?.inventoryReady === true) readingNavigationPreview = null;
     activeReadingTicket = null;
     void syncSharedHighlightNoteControls();
     workspaceGeneration = Math.max(1,
@@ -19898,7 +19916,11 @@ function renderArticleWorkspaceSnapshot(snapshot) {
     const status = document.getElementById('articleNavigationStatus');
     const title = document.getElementById('sidePanelPaperTitle');
     const statusText = document.getElementById('sidePanelDocumentLabel');
-    if (title) { title.textContent = snapshot?.title || t('当前页面'); title.setAttribute('translate', 'no'); }
+    if (title) {
+        title.replaceChildren();
+        appendScientificInlineText(title, snapshot?.displayTitle || snapshot?.title || t('当前页面'));
+        title.setAttribute('translate', 'no');
+    }
     const publisher = t(({ 'pdf-workspace': 'PDF 文献', generic: '网页文献' })[snapshot?.publisherFamily]
         || snapshot?.publisherFamily || '网页文献');
     if (status) status.textContent = (snapshot?.warnings || []).map(item => item.message).filter(Boolean).join(' ');
@@ -21369,7 +21391,11 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
     if(!panel&&(active||matching?.items.length)){
         panel=createWorkspaceElement('section','article-chat-process');
         const details=createWorkspaceElement('details','article-chat-process-details');
-        details.append(createWorkspaceElement('summary'),createWorkspaceElement('div','article-chat-process-log'));
+        const log=createWorkspaceElement('div','article-chat-process-log');
+        details.append(createWorkspaceElement('summary'),log);
+        details.addEventListener('toggle',()=>{
+            if(details.open && panel.dataset.wasActive==='true') log.scrollTop=log.scrollHeight;
+        });
         panel.append(details);element.querySelector('.article-chat-answer-blocks').before(panel);
     }
     if(!panel)return false;panel.hidden=!active&&!matching?.items.length;
@@ -21379,9 +21405,13 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
     const items=matching?.items.length?matching.items:[{kind:'stage',text:turn.status==='queued'?'等待上一轮完成':'等待模型响应'}];
     const hasReasoning=items.some(item=>item.kind==='public_reasoning');
     const summary=details.querySelector('summary');
-    summary.textContent=hasReasoning?(active?'思考中':'已思考'):(active?'正在处理':'处理过程');
-    summary.title=matching?.truncated?'部分过程超出展示上限':'仅显示本轮实际步骤和服务返回的公开思考';
+    const latest=items.at(-1);
+    if(active) summary.textContent=latest.kind==='search' ? latest.text.split(/[·\n]/u)[0].trim()
+        : latest.kind==='public_reasoning' ? '思考中' : '正在处理';
+    else summary.textContent=hasReasoning?'已思考':'处理过程';
+    summary.title=matching?.truncated?'较早的过程已省略，显示最近的步骤':'仅显示本轮实际步骤和服务返回的公开思考';
     const log=panel.querySelector('.article-chat-process-log');
+    const follow = active && details.open && log.scrollHeight-log.scrollTop-log.clientHeight<=48;
     items.forEach((item,index)=>{
         let row=log.children[index];if(!row){row=createWorkspaceElement('div','article-chat-process-entry');log.append(row);}
         row.dataset.kind=item.kind;if(row.dataset.text===item.text)return;row.dataset.text=item.text;row.replaceChildren();
@@ -21393,6 +21423,7 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
             row.append(child);
         }
     });while(log.children.length>items.length)log.lastChild.remove();
+    if(follow)log.scrollTop=log.scrollHeight;
     return !panel.hidden;
 }
 function renderArticleChatDraft(element,turn,text){
@@ -22372,11 +22403,18 @@ function renderArticleConnectionStage(message, title = '') {
 }
 
 function showPdfBookmarkPreview(preview) {
-    if (!activePanelTabContext.pdfMode || !activePanelTabContext.activated || !preview?.nodes?.length ||
-        preview.url !== activePanelTabContext.url || !preview.documentHash ||
-        currentWorkspaceSnapshot?.nodes?.length || currentPdfSemanticNavigation?.sections?.length) return;
+    if (!activePanelTabContext.pdfMode || !activePanelTabContext.activated ||
+        (!preview?.nodes?.length && !preview?.figureCatalog?.figures?.length) ||
+        preview.url !== activePanelTabContext.url || !preview.documentHash) return;
+    const liveHash = currentWorkspaceSnapshot?.documentHash;
+    const liveGeneration = currentWorkspaceSnapshot?.documentGeneration;
+    if (liveHash && (liveHash !== preview.documentHash || liveGeneration !== preview.documentGeneration)) return;
+    const showOutline = !currentWorkspaceSnapshot?.nodes?.length && !currentPdfSemanticNavigation?.sections?.length;
+    const showFigures = preview.figureCatalog && !currentWorkspaceSnapshot?.figures?.figures?.length;
+    if (!showOutline && !showFigures) return;
     readingNavigationPreview = preview;
-    renderArticleNavigationTree(preview);
+    if (showOutline) renderArticleNavigationTree(preview);
+    if (showFigures) renderFigureWorkspaceSnapshot();
 }
 
 function renderNativePdfReadingBaseline(pdfWorkspace = {}, tab = {}) {
@@ -23779,11 +23817,6 @@ async function saveCurrentArticleWorkspace() {
             const directPermission = await resolveArticleWorkspaceDirectoryPermission(
                 permissionTicket
             );
-            if (!panelContext.pdfMode && !['granted','unconfigured'].includes(directPermission)) {
-                throw new Error(directPermission === 'unconfigured'
-                    ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-                    : '未获得本地文件夹读写权限；请再次点击保存并允许访问');
-            }
             const initialDirectoryStatus = directPermission === 'granted'
                 ? await sendLlmMessage({ type: 'USER_DATA_SYNC_STATUS' }) : {};
             const ensured = await sendTabMessage(panelContext.tabId, {
@@ -23799,11 +23832,6 @@ async function saveCurrentArticleWorkspace() {
                 permissionOnly: true
             }) : { permission: directPermission };
             const browserOnly = permission.permission !== 'granted';
-            if (browserOnly && !panelContext.pdfMode && permission.permission !== 'unconfigured') {
-                throw new Error(permission.permission === 'unconfigured'
-                    ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-                    : '未获得本地文件夹读写权限，请再次点击并允许访问');
-            }
             renderArticleWorkspaceSaveProgress({
                 operationId,
                 stage: 'permission', status: 'done', browserOnly
@@ -23813,6 +23841,7 @@ async function saveCurrentArticleWorkspace() {
             saved = await sendTabMessage(panelContext.tabId, {
                 action: 'saveArticleWorkspaceNow',
                 includePage: storageChoice.page,
+                requireDirectoryPersistence: !browserOnly,
                 operationId
             }, sourceTab);
             if (!saved?.success) {
@@ -23830,7 +23859,12 @@ async function saveCurrentArticleWorkspace() {
                 if(!panelContext.pdfMode){
                     const incomplete=!!(saved.offlineSnapshot?.warning||saved.offlineSnapshot?.error||saved.warnings?.length);
                     renderArticleWorkspaceSaveProgress({operationId,stage:'sync',status:incomplete?'warning':'done',browserOnly});
-                    showStatus(incomplete?'已保存到本机文献总库，部分离线内容未保存。':'已保存到本机文献总库。',incomplete?'warning':'success');
+                    const offline = saved.offlineSnapshot;
+                    const detail = offline?.error ? '离线网页保存失败：' + offline.error
+                        : offline?.warning ? '部分版式或网页资源未保留。' : '';
+                    const folder = permission.permission === 'unconfigured' ? '' : '本地文件夹需要重新授权。';
+                    showStatus('已保存到本机文献总库。' + detail + folder,
+                        incomplete || folder ? 'warning' : 'success');
                     return;
                 }
                 const attached = saved.offlineSnapshot?.source === 'pdf-attachment' && saved.offlineSnapshot.saved;
@@ -27397,8 +27431,9 @@ async function exportAdapterDiagnosticBundle() {
     const buttons = [document.getElementById('exportAdapterDiagnosticBundle')].filter(Boolean);
     buttons.forEach(button => {
         button.disabled = true;
-        button.dataset.originalText ||= button.textContent;
-        button.textContent = '正在生成诊断包…';
+        button.setAttribute('aria-busy', 'true');
+        const label = button.querySelector('span');
+        if (label) label.textContent = t('正在生成诊断包…');
     });
     try {
         const tab = await queryPanelTargetTab();
@@ -27428,7 +27463,9 @@ async function exportAdapterDiagnosticBundle() {
         adapterDiagnosticExportPending = false;
         buttons.forEach(button => {
             button.disabled = false;
-            button.textContent = button.dataset.originalText || '导出适配诊断包';
+            button.removeAttribute('aria-busy');
+            const label = button.querySelector('span');
+            if (label) label.textContent = t('导出网页适配诊断包');
         });
     }
 }
@@ -32958,6 +32995,9 @@ function setupEventListeners() {
             showStatus('无法加载更早问答：' + error.message, 'error'));
     });
     document.getElementById('articleChatReturnLatest')?.addEventListener('click', () => {
+        for (const log of document.querySelectorAll('.article-chat-process details[open] .article-chat-process-log')) {
+            log.scrollTop = log.scrollHeight;
+        }
         scrollArticleChatToLatest({ smooth: true });
     });
     document.getElementById('articleChatQuestion')?.addEventListener('input', event => {

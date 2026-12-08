@@ -1,4 +1,6 @@
 importScripts('core/credential-boundary.js','core/private-editor-broker.js');
+importScripts('core/browser-translation-bridge.js', 'core/safari-html-checkpoint.js');
+BrevessBrowserTranslation.install(chrome.runtime, globalThis.Translator);
 const credentialStorageReady = SciLLM.installCredentialBoundary(chrome);
 importScripts('core/outbound-policy.js','core/r20-agent-bridge.js');
 const outboundPrivacy = SciLLM.createOutboundPolicy(chrome.storage.local, chrome.storage.onChanged);
@@ -301,7 +303,7 @@ async function configureSidePanelAction() {
   await setGlobalSidePanelAvailability(true);
 }
 
-function r20WorkbenchTab(tab){try{const u=new URL(tab?.url||''),base=new URL(chrome.runtime.getURL('/'));return u.protocol===base.protocol&&u.host===base.host&&['/workbench/index.html','/options.html'].includes(u.pathname);}catch{return false;}}
+function r20WorkbenchTab(tab){return BrevessR20AgentBridge.isProjectWorkbench(tab?.url,chrome.runtime.getURL(''));}
 async function r20ResolveWorkbenchTab(tab) {
   if (!tab || tab.url || !Number.isInteger(tab.id) || !chrome.runtime.getContexts) return tab;
   // activeTab may omit the URL even for our own extension pages.
@@ -311,16 +313,11 @@ async function r20ResolveWorkbenchTab(tab) {
 function r20SurfacePanelPath(tab){
   return 'workbench/agent-sidebar.html?windowId='+tab.windowId+'&tabId='+tab.id;
 }
-async function r20PanelPath(){
-  const [active]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-  const tab=await r20ResolveWorkbenchTab(active);
-  return r20WorkbenchTab(tab)?r20SurfacePanelPath(tab):'popup.html';
-}
 async function r20WorkbenchContext(tabId){const rows=await chrome.runtime.getContexts({contextTypes:['TAB']});const own=rows.filter(c=>c.tabId===tabId&&c.frameId===0&&r20WorkbenchTab({url:c.documentUrl}));return own.length===1?own[0]:null;}
 async function setGlobalSidePanelAvailability(enabled) {
   if (!chrome.sidePanel?.setOptions) return;
   await chrome.sidePanel.setOptions({
-    path: await r20PanelPath(),
+    path: 'popup.html',
     enabled: enabled === true
   });
 }
@@ -329,7 +326,7 @@ async function ensureGlobalSidePanelAvailability() {
   const current = chrome.sidePanel?.getOptions
     ? await chrome.sidePanel.getOptions({}).catch(() => null)
     : null;
-  if (current && current.enabled === true && current.path === await r20PanelPath()) {
+  if (current && current.enabled === true && current.path === 'popup.html') {
     return;
   }
   await setGlobalSidePanelAvailability(true);
@@ -674,10 +671,14 @@ async function syncActivatedTabAfterUpdate(tabId, generation, tab, { warm = fals
   }
   if (!stillActivated) {
     activatedSidePanelTabIds.delete(tabId);
-    return false;
+    // Prepare recognized articles in the foreground without opening the panel
+    // or activating the workspace. Unknown pages still use the normal entry.
+    if (!warm || !tab.active || !SciLLM.classifyLiteratureUrl?.(normalizedWarmUrl(tab))?.recognized ||
+        SciLLM.isLikelyPdfUrl?.(tab.url || tab.pendingUrl, tab.title)) return false;
+  } else {
+    activatedSidePanelTabIds.add(tabId);
+    await ensureGlobalSidePanelAvailability().catch(() => {});
   }
-  activatedSidePanelTabIds.add(tabId);
-  await ensureGlobalSidePanelAvailability().catch(() => {});
   if (tabSidePanelNavigationGenerations.get(tabId) !== generation) return false;
   if (!warm) return true;
   // The recovery sender verifies/injects content before warming it. No article
@@ -3349,6 +3350,19 @@ const standaloneSemanticFind = SciLLM.createSemanticFindLauncher({
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'BREVESS_OPEN_TRANSLATOR_SETUP') {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
+        !/^https?:\/\//i.test(sender.url || '') || typeof message.pageId !== 'string' || message.pageId.length > 160) return false;
+    const url = chrome.runtime.getURL('core/browser-translation-setup.html') + '#' + encodeURIComponent(message.pageId);
+    chrome.tabs.create({url, openerTabId:sender.tab.id, windowId:sender.tab.windowId}).then(
+      () => sendResponse({success:true}), () => sendResponse({success:false}));
+    return true;
+  }
+  if (message?.type === 'BREVESS_LOCAL_HTML_CHECKPOINT') {
+    BrevessSafariHtmlCheckpoint.htmlCheckpoint(message, sender).then(data => sendResponse({success:true, data}),
+      error => sendResponse({success:false, error:{code:error.code || 'TRANSLATION_CONTEXT_STALE'}}));
+    return true;
+  }
   if (['BREVESS_OUTBOUND_PERMISSION','BREVESS_WORKBENCH_AGENT_DISPATCH','BREVESS_ARTICLE_AGENT_DISPATCH'].includes(message?.type)) {
     return handleOutboundPermission(message,sender,sendResponse);
   }
@@ -3673,6 +3687,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'R20_WORKBENCH_SURFACE_CHANGED') {
+    const base = chrome.runtime.getURL('workbench/index.html');
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.url?.split(/[?#]/)[0] !== base) return false;
+    (async () => {
+      const [context] = await chrome.runtime.getContexts({contextTypes:['TAB'], documentIds:[sender.documentId]});
+      if (context?.frameId !== 0 || context.tabId < 0 || context.documentUrl.split(/[?#]/)[0] !== base) return;
+      const tab = await chrome.tabs.get(context.tabId);
+      await repairLegacyTabSidePanelOptions({...tab, url:tab.url || sender.url});
+    })().then(()=>sendResponse({success:true}),()=>sendResponse({success:false}));
+    return true;
+  }
   if(message?.type==='R20_OPEN_WORKBENCH_AGENT'){
     const tabId=sender.tab?.id??message.tabId, windowId=sender.tab?.windowId??message.windowId;
     if(sender?.id!==chrome.runtime.id||sender.frameId!==undefined&&sender.frameId!==0||!r20WorkbenchTab({url:sender.url})||!Number.isInteger(tabId)||tabId<0||!Number.isInteger(windowId)||windowId<0){sendResponse({success:false,error:{code:'WORKBENCH_AGENT_OWNER_INVALID'}});return false;}
@@ -3806,7 +3831,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'ABBREVIATION_MEMORY_GET') {
     loadGlobalAbbreviationMemory()
-      .then(memory => sendResponse({ success: true, data: { memory } }))
+      .then(async memory => {
+        let signature;
+        if (['en-zh', 'zh-en'].includes(message.glossaryDirection)) {
+          const [source, target] = message.glossaryDirection.split('-');
+          const index = BrevessTranslationGlossary.compile(memory, source === 'zh');
+          signature = await BrevessTranslationGlossary.signature(index, source, target);
+        }
+        sendResponse({ success: true, data: { memory, ...(signature ? { signature } : {}) } });
+      })
       .catch(error => sendResponse({
         success: false,
         error: { code: 'ABBREVIATION_MEMORY_GET_FAILED', message: error.message }

@@ -3549,6 +3549,40 @@
 
   document.addEventListener('DOMContentLoaded', () => void initialize());
   let nativeFigureIndex = null;
+  let openingFigurePreview = null;
+  function publishNativeFigurePreview(native, figures) {
+    const live = globalThis.__brevessNativePdfDocument;
+    const documentHash = native.structure.documentHash, documentGeneration = native.documentGeneration;
+    if (live?.structure?.documentHash !== documentHash || live.documentGeneration !== documentGeneration) return;
+    globalThis.__brevessNativePdfFigurePreview = { documentHash, documentGeneration, figures };
+    document.dispatchEvent(new Event('brevess:pdf-figure-preview'));
+  }
+
+  async function readNativeFigurePages(reader, native, limit, current) {
+    const pages = [];
+    for (let start = 1; start <= limit && current(); start += 3) {
+      const batch = await Promise.all(Array.from({ length: Math.min(3, limit - start + 1) },
+        (_, index) => reader.readPageTextContent(start + index)));
+      if (!current() || batch.some(page => page.documentHash !== native.structure.documentHash ||
+          page.documentGeneration !== native.documentGeneration)) return [];
+      pages.push(...batch);
+    }
+    return current() ? pages : [];
+  }
+
+  function previewOpeningPdfFigures(native) {
+    const reader = state.nativeReader;
+    if (!reader || openingFigurePreview?.generation === native.documentGeneration) return;
+    const entry = { generation: native.documentGeneration };
+    openingFigurePreview = entry;
+    const current = () => openingFigurePreview === entry && !nativeFigureIndex &&
+      globalThis.__brevessNativePdfDocument?.documentGeneration === entry.generation;
+    void readNativeFigurePages(reader, native, Math.min(native.pageCount, 4), current).then(pages => {
+      if (!pages.length || !current()) return;
+      const figures = SciLLM.extractNativePdfFigures({ pages, documentHash: native.structure.documentHash });
+      if (figures.length) publishNativeFigurePreview(native, figures);
+    }).catch(() => {});
+  }
   async function ensureNativeFigureInventory() {
     const native = globalThis.__brevessNativePdfDocument;
     if (!state.nativeReader || !native?.structure?.documentHash ||
@@ -3562,14 +3596,11 @@
       globalThis.__brevessNativePdfDocument?.structure?.documentHash === documentHash &&
       globalThis.__brevessNativePdfDocument?.documentGeneration === native.documentGeneration;
     entry.promise = (async () => {
-      const pages = [];
-      for (let pageNumber = 1; pageNumber <= native.pageCount; pageNumber++) {
-        const page = await state.nativeReader.readPageTextContent(pageNumber);
-        if (!current() || page.documentHash !== documentHash) return [];
-        pages.push({ pageNumber, textContent: page.textContent, view: page.view });
-      }
+      const pages = await readNativeFigurePages(state.nativeReader, native, native.pageCount, current);
+      if (!pages.length || !current()) return [];
       const figures = SciLLM.extractNativePdfFigures({ pages, documentHash });
       if (!current()) return [];
+      publishNativeFigurePreview(native, figures);
       const visualHints = {};
       const candidatePages = new Set();
       for (const figure of figures) {
@@ -3598,7 +3629,7 @@
         figure.artworkPageCandidates = [...figure.artworkPageRecommendation];
       }
       const sourceRevision = await sha256PdfBytes(new TextEncoder().encode(JSON.stringify({
-        documentHash, extractorVersion: 'native-caption-v4',
+        documentHash, extractorVersion: 'native-caption-v5',
         figures: figures.map(({ figureId, caption, captionLineEvidence }) =>
           ({ figureId, caption, captionLineEvidence }))
       })));
@@ -3626,7 +3657,13 @@
         figures.length ? 'ready' : 'empty');
       return figures;
     })().catch(error => {
-      if (current()) { nativeFigureIndex = null; setPdfFigureEngineStatus(`PDF 图注索引失败：${error.message}`, 'error'); }
+      if (current()) {
+        nativeFigureIndex = null;
+        setPdfFigureEngineStatus(`PDF 图注索引失败：${error.message}`, 'error');
+        document.dispatchEvent(new CustomEvent('brevess:pdf-figure-inventory-ready', {
+          detail: { documentHash, documentGeneration: native.documentGeneration, figureCount: 0 }
+        }));
+      }
       throw error;
     });
     return entry.promise;
@@ -3666,7 +3703,8 @@
     if (finished && !native.structure.paragraphs.length) {
       setPdfFigureEngineStatus('原 PDF 没有可提取的文字层。原页可正常阅读；使用“增强文本识别”补充 OCR 后可进行划选、自动高亮和问答。', 'empty');
     }
-    if (ready || native.phase === 'partial-index') void ensureNativeFigureInventory().catch(() => undefined);
+    if (native.phase === 'interactive') previewOpeningPdfFigures(native);
+    if (finished) void ensureNativeFigureInventory().catch(() => undefined);
   });
   document.addEventListener('brevess:native-pdf-error', event => {
     const detail = event?.detail || {};
@@ -3683,6 +3721,8 @@
   });
   document.addEventListener('brevess:pdf-source-changing', () => {
     nativeFigureIndex = null;
+    openingFigurePreview = null;
+    globalThis.__brevessNativePdfFigurePreview = null;
     state.nativeReaderFailure = null;
     const data = document.documentElement.dataset;
     delete data.pdfEnhancementState;

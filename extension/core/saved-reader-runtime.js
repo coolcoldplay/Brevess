@@ -45,6 +45,49 @@
   const htmlTags=new Set('div span main article section header footer nav aside p h1 h2 h3 h4 h5 h6 figure figcaption img picture table caption thead tbody tfoot tr td th col colgroup ul ol li dl dt dd blockquote pre code em strong b i u s sub sup small mark abbr cite q time a br hr details summary'.split(' '));
   const svgTags=new Set('svg g defs path rect circle ellipse line polyline polygon text tspan use symbol clipPath mask linearGradient radialGradient stop title desc'.split(' '));
   const mathTags=new Set('math mrow mi mn mo mtext mspace ms mfrac msqrt mroot msup msub msubsup munder mover munderover mtable mtr mtd menclose mpadded mphantom mfenced mstyle semantics annotation'.split(' '));
+  const filterViews = new WeakMap();
+  function registerSavedArticleFilter(document, article) {
+    const schema=globalThis.WFGSchema;
+    const styles=[],orders=new Map();
+    const selector='[data-brevess-filter-style],[data-brevess-filter-order],[data-brevess-filter-added]';
+    for(const node of [article,...article.querySelectorAll(selector)]) {
+      const raw=node.getAttribute('data-brevess-filter-style');
+      if(raw && raw.length<=24000) {
+        let rows;try{rows=JSON.parse(raw);}catch{rows=[];}
+        for(const row of Array.isArray(rows)?rows.slice(0,50):[]) {
+          if(!Array.isArray(row)||row.length!==4)continue;
+          const [key,before,important,applied]=row;
+          if(!(schema?.PROPS.has(key)||schema?.COLOR_PROPS.has(key))||typeof important!=='boolean'||
+              [before,applied].some(v=>typeof v!=='string'||v.length>200||/[\\{};@<>]|url\s*\(|image\s*\(|expression|attr\s*\(/i.test(v)))continue;
+          styles.push({node,key,before,important,applied});
+        }
+      }
+      if(node.hasAttribute('data-brevess-filter-added'))styles.push({node,key:'display',before:'none',important:true,applied:node.style.display});
+      const order=node.getAttribute('data-brevess-filter-order');
+      if(node!==article && /^\d{1,6} \d{1,6}$/u.test(order||'')) {
+        const siblings=orders.get(node.parentNode)||new Map();
+        siblings.set(node,order.split(' ').map(Number));orders.set(node.parentNode,siblings);
+      }
+    }
+    filterViews.set(document,{styles,orders,enabled:null});
+  }
+  function applySavedArticleFilter(document,enabled) {
+    const view=filterViews.get(document);if(!view||view.enabled===enabled)return;
+    view.enabled=enabled;
+    for(const {node,key,before,important,applied} of view.styles) {
+      const value=enabled?applied:before;
+      if(value)node.style.setProperty(key,value,enabled||important?'important':'');
+      else node.style.removeProperty(key);
+    }
+    for(const [parent,siblings] of view.orders) {
+      const slots=[...parent.childNodes],index=enabled?1:0;
+      const sorted=slots.filter(node=>siblings.has(node)).sort((a,b)=>siblings.get(a)[index]-siblings.get(b)[index]);
+      let next=0;
+      slots.forEach((node,i)=>{const target=siblings.has(node)?sorted[next++]:node;
+        if(parent.childNodes[i]!==target)parent.insertBefore(target,parent.childNodes[i]||null);
+      });
+    }
+  }
   function mountSavedArticleHtml(document,html){
     // Treat even an imported snapshot as untrusted. Only inert reading nodes
     // enter the extension document; no source script, event or network resource.
@@ -66,25 +109,48 @@
         }else if(name==='href'||name==='xlink:href'){
           if(/^#[^\s]*$/.test(value))copy.setAttribute(attr.name,value);
           else if(tag==='a'&&/^https?:\/\//i.test(value)){copy.setAttribute('href',value);copy.setAttribute('target','_blank');copy.setAttribute('rel','noopener noreferrer');}
-        }else if(/^data-(?:counter|theme|color-mode|layout|component|section|figure|db-target-of|brevess-layout-slot|brevess-original-image|brevess-figure-id|brevess-image-index)$/.test(name)||
+        }else if(/^data-(?:counter|theme|color-mode|layout|component|section|figure|db-target-of|brevess-layout-slot|brevess-original-image|brevess-figure-id|brevess-image-index|brevess-paragraph|brevess-section|brevess-filter-style|brevess-filter-order|brevess-filter-added)$/.test(name)||
           /^(?:id|class|style|lang|dir|role|title|alt|width|height|colspan|rowspan|scope|open|hidden)$/.test(name)||
           /^aria-[a-z-]+$/.test(name)||svg&&/^(?:viewbox|d|fill|stroke|stroke-width|transform|x|y|x1|y1|x2|y2|cx|cy|r|rx|ry|points|offset|stop-color|clip-path|preserveaspectratio|xmlns)$/.test(name)||math&&/^(?:display|mathvariant|columnalign|rowspan|columnspan)$/.test(name))copy.setAttribute(attr.name,value);
       }
       for(const child of node.childNodes){const next=clone(child);if(next)copy.append(next);}
       return copy;
     };
-    const article = document.createElement('div');
+    const article = document.createElement('div'), canvas = document.createElement('div'), body = document.createElement('div');
+    canvas.dataset.brevessArchiveHtml='';body.dataset.brevessArchiveBody='';
+    for(const [target,source] of [[canvas,parsed.documentElement],[body,parsed.body]]) {
+      for(const name of ['class','lang','dir','style','data-brevess-filter-style']) {
+        if(source.hasAttribute(name))target.setAttribute(name,source.getAttribute(name));
+      }
+    }
     const scopeId = 'brevess-archive-' + crypto.randomUUID();
     article.id = scopeId;
     // Contain fixed-position descendants, clipping and the archive's stacking order.
     article.style.cssText = 'position:relative!important;isolation:isolate!important;contain:layout paint!important;z-index:0!important';
-    for (const name of ['class','lang','dir']) if (parsed.body.hasAttribute(name)) article.setAttribute(name,parsed.body.getAttribute(name));
-    for (const source of parsed.body.childNodes) { const copy=clone(source); if (copy) article.append(copy); }
-    document.body.replaceChildren(article);
+    for (const source of parsed.body.childNodes) { const copy=clone(source); if (copy) body.append(copy); }
+    article.append(canvas);canvas.append(body);document.body.replaceChildren(article);
+    registerSavedArticleFilter(document,article);
     for (const source of parsed.querySelectorAll('style')) {
       const sheet = new CSSStyleSheet();
       try {sheet.replaceSync(source.textContent);} catch { continue; }
-      const rules = Array.from(sheet.cssRules).filter(rule => [1,4,12].includes(rule.type));
+      const fonts=[];
+      function mapRoots(rule) {
+        if(rule.type===1) {
+          // In @scope the original html/body ancestors are represented by the
+          // two archive wrappers. Leave attribute values and class names intact.
+          rule.selectorText=rule.selectorText.replace(/\[(?:\\.|[^\]\\])*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(^|[\s>+~(,])(:root|html|body)(?![\w-])/giu,
+            (match,start,name)=>name?(start||'')+(name.toLowerCase()==='body'?'[data-brevess-archive-body]':'[data-brevess-archive-html]'):match);
+        } else if(rule.cssRules)for(const child of rule.cssRules)mapRoots(child);
+      }
+      const rules = Array.from(sheet.cssRules).filter(rule=>{
+        if(rule.type===5) {
+          const src=rule.style.getPropertyValue('src');
+          if(/^url\(["']?data:(?:font\/[\w-]+|application\/(?:font-woff|x-font-[\w-]+));base64,[\da-z+/]+=*["']?\)(?:\s*format\([^()]*\))?$/iu.test(src))fonts.push(rule.cssText);
+        }
+        return [1,4,12].includes(rule.type);
+      });
+      for(const rule of rules)mapRoots(rule);
+      if(fonts.length){const style=document.createElement('style');style.dataset.savedArticleStyle='';style.textContent=fonts.join('\n');document.head.append(style);}
       if (!rules.length) continue;
       const style = document.createElement('style'); style.dataset.savedArticleStyle='';
       // Serialize parsed rules before wrapping. Source text cannot close the scope.
@@ -93,7 +159,7 @@
     }
     const responsive=document.createElement('style');
     responsive.dataset.savedArticleLayout='';
-    responsive.textContent='html,body{max-width:100%!important;min-width:0!important}main,article,[role="main"]{box-sizing:border-box!important;min-width:0!important;max-width:100%!important}img{max-width:100%;height:auto}';
+    responsive.textContent='body{margin:0}html[data-sci-reader-single-column="true"] :is(main,article,[role="main"]){box-sizing:border-box!important;min-width:0!important;max-width:100%!important}html[data-sci-reader-single-column="true"] img{max-width:100%;height:auto}';
     document.head.append(responsive);
     return parsed.title;
   }
@@ -123,25 +189,40 @@
   }
   function bindSavedArticleDom(document,snapshot){
     const normalize=value=>String(value||'').normalize('NFKC').replace(/\s+/gu,' ').trim();
+    const byMarker = name => {
+      const rows = new Map();
+      for (const el of document.querySelectorAll('[' + name + ']')) {
+        const id = el.getAttribute(name);
+        rows.set(id, rows.has(id) ? null : el);
+      }
+      return rows;
+    };
+    const markedParagraphs = byMarker('data-brevess-paragraph'), markedSections = byMarker('data-brevess-section');
     const candidates=new Map();
     for(const element of document.querySelectorAll('p,li,figcaption,h1,h2,h3,h4,h5,h6,td,blockquote')){
       const key=normalize(element.textContent);if(!key)continue;
       if(!candidates.has(key))candidates.set(key,[]);candidates.get(key).push(element);
     }
+    const reserved=new Set([...markedParagraphs.values()].filter(Boolean)),claimed=new Set();
     const paragraphs=(snapshot.paragraphs||[]).map(record=>{
-      let element=record.elementId?document.getElementById(record.elementId):null;
-      if(!element)element=candidates.get(normalize(record.text))?.shift()||null;
-      if(element){element.dataset.sciLlmParagraphId=record.paragraphId;element.dataset.sciManualBlockId=record.paragraphId;}
+      let element=markedParagraphs.get(record.paragraphId) ||
+        (record.elementId ? document.getElementById(record.elementId) : null);
+      if(!element||claimed.has(element)){
+        const matches=candidates.get(normalize(record.text))||[];
+        while(matches.length&&(reserved.has(matches[0])||claimed.has(matches[0])))matches.shift();
+        element=matches.shift()||null;
+      }
+      if(element){claimed.add(element);element.dataset.sciLlmParagraphId=record.paragraphId;element.dataset.sciManualBlockId=record.paragraphId;}
       return {...record,anchor:{...(record.anchor||{}),paragraphId:record.paragraphId}};
     });
     const nodes=(items)=>(items||[]).map(node=>{
-      const element=document.getElementById(node.sourceKey||node.sectionId)||candidates.get(normalize(node.title))?.[0]||null;
+      const element=markedSections.get(node.sectionId)||document.getElementById(node.sourceKey||node.sectionId)||candidates.get(normalize(node.title))?.[0]||null;
       if(element)element.dataset.sciSectionId=node.sectionId;
-      return {...node,anchor:{...(node.anchor||{}),...(element?.id?{domId:element.id}:{}),headingText:node.title},children:nodes(node.children)};
+      return {...node,anchor:{...(node.anchor||{}),...(element ? {dataSelector:'[data-sci-section-id="' + CSS.escape(node.sectionId) + '"]'} : {}),...(element?.id?{domId:element.id}:{}),headingText:node.title},children:nodes(node.children)};
     });
     return {title:snapshot.title,url:snapshot.url,documentId:snapshot.documentId,documentHash:snapshot.documentHash,
       publisherFamily:snapshot.publisherFamily,diagnostics:snapshot.diagnostics,paragraphs,nodes:nodes(snapshot.nodes),revision:Math.max(1,Number(snapshot.revision)||1),
       adapterId:'saved-article',typedRecords:paragraphs};
   }
-  return{createSavedReaderOwnerGuard,assertSavedReaderMessage,mountSavedArticleHtml,bindSavedArticleDom,restoreSavedCaptionRecords};
+  return{createSavedReaderOwnerGuard,assertSavedReaderMessage,mountSavedArticleHtml,applySavedArticleFilter,bindSavedArticleDom,restoreSavedCaptionRecords};
 });

@@ -598,6 +598,7 @@
         return { sourceKey: entry.sourceKey, sourceText: entry.sourceText, translatedText: entry.translatedText,
           sourceStart: 0, sourceEnd: entry.sourceEnd, sourceLanguage: 'en', targetLanguage: 'zh',
           engineSignature: message.engineSignature, confirmed: true, manuallyEdited: entry.manuallyEdited === true,
+          ...(entry.localEngine === 'browser' ? {localEngine:'browser'} : {}),
           ...(scientificContext.length ? {scientificContext} : {}) };
       });
     }

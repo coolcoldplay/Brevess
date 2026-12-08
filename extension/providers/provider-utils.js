@@ -1086,8 +1086,12 @@
       return { type, visibility: 'public', text: bounded };
     };
     return item => {
+      if (item.kind === 'public_reasoning') {
+        const text = clean(item.text);
+        if (!text) return null;
+        return { type: 'public_reasoning_delta', visibility: 'public', text };
+      }
       if (sealed) return null;
-      if (item.kind === 'public_reasoning') return emit('public_reasoning_delta', clean(item.text));
       const data = item.data;
       if (typeof data.item_id !== 'string' || !data.item_id || data.item_id.length > 160 ||
           !Number.isSafeInteger(data.output_index) || data.output_index < 0 ||

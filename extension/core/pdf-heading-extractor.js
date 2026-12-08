@@ -212,16 +212,19 @@
         adjacentTitleRow(before, rect) && adjacentTitleRow(rect, next.rect);
       const sameStyle = previous && ((styled && line.fontName === previous.fontName) || symbolBridge) &&
         Math.abs(fontSize - (Number(previous.fontSize) || 0)) <= Math.max(0.2, fontSize * 0.05);
-      // A raised ionic charge can be a separate PDF text run between two
-      // lines of the same heading. Preserve the surrounding font and baseline.
+      // Scientific super/subscripts can be smaller PDF text runs beside a
+      // heading. Use their baseline and keep the original evidence range.
       const baseSize = Number(previous?.fontSize) || 0;
-      const raisedCharge = validRect(before) && validRect(rect) && baseSize > 0 &&
+      const glyphs = line.text.trim();
+      const scriptRun = validRect(before) && validRect(rect) && baseSize > 0 &&
         fontSize >= baseSize * 0.4 && fontSize <= baseSize * 0.85 &&
-        /^[0-9]{0,3}[+−-]$/u.test(line.text.trim()) && /\p{L}$/u.test(previous.text.trim()) &&
-        Math.abs(rect.left - before.right) <= baseSize * 0.22 &&
-        rect.top <= before.top + baseSize * 0.25 && rect.bottom >= before.top &&
-        rect.bottom < before.bottom - baseSize * 0.12;
-      let adjacent = raisedCharge;
+        /^(?:[0-9]{1,3}[+−-]?|[+−-])$/u.test(glyphs) && /[\p{L}\p{N})]$/u.test(previous.text.trim()) &&
+        Math.abs(rect.left - before.right) <= baseSize * 0.22;
+      const raised = scriptRun && rect.top <= before.top + baseSize * 0.25 &&
+        rect.bottom >= before.top && rect.bottom < before.bottom - baseSize * 0.12;
+      const lowered = scriptRun && rect.top > before.top + baseSize * 0.45 &&
+        rect.top < before.bottom && rect.bottom > before.bottom + baseSize * 0.08;
+      let adjacent = raised || lowered;
       if (sameStyle && validRect(before) && validRect(rect)) {
         const height = Math.min(before.bottom - before.top, rect.bottom - rect.top);
         const overlap = Math.min(before.bottom, rect.bottom) - Math.max(before.top, rect.top);
@@ -235,10 +238,11 @@
       if (adjacent && previous.captionMember === captionMembers.has(line) && previous.memberCount < 4 && canonical(combined).length <= 180 &&
           !isKnownSectionHeading(previous.text) && !/[.!?。！？]$/u.test(canonical(previous.text)) &&
           /^\s*$/u.test(page.text.slice(previous.end, line.start))) {
-        if (raisedCharge) {
-          const raised = [...line.text.trim()].map(char => char === '+' ? '⁺' :
-            char === '-' || char === '−' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(char)]).join('');
-          previous.displayTitle = (previous.displayTitle || canonical(previous.text)).trimEnd() + raised;
+        if (raised || lowered) {
+          const signs = lowered ? '₊₋' : '⁺⁻', digits = lowered ? '₀₁₂₃₄₅₆₇₈₉' : '⁰¹²³⁴⁵⁶⁷⁸⁹';
+          const script = [...glyphs].map(char => char === '+' ? signs[0] :
+            char === '-' || char === '−' ? signs[1] : digits[Number(char)]).join('');
+          previous.displayTitle = (previous.displayTitle || previous.text.replace(/\s+/gu,' ')).trimEnd() + script;
         } else if (previous.displayTitle) {
           previous.displayTitle += page.text.slice(previous.end, line.end).replace(/\s+/gu, ' ');
         }
@@ -248,7 +252,7 @@
           top: Math.min(previous.rect.top, rect.top), right: Math.max(previous.rect.right, rect.right),
           bottom: Math.max(previous.rect.bottom, rect.bottom) };
         previous.quadPoints = null;
-        previous.lastRect = raisedCharge ? {...before, right: Math.max(before.right, rect.right)} : rect;
+        previous.lastRect = raised || lowered ? {...before, right: Math.max(before.right, rect.right)} : rect;
         previous.memberCount += 1;
       } else output.push({ ...line, memberCount: 1, lastRect: rect, captionMember: captionMembers.has(line) });
     }
@@ -454,12 +458,14 @@
         ? outline.pageNumber : null;
       const page = pageMap.get(pageNumber);
       const title = canonical(outline?.title);
+      const displayTitle = String(outline?.displayTitle || outline?.title || '').normalize('NFC').replace(/\s+/gu,' ').trim();
       const rawOutlineLevel = Number(outline?.level);
       const outlineLevel = Number.isSafeInteger(rawOutlineLevel) && rawOutlineLevel > 0
         ? rawOutlineLevel : 1;
       while (outlineParents.length && outlineParents.at(-1).level >= outlineLevel) outlineParents.pop();
       const structure = { outlineId: `pdf-outline:${documentHash}:${outlineEntries.length}`,
         parentOutlineId: outlineParents.at(-1)?.outlineId || null, title,
+        ...(displayTitle !== title && canonical(displayTitle) === title ? { displayTitle } : {}),
         outlinePath: Array.isArray(outline?.outlinePath) ? [...outline.outlinePath] : null,
         targetLeft: typeof outline?.targetLeft === 'number' && Number.isFinite(outline.targetLeft)
           ? outline.targetLeft : null,

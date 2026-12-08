@@ -155,7 +155,7 @@ function r16FigureMapContextForProof(context, supplied) {
         typeof event.text === 'string' && (event.type === 'public_reasoning_delta' ? event.text.length : event.text.trim())) {
       const text = event.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
       if (!text) return null;
-      return { kind: event.type === 'public_summary' ? 'summary' : 'public_reasoning', text: text.slice(0, 8192),
+      return { kind: event.type === 'public_summary' ? 'summary' : 'public_reasoning', text: event.type === 'public_reasoning_delta' ? text.slice(-8192).replace(/^[\uDC00-\uDFFF]/u, '') : text.slice(0, 8192),
         append: event.type === 'public_reasoning_delta', truncated: text.length > 8192 };
     }
     if (event.type === 'search_progress' && event.verification === 'provider_verified' &&
@@ -179,17 +179,25 @@ function r16FigureMapContextForProof(context, supplied) {
         typeof item.text !== 'string' || !Number.isSafeInteger(item.sequence) || item.sequence < 1 ||
         item.sequence <= (state?.sequence || 0)) return state;
     const items = (state?.items || []).map(value => ({ ...value }));
-    const room = Math.max(0, 32768 - items.reduce((sum, value) => sum + value.text.length, 0));
-    const text = item.text.slice(0, Math.min(8192, room));
-    const last = items[items.length - 1];
-    const merge = item.append === true && last?.kind === item.kind;
-    const full = !merge && items.length >= 24;
-    if (text && !full) {
-      if (merge) last.text += text;
-      else items.push({ kind: item.kind, text });
+    const text = item.text.slice(-8192).replace(/^[\uDC00-\uDFFF]/u, '');
+    const last = items.at(-1);
+    if (item.append === true && last?.kind === item.kind) last.text += text;
+    else if (text) items.push({ kind: item.kind, text });
+    let truncated = Boolean(state?.truncated || item.truncated || item.text.length > text.length);
+    if (items.length > 24) {
+      items.splice(0, items.length - 24);
+      truncated = true;
     }
-    return { operationId, sequence: item.sequence, items, sealed: false,
-      truncated: state?.truncated === true || item.truncated === true || item.text.length > text.length || full };
+    let excess = items.reduce((sum, entry) => sum + entry.text.length, 0) - 32768;
+    while (excess > 0) {
+      truncated = true;
+      if (items[0].text.length > excess) {
+        items[0].text = items[0].text.slice(excess).replace(/^[\uDC00-\uDFFF]/u, '');
+        break;
+      }
+      excess -= items.shift().text.length;
+    }
+    return { operationId, sequence: item.sequence, items, sealed: false, truncated };
   }
   const MERMAID_LABEL_LINE_BREAK_INSTRUCTION = 'Inside Mermaid flowchart/graph labels, use quoted traditional labels with <br/> for line breaks, or Markdown string labels with real newlines. Do not emit literal \\n as a label line break. Preserve deliberate backslashes in code, paths and exact quoted evidence; do not change source quotes to fit a diagram.';
   const ARTICLE_TABLE_EVIDENCE_INSTRUCTION = 'Every article-factual table data row must include its own [[marker]] citation to the supplied supporting evidence in a displayed column. A citation in the introduction, header, another row or an overflow column does not cite that row. Do not place citation markers inside code spans. For publication-metadata tables only, use explicit Author, Affiliation, Corresponding author and optional Source columns (or their Chinese equivalents); copy names and affiliations from the same supplied author record, report only the supplied correspondence status, and cite publication_metadata.sourceUrl in each row. A metadata URL never substitutes for evidence about experimental tools or purposes.';
@@ -1756,7 +1764,7 @@ function r16FigureMapContextForProof(context, supplied) {
     if(input)input={...input,allowAgentQuestions:['codex-local','deepseek-harness'].includes(profile.providerId) && !input.selectionEvidence && !input.webSearch?.enabled && (input.readerChoices?.length||0)<36};
     const adapter = options.adapter;
     let processSequence = 0;
-    const report = event => {
+    const publish = event => {
       try {
         const process = normalizeArticleChatProcess(event.publicProcessEvent || event);
         const { publicProcessEvent, ...publicEvent } = event;
@@ -1769,6 +1777,32 @@ function r16FigureMapContextForProof(context, supplied) {
       } catch {
         // Progress listeners must not affect chat generation.
       }
+    };
+    // The side panel receives cross-context messages. Publish accumulated deltas at
+    // display cadence and flush them before the next stage or terminal event.
+    let pending = null, timer = null;
+    const flush = () => {
+      clearTimeout(timer);
+      timer = null;
+      const value = pending;
+      pending = null;
+      if (value) publish(value);
+    };
+    const report = event => {
+      const delta = event.publicProcessEvent;
+      const preview = event.phase === 'chat_answer_preview';
+      if (preview || delta?.type === 'public_reasoning_delta' && delta.visibility === 'public') {
+        if (pending && pending.phase !== event.phase) flush();
+        if (preview) pending = event;
+        else {
+          if (pending && pending.publicProcessEvent.text.length + delta.text.length > 8192) flush();
+          pending = { ...event, publicProcessEvent: { ...delta, text: (pending?.publicProcessEvent.text || '') + delta.text } };
+        }
+        if (timer === null) timer = setTimeout(flush, 65);
+        return;
+      }
+      flush();
+      publish(event);
     };
     if (!input || !adapter || (!input.webSearch?.enabled &&
         typeof adapter.generateTextStream !== 'function')) {

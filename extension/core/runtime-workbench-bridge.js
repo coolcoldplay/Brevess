@@ -5,7 +5,7 @@
   const OWNER_PROOF = 'RESEARCH_WORKBENCH_OWNER_PROOF';
   const fault = code => Object.assign(new Error(code),{code});
   // Options, the action popup and the library link all use this entry route.
-  const validWorkbenchFragment = hash => !hash || hash === '#library';
+  const validWorkbenchFragment = hash => !hash || hash === '#library' || hash === '#radar';
   function validMcpBridgeQuery(url) {
     const allowed = new Set(['mcpServer', 'mcpToken', 'mcpBridge']);
     const entries = [...url.searchParams.entries()];
