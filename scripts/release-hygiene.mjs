@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 // Build-time only. Never copy this auditor or its synthetic test inputs into the extension.
 // Findings contain file names and rule IDs, never the possibly sensitive matched value.
 const developmentPath = /(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|testdata|test-results|playwright-report|coverage|outputs?|tmp|qa-artifacts|browser-profile|screenshots|recordings|logs|\.git|\.codex|\.idea|\.vscode|node_modules|__MACOSX)(?:\/|$)|(?:^|\/)(?:\.DS_Store|Thumbs\.db|\.env(?:\..*)?|auth\.json|credentials\.json|cookies(?:\.json|\.txt)?|Login Data|Local State)$|\.(?:test|spec)\.[cm]?js$|\.(?:log|har|map|pem|key|sqlite|sqlite3|db|bak)$/i;
@@ -12,6 +16,22 @@ const contentRules = [
 // New contact addresses require an explicit review instead of silently shipping them.
 const publicContacts = new Set(['brevess0729@163.com']);
 
+// Check runtime code, prompts, stylesheets and serialized defaults regardless of their folder.
+const pubmedBlue = /#20558a(?:ff)?\b|\b32(?:\s*,\s*|\s+)85(?:\s*,\s*|\s+)138\b/i;
+const examplePink = /#(?:ffc0cb(?:ff)?|ffb6c1|ff69b4|ff1493)\b|\b255(?:\s*,\s*|\s+)192(?:\s*,\s*|\s+)203\b|\b(?:pink|lightpink|hotpink|deeppink)\b|粉(?:红|色)|变粉/i;
+const pinkValue = String.raw`(?:#(?:ffc0cb(?:ff)?|ffb6c1|ff69b4|ff1493)\b|(?:light|hot|deep)?pink\b|rgba?\(\s*255(?:\s*,\s*|\s+)192(?:\s*,\s*|\s+)203\b)`;
+const assignedPink = new RegExp(String.raw`(?:\b(?:background(?:-?color)?|color|fill|stroke|border(?:-?color)?)["']?\s*[:=,]\s*["']?|\.cssText\s*=\s*["'][^"']{0,80}:\s*)` + pinkValue, 'i');
+function containsPersonalDisplayExample(name, source) {
+  if (!/\.(?:[cm]?js|json|css|html?|txt|md|usercss)$/i.test(name)) return false;
+  if (/pubmed[^/]*(?:pink|变粉)|(?:pink|变粉)[^/]*pubmed/i.test(name)) return true;
+  if (!examplePink.test(source)) return false;
+  if (pubmedBlue.test(source) && (/(?:^|\/)web-filters-general\//.test(name) ||
+      /replaceColor|\bfrom["']?\s*:|\bpubmed\b/i.test(source))) return true;
+  const pubmedTarget = /pubmed/i.test(name) || /\bpubmed\b/i.test(source);
+  return pubmedTarget && (assignedPink.test(source) ||
+    /PubMed[^\n]{0,90}(?:变粉|改成粉|to pink)|(?:变粉|改成粉|turn pink)[^\n]{0,60}PubMed/i.test(source));
+}
+
 export function auditReleaseFile(name, bytes) {
   const findings = [];
   if (developmentPath.test(name)) findings.push({ path: name, rule: 'NON_RUNTIME_OR_PRIVATE_FILE' });
@@ -20,14 +40,7 @@ export function auditReleaseFile(name, bytes) {
   for (const [rule, pattern] of contentRules) {
     if (pattern.test(source)) findings.push({ path: name, rule });
   }
-  // Keep the developer's personal PubMed recoloring example out of shipped filters and prompts.
-  if (/(?:^|\/)web-filters-general\//.test(name)) {
-    const pubmedBlue = /#20558a\b|\b32\s*,\s*85\s*,\s*138\b/i;
-    const testPink = /#ffc0cb\b|\b255\s*,\s*192\s*,\s*203\b|\bpink\b|粉[红色]/i;
-    if (testPink.test(source) && (pubmedBlue.test(source) || /PubMed[^\n]{0,90}(?:变粉|改成粉|to pink)/i.test(source))) {
-      findings.push({ path: name, rule: 'PERSONAL_DISPLAY_EXAMPLE' });
-    }
-  }
+  if (containsPersonalDisplayExample(name, source)) findings.push({ path: name, rule: 'PERSONAL_DISPLAY_EXAMPLE' });
   const legalAttribution = /^(?:vendor\/|licenses\/|LICENSE$|THIRD_PARTY_NOTICES\.md$)/.test(name);
   if (!legalAttribution && [...source.matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)]
     .some(match => !publicContacts.has(match[0].toLowerCase()))) {
@@ -38,4 +51,24 @@ export function auditReleaseFile(name, bytes) {
 
 export function auditReleaseHygiene(files) {
   return [...files].flatMap(([name, bytes]) => auditReleaseFile(name, bytes));
+}
+
+// The Edge packager uses the OS ZIP implementation. Verify its expanded upload bytes
+// with the same content rules used by the portable ZIP and Chrome store verifiers.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [flag, root, ...extra] = process.argv.slice(2);
+  if (flag !== '--directory' || !root || extra.length) throw new Error('Expected --directory STAGED_EXTENSION');
+  function verifyDirectory(directory, relative = '') {
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+      const name = relative ? relative + '/' + entry.name : entry.name;
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) verifyDirectory(absolute, name);
+      else {
+        if (!entry.isFile()) throw new Error('Unexpected package entry: ' + name);
+        const findings = auditReleaseFile(name, fs.readFileSync(absolute));
+        if (findings.length) throw new Error(name + ': ' + findings.map(f => f.rule).join(', '));
+      }
+    }
+  }
+  verifyDirectory(root);
 }

@@ -148,11 +148,34 @@
   });
 
   if (toolbar && toolbarReveal) {
+    const viewport = window.visualViewport;
+    if (viewport) {
+      // Fixed positioning follows the layout viewport. Only the reader controls
+      // follow the panned visual viewport and counter the browser's pinch scale.
+      const syncViewport = () => {
+        const { offsetLeft, offsetTop, width, scale } = viewport;
+        if (!(width > 0 && scale > 0)) return;
+        for (const control of [toolbar, toolbarReveal]) {
+          control.style.setProperty('--pdf-toolbar-view-x', offsetLeft + 'px');
+          control.style.setProperty('--pdf-toolbar-view-y', offsetTop + 'px');
+          control.style.setProperty('--pdf-toolbar-view-width', width * scale + 'px');
+          control.style.setProperty('--pdf-toolbar-view-inverse', String(1 / scale));
+        }
+      };
+      viewport.addEventListener('resize', syncViewport, { passive: true });
+      viewport.addEventListener('scroll', syncViewport, { passive: true });
+      syncViewport();
+    }
+    function revealOnPointer() {
+      toolbarPointerInside = true;
+      setToolbarVisible(true);
+    }
+    // After Escape or a window blur the pointer can still be inside the edge.
+    toolbarReveal.addEventListener('pointermove', () => {
+      if (!body.hasAttribute('data-pdf-toolbar-visible')) revealOnPointer();
+    });
     for (const surface of [toolbar, toolbarReveal]) {
-      surface.addEventListener('pointerenter', () => {
-        toolbarPointerInside = true;
-        setToolbarVisible(true);
-      });
+      surface.addEventListener('pointerenter', revealOnPointer);
       surface.addEventListener('pointerleave', () => {
         toolbarPointerInside = false;
         settleToolbar();

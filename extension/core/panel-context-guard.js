@@ -30,9 +30,26 @@
     };
   }
 
+  function selectedWebFigureIdentity(snapshot, ids) {
+    if (!snapshot?.documentId || !snapshot.title || !/^https?:\/\//i.test(snapshot.url) ||
+        snapshot.documentGeneration != null || !Array.isArray(ids) || !ids.length) return '';
+    const byId = new Map();
+    for (const figure of snapshot.figures?.figures || []) {
+      byId.set(figure.figureId, byId.has(figure.figureId) ? null : figure);
+    }
+    const selection = [];
+    for (const id of ids) {
+      const figure = byId.get(id);
+      if (!figure?.caption) return '';
+      selection.push([id, figure.figureLabel, figure.sourceKind, figure.caption, figure.panelHints || [], figure.sourceUrl || '']);
+    }
+    return JSON.stringify([snapshot.documentId, snapshot.url, snapshot.title, selection]);
+  }
+
   return {
     capturePanelContext,
     isCurrentPanelContext,
+    selectedWebFigureIdentity,
     guardPanelMutation
   };
 });

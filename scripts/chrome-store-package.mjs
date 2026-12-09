@@ -27,6 +27,31 @@ export function storeManifest(source) {
   return manifest;
 }
 
+export function stageUnpackedWorker(manifest, files) {
+  // Unpacked Chromium updates can reuse the previous worker and its imported
+  // scripts when the registration URL stays the same across reader revisions.
+  const candidate = /\bRC(\d+)$/i.exec(manifest.version_name || '');
+  if (candidate && manifest.version.split('.').length === 3) {
+    const build = Number(candidate[1]);
+    if (!Number.isInteger(build) || build < 1 || build > 65535) throw new Error('Invalid Chrome release candidate build number');
+    manifest.version += '.' + build;
+  }
+  const activate = [
+    "self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));",
+    "self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));",
+    ''
+  ].join('\n');
+  const scripts = [...files.keys()].filter(name => /\.m?js$/.test(name)).sort();
+  const fingerprint = createHash('sha256').update(activate);
+  for (const name of scripts) fingerprint.update(name).update('\0').update(sha256(files.get(name)));
+  const worker = manifest.background.service_worker;
+  const entry = path.posix.join(path.posix.dirname(worker), 'background-' + fingerprint.digest('hex').slice(0, 20) + '.js');
+  // Run the real entry here so a reload cannot import a cached copy of the
+  // preceding background.js while existing extension tabs remain open.
+  files.set(entry, Buffer.concat([Buffer.from(activate), files.get(worker)]));
+  manifest.background.service_worker = entry;
+}
+
 const crcTable = Array.from({ length: 256 }, (_, value) => {
   for (let k = 0; k < 8; k++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
   return value >>> 0;

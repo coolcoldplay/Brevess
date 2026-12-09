@@ -88,6 +88,7 @@
 
     let scale = normalizeScale(safeOptions.initialScale, DEFAULT_SCALE);
     let fitWidthMode = false;
+    let fittedWidth = 0;
 
     return Object.freeze({
       getScale() {
@@ -110,13 +111,17 @@
           ? suppliedPadding : 32;
         if (pageWidth === null || pageWidth <= 0 ||
             containerWidth === null || containerWidth <= padding) return scale;
-        scale = Math.min(maxScale, Math.max(minScale, (containerWidth - padding) / pageWidth));
+        fittedWidth = containerWidth - padding;
+        scale = Math.min(maxScale, fittedWidth / pageWidth);
         fitWidthMode = true;
         return scale;
       },
 
       isFitWidth() {
         return fitWidthMode;
+      },
+      scaleForPage(pageWidth) {
+        return fitWidthMode && pageWidth > 0 ? Math.min(maxScale, fittedWidth / pageWidth) : scale;
       },
 
       pageWindow(input = {}) {

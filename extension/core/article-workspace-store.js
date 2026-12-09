@@ -1298,6 +1298,12 @@
       });
     }
 
+    async function getTurn(value, turnId) {
+      const key = turnKey(value, turnId);
+      return run(WORKSPACE_TURN_STORE_NAME, 'readonly', transaction =>
+        request(transaction.objectStore(WORKSPACE_TURN_STORE_NAME).get(key)));
+    }
+
     async function pageTurns(value, options = {}) {
       const id = workspaceId(value);
       const limit = Math.max(1, Math.min(MAX_PAGE_SIZE, Number(options.limit) || 100));
@@ -1558,6 +1564,7 @@
       deleteAsset,
       deleteSelectedData,
       appendTurn,
+      getTurn,
       updateTurn,
       pageTurns,
       readChatRestoreSnapshot,

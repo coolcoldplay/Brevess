@@ -85,7 +85,7 @@
       if ((await translationState(target))?.success) return;
       await chromeApi.scripting.insertCSS({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] }, files: ['bilingual-translation.css'] });
       await chromeApi.scripting.executeScript({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] }, files: [
-        'core/translation-source.js', 'core/translation-checkpoint.js', 'core/translation-glossary.js', 'core/local-translator.js',
+        'core/translation-source.js', 'core/translation-checkpoint.js', 'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
         'core/bilingual-translation-controller.js', 'bilingual-translation-content.js'
       ] });
       await frameFor(target.tabId, target.frame.documentId, target.frame.url);

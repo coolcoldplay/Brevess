@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { chromeFiles, storeManifest, auditPackage, createZip, readZip, sha256 } from './chrome-store-package.mjs';
+import { chromeFiles, storeManifest, stageUnpackedWorker, auditPackage, createZip, readZip, sha256 } from './chrome-store-package.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -15,6 +15,7 @@ const sourceManifest = JSON.parse(fs.readFileSync(projectFile('manifest.json')))
 if (!sourceManifest.key) throw new Error('Public unpacked builds require the existing public extension key');
 const manifest = { ...storeManifest(sourceManifest), version_name: sourceManifest.version_name, key: sourceManifest.key };
 const files = new Map(chromeFiles(root).map(f => [f.path, fs.readFileSync(projectFile(f.source))]));
+stageUnpackedWorker(manifest, files);
 files.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
 // Reuse the strict browser/dependency/credential audit. Only the public identity
 // key differs from the store manifest; it is not a private signing key.

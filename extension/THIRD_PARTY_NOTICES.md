@@ -128,6 +128,9 @@ publishers. These files are not included in the Microsoft Edge extension ZIP.
 
 ## External-code provenance
 
+Journal Club PowerPoint export uses the bundled PptxGenJS 4.0.1 browser distribution with JSZip.
+Their license texts are included in [vendor/pptxgenjs](vendor/pptxgenjs/).
+
 The following deterministic modules include code adapted from
 [`yilewang/llm-for-zotero`](https://github.com/yilewang/llm-for-zotero):
 

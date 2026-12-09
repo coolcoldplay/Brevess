@@ -478,31 +478,6 @@ body[data-ui-surface] input:is([type="checkbox"], [type="radio"], [type="range"]
 
 /* Reading and notification chrome; source/category colors and status markers
    remain meaningful, so only their enclosing geometry is made square. */
-/* Global task notice only: keep lifecycle/visibility in the existing controller.
-   Figure progress uses the success channel too; its existing busy flag keeps
-   that notice neutral until work ends. Warning/error accents retain priority. */
-[data-ui-surface="sidebar"] .side-panel-global-status {
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--swiss-line);
-  border-inline-start: 3px solid var(--bv-line-strong, var(--swiss-ink));
-  border-radius: 0;
-  background: var(--swiss-soft);
-  color: var(--swiss-ink);
-  box-shadow: none;
-  font-size: 12px;
-  line-height: 1.5;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  animation: none;
-}
-[data-ui-surface="sidebar"] .side-panel-global-status.success { border-inline-start-color: var(--bv-green, #37664c); }
-[data-ui-surface="sidebar"] .side-panel-global-status.warning { border-inline-start-color: var(--bv-amber, #896018); }
-[data-ui-surface="sidebar"] .side-panel-global-status.error { border-inline-start-color: var(--bv-red, #9d2f28); }
-[data-ui-surface="sidebar"]:has(#analyzeFiguresFromFigures[aria-busy="true"]) .side-panel-global-status.success {
-  border-inline-start-color: var(--bv-line-strong, var(--swiss-ink));
-}
 [data-ui-surface="sidebar"] :is(
   .workspace-paragraph-list, .workspace-distribution-occurrences,
   .workspace-pdf-native-baseline, .article-chat-answer-block,

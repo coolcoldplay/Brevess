@@ -177,7 +177,9 @@
         rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0 ||
         rect.x + rect.width > 1.00001 || rect.y + rect.height > 1.00001) throw Error('PDF_PANEL_BOUNDS_INVALID');
     const width = rect.width * viewport.width, height = rect.height * viewport.height;
-    const scale = Math.min(5, Math.max(96,Math.min(1600,Number(edge)||1200))/Math.max(width,height));
+    const forSlides = edge === 'journal-club';
+    const preservePng = forSlides || edge === 'journal-scan';
+    const scale = edge === 'journal-scan' ? Math.min(5,1600/Math.max(width,height)) : forSlides ? Math.min(600/72,8192/Math.max(width,height),Math.sqrt(24000000/(width*height))) : Math.min(5, Math.max(96,Math.min(1600,Number(edge)||1200))/Math.max(width,height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1,Math.ceil(width*scale));
     canvas.height = Math.max(1,Math.ceil(height*scale));
@@ -191,9 +193,9 @@
       await task.promise;
       paintMask(canvas.getContext('2d'),mask,canvas.width,canvas.height);
       let dataUrl = thumbnail ? canvas.toDataURL('image/jpeg',.82) : canvas.toDataURL('image/png');
-      if (dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.88);
-      if (dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.68);
-      if (dataUrl.length > 2.6e6) throw Error('PDF_PANEL_IMAGE_TOO_LARGE');
+      if (!preservePng && dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.88);
+      if (!preservePng && dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.68);
+      if (!preservePng && dataUrl.length > 2.6e6) throw Error('PDF_PANEL_IMAGE_TOO_LARGE');
       return {dataUrl,mediaType:dataUrl.slice(5,dataUrl.indexOf(';')),width:canvas.width,height:canvas.height};
     } finally {
       signal?.removeEventListener('abort',abort);

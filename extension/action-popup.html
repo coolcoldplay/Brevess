@@ -37,7 +37,7 @@
     <section class="page-tools" aria-label="网页工具">
       <div class="page-tools__row"><label for="toolSelection">划句弹窗</label><input id="toolSelection" type="checkbox" role="switch" disabled></div>
       <div class="page-tools__row"><label for="toolSemantic">语义检索 <kbd id="semanticShortcut">J</kbd></label><button id="openPageSearch" class="page-tools__icon" type="button" aria-label="打开页面语义检索" title="打开页面语义检索" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button><input id="toolSemantic" type="checkbox" role="switch" disabled></div>
-      <div class="page-tools__row"><label for="toolTranslation">整页翻译</label><button id="translatePage" class="page-tools__icon" type="button" aria-label="翻译当前页" title="翻译当前页" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 6 5 9 10 11M13 5c-1 6-5 9-10 11M14 21l4-11 4 11M15.5 17h5"/></svg></button><input id="toolTranslation" type="checkbox" role="switch" disabled></div>
+      <div class="page-tools__row"><button id="translatePage" class="page-tools__translate" type="button" aria-label="翻译当前页" title="翻译当前页" disabled><span>整页翻译</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 6 5 9 10 11M13 5c-1 6-5 9-10 11M14 21l4-11 4 11M15.5 17h5"/></svg></button><input id="toolTranslation" aria-label="启用整页翻译工具" title="启用整页翻译工具" type="checkbox" role="switch" disabled></div>
       <p id="pageToolsStatus" class="page-tools__hint" role="status" aria-live="polite" hidden></p>
       <ol id="safariLocalOutline" aria-label="译文大纲" hidden></ol>
     </section>

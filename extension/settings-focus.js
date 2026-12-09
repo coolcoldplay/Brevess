@@ -131,6 +131,7 @@ Panel 追问	Panel follow-ups
     ['privacy', '隐私与权限', 'shield'], ['shortcuts', '通用', 'gear']
   ];
   const pageCopy = {
+    'quick-setup': ['快速配置'],
     models: ['模型与连接'],
     reading: ['阅读与高亮'],
     voice: ['语音朗读'],
@@ -201,7 +202,9 @@ Panel 追问	Panel follow-ups
     input.setAttribute('aria-controls', 'focus-search-results'); searchBox.append(input); oldRail.append(searchBox);
     const results = element('div', 'focus-search-results'); results.id = 'focus-search-results'; results.hidden = true; oldRail.append(results);
     const nav = element('nav', 'focus-nav'); nav.setAttribute('aria-label', '设置分类');
-    const quickSetup = button('', () => { void globalThis.BrevessQuickSetup?.open().catch(() => {}); });
+    const quickSetup = button('', () => {});
+    quickSetup.dataset.settingsNav = 'quick-setup';
+    page('quick-setup');
     quickSetup.innerHTML = icon('quick'); quickSetup.append(element('span', '', '快速配置'));
     quickSetup.id = 'openQuickSetup'; nav.append(quickSetup);
     for (const [id, label, name] of navigation) {
@@ -216,7 +219,7 @@ Panel 追问	Panel follow-ups
     }
     oldRail.append(foot);
     // Keep legacy deep links and all original control IDs, while exposing one clear navigation.
-    const select = $('settingsMobilePage'); for (const [id, label] of navigation) if (![...select.options].some(o => o.value === id)) select.add(new Option(label, id));
+    const select = $('settingsMobilePage'); select.add(new Option('快速配置', 'quick-setup'), 0); for (const [id, label] of navigation) if (![...select.options].some(o => o.value === id)) select.add(new Option(label, id));
     const title = document.querySelector('.page-header'); title.classList.add('focus-page-heading');
     const content = document.querySelector('.settings-content'); content.prepend(title);
     const language = element('section', 'focus-language-row'); language.append(element('strong', '', '界面语言'), header.querySelector('.language-switcher'));
@@ -386,6 +389,7 @@ Panel 追问	Panel follow-ups
   });
   function setupSearch(input, results) {
     const entries = [
+      ['快速配置', '保存位置 研究者身份 模型连接', 'quick-setup'],
       ['模型与连接', 'API Key 密钥 DeepSeek 服务商', 'models'],
       ['功能模型与 Token', '任务 推理 联网 上下文 预算', 'models', 'taskRoutingSettings'],
       ['语音朗读', 'TTS Kokoro DeepSeek 音色 语速', 'voice', 'ttsSettings'],

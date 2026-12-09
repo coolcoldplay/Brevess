@@ -242,8 +242,7 @@ workbenchButton.addEventListener('click', () => {
 
 async function initializeActionPopup() {
   if (safariLocalReader) return safariLocalReader.mount();
-  await globalThis.SciLLM?.bootstrapInterfaceLanguage?.();
-  await loadState();
+  await Promise.all([globalThis.SciLLM?.bootstrapInterfaceLanguage?.(), loadState()]);
 }
 
 document.getElementById('resumeQuickSetup').addEventListener('click', () => {

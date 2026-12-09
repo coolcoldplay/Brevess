@@ -439,6 +439,43 @@
   document.addEventListener('brevess:pdf-panel-renderer-ready',() => prepare());
   document.addEventListener('brevess:pdf-source-changing',dispose);
   addEventListener('pagehide',dispose,{once:true});
-  globalThis.__brevessPdfPanels = {open,lookup,picture,preview,artworkAnchor,galleryReader,correctedArtwork,
+  async function journalSources(figure, report = () => {}) {
+    report('读取 PDF 原页及分图位置');
+    const owner=identity(), rows=await rowsFor(owner,figure.figureId)||[];
+    const located=rows.filter(row=>!row.unlocated);
+    const sources=[];
+    for (const row of located) {
+      const frame=fullRect(row);
+      let panels=row.panels.map(p=>({...p,pageRect:p.rect,rect:store.relative(p.rect,frame)}));
+      const expected=(figure.panelHints||[]).map(p=>String(p).toUpperCase());
+      // Cross-check uncertain automatic PDF segmentation on the original
+      // artwork alone. A page containing several Figures is never a substitute.
+      if (located.length===1 && expected.length>1 && !panels.some(p=>p.method==='manual') &&
+          expected.some(label=>!panels.some(p=>String(p.label).toUpperCase()===label && !p.needsReview && !p.ambiguous))) {
+        report('重新渲染原图，核对分图边界');
+        const image=await renderArtwork(owner,row,frame,'journal-scan');
+        const worker=new Worker(chrome.runtime.getURL('core/web-panel-worker.js'));
+        try {
+          const detected=await new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>reject(Error('PDF 分图核对超时')),25000);
+            worker.onmessage=e=>{clearTimeout(timer);resolve(e.data.panels||[]);};
+            worker.onerror=e=>{clearTimeout(timer);reject(Error(e.message));};
+            worker.postMessage({raster:image.dataUrl,expected,direct:'',sourceWidth:image.width,sourceHeight:image.height});
+          });
+          current(owner);
+          if (detected.length===expected.length && expected.every(label=>detected.some(p=>p.label===label && !p.needsReview))) {
+            panels=detected.map(p=>({...p,pageRect:{x:frame.x+p.rect.x*frame.width,y:frame.y+p.rect.y*frame.height,
+              width:p.rect.width*frame.width,height:p.rect.height*frame.height}}));
+          }
+        } catch(error) {current(owner);}
+        finally {worker.terminate();}
+      }
+      sources.push({aspect:frame.width*row.pageSize[0]/(frame.height*row.pageSize[1]),panels,
+        wholeVerified:rows.length===1 && !panels.length && !figure.panelHints?.length,
+        render:p=>renderArtwork(owner,row,p.pageRect||frame,'journal-club',p.mask)});
+    }
+    return {sources};
+  }
+  globalThis.__brevessPdfPanels = {journalSources,open,lookup,picture,preview,artworkAnchor,galleryReader,correctedArtwork,
     preparationStatus: () => session?.status};
 })();

@@ -1392,7 +1392,7 @@
       'Use numbered lists only for an ordered sequence; use bullets otherwise and indent subordinate points. ' +
       'Keep conditions, negation, comparisons, quantities and uncertainty attached to the claim they qualify. ' +
       'A single point may remain short prose; do not split or invent claims to fill a list. ' +
-      'At the end of each evidence-supported paragraph or list item in values[fieldId], append a parenthesized group of the exact supplied paragraphIds that directly support that particular paragraph or item, for example (paragraphId1,paragraphId2), replacing those placeholders with real supplied IDs. ' +
+      'At the end of each evidence-supported paragraph or list item in values[fieldId], append a parenthesized group containing only the exact supplied paragraph IDs that support that particular paragraph or item, separated by commas. Omit property names such as paragraphId= and paragraphIds:. ' +
       'Use at most 12 IDs in each group; if more directly supporting IDs are necessary, use adjacent groups. Never attach a field-wide source list to an unrelated paragraph. ' +
       'Return sources[fieldId] as the deduplicated union of those inline paragraphIds for that field. Every inline ID must belong both to the current article and to that field\'s sources. Never invent IDs, copy another field\'s sources, or substitute source keys for paragraphIds. ' +
       'Keep source groups outside code spans, links and scientific parentheses; preserve scientific identifiers and terminology in the note text.';
@@ -1838,7 +1838,31 @@
     return `${prefix}${selection}${suffix}`.slice(0, 4000);
   }
 
+  const articleChatModuleChoices = Object.freeze([
+    {name:'大纲', module:'outline'}, {name:'高亮', module:'highlights'},
+    {name:'笔记', module:'notes'}, {name:'解图', module:'figures'}
+  ]);
+  const chatModuleNames = new Map([...articleChatModuleChoices.map(row => [row.name, row.module]),
+    ['图解','figures'], ['缩略词表','abbreviations'], ['词表','abbreviations'], ['翻译','translations'], ['问答历史','chat']]);
+  function articleChatMentionedModules(text) {
+    const result = new Set();
+    for (const match of String(text || '').matchAll(/(?<![@＠])[@＠]{3}(?![@＠])(大纲|高亮|笔记|解图|图解|缩略词表|词表|翻译|问答历史)/gu)) {
+      result.add(chatModuleNames.get(match[1]));
+    }
+    return [...result];
+  }
+  function articleChatModuleTrigger(text, start, end = start) {
+    if (start !== end) return null;
+    const match = String(text).slice(0,start).match(/(?<![@＠])[@＠]{3}(?![@＠])([^\s@＠/]{0,6})$/u);
+    if (!match || chatModuleNames.has(match[1]) || !articleChatModuleChoices.some(row => row.name.startsWith(match[1]))) return null;
+    const from = start - match[0].length;
+    const rest = text.slice(from + 3);
+    const full = articleChatModuleChoices.find(row => rest.startsWith(row.name));
+    return {symbol:'@@@',query:match[1],start:from,end:full ? from+3+full.name.length : start};
+  }
+
   return {
+    articleChatModuleChoices, articleChatMentionedModules, articleChatModuleTrigger,
     MAX_NOTE_TEMPLATES,
     LITERATURE_NOTE_DOCUMENT_LIMITS,
     LITERATURE_NOTE_HTML_FINDINGS_GUIDANCE_VERSION,

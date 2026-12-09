@@ -249,6 +249,6 @@
     new MutationObserver(refresh).observe(field,{attributes:true,attributeFilter:['hidden']});
     field.addEventListener('input',refresh);refresh();
   }
-  globalThis.BrevessNoteInserts={bind,action,hydrate,portable,
+  globalThis.BrevessNoteInserts={bind,action,hydrate,portable,readImage,
     retainCitationEditor:(template,values) => pendingCitation?.retainEditor(template,values) === true};
 })();

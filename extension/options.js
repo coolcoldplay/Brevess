@@ -211,10 +211,11 @@ const codexAuthUi = {
 const harnessAuthUi = { pending: false, generation: 0, binding: '' };
 let pendingMigrationBundle = null;
 const SETTINGS_PAGE_ORDER = [
-  'overview', 'storage', 'models', 'workbench', 'modes',
+  'quick-setup', 'overview', 'storage', 'models', 'workbench', 'modes',
   'categories', 'reading-preferences', 'reading', 'shortcuts', 'data', 'about', 'voice', 'notes', 'privacy'
 ];
 const SETTINGS_PAGE_COPY = Object.freeze({
+  'quick-setup': { eyebrow: '', title: '快速配置', subtitle: '' },
   'reading-preferences': {eyebrow:'Brevess · 网页滤镜',title:'更适合你的阅读方式',subtitle:'管理自动应用的排版与大纲模块。'},
   workbench: {
     eyebrow: 'Brevess · 课题工作台',
@@ -277,7 +278,7 @@ const USER_DATA_ACTION_IDS = [
 ];
 
 document.addEventListener('DOMContentLoaded', async () => {
-  if (globalThis.BrevessQuickSetup?.isRoute()) return;
+  if (['#quick-setup', '#onboarding'].includes(location.hash)) replaceHash('#page=quick-setup');
   initializeTtsSettings();
   initializeLiteratureUrlSettings();
   organizeSettingsContent();
@@ -1234,7 +1235,7 @@ async function returnToPdfReader() {
 }
 
 function settingsPageFromHash() {
-  if (location.hash === '#onboarding') return 'overview';
+  if (['#quick-setup', '#onboarding'].includes(location.hash)) return 'quick-setup';
   const parameters = new URLSearchParams(location.hash.replace(/^#/, ''));
   const requested = parameters.get('page');
   if (SETTINGS_PAGE_ORDER.includes(requested)) return requested;

@@ -62,31 +62,21 @@ html[data-sci-cell-reader-active="true"] :is(body.website-cell-site,[data-breves
 /* Edge does not expose an API for extensions to set the native side-panel
    width. Activated papers therefore use a publisher-aware focus layout:
    remove duplicate journal navigation and let the article span its layout. */
+html[data-brevess-fit-viewport] [data-brevess-width-fit] { zoom: var(--brevess-viewport-zoom) !important; }
+
 html[data-sci-reader-single-column="true"] :is(
-    nav[aria-label*="article" i],
-    nav[aria-label*="content" i],
-    nav[aria-label*="contents" i],
-    nav[aria-label*="table of contents" i],
-    aside[aria-label*="article" i],
-    aside[aria-label*="content" i],
-    aside[aria-label*="reading companion" i],
-    [role="navigation"][aria-label*="article" i],
-    [role="navigation"][aria-label*="content" i],
-    [role="navigation"][aria-label*="contents" i],
-    [role="navigation"][aria-label*="table of contents" i],
-    main > [role="complementary"],
-    main > [class*="sidebar" i],
-    main > [class*="side-rail" i],
-    main > [class*="right-rail" i]
-),
+    nav[aria-label*="article" i][aria-label*="outline" i],
+    :is(nav, aside, [role="navigation"]):is([aria-label="contents" i],
+        [aria-label="article contents" i], [aria-label="table of contents" i])
+):not(:has(article, main, figure, table, input, button[aria-haspopup])),
+:is(
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="elsevier"] :is(
     [data-aa-name*="outline" i], .outline-panel, .article-outline,
     .sticky-table-of-contents, .RelatedContent,
     .core-header-aside, .core-collateral-aside, .core-sections-menu-outer,
     .article-right-rail, .article-sidebar, .right-rail,
     .article-wrapper.grid.row > .u-display-block-from-lg,
-    .article-wrapper.grid.row > .u-display-block-from-md,
-    article > aside
+    .article-wrapper.grid.row > .u-display-block-from-md
 ),
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="springer-nature"] :is(
     .c-article-extras, .c-reading-companion,
@@ -131,7 +121,7 @@ html[data-sci-reader-single-column="true"][data-sci-publisher-family="rsc"] :is(
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="aaas"] :is(
     .article__toc, .core-navigation, .core-collateral,
     .article__sidebar, .right-rail,
-    article[data-has="right-rail"] > aside,
+    article[data-has="right-rail"] > aside[data-core-aside="right-rail"],
     article > [data-core-aside="right-rail"]
 ),
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="jama"] :is(
@@ -153,7 +143,8 @@ html[data-sci-reader-single-column="true"][data-sci-publisher-family="pmc-jats"]
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="preprint"] :is(
     .pane-highwire-article-navigation, .article-toc,
     .sidebar-right-wrapper, .panel-region-sidebar-right, .csh_panelc
-) {
+)
+):not(main, article, [role="main"], #artText, .core-content-inner, .c-article-body, .article-body):not(:has(main, [role="main"], article h1, #artText, .core-content-inner, .c-article-body, .article-body)) {
     display: none !important;
 }
 
@@ -189,14 +180,20 @@ html[data-sci-reader-single-column="true"][data-sci-publisher-family="aaas"] art
 }
 
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="elsevier"] .article-wrapper.grid.row > article,
-html[data-sci-reader-single-column="true"][data-sci-publisher-family="elsevier"] [data-core-wrapper="content"] >
-    :not(.core-sections-menu-outer):not(.core-collateral-aside),
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="frontiers"] main.ArticleDetailsV4__main,
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="acs"] #article__left-side {
     grid-column: 1 / -1 !important;
-    flex: 0 0 100% !important;
+    box-sizing: border-box !important;
+    min-width: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+}
+
+/* Cell stacks the article and its sticky toolbar vertically at narrow widths.
+   A percentage flex-basis here would size them against the article height. */
+html[data-sci-reader-single-column="true"][data-sci-publisher-family="elsevier"]
+    [data-core-wrapper="content"] > :is([data-core-nav="header"], :has(> .core-content-inner)) {
+    grid-column: 1 / -1 !important;
 }
 
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="springer-nature"] #main-content.eds-l-with-sidebar {
@@ -210,7 +207,8 @@ html[data-sci-reader-single-column="true"][data-sci-publisher-family="taylor-fra
     article.article, .hlFld-Fulltext
 ),
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="plos"] :is(
-    .set-grid, .article-body, .article-container, .article-content, #artText
+    main#main-content:has(#artText), .set-grid, .title-block, .article-title-etc, .title-authors,
+    .article-body, .article-container, .article-content, #artText
 ),
 html[data-sci-reader-single-column="true"][data-sci-publisher-family="mdpi"] :is(
     #middle-column, .middle-column__main, .html-content__container,
@@ -227,6 +225,7 @@ html[data-sci-reader-single-column="true"][data-sci-publisher-family="preprint"]
     box-sizing: border-box !important;
     float: none !important;
     margin-inline: auto !important;
+    min-width: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
 }
@@ -240,13 +239,29 @@ html[data-sci-reader-single-column="true"] :is(
     .JournalFullText, .article-container, article.bright, #html-body,
     .article-content, main.content.article, .articleBody, .article_content,
     #pnlArticleContent, main.content, .bodySection, .article-full-text,
-    .o-article-body, #mc, .article, .highwire-markup
-) {
+    .o-article-body, #mc, .highwire-markup
+):not(:where(aside, nav, footer, dialog, [role="dialog"]) *) {
     box-sizing: border-box !important;
     float: none !important;
     grid-column: 1 / -1 !important;
     width: 100% !important;
     max-width: 100% !important;
+    min-width: 0 !important;
+}
+
+html[data-sci-reader-single-column="true"] :where(article, #artText, .article-body, .core-content-inner)
+    :where(figure, .figure, .table-wrap, .table-wrapper) {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+}
+html[data-sci-reader-single-column="true"] :where(figure, .figure, .article-figure) img:not([usemap]) {
+    max-width: 100%;
+    height: auto;
+}
+html[data-sci-reader-single-column="true"] :where(article, #artText, .article-body)
+    :is(.table-wrap, .table-wrapper):has(table) {
+    overflow-x: auto;
 }
 .sci-highlight {
     display: inline;

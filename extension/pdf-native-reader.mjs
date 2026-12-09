@@ -55,6 +55,8 @@ let incrementalDocument = null;
 let outlineCache = [];
 let renderObserver = null;
 let resizeObserver = null;
+let lastViewerWidth = 0;
+let fittedContentWidth = 0;
 let pendingFocusPage = 0;
 let pendingFocusNavigationSequence = 0;
 let nativeNavigationSequence = 0;
@@ -333,7 +335,11 @@ const nativeSemanticFocusController = createPdfNativeSemanticFocusController({
   })
 });
 function applyAutomaticFitWidthIfIdle() {
-  if (!stateController.isFitWidth() || lifecycle.isTerminal()) return false;
+  if (!active || lifecycle.isTerminal() || !viewer.clientWidth) return false;
+  const width = viewer.getBoundingClientRect().width;
+  const widthChanged = lastViewerWidth > 0 && Math.abs(width - lastViewerWidth) >= 1;
+  lastViewerWidth = width;
+  if (!stateController.isFitWidth() && !widthChanged) return false;
   if (nativeSemanticFocusActivity.deferAutomaticFitWidth()) return false;
   fitWidth();
   return true;
@@ -929,7 +935,8 @@ async function renderPdfLinkLayer(record, token, signal) {
   }
 }
 
-function updateRecordViewport(record, scale) {
+function updateRecordViewport(record) {
+  const scale = stateController.scaleForPage(record.unscaledWidth);
   const viewport = record.page.getViewport({ scale });
   nativeTextSelection.unregister(record.textLayer);
   record.viewport = viewport;
@@ -1116,7 +1123,7 @@ function createPagePlaceholder(pageNumber, page, binding = {}) {
   section.setAttribute('data-pdf-page-number', String(pageNumber));
   section.setAttribute('aria-label', `PDF page ${pageNumber}`);
   const record = {
-    pageNumber, page, viewport: null, section, text: '', textContent: null,
+    pageNumber, page, unscaledWidth: annotationViewport.width, viewport: null, section, text: '', textContent: null,
     canvas: null, textLayer: null, linkLayer: null, annotationLayer: null, renderTask: null,
     rendered: false, textLayerReady: false, textLayerRenderGeneration: 0,
     textLayerPromise: null, canvasResident: false, rendering: false, renderingGeneration: 0,
@@ -1127,7 +1134,7 @@ function createPagePlaceholder(pageNumber, page, binding = {}) {
     documentHash: binding.documentHash ?? loadedDocumentHash,
     documentGeneration: binding.documentGeneration ?? nativeDocumentGeneration
   };
-  updateRecordViewport(record, stateController.getScale());
+  updateRecordViewport(record);
   pageRecords.set(pageNumber, record);
   const next = Array.from(pageRecords.values())
     .filter(item => item.pageNumber > pageNumber && item.section.isConnected)
@@ -1855,7 +1862,7 @@ function mountPageLayers(record) {
     record.section.append(canvas, textLayer, linkLayer, annotationLayer);
     Object.assign(record, { canvas, textLayer, linkLayer, annotationLayer, mounted: true });
     record.section.classList.remove('pdf-native-page-placeholder');
-    updateRecordViewport(record, stateController.getScale());
+    updateRecordViewport(record);
     renderPdfAnnotationOverlay(record);
   }
 }
@@ -2293,7 +2300,7 @@ function applyScale(scale, options = {}) {
   // target. Resize-driven fit-width is gated before it reaches this function.
   retireNativePdfSemanticNavigation();
   const viewerTop = viewer.getBoundingClientRect().top;
-  const anchorScrollTop = viewer.scrollTop;
+  const anchorHeight = anchor?.viewport.height;
   const anchorTop = anchor ? anchor.section.getBoundingClientRect().top - viewerTop : null;
   const generation = renderGeneration.next();
   renderQueue.pruneGeneration(generation);
@@ -2303,13 +2310,15 @@ function applyScale(scale, options = {}) {
     unmountHeavyLayers(record, {
       preserveTextContent: preserveSemanticTextPages.has(pageNumber)
     });
-    updateRecordViewport(record, scale);
+    updateRecordViewport(record);
   });
   if (anchor && Number.isFinite(anchorTop)) {
     requestAnimationFrame(() => {
+      if (!renderGeneration.isCurrent(generation) || !anchor.section.isConnected) return;
       const nextTop = anchor.section.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
       const target = globalThis.SciLLM.pdfNativeAnchoredScrollTop({
-        scrollTop: anchorScrollTop, anchorTop, nextAnchorTop: nextTop
+        scrollTop: viewer.scrollTop, nextAnchorTop: nextTop,
+        anchorTop: anchorTop < 0 && anchorHeight > 0 ? anchorTop * anchor.viewport.height / anchorHeight : anchorTop
       });
       const delta = target - viewer.scrollTop;
       if (Math.abs(delta) > 1) viewer.scrollBy({ top: delta, behavior: 'auto' });
@@ -2325,22 +2334,24 @@ function setScale(value, options = {}) { delete viewer.dataset.fitWidth; return 
 function zoomBy(delta) {
   let requested = 0;
   try { requested = Number(delta); } catch (_) {}
-  return setScale(stateController.getScale() + (Number.isFinite(requested) ? requested : 0));
+  return setScale((currentPageRecord()?.viewport?.scale || stateController.getScale()) + (Number.isFinite(requested) ? requested : 0));
 }
 function fitWidth(options = {}) {
   const record = currentPageRecord();
   if (!record) return stateController.getScale();
   const previousScale = stateController.getScale();
+  const wasFitted = stateController.isFitWidth();
   viewer.dataset.fitWidth = 'true';
   const style = globalThis.getComputedStyle(viewer);
-  const scale = stateController.fitWidth({
-    pageWidth: globalThis.SciLLM.pdfNativeUnscaledPageWidth(record.page),
-    containerWidth: globalThis.SciLLM.pdfNativeContentWidth({
-      clientWidth: viewer.clientWidth,
-      paddingLeft: style.paddingLeft, paddingRight: style.paddingRight
-    }), padding: 0
+  const containerWidth = globalThis.SciLLM.pdfNativeContentWidth({
+    clientWidth: viewer.clientWidth, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight
   });
-  if (Math.abs(scale - previousScale) < 0.00001) return previousScale;
+  if (containerWidth <= 0) return previousScale;
+  const scale = stateController.fitWidth({
+    pageWidth: globalThis.SciLLM.pdfNativeUnscaledPageWidth(record.page), containerWidth, padding: 0
+  });
+  if (wasFitted && fittedContentWidth === containerWidth) return scale;
+  fittedContentWidth = containerWidth;
   return applyScale(scale, {
     preservePage: record.pageNumber,
     preserveSemanticText: options.preserveSemanticText === true
@@ -2892,6 +2903,13 @@ function createNativePdfDocumentPublication(fields = {}) {
   const nativeDocument = { ...fields };
   const owner = { sourceDocument: pdfDocument, documentHash: loadedDocumentHash,
     documentGeneration: nativeDocumentGeneration };
+  // Text becomes available before canvas painting. Keep callbacks on an older
+  // publication bound to their original file, even across rapid file switches.
+  nativeDocument.readPageTextContent = (pageNumber, options) => {
+    if (!nativeDocumentMatches(owner.sourceDocument, owner.documentHash, owner.documentGeneration))
+      return Promise.reject(new Error('PDF_TEXT_DOCUMENT_CHANGED'));
+    return readPageTextContent(pageNumber, options);
+  };
   nativeDocument.readCrossFormatBlocks = async () => {
     const isCurrent = () => nativeDocumentMatches(owner.sourceDocument, owner.documentHash, owner.documentGeneration);
     if (!isCurrent()) throw Error('PDF_TEXT_DOCUMENT_CHANGED');
@@ -3165,7 +3183,6 @@ async function initializeNativePdf() {
     if (!initialization.canCommit()) return { complete: false };
     publishNativePdfStructure(sourceOutline, [firstPage], 'interactive');
     activatePdfSemanticSidecar(firstPage);
-    await updatePageWindow(1, 1);
     if (!initialization.canCommit()) return { complete: false };
     bridge.onReady(Object.freeze({
       activate, deactivate, dispose, replaceDocument,
@@ -3194,10 +3211,16 @@ async function initializeNativePdf() {
       isSaveContextCurrent, adoptSavedSourceHash
     }));
     notifyState({ phase: 'first-page-ready' });
+    lastViewerWidth = viewer.getBoundingClientRect().width;
     resizeObserver = new ResizeObserver(() => resizeScheduler.schedule());
     resizeObserver.observe(viewer);
     viewer.dataset.state = 'ready';
     globalThis.SciLLM.setPdfNativeSurface({ viewer, frame: fallbackFrame }, 'native');
+    // A hidden or throttled tab can suspend canvas painting. The PDF text
+    // index and the reader controls must remain available in the meantime.
+    void updatePageWindow(1, 1).catch(error => {
+      if (nativeDocumentOwnerMatches(sourceDocument, documentHash, documentGeneration)) enterFallback(error);
+    });
     const owner = Object.freeze({
       sourceDocument,
       documentHash,

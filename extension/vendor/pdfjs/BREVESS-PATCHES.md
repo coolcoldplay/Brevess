@@ -1,5 +1,13 @@
 # BREVESS local PDF.js patch
 
+The CFF conversion in the worker also consults `build/brevess-print-glyphs.mjs`.
+For publisher glyphs with opaque or misleading names, the subset font
+family, charset name, em matrix and SHA-256 of the embedded glyph program
+identify the printed mathematical signs, Greek mu, degree and continuation arrow.
+The comparison uses the original embedded program before conversion and
+retains explicit Unicode mappings. The resulting PDF.js text is shared by
+the text layer, caption extraction and source-location index.
+
 2026-10-22: `build/pdf.worker.min.mjs`, `getUnicodeForGlyph` strips a glyph
 name's period suffix before the existing scalar-name decoder. This follows
 step 1 of the [Adobe Glyph List specification](https://github.com/adobe-type-tools/agl-specification#2-the-mapping).

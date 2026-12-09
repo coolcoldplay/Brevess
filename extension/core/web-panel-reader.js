@@ -90,9 +90,9 @@
     } finally { if (--entry.users===0 && entry.expired && entry.source!==img) releaseFigureImage(entry.source); }
   }
   addEventListener('pagehide', () => {discard(recent); recent=null;});
-  function raster(source) {
+  function raster(source, edge = 1750) {
     const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
-    const scale = Math.min(1,1750/Math.max(w,h));
+    const scale = Math.min(1,edge/Math.max(w,h));
     const canvas = document.createElement('canvas');
     canvas.width=Math.max(1,Math.round(w*scale)); canvas.height=Math.max(1,Math.round(h*scale));
     const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
@@ -103,8 +103,8 @@
     return data;
   }
   const recentModels = new Map(), sourceModels = new WeakMap(), warmed = new WeakMap();
-  async function detect(source,labels,direct,w,h) {
-    const data=raster(source);
+  async function detect(source,labels,direct,w,h,edge) {
+    const data=raster(source,edge);
     const hash = globalThis.crypto?.subtle ? Array.from(new Uint8Array(
       await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data))), n=>n.toString(16).padStart(2,'0')).join('') : '';
     const key=hash && JSON.stringify([hash,w,h,direct,labels]);
@@ -508,7 +508,105 @@
     if(!img.isConnected || signature(figure,img)!==sig)return null;
     return data.panels.find(p=>p.label===letter(label) && !p.needsReview) || null;
   }
-  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{list, labels, inspect, panelRegions, picture, preview, attachmentImages, rememberOriginal, restorePreviewOriginal, upgradeThumbnailPreview,
+  function positionalJournalPanels(caption, bitmap) {
+    const positions = new Set(Array.from(String(caption || '').matchAll(
+      /\b(left|right|center|centre|middle|upper|lower|top|bottom)(?:[- ]hand)?\s+panel\b/gi
+    ), m => m[1].toLowerCase()).map(p => ({centre:'center',upper:'top',lower:'bottom'}[p] || p)));
+    const horizontal = positions.has('left') && positions.has('right');
+    const vertical = positions.has('top') && positions.has('bottom');
+    if (horizontal === vertical) return null;
+    const middle = positions.has('middle') || positions.has('center');
+    const names = horizontal ? (middle ? ['Left','Center','Right'] : ['Left','Right'])
+      : (middle ? ['Top','Middle','Bottom'] : ['Top','Bottom']);
+    if (names.length !== positions.size) return null;
+    const scale = Math.min(1, 1000/Math.max(bitmap.width,bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+    canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    const {width,height}=canvas, pixels=ctx.getImageData(0,0,width,height).data;
+    canvas.width=canvas.height=1;
+    // Split only at an actual blank gutter between the named source panels.
+    // Require enough clean space to preserve that gutter in the original.
+    const span=horizontal?width:height, cross=horizontal?height:width, gaps=[];
+    let start=-1;
+    for (let i=0;i<=span;i++) {
+      let blank=i<span;
+      for (let j=0;blank && j<cross;j++) {
+        const k=4*(horizontal?j*width+i:i*width+j);
+        if (Math.min(pixels[k],pixels[k+1],pixels[k+2])<245) blank=false;
+      }
+      if (blank && start<0) start=i;
+      if (!blank && start>=0) {
+        if (start>0 && i<span && i-start>=3) gaps.push((start+i)/(2*span));
+        start=-1;
+      }
+    }
+    const cuts=[0];
+    for (let i=1;i<names.length;i++) {
+      const near=gaps.filter(v=>Math.abs(v-i/names.length)<0.12);
+      if (near.length!==1) return {panels:[],warning:'图注标明 '+names.join(' / ')+'，请核对原图分界并校正 Panel 后重新导出'};
+      cuts.push(near[0]);
+    }
+    cuts.push(1);
+    return {panels:names.map((label,i)=>({label,method:'publisher-position',needsReview:false,
+      rect:horizontal?{x:cuts[i],y:0,width:cuts[i+1]-cuts[i],height:1}
+        :{x:0,y:cuts[i],width:1,height:cuts[i+1]-cuts[i]}}))};
+  }
+  async function journalSources(figure, report = () => {}) {
+    report('获取出版商高清原图');
+    const originals=await collectExportFigureImages(figure,0);
+    const bitmaps=[];
+    const release=()=>bitmaps.splice(0).forEach(bitmap=>bitmap.close());
+    try {
+      const result=[], warnings=[];
+      for (const original of originals) {
+        const el=figure.imageElements[original.imageElementIndex];
+        const bitmap=await createImageBitmap(new Blob([original.data],{type:original.contentType}));
+        bitmaps.push(bitmap);
+        report('核对高清原图中的分图边界');
+        const data=await describe(figure,el,bitmap);
+        let panels = data.panels;
+        // A different sampling scale can resolve a printed letter touching a
+        // plot axis. Retain manual corrections and require a complete set.
+        if (originals.length === 1 && data.expected.length > 1 && !panels.some(p => p.method === 'manual') &&
+            data.expected.some(label => !panels.some(p => p.label === label && !p.needsReview))) {
+          for (const edge of [1600, 1400, 1200]) {
+            if (Math.max(bitmap.width,bitmap.height) <= edge) continue;
+            const alternate = await detect(bitmap,data.expected,'',bitmap.width,bitmap.height,edge).catch(() => null);
+            if (alternate?.panels.length === data.expected.length &&
+                data.expected.every(label => alternate.panels.some(p => p.label === label && !p.needsReview))) {
+              panels = alternate.panels;
+              break;
+            }
+          }
+        }
+        const positional = originals.length === 1 && !data.expected.length && !panels.some(p=>p.method==='manual')
+          ? positionalJournalPanels(figure.caption,bitmap) : null;
+        if (positional) {
+          panels=positional.panels;
+          if (positional.warning) warnings.push(positional.warning);
+        }
+        result.push({aspect:bitmap.width/bitmap.height,panels,wholeVerified:!positional && originals.length===1 && !(figure.panelHints||[]).length,
+          render:async panel=>{
+            const r=panel.rect, x=Math.round(r.x*bitmap.width), y=Math.round(r.y*bitmap.height);
+            const c=document.createElement('canvas');
+            c.width=Math.max(1,Math.round((r.x+r.width)*bitmap.width)-x);
+            c.height=Math.max(1,Math.round((r.y+r.height)*bitmap.height)-y);
+            try {
+              const ctx=c.getContext('2d');
+              ctx.drawImage(bitmap,x,y,c.width,c.height,0,0,c.width,c.height);
+              SciLLM.PdfPanelEvidence.paintMask(ctx,panel.mask,c.width,c.height);
+              return {dataUrl:c.toDataURL('image/png'),width:c.width,height:c.height};
+            } finally {c.width=c.height=1;}
+          }});
+      }
+      return {sources:result,release,warnings};
+    } catch(error) {release();throw error;}
+  }
+  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{journalSources,list, labels, inspect, panelRegions, picture, preview, attachmentImages, rememberOriginal, restorePreviewOriginal, upgradeThumbnailPreview,
     async fallbackPreviewOriginal(id) { const f=findFigureAnalysisTarget(id);return f && f.imageElements?.length <= 1 ? previewLinkedOriginal(f) : null; }, geometry, warm, drawOriginal,
     resolveSource(figure,label) {
       const img=panelImage(figure,letter(label));

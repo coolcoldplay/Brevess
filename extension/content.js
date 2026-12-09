@@ -14,7 +14,7 @@
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.3-reading-tools-r39';
+    '1.0.3-reading-tools-r49';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
@@ -85,6 +85,8 @@ globalThis.__brevessLocalTranslationTaskNotifications = Object.freeze({
 
 let publisherReaderLayoutPreference = activeSavedArticleDocument()?.metadata?.readerLayout === 'original' ? 'original' : 'focus';
 let publisherReaderLayoutScopeEnabled = false;
+const readerWidthFit = globalThis.SciLLM?.createReaderWidthFit?.(document);
+document.addEventListener('brevess:selection-reader-replaced', () => readerWidthFit?.setActive(false), { once: true });
 
 function publisherReaderLayoutSupported() {
     return (Boolean(activeSavedArticleDocument()) || /^https?:/i.test(String(globalThis.location?.href || ''))) &&
@@ -93,9 +95,12 @@ function publisherReaderLayoutSupported() {
 
 function applyPublisherReaderLayout() {
     const dataset = document.documentElement.dataset;
-    const enabled = publisherReaderLayoutSupported() &&
-        publisherReaderLayoutPreference === 'focus' &&
-        (!isCellReaderPage() || publisherReaderLayoutScopeEnabled);
+    const saved = activeSavedArticleDocument();
+    const enabled = publisherReaderLayoutPreference === 'focus' && (Boolean(saved) || (
+        publisherReaderLayoutScopeEnabled && publisherReaderLayoutSupported() &&
+        (SciLLM.classifyLiteratureUrl?.(location.href)?.recognized ||
+            Boolean(document.querySelector('meta[name="citation_title" i][content]:not([content=""]),article[typeof~="ScholarlyArticle"],[itemtype$="/ScholarlyArticle"]')))
+    ));
     if (enabled) {
         dataset.sciReaderSingleColumn = 'true';
         dataset.sciPublisherFamily =
@@ -110,14 +115,10 @@ function applyPublisherReaderLayout() {
         delete dataset.sciCellReaderActive;
     }
     if (activeSavedArticleDocument()) SciLLM.applySavedArticleFilter?.(document, enabled);
+    // The native sidebar changes available width in both publisher layouts.
+    readerWidthFit?.setActive((publisherReaderLayoutScopeEnabled && publisherReaderLayoutSupported()) ||
+        (Boolean(saved) && publisherReaderLayoutPreference === 'focus'));
     return enabled;
-}
-
-function setCellReaderFocusLayout(enabled) {
-    if (!isCellReaderPage()) return false;
-    publisherReaderLayoutScopeEnabled = enabled === true;
-    applyPublisherReaderLayout();
-    return true;
 }
 
 function publisherReaderLayoutState() {
@@ -147,8 +148,7 @@ function applyPublisherReaderLayoutMessage(request, sender) {
     return { success: true, ...publisherReaderLayoutState() };
 }
 
-// The document keeps its layout choice across sidebar leases. Cell applies
-// focus only while a sidebar is connected; injection also serves J search.
+// Preindexing and page tools can run without an active reader sidebar.
 applyPublisherReaderLayout();
 
 function activeLibraryHtmlDocument() {
@@ -4543,6 +4543,48 @@ function translateFigureRecoveryText(value) {
 
 function formatFigureCoverageFailure(error = {}, figureLabel = 'Figure', savedPanelCount = 0) {
     const code = String(error?.code || '').toUpperCase();
+    const label = figureLabel || 'Figure';
+    if (code === 'FIGURE_CHECKPOINT_PERSIST_FAILED' || code === 'FIGURE_CHECKPOINT_TRANSPORT_UNAVAILABLE') {
+        const cause = error.causeCode || error.cause?.code || code;
+        let reason = '本地工作区未返回保存成功的回执。请保持论文打开，重新打开解图模块，核对已保存结果后再继续。';
+        if (['ASSET_REVISION_CONFLICT', 'ASSET_HASH_CONFLICT', 'FIGURE_CHECKPOINT_CONFLICT',
+            'FIGURE_WORKSPACE_REVISION_CONFLICT'].includes(cause)) {
+            reason = '本地已有另一个版本。请先重新打开该论文，核对最新结果，再继续这张图。';
+        } else if (cause === 'WORKSPACE_STORAGE_QUOTA') {
+            reason = '浏览器本机存储空间不足。腾出空间后可以继续已保存的 Panel。';
+        } else if (cause === 'WRITE_OUTCOME_UNKNOWN') {
+            reason = '写入是否完成尚未确认。请等待保存状态核验，暂勿重新生成。';
+        } else if (['FIGURE_CHECKPOINT_BINDING_INVALID', 'FIGURE_CHECKPOINT_STALE', 'FIGURE_PANEL_SCOPE_CHANGED',
+            'FIGURE_PANEL_RETRY_SCOPE_STALE', 'FIGURE_WORKSPACE_MODEL_MERGE_STALE',
+            'FIGURE_WORKSPACE_LIFECYCLE_CHANGED'].includes(cause)) {
+            reason = '图注、Panel 范围或页面版本已变化。请核对当前图号和图注，再重试这张图。';
+        } else if (cause === 'CHECKPOINT_COUNT_MISMATCH') {
+            reason = '保存回执中的 Panel 数与本批不一致。请重新打开论文核对记录，再继续未完成的图。';
+        } else if (cause === 'DIRECTORY_SYNC_UNAVAILABLE') {
+            reason = '归档目录无法使用。请先重新连接目录，再继续解图。';
+        }
+        const stage = error.figureSaveStage === 'synthesis' ? '整图概括已生成，保存未确认。'
+            : error.figureSaveStage === 'panels' ? 'Panel 已校验，本批保存未确认。' : '图解保存未确认。';
+        const counts = Number.isInteger(error.savedPanelCount) && Number.isInteger(error.validatedPanelCount)
+            ? `截至本次回执，已确认保存 ${error.savedPanelCount} 个 Panel，已校验 ${error.validatedPanelCount} 个。` : '';
+        return `${label}：${stage}${counts}${reason}（${cause}）`;
+    }
+    if (code === 'PDF_FIGURE_CAPTION_INCOMPLETE') {
+        const reasons = error.captionReviewReasons || [];
+        const problem = reasons.includes('unresolved-caption-control-glyph') ? '图注含无法识别的 PDF 字符'
+            : reasons.includes('caption-truncated') ? '提取的图注被截断'
+            : '无法确认图注结尾或跨页续文';
+        return `${label}：${problem}。请在图页核对中对照原页补全图注，再重试这张图。`;
+    }
+    const remediation = {
+        PDF_FIGURE_CAPTION_BINDING_UNAVAILABLE: 'PDF 图注未能唯一定位到原页。请在图页核对中确认页码和图注，必要时补充图注后再试。直接重试通常无效。',
+        PDF_FIGURE_CONTEXT_INCOMPLETE: 'PDF 原文证据不完整。请核对图页和图注并重新检查 PDF 索引，再继续解图。',
+        AUTH_FAILED: '模型服务拒绝了凭据。请检查此模型的 API 密钥，再重试。',
+        QUOTA_EXHAUSTED: '模型账户额度已用尽。请恢复额度或切换模型后重试。',
+        RATE_LIMITED: '模型服务限制请求频率。请稍后继续未完成的图。',
+        FIGURE_PROVIDER_ATTEMPT_LIMIT: '这张图已达到本次模型调用上限。请先检查缺失的 Panel 或无法核验的图注，再决定是否继续。'
+    };
+    if (Object.hasOwn(remediation, code)) return `${label}：${remediation[code]}`;
     const validationMessages = {
         schema_shape: '返回结构不完整', title_length: '标题长度不符合要求',
         identity: '图号与请求不一致', panel_labels: 'Panel 标签不符合图注',
@@ -4554,6 +4596,12 @@ function formatFigureCoverageFailure(error = {}, figureLabel = 'Figure', savedPa
         group_basis_panel_scope: '分组依据引用了组外 Panel', group_basis_source: '分组依据来源未能核实',
         group_basis_differences: '分组依据未正确说明条件差异'
     };
+    if (error.figureOverviewRetried && ['INVALID_RESPONSE','OUTPUT_TRUNCATED'].includes(code)) {
+        const reason = code === 'OUTPUT_TRUNCATED' ? '模型输出达到长度上限' :
+            validationMessages[error.figureValidationIssue] || '模型返回格式无法验证';
+        const field = SciLLM.isFigureValidationField?.(error.figureValidationField) ? `（${error.figureValidationField}）` : '';
+        return `${label}：${reason}${field}。已自动重试概览，仍未通过。已保存 ${error.savedPanelCount} 个 Panel，再次重试时只需补全概览。`;
+    }
     if (code === 'INVALID_RESPONSE' && error.figureFailureStage === 'validation' &&
         Object.hasOwn(validationMessages, error.figureValidationIssue)) {
         const field = SciLLM.isFigureValidationField?.(error.figureValidationField)
@@ -4603,11 +4651,18 @@ function figureResponseError(response, fallback) {
         'FIGURE_WORKSPACE_LIFECYCLE_CHANGED', 'ASSET_REVISION_CONFLICT',
         'ASSET_HASH_CONFLICT', 'WRITE_OUTCOME_UNKNOWN',
         'CHECKPOINT_TRANSPORT_FAILED', 'CHECKPOINT_REJECTED', 'CHECKPOINT_COUNT_MISMATCH',
+        'FIGURE_WORKSPACE_REVISION_CONFLICT', 'DIRECTORY_SYNC_UNAVAILABLE',
         'NETWORK_ERROR', 'REQUEST_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'RATE_LIMITED',
         'PROVIDER_COMPLETION_UNKNOWN'
     ]);
     if (['FIGURE_CHECKPOINT_PERSIST_FAILED', 'FIGURE_REQUEST_REPLAY_AMBIGUOUS'].includes(error.code) &&
         publicCauseCodes.has(response?.error?.causeCode)) error.causeCode = response.error.causeCode;
+    if (error.code === 'FIGURE_CHECKPOINT_PERSIST_FAILED') {
+        const fields = response.error;
+        error.figureSaveStage = fields.figureSaveStage;
+        error.validatedPanelCount = fields.validatedPanelCount;
+        error.savedPanelCount = fields.savedPanelCount;
+    }
     if (error.code === 'FIGURE_REQUEST_REPLAY_AMBIGUOUS') {
         const fields = response.error;
         error.retryProvider = fields.retryProvider === false ? false : undefined;
@@ -4621,6 +4676,10 @@ function figureResponseError(response, fallback) {
         error.figureFailureStage = 'validation';
         error.figureValidationIssue = response.error.figureValidationIssue;
         error.figureValidationField = response.error.figureValidationField;
+        error.savedPanelCount = response.error.savedPanelCount;
+    }
+    if (response?.error?.figureOverviewRetried === true) {
+        error.figureOverviewRetried = true;
         error.savedPanelCount = response.error.savedPanelCount;
     }
     error.notificationUsage = response?.error?.notificationUsage;
@@ -4832,6 +4891,7 @@ function formatFigureProgressMessage(progress = {}) {
     if (progress.phase === 'token_limit_retry') return `${label}${position}：正在调整输出令牌上限后重试。`;
     if (progress.phase === 'output_token_retry') return `${label}${position}：正在增加输出令牌后重试。`;
     if (progress.phase === 'output_compact_retry') return `${label}${position}：输出过长，正改用紧凑 JSON 重试。`;
+    if (progress.phase === 'figure_overview_retry') return `${label}${position}：已保存 ${progress.savedPanelCount} 个 Panel，正在用这些结果自动重试整图概览。`;
     if (progress.phase === 'figure_schema_retry') return `${label}${position}：返回结构不完整，正在按精确字段要求重试。`;
     if (progress.phase === 'figure_panel_schema_retry') return `${label}${position}：Panel 返回结构不完整，正在按精确字段要求重试。`;
     if (progress.phase === 'figure_panel_transient_retry') {
@@ -6355,6 +6415,10 @@ const sidePanelShortcutScopePorts = new Map();
 
 function setSidePanelShortcutScope(scope = {}) {
     if (scope?.enabled === true) {
+        if (!sidePanelShortcutScope.enabled && SciLLM.isPdfReaderUrl?.(location.href) &&
+            document.body?.dataset.pdfView === 'original') {
+            globalThis.__brevessPdfReaderBridge?.command('fitWidth');
+        }
         activatePageReadingTools();
     }
     if (scope?.enabled !== true) {
@@ -6374,7 +6438,8 @@ function setSidePanelShortcutScope(scope = {}) {
                     Boolean(actionId) && /^[A-Z0-9]$/.test(key))
         )
     };
-    setCellReaderFocusLayout(sidePanelShortcutScope.enabled);
+    publisherReaderLayoutScopeEnabled = sidePanelShortcutScope.enabled;
+    applyPublisherReaderLayout();
     return sidePanelShortcutScope.enabled;
 }
 
@@ -16105,11 +16170,8 @@ async function persistFigureInventoryWithCasMutation(incomingInventory = {}, opt
         return durableEnvelope.figureResult.panels.every(panel => {
             const id = String(panel?.panel || '').trim().toUpperCase();
             const incoming = incomingById.get(id);
-            try {
-                return Boolean(incoming) && JSON.stringify(incoming) === JSON.stringify(panel);
-            } catch (_) {
-                return false;
-            }
+            const fingerprint = checkpointValueFingerprint(panel);
+            return Boolean(incoming && fingerprint) && fingerprint === checkpointValueFingerprint(incoming);
         });
     };
     const hasAnyEnvelope = figure => Boolean(
@@ -16271,10 +16333,8 @@ async function persistFigureInventoryWithCasMutation(incomingInventory = {}, opt
             if (completedCompanionFields.has(key) &&
                 Object.prototype.hasOwnProperty.call(durable, key)) continue;
             if (completedFields.has(key) && isRecord(durable[key])) {
-                let exact = false;
-                try { exact = JSON.stringify(durable[key]) === JSON.stringify(value); }
-                catch (_) {}
-                if (!exact) continue;
+                const fingerprint = checkpointValueFingerprint(durable[key]);
+                if (!fingerprint || fingerprint !== checkpointValueFingerprint(value)) continue;
             }
             if (isRecord(value) && isRecord(durable[key])) {
                 mergedFigure[key] = { ...clone(durable[key]), ...value };
@@ -17044,8 +17104,24 @@ async function persistFigureInventoryWithCasMutation(incomingInventory = {}, opt
             }
             return { ...persisted, content: merged };
         } catch (error) {
-            const conflict = ['ASSET_REVISION_CONFLICT', 'ASSET_HASH_CONFLICT']
-                .includes(String(error?.code || ''));
+            const conflict = ['ASSET_REVISION_CONFLICT', 'ASSET_HASH_CONFLICT'].includes(error?.code);
+            const lostReply = ['ARTICLE_WORKSPACE_SAVE_FAILED','WRITE_OUTCOME_UNKNOWN'].includes(error?.code) ||
+                /message (?:port|channel) closed|receiving end does not exist/iu.test(error?.message || '');
+            if (lostReply && checkpointWrite && path === 'figures/inventory.json') {
+                const stored = await readAsset(path);
+                const row = stored?.content?.figures?.find(item => item.figureId === targetFigureId);
+                const fields = fieldSet(targetDepth);
+                const proposal = merged.figures.find(item => item.figureId === targetFigureId);
+                if (row && proposal && stored.revision > (durableAsset?.revision || 0) &&
+                    validEnvelope(row[fields.envelope], targetFigureId, targetDepth) &&
+                    checkpointValueFingerprint(row[fields.envelope]) === checkpointValueFingerprint(targetEnvelope) &&
+                    checkpointValueFingerprint(row[fields.pending]) === checkpointValueFingerprint(proposal[fields.pending])) {
+                    return {saved:true, readBack:true, asset:stored, content:stored.content};
+                }
+                // A lost message before commit may be replayed through the usual merge and CAS once.
+                if (attempt === 0 && (stored?.revision || 0) === (durableAsset?.revision || 0) &&
+                    (stored?.contentHash || '') === (durableAsset?.contentHash || '')) continue;
+            }
             if (!conflict || attempt >= 1) throw error;
         }
     }
@@ -17207,6 +17283,30 @@ function commitFigurePartialCheckpoint({
     return figurePartialCheckpointCommitTail;
 }
 
+function deliverPrivateFigureCheckpoint(checkpoint) {
+    const operation = figureOperationState.active;
+    const state = figureWalkthroughState.get(checkpoint.figureId);
+    const digest = checkpoint.checkpointEnvelope?.bindingDigest;
+    if (!operation || !state || !/^[a-f0-9]{64}$/u.test(digest || '') ||
+        !(operation.operationId === checkpoint.operationId || operation.requestOperationIds?.has(checkpoint.operationId))) {
+        return applyPrivateFigureCheckpoint(checkpoint);
+    }
+    // Redelivery within this live operation shares the original durable write,
+    // including the supplemental parent receipt. Failures are never cached.
+    const receipts = operation.checkpointDeliveries ||= new Map();
+    const key = JSON.stringify([checkpoint.operationId, checkpoint.figureId, checkpoint.analysisDepth]);
+    const previous = receipts.get(key);
+    const serialized = JSON.stringify(checkpoint);
+    if (previous?.state === state && previous.digest === digest && previous.serialized === serialized) return previous.promise;
+    const entry = { state, digest, serialized };
+    entry.promise = applyPrivateFigureCheckpoint(checkpoint).catch(error => {
+        if (receipts.get(key) === entry) receipts.delete(key);
+        throw error;
+    });
+    receipts.set(key, entry);
+    return entry.promise;
+}
+
 async function applyPrivateFigureCheckpoint(checkpoint = {}) {
     const figureId = sanitizeFigureProgressText(checkpoint.figureId, 80);
     const operationId = sanitizeFigureProgressText(checkpoint.operationId, 100);
@@ -17288,6 +17388,8 @@ async function applyPrivateFigureCheckpoint(checkpoint = {}) {
         throw error;
     }
     state.pendingResults ||= {};
+    const previousPartial = state.pendingResults[depth];
+    const previousEnvelope = state.pendingResumeCheckpoints?.[depth];
     state.pendingResults[depth] = {
         ...result,
         inputMode: ['caption_context', 'figure_image', 'panel_crop']
@@ -17299,18 +17401,26 @@ async function applyPrivateFigureCheckpoint(checkpoint = {}) {
     };
     state.pendingResumeCheckpoints ||= {};
     state.pendingResumeCheckpoints[depth] = checkpointEnvelope;
-    const receipt = await commitFigurePartialCheckpoint({
-        figureId,
-        operationId,
-        analysisDepth: depth,
-        partialResult: state.pendingResults[depth],
-        allowEmptyOverview: emptyOverview,
-        manualRetryAuthorized
-    });
-    if (receipt?.success !== true) {
-        const error = new Error('FIGURE_CHECKPOINT_PERSIST_FAILED');
-        error.code = receipt?.stale
-            ? 'FIGURE_CHECKPOINT_BINDING_INVALID' : 'FIGURE_CHECKPOINT_PERSIST_FAILED';
+    let receipt;
+    try {
+        receipt = await commitFigurePartialCheckpoint({
+            figureId, operationId, analysisDepth: depth,
+            partialResult: state.pendingResults[depth],
+            allowEmptyOverview: emptyOverview, manualRetryAuthorized
+        });
+        if (receipt?.success !== true) {
+            const code = receipt?.stale ? 'FIGURE_CHECKPOINT_BINDING_INVALID' : 'FIGURE_CHECKPOINT_PERSIST_FAILED';
+            throw Object.assign(new Error(code), { code });
+        }
+    } catch (error) {
+        // Publishing the working snapshot is required for the CAS. It becomes
+        // a resume point only after every required store has acknowledged it.
+        if (state.pendingResumeCheckpoints?.[depth] === checkpointEnvelope) {
+            if (previousPartial) state.pendingResults[depth] = previousPartial;
+            else delete state.pendingResults[depth];
+            if (previousEnvelope) state.pendingResumeCheckpoints[depth] = previousEnvelope;
+            else delete state.pendingResumeCheckpoints[depth];
+        }
         throw error;
     }
     notifyFigureWorkspaceStateChanged('figure_checkpoint', state.figure, {
@@ -17595,6 +17705,11 @@ async function settleInterruptedFigureRecovery(state, analysisDepth, error = nul
     const depth = analysisDepth === 'standard' ? 'standard' : 'deep';
     const partial = state?.pendingResults?.[depth];
     if (!state?.figure || !partial || !Array.isArray(partial.panels)) return null;
+    if (['FIGURE_CHECKPOINT_PERSIST_FAILED', 'WRITE_OUTCOME_UNKNOWN'].includes(error?.code)) {
+        // The save failure already carries the last acknowledged count. A
+        // second draft write could obscure the cause or race its readback.
+        return partial;
+    }
     const lifecycle = articleWorkspaceLifecycleGeneration;
     const figureId = String(state.figure.figureId || '');
     const inputHash = String(state.figureInputHash || '');
@@ -22063,8 +22178,8 @@ function finishSingleFigureProgress(figure, error = null, operation = null) {
             completedFigures: 0,
             totalFigures: 1,
             figureLabel: figure.figureLabel,
-            errorDetail: error.code === 'INVALID_RESPONSE' ? formatFigureCoverageFailure(error, figure.figureLabel,
-                figureProgressById.get(figure.figureId)?.savedPanelCount || 0) : '',
+            errorDetail: cancelled ? '' : formatFigureCoverageFailure(error, figure.figureLabel,
+                figureProgressById.get(figure.figureId)?.savedPanelCount || 0),
             errorCode: cancelled ? 'CANCELLED' : error.code || 'FIGURE_ANALYSIS_FAILED'
         });
     } else if (figureProgressById.get(figure.figureId)?.running === true) {
@@ -24386,6 +24501,7 @@ function publicArticleChatTurn(turn = {}) {
         ...(turn.readerJob && SciLLM.articlePresentation?.receipt(turn.readerJob) ? {readerJob:SciLLM.articlePresentation.receipt(turn.readerJob)} : {}),
         ...(turn.agentDialogue && SciLLM.articlePresentation?.dialogue(turn.agentDialogue,turn.turnId) ? {agentDialogue:SciLLM.articlePresentation.dialogue(turn.agentDialogue,turn.turnId)} : {}),
         ...(turn.presentation && SciLLM.articlePresentation?.receipt(turn.presentation) ? {presentation:SciLLM.articlePresentation.receipt(turn.presentation)} : {}),
+        ...(turn.readerCorrection ? {readerCorrection:String(turn.readerCorrection).slice(0,6000)} : {}),
         question: String(turn.question || '').slice(0, 4000),
         ...(turn.readingQuote ? {readingQuote:SciLLM.normalizeChatReadingQuote(turn.readingQuote)} : {}),
         intent: turn.intent === 'highlight' ? 'highlight' : 'answer',
@@ -24790,6 +24906,7 @@ function invalidateArticleWorkspaceLifecycle(options = {}) {
         workspaceLifecycle: articleWorkspaceLifecycleGeneration + 1
     });
     articleWorkspaceLifecycleGeneration += 1;
+    globalThis.BrevessConnectedArticleChat?.advanceLifecycle(options.preserveBodyTranslation === true);
     if (!options.preserveBodyTranslation) bodyTranslationLifecycle = Math.max(bodyTranslationLifecycle + 1, articleWorkspaceLifecycleGeneration);
     if (options.preserveRestoreManualState !== true &&
         typeof clearRestoredHtmlSemanticChatHighlights === 'function') {
@@ -29416,7 +29533,7 @@ async function analyzeFiguresWithLLM(options = {}) {
                             completedFigures: results.length,
                             totalFigures: figures.length,
                             figureLabel: figure.figureLabel,
-                            errorCode: failure.code
+                            errorCode: failure.code, errorDetail: failure.message
                         });
                         lastFigureAnalysis = {
                             figures: results.length,
@@ -29444,6 +29561,7 @@ async function analyzeFiguresWithLLM(options = {}) {
                         notifyFigureWorkspaceStateChanged('figure_failed', figure, { failure });
                     });
                     if (terminalProviderError || SciLLM.isFatalFigureBatchError(error)) {
+                        error.message = failure.message;
                         throw error;
                     }
                     showLlmPageStatus(
@@ -29460,7 +29578,7 @@ async function analyzeFiguresWithLLM(options = {}) {
             );
 
             if (!results.length) {
-                const error = new Error('全部 ' + figures.length + ' 张 Figure 解读失败');
+                const error = new Error('全部 ' + figures.length + ' 张 Figure 解读失败。' + failures.map(f => f.message).join(' / '));
                 error.code = 'FIGURE_BATCH_FAILED';
                 error.failures = failures;
                 throw error;
@@ -30442,6 +30560,7 @@ function resetArticlePreindexForUrl(url) {
     articlePreindexScheduler.leadingIndex = null;
     articlePreindexScheduler.records = null;
     if (!hadPreviousUrl) return;
+    applyPublisherReaderLayout();
     globalThis.__brevessSemanticFind?.invalidate('页面已切换，请重新搜索。');
     currentArticleStructure = null;
     canonicalArticleSnapshotCache = null;
@@ -32669,6 +32788,10 @@ function persistArticleAbbreviationMutation(createNextState, kind, options = {})
         if (options.expectedDocumentHash && snapshot.documentHash !== options.expectedDocumentHash) {
             throw new Error('当前论文内容已切换，请重新打开缩写表。');
         }
+        if (options.requirePrevious) {
+            const check=options.requirePrevious, entry=snapshot.entries.find(row=>row.abbreviation===check.abbreviation && row.fullName===check.fullName);
+            if (!entry || String(entry[check.key] || '')!==check.value) throw Error('缩略词已更新，请重新读取。');
+        }
         const previous = articleAbbreviationState;
         articleAbbreviationState = SciLLM.normalizeArticleAbbreviationState(createNextState(snapshot));
         let locallySaved = false;
@@ -32718,6 +32841,7 @@ async function updateCurrentArticleAbbreviationTranslations(values = [], options
         articleAbbreviationState, values,
         { now: new Date().toISOString(), onlyEmpty: options.onlyEmpty === true, currentEntries: snapshot.entries }
     ), 'translation_updated', {...options, syncTerms:() => {
+        if (options.localToArticle) return;
         const saved = getPublicArticleAbbreviationSnapshot().entries;
         return syncFullNameTerms(values.filter(row => !row.abbreviation).flatMap(row => {
             const entry = saved.find(term => !term.abbreviation && term.fullName === row.fullName);
@@ -34589,19 +34713,21 @@ function validateFigureWorkspaceCommitGuardRequest(request = {}) {
     }
 }
 
-// A disconnected worker can have committed the index before acknowledging the
-// mirror queue. Recover only the exact browser copy for this reader generation.
+// A local transaction can commit before the message channel closes. Confirm the
+// exact asset in the same workspace generation before acknowledging a lost reply.
 async function readCommittedPdfIndexAsset(message, lifecycle) {
     const current = () => articleWorkspaceLifecycleGeneration === lifecycle &&
         currentArticleWorkspace?.workspaceId === message.workspaceId &&
         Number(currentArticleWorkspace.workspaceGeneration || 1) === message.workspaceGeneration;
-    if (!current() || !['article/structure.json', 'article/paragraphs.json'].includes(message.relativePath)) return null;
+    if (!current() || message.requireDirectoryPersistence || message.commitGuardId ||
+        !['article/structure.json', 'article/paragraphs.json', 'figures/inventory.json', 'figures/workspace-draft.json'].includes(message.relativePath)) return null;
     const receipt = await chrome.runtime.sendMessage({type: 'ARTICLE_WORKSPACE_GET_ASSET',
         workspaceId: message.workspaceId, workspaceGeneration: message.workspaceGeneration,
         relativePath: message.relativePath});
     const asset = receipt?.data?.asset;
     if (!current() || !receipt?.success || receipt.data.workspaceGeneration !== message.workspaceGeneration ||
         asset?.relativePath !== message.relativePath || !Number.isSafeInteger(asset.revision) || asset.revision < 1 ||
+        (Number.isSafeInteger(message.expectedRevision) && asset.revision <= message.expectedRevision) ||
         JSON.stringify(asset.content) !== JSON.stringify(message.content)) return null;
     const {relativePath, revision, contentHash, updatedAt, byteSize} = asset;
     return {saved: true, directoryPersisted: false, readBack: true,
@@ -34761,6 +34887,10 @@ function persistWorkspaceAssetCheckpoint(relativePath, content, {
                 return { saved: false, deferred: true, code: 'ARTICLE_SOURCE_REFRESH_DEFERRED' };
             }
             response = await chrome.runtime.sendMessage(message);
+            if (!response && !commitGuardId && !requireDirectoryPersistence &&
+                (nativePdfIndex || ['figures/inventory.json', 'figures/workspace-draft.json'].includes(path))) {
+                throw new Error('Message channel closed before a response was received.');
+            }
             traceReceipt('figure.SAVE.receipt', response, commitGuardId,
                 { stagingPath: response?.data?.stagingPath });
         } catch (error) {
@@ -34769,8 +34899,8 @@ function persistWorkspaceAssetCheckpoint(relativePath, content, {
                 try { response = await queryWrite(`internal/figure-retry-staging/${commitGuardId}.json`); }
                 catch (_) { throw unknownWrite(error); }
                 if (response.data?.staged !== true) throw unknownWrite(error);
-            } else if (nativePdfIndex && !requireDirectoryPersistence &&
-                /(?:message (?:port|channel) closed|channel closed before a response)/i.test(error?.message || '')) {
+            } else if ((nativePdfIndex || ['figures/inventory.json', 'figures/workspace-draft.json'].includes(path)) &&
+                !requireDirectoryPersistence && /(?:message (?:port|channel) closed|channel closed before a response|receiving end does not exist)/i.test(error?.message || '')) {
                 const stored = await readCommittedPdfIndexAsset(message, workspaceLifecycle).catch(() => null);
                 if (!stored) throw error;
                 response = {success: true, data: stored};
@@ -35006,7 +35136,7 @@ function persistWorkspaceAssetCheckpoint(relativePath, content, {
     return mutation;
 }
 
-async function persistWorkspaceTurnCheckpoint(turn, { append = false, force = false } = {}) {
+async function persistWorkspaceTurnCheckpoint(turn, { append = false, force = false, expectedTurnRevision } = {}) {
     if (!turn?.turnId || articleWorkspaceSaveFrozen) {
         return Promise.resolve({ saved: false, frozen: articleWorkspaceSaveFrozen });
     }
@@ -35027,15 +35157,22 @@ async function persistWorkspaceTurnCheckpoint(turn, { append = false, force = fa
         }
         const workspace = await ensureCurrentArticleWorkspace();
         assertCurrentArticleWorkspaceLifecycle(workspaceLifecycle);
-        const response = await chrome.runtime.sendMessage({
+        const message = {
             type: append ? 'ARTICLE_WORKSPACE_SAVE_TURN' : 'ARTICLE_WORKSPACE_UPDATE_TURN',
-            workspaceId: workspace.workspaceId,
-            workspaceGeneration: Number(workspace.workspaceGeneration) || 1,
-            turnId: publicTurn.turnId,
-            turn: publicTurn
-        });
+            workspaceId: workspace.workspaceId, workspaceGeneration: Number(workspace.workspaceGeneration) || 1,
+            turnId: publicTurn.turnId, turn: publicTurn, ...(expectedTurnRevision!==undefined?{expectedTurnRevision}:{})
+        };
+        let response;
+        try { response = await chrome.runtime.sendMessage(message); }
+        catch (error) {
+            if (!/message (?:channel|port) closed|asynchronous response|receiving end does not exist/iu.test(String(error?.message))) throw error;
+            assertCurrentArticleWorkspaceLifecycle(workspaceLifecycle);
+            const receipt = await chrome.runtime.sendMessage({...message, type:'ARTICLE_WORKSPACE_CONFIRM_TURN'});
+            if (!receipt?.success || receipt.data?.saved !== true) throw error;
+            response = receipt;
+        }
         assertCurrentArticleWorkspaceLifecycle(workspaceLifecycle);
-        if (!response?.success && !append && response?.error?.code === 'TURN_NOT_FOUND') {
+        if (!response?.success && !append && expectedTurnRevision===undefined && response?.error?.code === 'TURN_NOT_FOUND') {
             const fallback = await chrome.runtime.sendMessage({
                 type: 'ARTICLE_WORKSPACE_SAVE_TURN',
                 workspaceId: workspace.workspaceId,
@@ -43857,7 +43994,7 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             });
             return;
         }
-        applyPrivateFigureCheckpoint(checkpoint)
+        deliverPrivateFigureCheckpoint(checkpoint)
             .then(receipt => sendResponse({
                 success: true,
                 savedPanelCount: receipt.savedPanelCount
@@ -43868,9 +44005,18 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
                     'FIGURE_CHECKPOINT_BINDING_INVALID', 'FIGURE_CHECKPOINT_CONFLICT',
                     'FIGURE_CHECKPOINT_STALE', 'FIGURE_WORKSPACE_MODEL_MERGE_STALE',
                     'FIGURE_WORKSPACE_LIFECYCLE_CHANGED', 'ASSET_REVISION_CONFLICT',
-                    'ASSET_HASH_CONFLICT', 'WRITE_OUTCOME_UNKNOWN'
+                    'ASSET_HASH_CONFLICT', 'WRITE_OUTCOME_UNKNOWN', 'FIGURE_WORKSPACE_REVISION_CONFLICT',
+                    'DIRECTORY_SYNC_UNAVAILABLE', 'FIGURE_CHECKPOINT_INVALID', 'WORKSPACE_STORAGE_QUOTA'
                 ]);
-                const causeCode = error.causeCode || error.cause?.code;
+                let causeCode;
+                for (let cause=error, depth=0; cause && depth<8; cause=cause.cause, depth++) {
+                    const code=causes.has(cause.causeCode) ? cause.causeCode : cause.code;
+                    if (causes.has(code)) { causeCode=code; break; }
+                    if (cause.name==='QuotaExceededError') { causeCode='WORKSPACE_STORAGE_QUOTA'; break; }
+                    if (/message (?:port|channel) closed|receiving end does not exist/iu.test(cause.message||'')) {
+                        causeCode='WRITE_OUTCOME_UNKNOWN'; break;
+                    }
+                }
                 sendResponse({
                     success: false,
                     code: error.code || 'FIGURE_CHECKPOINT_PERSIST_FAILED',
@@ -44408,6 +44554,15 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         if (!trusted) { sendResponse({success:false, code:'PPT_AGENT_CALLER_DENIED'}); return false; }
         handlePptAgentMaterials(request).then(data => sendResponse({success:true,data}))
             .catch(error => sendResponse({success:false,code:error.code || 'PPT_MATERIAL_FAILED'}));
+    } else if (['journalClubFigureOpen','journalClubFigurePicture','journalClubFigureClose'].includes(request.action)) {
+        if (sender?.id !== chrome.runtime.id) return;
+        if (typeof SciLLM.journalClubImageRequest !== 'function') {
+            sendResponse({success:false,code:'JOURNAL_CLUB_READER_UNAVAILABLE',error:'当前标签页的阅读组件仍是旧版本，请重新加载论文后再导出。'});
+            return;
+        }
+        SciLLM.journalClubImageRequest(request).then(data=>sendResponse({success:true,...data}))
+            .catch(error=>sendResponse({success:false,code:error.code,error:error.message}));
+        return true;
     } else if (['preparePptMaterials', 'updatePptMaterialPreview', 'cancelPptMaterialPreview', 'exportPptMaterials'].includes(request.action)) {
         const operation = request.action === 'preparePptMaterials'
             ? preparePptMaterialExport(request)
@@ -44845,7 +45000,12 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         )
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
-    } else if (['beginConnectedArticleChat','finishConnectedArticleChat'].includes(request.action)) {
+    } else if (request.action==='verifyConnectedArticleOwner') {
+        if (sender?.id!==chrome.runtime.id || sender.tab || sender.url?.split(/[?#]/)[0]!==chrome.runtime.getURL('background.js')) {
+            sendResponse({success:false});return false;
+        }
+        sendResponse(BrevessConnectedArticleChat.verify(request.id));return false;
+    } else if (['beginConnectedArticleChat','finishConnectedArticleChat','checkConnectedReadingAccess','listConnectedReadingItems','getConnectedReadingItem'].includes(request.action)) {
         if (sender?.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) {
             sendResponse({success:false,error:'CHAT_SENDER_INVALID'});return false;
         }
@@ -45233,34 +45393,233 @@ chrome.runtime.onConnect.addListener(port => {
     document.addEventListener('brevess:pdf-source-changing',cancel);port.onDisconnect.addListener(finish);
 });
 
+// These records are built from the active paper's owners. Only one requested record
+// or a small directory page crosses the content-script boundary. No model selects a tab or path.
+function connectedReadingRecords(module, job) {
+    const records = [];
+    const add = (id, label, data, editable = [], change) =>
+        records.push({id, label, data, editable, change});
+    if (module === 'figures') {
+        const collection = buildFigureWorkspaceSnapshot();
+        for (const f of collection.figures || []) {
+            const fid = f.figureId, title = f.figureLabel || fid;
+            const draftRow = collection.draft?.figures?.[fid]?.overview || {};
+            const savedAnalysis = {};
+            for (const depth of ['standard','deep']) {
+                const result = f[depth], partial = f[depth==='standard' ? 'pendingStandard' : 'pendingDeep'];
+                const analysis = result || partial;
+                if (!analysis) continue;
+                savedAnalysis[depth] = {
+                    complete: Boolean(result && isCompleteFigureAnalysisResult(result,f,depth)),
+                    overviewItem: JSON.stringify([fid,depth]),
+                    coreConclusion: analysis.coreConclusion || '',
+                    panels: (analysis.panels || []).map(panel => panel.panel)
+                };
+            }
+            add(JSON.stringify([fid]), title, {sourceTitle: f.figureTitle || '', displayName:draftRow.displayName?.value || '',
+                note:draftRow.note?.value || '', caption: f.caption, labels: f.panelHints || [], captionPages: f.captionPageNumbers,
+                savedAnalysis, standardError: f.standardError, deepError: f.deepError,
+                separatePanelFollowups: f.panelFollowupHistories, separatePanelAnalyses: f.panelAnalyses},
+                ['displayName','note'], async (field,value,previous) => {
+                    await admitArticleWorkspacePersistence();
+                    const controller = await ensureFigureWorkspaceDraftController();
+                    assertCurrentArticleWorkspaceLifecycle(job.owner);
+                    const draft = controller.getDraft(), row = draft.figures[fid];
+                    if (!job.active || !row || (row.overview?.[field]?.value || '')!==previous) throw Error('图名或笔记已变化，请重新读取。');
+                    const saved = await mutateFigureWorkspaceDraft({type:'set_figure_field',figureId:fid,field,value,expectedRevision:draft.revision});
+                    if (saved?.success===false) throw Error(saved.error || '图名或笔记保存失败。');
+                    await flushFigureWorkspaceDraft();
+                });
+            for (const depth of ['standard','deep']) {
+                const result = f[depth], partial = f[depth === 'deep' ? 'pendingDeep' : 'pendingStandard'];
+                const analysis = result || partial;
+                if (!analysis) continue;
+                const {panels, ...overview} = analysis;
+                const name = title + (depth === 'deep' ? ' · 深度' : ' · 标准');
+                const update = (panel, field, value, prior) => {
+                    const state = ensureFigureWalkthroughState(fid);
+                    const current = getFigureAnalysisAtDepth(state, depth);
+                    const target = panel ? current?.panels?.find(row => row.panel === panel) : current;
+                    if (!target || String(target[field] || '') !== prior) throw Error('图解已更新，请重新读取。');
+                    target[field] = value;
+                    return updateFigureAnalysisResultEdits(fid, depth, current);
+                };
+                add(JSON.stringify([fid,depth]), name, {...overview, partial: !result},
+                    result ? USER_EDITABLE_FIGURE_FIELDS : [], (k,v,prior) => update('',k,v,prior));
+                for (const panel of panels || []) {
+                    add(JSON.stringify([fid,depth,panel.panel]), name + ' · Panel ' + panel.panel, panel,
+                        result ? USER_EDITABLE_PANEL_FIELDS : [], (k,v,prior) => update(panel.panel,k,v,prior));
+                }
+            }
+        }
+    } else if (module === 'highlights') {
+        const manual = currentManualDocument?.record?.annotations || [];
+        for (const item of manual) {
+            add('annotation:'+item.annotationId, item.quote?.slice(0,70), {quote:item.quote, category:item.categorySnapshot?.name,
+                section:item.sectionTitle, note:item.note || '',categoryId:item.categoryId || '',
+                categories:currentManualCategories.map(({categoryId,name})=>({categoryId,name}))}, ['note','categoryId'], async (field,value) => {
+                const category=field==='categoryId' ? manualCategoryById(value) : null;
+                if (field==='categoryId' && !category) throw Error('请选择目录中已有的高亮类别。');
+                const change=category ? {categoryId:category.categoryId,categorySnapshot:{name:category.name,color:category.color}} : {note:value};
+                const updated = await saveManualAnnotation({...item,...change}, {expectedUpdatedAt:item.updatedAt});
+                if (!updated) throw Error('高亮已变化，请重新读取。');
+            });
+        }
+        for (const item of collectPageHighlightOccurrences(getCanonicalArticleSnapshot().structure)) {
+            if (manual.some(a => a.annotationId === item.annotationId)) continue;
+            add(JSON.stringify([item.highlightId,item.categoryId]), item.categoryName || '高亮', item);
+        }
+    } else if (module === 'abbreviations') {
+        for (const item of getPublicArticleAbbreviationSnapshot().entries) {
+            add(JSON.stringify([item.abbreviation || '',item.fullName]), item.abbreviation || item.fullName, {abbreviation:item.abbreviation, fullName:item.fullName,
+                meaningZh:item.meaningZh || '', definitionZh:item.definitionZh || '', source:item.source, paragraphId:item.paragraphId},
+                ['meaningZh','definitionZh'], (key,value,prior) => updateCurrentArticleAbbreviationTranslations(
+                    [{abbreviation:item.abbreviation,fullName:item.fullName,[key]:value}],
+                    {expectedDocumentHash:getCanonicalArticleSnapshot().documentHash, requirePrevious:{abbreviation:item.abbreviation,fullName:item.fullName,key,value:prior}, localToArticle:true}));
+        }
+    } else if (module === 'translations') {
+        for (const row of captureCurrentBodyTranslations()?.translations || []) {
+            add(row.sourceKey, row.sourceText.slice(0,76), {sourceText:row.sourceText, translatedText:row.translatedText,
+                sourceLanguage:row.sourceLanguage, targetLanguage:row.targetLanguage, partial:row.partial===true},
+                ['translatedText'], (_,value,prior) => globalThis.__brevessBilingualTranslation.editSavedTranslation(
+                    row.sourceKey, row.sourceText, prior, value));
+        }
+    } else if (module === 'chat') {
+        for (const turn of articleChatState.turns) {
+            if (turn === job.turn) continue;
+            const presentation = publicArticleChatTurn(turn);
+            add(turn.turnId, turn.question, {question:presentation.question, status:presentation.status, answer:presentation.answerBlocks,
+                summary:presentation.summary, error:presentation.error, correction:turn.readerCorrection || ''},
+                turn.status === 'completed' ? ['correction'] : [], async (_,value) => {
+                    if (articleChatMutationLocks.has(turn.turnId)) throw Error('这条问答正在更新。');
+                    articleChatMutationLocks.add(turn.turnId);
+                    try {
+                        const updated={...turn,readerCorrection:value,updatedAt:Date.now()};
+                        await persistArticleChatCheckpoint(updated, {force:true, requireTurnSave:true,indexState:articleChatIndexStateWithStagedTurn(updated)});
+                        assertCurrentArticleWorkspaceLifecycle(job.owner);
+                        Object.assign(turn,updated);
+                        notifyArticleChatStateChanged('turn_updated',turn);scheduleCurrentArticleArchiveSave();
+                    } finally {articleChatMutationLocks.delete(turn.turnId);}
+                });
+        }
+    } else throw Error('未知的阅读模块。');
+    return records;
+}
+
+function connectedReadingPaperKey() {
+    const metadata = articleWorkspaceMetadata();
+    const immutable = activeNativePdfStructure()?.documentHash || activeSavedArticleDocument()?.source?.documentHash ||
+        activeLibraryHtmlDocument()?.source?.documentHash || '';
+    const stableTitle = document.querySelector('meta[name="citation_title"],meta[property="og:title"]')?.content || document.title;
+    return JSON.stringify([contentNavigationIdentity(), metadata.canonicalUrl, metadata.doi, immutable, stableTitle]);
+}
+
+async function connectedReadingAccess(request, job) {
+    if (!job.moduleMode) throw Error('本轮仅能访问所选正文范围。');
+    const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[effectiveArticlePageUrl()]});
+    if (!policy?.allowed || policy.minimize) throw Error('隐私设置限制了本篇阅读资料。');
+    if (!job.active || job.owner!==articleWorkspaceLifecycleGeneration || job.paperKey!==connectedReadingPaperKey())
+        throw Error('论文或问答已切换，请重新读取。');
+    if (request.edit && (job.moduleMode!=='edit' || !job.writableModules?.includes(request.module))) throw Error('本轮未指定修改这个模块。');
+    if (request.action==='checkConnectedReadingAccess') return {success:true};
+    const records=connectedReadingRecords(request.module,job);
+    if (request.action==='listConnectedReadingItems') {
+        const offset=Number.isSafeInteger(request.offset) && request.offset>=0 ? request.offset : 0;
+        return {success:true,total:records.length,items:records.slice(offset,offset+20).map(row=>({id:row.id,label:String(row.label||'').slice(0,120),editable:row.editable}))};
+    }
+    const matches=records.filter(row=>row.id===request.item);
+    if (matches.length!==1) throw Error('未找到唯一的阅读条目，请重新列出目录。');
+    const row=matches[0];
+    if (!request.edit) return {success:true,label:row.label,data:row.data,editable:row.editable};
+    if (job.moduleMode!=='edit' || !row.editable.includes(request.field) || typeof request.value!=='string' ||
+        !request.value.trim() || request.value.length>6000 || String(row.data[request.field]||'')!==request.previous)
+        throw Error('字段不可写或原值已变化，请重新读取。');
+    const saved = await row.change(request.field,request.value,request.previous);
+    return {success:true,item:request.module==='translations' && saved?.sourceKey || row.id};
+}
+
 // External SDK chats use the same paper-owned checkpoint and history as direct Q&A.
 globalThis.BrevessConnectedArticleChat = (() => {
     const jobs=new Map();
-    return { async handle(request) {
+    function release(job) {
+        if (articleChatState.activeTurnId===job.turn.turnId) {
+            articleChatState.loading=false;articleChatState.activeTurnId='';articleChatState.operationId='';
+        }
+        job.active=false;
+    }
+    return {verify(id) {
+        const job=jobs.get(id);
+        const success=Boolean(job?.active && job.owner===articleWorkspaceLifecycleGeneration && job.paperKey===connectedReadingPaperKey());
+        return success ? {success:true,source:effectiveArticlePageUrl()} : {success:false};
+    },advanceLifecycle(samePaper) {
+        for (const [id,job] of jobs) {
+            if (samePaper && job.owner+1===articleWorkspaceLifecycleGeneration && job.paperKey===connectedReadingPaperKey() &&
+                articleChatState.turns.includes(job.turn)) {
+                job.owner=articleWorkspaceLifecycleGeneration;
+                continue;
+            }
+            jobs.delete(id);release(job);
+            if (articleChatState.turns.includes(job.turn) && job.turn.status==='generating') {
+                job.turn.status='interrupted';job.turn.error='论文已切换，本轮已停止。';notifyArticleChatStateChanged('turn_updated',job.turn);
+            }
+        }
+    },async handle(request) {
         const snapshot=getCanonicalArticleSnapshot();
         if(request.action==='beginConnectedArticleChat') {
             const source=effectiveArticlePageUrl();
-            const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[source]});
+            const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[source],articleIdentity:true});
             if (!policy?.allowed) throw Error('隐私设置已禁止发送这篇文献。');
             if(articleChatState.loading)throw Error('请等待当前问答完成。');
             const readingQuote=submittedReadingQuote(request.readingQuoteId);
-            const turn=createArticleChatTurn(request.question,'profile_connected_agent',{contextScope:request.contextScope,attachments:request.attachments,readingQuote});
+            const owner=articleWorkspaceLifecycleGeneration;
+            let previous=null, expectedTurnRevision;
+            if (request.resumeTurnId) {
+                const ws=await admitArticleWorkspacePersistence();
+                const reply=await chrome.runtime.sendMessage({type:'ARTICLE_WORKSPACE_GET_TURN',workspaceId:ws.workspaceId,
+                    workspaceGeneration:ws.workspaceGeneration,turnId:request.resumeTurnId});
+                assertCurrentArticleWorkspaceLifecycle(owner);
+                const stored=reply?.data?.turn;
+                if (!reply?.success || !Number.isSafeInteger(reply.data.revision) || stored?.turnId!==request.resumeTurnId ||
+                    stored.selectedProfileId!=='profile_connected_agent' || stored.question!==String(request.question).normalize('NFKC').trim() ||
+                    !['generating','interrupted','error','cancelled'].includes(stored.status) || stored.summary || stored.answerBlocks?.length ||
+                    stored.readingQuote || stored.attachments?.length || stored.contextScope?.scopes?.length ||
+                    articleChatState.loading) throw Error('这条提问已变化，请重新查看原记录。');
+                previous=stored;expectedTurnRevision=reply.data.revision;
+            }
+            const turn=createArticleChatTurn(request.question,'profile_connected_agent',{turnId:previous?.turnId,
+                contextScope:request.contextScope,attachments:request.attachments,readingQuote});
+            if(previous)turn.createdAt=Number(previous.createdAt) || Date.parse(previous.createdAt) || turn.createdAt;
             const scope=resolveCurrentArticleChatScope(turn.contextScope,snapshot);
-            const id=(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()),owner=articleWorkspaceLifecycleGeneration;
-            turn.status='generating';turn.route={providerId:request.source,model:request.model,reasoningEffort:String(request.reasoningEffort||'auto').slice(0,64)};
+            const id=(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid());
+            turn.status='generating';turn.operationId='connected-'+id;turn.route={providerId:request.source,model:request.model,reasoningEffort:String(request.reasoningEffort||'auto').slice(0,64)};
             const history=(policy.minimize||readingQuote||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
-            articleChatState.turns.push(turn);jobs.set(id,{turn,owner,hash:snapshot.documentHash});
+            const writableModules = SciLLM.articleChatMentionedModules(turn.question);
+            const moduleMode = !policy.minimize && !readingQuote && !scope.resolution.requested &&
+                (request.moduleMode==='read' || (request.moduleMode==='edit' && writableModules.length)) ? request.moduleMode : '';
+            if (request.moduleMode && !moduleMode) throw Error('当前选区、限定范围或隐私模式仅允许发送所选正文。');
+            const pos=previous?articleChatState.turns.findIndex(t=>t.turnId===previous.turnId):-1;
+            if(pos>=0)articleChatState.turns[pos]=turn;else articleChatState.turns.push(turn);
+            jobs.set(id,{turn,owner,paperKey:connectedReadingPaperKey(),moduleMode,writableModules,active:true});
             articleChatState.loading=true;articleChatState.activeTurnId=turn.turnId;articleChatState.operationId='connected-'+id;
-            try{await persistArticleChatCheckpoint(turn,{append:true,force:true,requireTurnSave:true});}
-            catch(error){jobs.delete(id);articleChatState.turns=articleChatState.turns.filter(t=>t!==turn);articleChatState.loading=false;articleChatState.activeTurnId='';articleChatState.operationId='';throw error;}
+            try{await persistArticleChatCheckpoint(turn,{append:!previous,force:true,requireTurnSave:true,expectedTurnRevision});}
+            catch(error){
+                jobs.delete(id);
+                if (pos>=0 && articleChatState.turns[pos]===turn) articleChatState.turns[pos]=previous;
+                else articleChatState.turns=articleChatState.turns.filter(t=>t!==turn);
+                if(articleChatState.activeTurnId===turn.turnId){articleChatState.loading=false;articleChatState.activeTurnId='';articleChatState.operationId='';}
+                throw error;
+            }
             clearReadingQuote(readingQuote?.id);
             notifyArticleChatStateChanged('turn_added',turn);
-            return {success:true,id,source,documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,...(readingQuote?{selected_passage:readingQuote.text}:{}),paragraphs:(readingQuote && !scope.resolution.requested?[readingQuoteParagraph(readingQuote)]:scope.paragraphs).map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history,question:request.question}};
+            return {success:true,id,turnId:turn.turnId,source,moduleMode,browserDocumentId:policy.browserDocumentId,strictHash:Boolean(activeNativePdfStructure() || activeSavedArticleDocument() || activeLibraryHtmlDocument()),documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,...(readingQuote?{selected_passage:readingQuote.text}:{}),paragraphs:(moduleMode?[]:readingQuote && !scope.resolution.requested?[readingQuoteParagraph(readingQuote)]:scope.paragraphs).map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history:moduleMode?history.map(({question})=>({question})):history,question:request.question}};
         }
         const job=jobs.get(request.id);
-        if(!job||job.owner!==articleWorkspaceLifecycleGeneration||job.hash!==snapshot.documentHash)throw Error('论文已切换，本次回复未写入其他论文。');
-        jobs.delete(request.id);
-        if(articleChatState.activeTurnId===job.turn.turnId){articleChatState.loading=false;articleChatState.activeTurnId='';articleChatState.operationId='';}
+        if(!job||job.owner!==articleWorkspaceLifecycleGeneration||job.paperKey!==connectedReadingPaperKey()){
+            if(job){jobs.delete(request.id);release(job);}
+            throw Error('论文已切换，本次回复未写入其他论文。');
+        }
+        if(request.action!=='finishConnectedArticleChat')return connectedReadingAccess(request,job);
+        jobs.delete(request.id);release(job);
         const text=String(request.answer||'').slice(0,262144);
         job.turn.status=request.error?'error':'completed';job.turn.error=request.error||'';
         job.turn.summary=text;job.turn.answerBlocks=text?[{blockId:'connected-'+request.id,markdown:text,evidence:[]}]:[];job.turn.updatedAt=Date.now();

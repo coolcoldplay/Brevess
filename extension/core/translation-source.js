@@ -188,7 +188,7 @@
     element.replaceChildren(fragment);
   }
 
-  function extractSource(target, { allowHiddenRoot = false, textOnly = false, translatedParagraph = false } = {}) {
+  function extractSource(target, { allowHiddenRoot = false, textOnly = false, translatedParagraph = false, excludeDescendants = '', allowButtonRoot = false } = {}) {
     const range = target?.startContainer && target?.endContainer ? target : null;
     const root = range ? range.commonAncestorContainer : target;
     if (!root || range?.collapsed) return { text: '', segments: [] };
@@ -206,7 +206,7 @@
     function omitted(node, skipVisibility = false) {
       if (node.nodeType !== 1) return false;
       const readerTranslation = translatedParagraph && node === root && node.matches?.('.sci-bilingual-translation[data-sci-translation]');
-      if (!readerTranslation && node.matches?.(OMIT)) return true;
+      if (!readerTranslation && !(allowButtonRoot && node === root && node.tagName === 'BUTTON') && node.matches?.(OMIT)) return true;
       const role = String(node.getAttribute?.('role') || '').toLowerCase();
       // An open citation preview is still auxiliary content, not paragraph text.
       if (role === 'tooltip' || role === 'dialog' || node.hasAttribute?.('popover')) return true;
@@ -249,6 +249,7 @@
       // A selection may have the entire article (or PDF viewer) as its common
       // ancestor. Prune unrelated branches before any computed-style lookup.
       if (range && node !== root && node.nodeType === 1 && !range.intersectsNode(node)) continue;
+      if (excludeDescendants && node !== root && node.matches?.(excludeDescendants)) continue;
       if (omitted(node, !range && node === root && allowHiddenRoot)) continue;
       if (node.tagName === 'BR') {
         if (!range || range.intersectsNode(node)) pieces.push({ node, startOffset: 0, endOffset: 0, value: ' ', kind: 'break' });

@@ -1,4 +1,4 @@
-(function(g){'use strict';function install({browser:b,broker,multi,createTask}){const S=g.WFGSchema,states=new Map(),repo=S.repository({readRaw:async()=>(await b.storage.local.get(S.KEY))[S.KEY],writeRaw:x=>b.storage.local.set({[S.KEY]:x})});
+(function(g){'use strict';function install({browser:b,broker,multi,createTask}){const S=g.WFGSchema,states=new Map(),repo=S.browserRepository(b);
 const files=['schema.js','engine.js','reading-modules.js','reading-pubmed.js','reading-page.js','ux-page.js','ux-entry.js'].map(f=>'web-filters-general/'+f);
 const generalization=g.WFGGeneralization.create({browser:b,broker,createTask,repository:()=>g.BrevessReadingModulesController.repo,notify:()=>g.BrevessReadingModulesController.notify(),onChange:()=>{for(const st of states.values())publish(st);}});
 async function panel(sender){if(sender.id!==b.runtime.id||sender.tab)throw Error('PANEL_REQUIRED');const cs=await b.runtime.getContexts({contextTypes:['SIDE_PANEL']});const c=cs.filter(c=>c.documentUrl===sender.url&&(!sender.documentId||sender.documentId===c.documentId));if(c.length!==1)throw Error('PANEL_REQUIRED');return c[0];}

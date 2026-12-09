@@ -1,10 +1,6 @@
-/* A focused first-run window; the full settings UI keeps its own layout. */
-html.quick-setup-window { background: var(--bv-raised, #f6f6f7); color-scheme: light dark; }
-html.quick-setup-window body { margin: 0; padding: 0; min-width: 0; background: transparent; }
-html.quick-setup-window body > :not(#quickSetup):not(script) { display: none !important; }
 #quickSetup, #quickSetup * { box-sizing: border-box; }
 #quickSetup {
-  width: min(100%, 560px); margin: 0 auto; padding: 24px 28px 20px;
+  width: 100%; min-width: 0; padding: 0 0 20px;
   color: var(--bv-text, #202023); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 #quickSetup [hidden] { display: none !important; }
@@ -59,7 +55,7 @@ html.quick-setup-window body > :not(#quickSetup):not(script) { display: none !im
 #quickSetup .qs-summary dt { color: var(--bv-muted, #68686e); }
 #quickSetup .qs-summary dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 390px) {
-  #quickSetup { padding: 18px; }
+  #quickSetup { padding-inline: 0; }
   #quickSetup h1 { font-size: 24px; }
   #quickSetup .qs-fields { grid-template-columns: 1fr; gap: 10px; }
 }

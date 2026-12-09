@@ -66,6 +66,9 @@
               <button id="exportPptMaterials" class="side-panel-more-tool" type="button" role="menuitem">
                 <span class="side-panel-tool-letter" aria-hidden="true">P</span><span>导出 PPT 材料包</span>
               </button>
+              <button id="exportJournalClubPpt" class="side-panel-more-tool" type="button" role="menuitem">
+                <span class="side-panel-tool-letter" aria-hidden="true">P</span><span>导出 Journal Club PPT 草稿</span>
+              </button>
               <button id="exportEnhancedSnapshotToZotero" class="side-panel-more-tool" type="button" role="menuitem">
                 <span class="side-panel-tool-letter" aria-hidden="true">Z</span><span>导出到 Zotero</span>
               </button>
@@ -187,8 +190,6 @@
           <input id="importCurrentArticleArchive" type="file" accept="application/json,.json" hidden>
         </div>
       </div>
-      <div id="statusMessage" class="status-message side-panel-global-status" role="status"
-          aria-live="polite" aria-atomic="true"></div>
       <div id="navigationTranslationRecovery" class="navigation-translation-recovery" hidden>
         <p>浏览器本地翻译暂不可用，可改用已配置的默认 AI 模型翻译大纲。</p>
         <p class="navigation-translation-recovery-note">仅切换大纲翻译；标题将发送给默认模型，并计入模型用量。</p>
@@ -446,7 +447,7 @@
               <textarea id="articleChatQuestion" rows="3" maxlength="4000"
                 aria-controls="articleChatCommandMenu" aria-autocomplete="list"
                 aria-describedby="articleChatSearchOption"
-                placeholder="/填入内置提示词，@引用特定段落，@@跨网页问答"></textarea>
+                placeholder="/提示词，@段落，@@跨网页，@@@论文模块"></textarea>
               <div id="articleChatCommandMenu" class="article-chat-command-menu"
                 role="listbox" aria-label="问答输入建议"
                 data-sidebar-focus-escape-priority hidden></div>
@@ -805,6 +806,7 @@
     <script src="core/article-presentation.js"></script>
     <script src="core/article-presentation-ui.js"></script>
     <script src="core/workbench-agent-connections.js"></script>
+    <script src="workbench/agent-runner.js"></script>
     <script src="core/article-chat-agent-controls.js"></script>
     <script src="core/article-chat-web-sources.js"></script>
     <script src="core/article-archive.js"></script>
@@ -905,6 +907,9 @@
     <script src="core/literature-note-inserts.js"></script>
     <script src="core/navigation-outline.js"></script>
     <script src="popup.js"></script>
+    <script src="core/article-chat-reading-tools.js"></script>
+    <script src="core/journal-club-note-slides.js"></script>
+    <script src="core/journal-club-ppt.js"></script>
 <script src="core/reading-focus-model.js"></script>
 <script src="reading-focus-ui.js"></script>
 <script src="unified-reading-ui.js"></script>

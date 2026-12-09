@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { sourceRelative } from './project-paths.cjs';
 import { readZip, auditPackage, sha256, storeManifest } from './chrome-store-package.mjs';
 
 if (process.argv.length !== 3) throw new Error('Usage: node scripts/verify-chrome-store-release.mjs dist/RELEASE_NAME');
@@ -24,12 +25,15 @@ if (metadata.sourceArtifact) {
   if (bytes.length !== artifact.bytes || sha256(bytes) !== artifact.sha256) throw new Error('Source archive hash mismatch');
   const source = readZip(bytes);
   if (source.size !== artifact.files) throw new Error('Source archive file count mismatch');
-  const prefix = artifact.extensionDirectory === 'extension' ? 'extension/' : '';
+  const nested = artifact.extensionDirectory === 'extension';
+  const inventory = source.get('scripts/release-inventory.json');
+  const layout = nested && inventory && JSON.parse(inventory).sourceLayout;
   for (const [name, contents] of files) {
+    const sourcePath = layout ? sourceRelative(name, layout) : (nested ? 'extension/' : '') + name;
     if (name === 'manifest.json') {
-      if (JSON.stringify(storeManifest(JSON.parse(source.get(prefix + name)))) !== JSON.stringify(audit.manifest))
+      if (JSON.stringify(storeManifest(JSON.parse(source.get(sourcePath)))) !== JSON.stringify(audit.manifest))
         throw new Error('Source manifest does not produce store manifest');
-    } else if (!source.get(prefix + name)?.equals(contents)) throw new Error(`Source differs from package: ${name}`);
+    } else if (!source.get(sourcePath)?.equals(contents)) throw new Error(`Source differs from package: ${name}`);
   }
 }
 if (audit.manifest.version !== metadata.version) throw new Error('Version mismatch');

@@ -229,42 +229,57 @@
       ? Object.freeze({ sourceLanguage: 'zh', targetLanguage: 'en' }) : PAIR;
     const native = options.Translator ?? globalThis.Translator;
     const runtime = options.runtime ?? globalThis.chrome?.runtime;
-    const bridge = options.browserBridge ?? globalThis.BrevessBrowserTranslation;
-    // The publisher's JS context can lack Translator even when the extension's
-    // own browser context can create a session with the same native engine.
-    const broker = runtime?.id && runtime.connect && runtime.getURL &&
-      /^https?:$/.test(globalThis.location?.protocol || '') && runtime.getURL('').startsWith('chrome-extension:')
-        ? bridge?.client(runtime) : null;
-    const environmentError = () => broker ? null : nativeEnvironmentFailure();
+    const ownPdfReader = Boolean(runtime?.id && runtime.getURL &&
+      globalThis.location?.href?.split(/[?#]/u)[0] === runtime.getURL('pdf-reader.html'));
+    const brokerEligible = Boolean(runtime?.id && runtime.connect && runtime.getURL &&
+      runtime.getURL('').startsWith('chrome-extension:') && (/^https?:$/.test(globalThis.location?.protocol || '') || ownPdfReader));
+    let broker;
+    // A sidebar can inject the reader into an already-open tab before document_idle.
+    // Resolve the bridge on demand so that initialization order cannot pin a page to a failed route.
+    function extensionEngine() {
+      const bridge = options.browserBridge ?? globalThis.BrevessBrowserTranslation;
+      if (!broker && brokerEligible && bridge) broker = bridge.client(runtime);
+      return broker;
+    }
+    const environmentError = () => extensionEngine() ? null : nativeEnvironmentFailure();
     const pageApi = () => nativeEnvironmentFailure() ? null : native;
-    const api = !broker ? native : {
+    const api = !brokerEligible ? native : {
       async availability(pair, signal) {
-        const page = pageApi();
-        if (page?.availability && page.create) {
-          try {
-            const result = await page.availability(pair);
-            if (result !== 'unavailable') return result;
-          } catch { /* Check the extension's own context. */ }
+        const extension = extensionEngine(), page = pageApi();
+        // The PDF reader already has the extension origin. It can use its own
+        // native Translator immediately, even while the background port wakes.
+        const primary = ownPdfReader && page?.availability ? page : extension;
+        const fallback = primary === page ? extension : page;
+        let status;
+        if (primary) {
+          try { status = await primary.availability(pair, signal); }
+          catch (error) { if (signal?.aborted || !fallback?.availability) throw error; }
+          if (status === 'available') return status;
         }
-        return broker.availability(pair, signal);
+        if (!fallback?.availability) return status || 'unavailable';
+        try {
+          const result = await fallback.availability(pair, signal);
+          return result === 'unavailable' && status ? status : result;
+        } catch (error) { if (signal?.aborted || !status) throw error; return status; }
       },
       async create(settings) {
-        const page = pageApi();
-        if (page?.create) {
-          try { return await page.create(settings); }
-          catch (error) {
-            if (settings.signal.aborted || error?.name === 'AbortError' ||
-                !['NotAllowedError','SecurityError','NotSupportedError'].includes(error?.name)) throw error;
-            try { return await broker.create(settings); }
-            catch (other) {
-              if (settings.signal.aborted) throw abortError();
-              if (error.name === 'NotAllowedError' && !nativeEnvironmentFailure()) throw error;
-              if (other.code === 'API_UNAVAILABLE') throw error;
-              throw other;
-            }
+        const extension = extensionEngine(), page = pageApi();
+        const usePageFirst = page?.create && (ownPdfReader || !extension || globalThis.navigator?.userActivation?.isActive === true);
+        const first = usePageFirst ? page : extension, second = usePageFirst ? extension : page;
+        if (!first?.create) throw failure('API_UNAVAILABLE', 'The browser does not expose its Translator API.');
+        try { return await first.create(settings); }
+        catch (error) {
+          if (settings.signal.aborted || !second?.create || error?.name === 'TypeError') throw error;
+          try { return await second.create(settings); }
+          catch (other) {
+            if (settings.signal.aborted) throw abortError();
+            const setup = [error, other].find(value => value?.code === 'BROWSER_SETUP_REQUIRED');
+            if (setup) throw setup;
+            const activation = [error, other].find(value => value?.name === 'NotAllowedError');
+            if (activation) throw activation;
+            throw other.code === 'API_UNAVAILABLE' ? error : other;
           }
         }
-        return broker.create(settings);
       }
     };
     const notify = typeof options.onState === 'function' ? options.onState : () => {};
@@ -299,7 +314,7 @@
           // Use a trusted activation immediately. A negative capability probe can
           // be transient during startup, so later attempts check it again before
           // opening a session. Unsupported environments never reach this point.
-          if (!((useGesture || broker) && retries === 0) && (retries || !state.availability || state.availability === 'unavailable')) {
+          if (!((useGesture || extensionEngine()) && retries === 0) && (retries || !state.availability || state.availability === 'unavailable')) {
             const ready = await availability({signal, fromInitialization:true});
             if (ready === 'unavailable') {
               const error = failure(state.error || 'NATIVE_UNAVAILABLE', 'Translator.availability() returned unavailable.');
@@ -313,7 +328,7 @@
         } catch (error) {
           const classified = classify(error, 'initialize');
           const recoverable = ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE', 'CAPABILITY_TIMEOUT'].includes(classified.code) ||
-            (classified.code === 'NATIVE_PAIR_REJECTED' && retries === 0 && ['downloadable', 'downloading'].includes(state.availability)) ||
+            (classified.code === 'NATIVE_PAIR_REJECTED' && retries === 0 && (extensionEngine() || ['downloadable', 'downloading'].includes(state.availability))) ||
             (classified.code === 'INITIALIZATION_FAILED' && ['InvalidStateError', 'NotReadableError', 'OperationError', 'UnknownError'].includes(error?.name));
           if (!recoverable || retries >= initializationRetryDelays.length || signal.aborted) throw classified;
           const delay = initializationRetryDelays[retries++];
@@ -1055,7 +1070,7 @@
         return request({ type: 'LLM_CONTROL_OPERATION', taskId: cancelTaskId, operationId, command: 'cancel', documentBinding });
       },
       readCheckpoint: (documentBinding, engineSignature) => request({ type: 'TRANSLATION_CHECKPOINT_READ', taskId, documentBinding, engineSignature }),
-      writeCheckpoint: (documentBinding, engineSignature, translations, options) => request({ type: 'TRANSLATION_CHECKPOINT_WRITE', taskId,
+      writeCheckpoint: (documentBinding, engineSignature, translations, options) => request({ type: 'TRANSLATION_CHECKPOINT_WRITE', taskId, receiptOnly:true,
         documentBinding, engineSignature, translations, expectedRevision: options?.expectedRevision })
     };
   }

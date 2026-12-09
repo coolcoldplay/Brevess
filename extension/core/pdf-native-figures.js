@@ -223,6 +223,15 @@
     for (const match of raw.matchAll(/(?:^|[.!?]\s+|\n\s*)((?:[a-z],\s*)+)(?=\p{Lu})/gu)) {
       for (const label of match[1].match(/[a-z]/gu)) addRange(label.toUpperCase(), label.toUpperCase());
     }
+    // Journal of Neuroscience legends introduce panels with "A, ... B, ..."
+    // and "C-K, ...". Require multiple clause markers to exclude a lone initial.
+    const uppercaseClauses = [...text.matchAll(/(?:^|[.!?]\s+)([A-Z](?:\s*[-\u2010-\u2015\u2212]\s*[A-Z])?),\s+(?=\p{Lu})/gu)];
+    if (uppercaseClauses.length >= 2 || /\(\s*A\s*\)/u.test(text)) {
+      for (const match of uppercaseClauses) {
+        const [first, last = first] = match[1].split(/\s*[-\u2010-\u2015\u2212]\s*/u);
+        addRange(first, last);
+      }
+    }
     // PDF legends commonly use lower-case (i), which is a panel, not a Roman
     // numeral. Accept letter lists/ranges but not units or word suffixes: (s).
     for (const match of text.matchAll(/\(\s*([a-z](?:\s*(?:,|and|&|[-\u2010-\u2015\u2212])\s*[a-z])*)\s*\)/giu)) {
@@ -380,6 +389,41 @@
       ...selected.map(index => indexed[index]),
       ...indexed.slice(lineIndex + 1).filter(line => !chosen.has(line.captionSourceIndex))],
       captionRegionEnd: lineIndex + 1 + selected.length };
+  }
+
+  // Some print layouts mark a continuation with a left arrow above a rule
+  // at the foot of the next column. Object order can put it after all body
+  // text. Use both the outgoing and incoming geometry to establish ownership.
+  function arrowCaptionRegion(page, next, anchor, last, rawCaption) {
+    const height = page.view?.[3] - page.view?.[1];
+    const width = page.view?.[2] - page.view?.[0];
+    if (!next || next.pageNumber !== page.pageNumber + 1 || !(width > 0 && height > 0) ||
+        Math.abs(next.view?.[2] - next.view?.[0] - width) > 2 ||
+        anchor.orientation !== 0 || last.orientation !== 0 || last.y > height * 0.14 ||
+        anchor.xMax - anchor.xMin < width * 0.63 || !anchor.height ||
+        !captionPanelHints(rawCaption).panelHints.length ||
+        page.lines.some(line => line !== anchor && line.y < anchor.y && parseCaptionHeader(line.text))) return [];
+    const arrows = next.lines.flatMap((line, index) => line.text === '←' && line.orientation === 0 &&
+      Math.abs(line.xMin - anchor.xMin) <= 4 && line.y < height * 0.36 ? [index] : []);
+    if (arrows.length !== 1) return [];
+    let prev = next.lines[arrows[0]];
+    const band = [];
+    const margin = anchor.xMin;
+    for (let i = arrows[0] + 1; i < next.lines.length; i++) {
+      const line = next.lines[i];
+      if (!line.text || line.furniture) continue;
+      const sameBaseline = Math.abs(prev.y - line.y) <= 1 && Math.abs(prev.xMax - line.xMin) <= 3;
+      if (line.orientation !== 0 || prev.y - line.y > anchor.height * 2.25 || line.y > prev.y + 1 ||
+          line.height < anchor.height * 0.84 || line.height > anchor.height * 1.10 ||
+          (!sameBaseline && Math.abs(line.xMin - margin) > 4) || line.xMax > width * 0.54 ||
+          isCaptionBoundary(line.text) || parseCaptionHeader(line.text) || parseCaptionContinuation(line.text)) break;
+      band.push(i);
+      prev = line;
+      if (band.length > MAX_LINES_PER_CAPTION) return [];
+    }
+    const incoming = band.map(i => next.lines[i].text).join('\n');
+    return band.length >= 2 && TERMINAL_CAPTION.test(incoming) &&
+      /\(\s*[A-Z]\s*\)|(?:^|[.!?]\s+)[A-Z],\s+/u.test(incoming) ? band : [];
   }
 
   function unmarkedCaptionRegion(next, previousPage, previousLine, anchor, rawCaption, identity) {
@@ -573,6 +617,26 @@
     const pageNumbers = [page.pageNumber];
     const captionSegments = [{ pageNumber: page.pageNumber, text: caption }];
     const rawCaptionSegments = [{ pageNumber: page.pageNumber, text: rawCaption }];
+    if (!explicitContinuation && !reasons.has('caption-truncated') && !TERMINAL_CAPTION.test(caption)) {
+      const next = pages[pageIndex + 1];
+      const band = arrowCaptionRegion(page, next, page.lines[lineIndex], lastCaptionLine, rawCaption);
+      if (band.length) {
+        const incoming = band.map(i => next.lines[i].text).join('\n');
+        if (rawCaption.length + incoming.length + 1 <= MAX_CAPTION_CHARS &&
+            consumedLines + band.length <= MAX_LINES_PER_CAPTION) {
+          for (const index of band) remember(next, index);
+          rawCaption += '\n' + incoming;
+          caption = normalizedCaption(rawCaption);
+          rawCaptionSegments.push({ pageNumber: next.pageNumber, text: incoming });
+          captionSegments.push({ pageNumber: next.pageNumber, text: normalizedCaption(incoming) });
+          pageNumbers.push(next.pageNumber);
+          reasons.add('cross-page-caption');
+          trace('arrow-caption-column', next, band[0], 'continuation');
+          endedByBoundary = true;
+          endedAtPage = false;
+        } else reasons.add('caption-truncated');
+      }
+    }
     let continuationPageIndex = pageIndex;
     while (!reasons.has('caption-truncated') &&
         (explicitContinuation || endedAtPage && !TERMINAL_CAPTION.test(caption))) {

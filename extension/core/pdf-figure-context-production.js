@@ -440,9 +440,8 @@
       const parts = captionSegments || [{ text: caption }];
       const matchedParts = [];
       let matchedPartCount = 0;
-      for (const part of parts) {
+      function exactMatches(needle, pageNumber) {
         const matches = [];
-        const needle = normalizedText(part.text).replace(/\s/gu, '');
         let compactCursor = 0;
         while (needle && compactCursor <= compact.length - needle.length) {
           const found = compact.indexOf(needle, compactCursor);
@@ -451,11 +450,66 @@
           const end = offsets[found + needle.length - 1] + 1;
           const touched = placements.filter(item => item.start < end && item.end > start);
           if (touched.length && touched.every(item =>
-            item.record.pageNumbers.some(page => part.pageNumber
-              ? page === part.pageNumber : figurePageSet.has(page)))) {
+            item.record.pageNumbers.some(page => pageNumber
+              ? page === pageNumber : figurePageSet.has(page)))) {
             matches.push({ start, end, touched });
           }
           compactCursor = found + 1;
+        }
+        return matches;
+      }
+      for (const part of parts) {
+        const needle = normalizedText(part.text).replace(/\s/gu, '');
+        const matches = exactMatches(needle, part.pageNumber);
+        // A two-column legend can share its second semantic paragraph with
+        // labels from the artwork. Bind each printed column at its exact
+        // offsets and keep the extra labels out of the caption evidence.
+        if (!matches.length && captionSegments && Array.isArray(figure.captionLineEvidence)) {
+          const lines = figure.captionLineEvidence.filter(line => line.pageNumber === part.pageNumber);
+          const first = lines[0]?.geometry;
+          const splits = lines.flatMap((line,i) => {
+            const g = line.geometry, last = lines[i-1]?.geometry;
+            return i >= 2 && i <= lines.length - 2 && first?.height > 0 && last && g &&
+              g.orientation === 0 && first.orientation === 0 && g.y - last.y > 2 * first.height &&
+              Math.abs(g.y - first.y) <= 2 * first.height && g.xMin > first.xMin + 8 * first.height &&
+              lines.slice(0,i).every(left => left.geometry?.xMax <= g.xMin + 1) ? [i] : [];
+          });
+          if (splits.length === 1 && shared.normalizePdfTextWithOffsets) {
+            const cols = [lines.slice(0,splits[0]),lines.slice(splits[0])].map(col =>
+              shared.normalizePdfTextWithOffsets(col.map(line => line.text).join('\n'))
+                .normalizedText.normalize('NFKC').replace(/\s/gu,''));
+            if (cols.join('') === needle && cols.every(col => col.length >= 24)) {
+              const currents = cols.map(col => exactMatches(col, part.pageNumber));
+              if (currents.every(found => found.length === 1) && currents[0][0].end <= currents[1][0].start) {
+                matchedParts.push(...currents.map(([match]) => ({...match,pageNumber:part.pageNumber})));
+                matchedPartCount++;
+                continue;
+              }
+            }
+          }
+        }
+        // A bold figure number can appear mid-caption in PDF.js reading order.
+        // Accept only a unique whole record on the declared page whose entire
+        // body matches after moving that one printed label to the front.
+        if (!matches.length && part === parts[0] && part.pageNumber) {
+          const head = normalizedText(part.text).match(/^(fig(?:ure)?\.?\s*S?\d+\s*[.:])\s*(.+)$/iu);
+          if (head && mainFigureReferenceMatches(head[1], figure)) {
+            const label = head[1].replace(/\s/gu, '');
+            const body = head[2].replace(/\s/gu, '');
+            for (const item of placements) {
+              if (item.record.pageNumbers.length !== 1 || item.record.pageNumbers[0] !== part.pageNumber) continue;
+              const text = item.record.normalizedText.replace(/\s/gu, '');
+              const at = text.indexOf(label);
+              if (at <= 0 || text.indexOf(label, at + 1) >= 0) continue;
+              const before = text.slice(0, at);
+              const after = text.slice(at + label.length);
+              const wrappedWord = /[a-z]-$/iu.test(before) && /^[a-z]/iu.test(after) &&
+                before.slice(0, -1) + after === body;
+              if (before + after === body || wrappedWord) {
+                matches.push({ start: item.start, end: item.end, touched: [item] });
+              }
+            }
+          }
         }
         // A full-width caption heading and its body can be separated by a
         // column paragraph in reading order. Admit only a unique sequence of
@@ -696,7 +750,11 @@
       if (!userCaption && (figure.captionComplete === false || (Array.isArray(figure.reviewReasons) &&
           figure.reviewReasons.some(reason =>
             ['missing-caption-continuation', 'caption-truncated'].includes(reason))))) {
-        fail('PDF_FIGURE_CAPTION_INCOMPLETE');
+        const error = new Error('PDF_FIGURE_CAPTION_INCOMPLETE');
+        error.code = 'PDF_FIGURE_CAPTION_INCOMPLETE';
+        error.captionReviewReasons = (figure.reviewReasons || []).filter(reason =>
+          ['unresolved-caption-control-glyph', 'missing-caption-continuation', 'open-caption-boundary', 'caption-truncated'].includes(reason));
+        throw error;
       }
       const pages = figurePages(figure, snapshot.pageCount);
       const visualCoverage = figureVisualCoverage(figure, pages, snapshot.pageCount);

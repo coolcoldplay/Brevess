@@ -243,7 +243,8 @@
       if (end < 0) { i += 1; continue; }
       const body = text.slice(i + 1, end - 1);
       spend(body.length);
-      const sourceIds = body.trim().split(/[ \t\r\n]*[、,，][ \t\r\n]*/);
+      const sourceIds = body.trim().split(/[ \t\r\n]*[、,，][ \t\r\n]*/)
+        .map(value => value.replace(/^paragraphIds?\s*[:=：＝]\s*/iu, ''));
       if (sourceIds.length && sourceIds.every(id => PARAGRAPH_ID.test(id) || parseNoteSelectionId(id) || known.has(id))) {
         if (sourceIds.length > LIMITS.maxIdsPerGroup || references.length >= LIMITS.maxReferences) {
           fail('NOTE_SOURCE_LIMIT');

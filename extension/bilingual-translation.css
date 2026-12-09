@@ -150,3 +150,7 @@
 }
 [data-sci-plugin-ui]:is(.sci-bilingual-translation,.sci-bilingual-source-tip) sup { vertical-align: super; }
 [data-sci-plugin-ui]:is(.sci-bilingual-translation,.sci-bilingual-source-tip) sub { vertical-align: sub; }
+
+:is(td,th,li,dt,dd,caption,button,summary,label,legend,a,[role="button"]) > .sci-bilingual-translation[data-sci-translation] {
+    margin: .1em 0; padding: 0; border: 0; font-size: .92em; line-height: 1.4;
+}

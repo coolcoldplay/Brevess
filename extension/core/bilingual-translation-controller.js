@@ -93,9 +93,20 @@
       // One page task and one explicitly chosen paragraph may wait on the
       // provider. The provider serializes native calls, so a foreground request
       // can run at the next chunk boundary without parallel session use.
-      const pending = [...entries.values()].filter(e => e.status === 'pending').sort((a, b) => Number(b.foreground) - Number(a.foreground) || a.priority - b.priority || a.version - b.version);
-      for (const next of pending) {
-        if ([...active.values()].some(task => task.entry.foreground === next.foreground)) continue;
+      // Keep one inference per lane. Local inference can overlap the preceding
+      // paragraph's durable save; bound outstanding writes on a slow disk.
+      const local = provider.getState?.().mode === 'local';
+      if (active.size >= 4) return;
+      const occupied = new Set([...active.values()].filter(task => !local || task.entry.status !== 'saving')
+        .map(task => task.entry.foreground));
+      const slots = new Map();
+      for (const entry of entries.values()) {
+        if (entry.status !== 'pending' || occupied.has(entry.foreground)) continue;
+        const earlier = slots.get(entry.foreground);
+        if (!earlier || entry.priority < earlier.priority) slots.set(entry.foreground, entry);
+      }
+      for (const next of [...slots.values()].sort((a, b) => Number(b.foreground) - Number(a.foreground))) {
+        if (active.size >= 4) break;
         const runEpoch = epoch;
         const run = async () => {
           const abort = new AbortController();
@@ -138,7 +149,9 @@
             next.translation = translatedText;
             if (!reported && inference && provider.accountsAttempts !== true) onAttempt();
             saving = true; next.status = 'saving'; publishEntry(next, 'saving', 'persisting'); publish();
-            await onResult({ ...next }, translatedText, { signal: abort.signal, isCurrent: live });
+            const saved = onResult({ ...next }, translatedText, { signal: abort.signal, isCurrent: live });
+            if (local && saved?.then) queueMicrotask(pump);
+            await saved;
             if (!live()) return;
             next.status = 'done'; next.retryBlocked = false; next.budget.unknown = false; next.budget.noProgress = 0; next.budget.noProgressMs = 0;
             publishEntry(next, 'done', 'result');
@@ -175,7 +188,9 @@
               if (automatic && !saving && !retry && !next.retryBlocked) next.budget.exhausted = true;
               publishEntry(next, next.status, retry ? 'automatic-recovery' : 'translation-error');
               try { onError({ ...next, recovering: retry }, error); } catch { /* UI errors cannot restart inference. */ }
-              if (automatic && !saving && TASK_BLOCKING.has(error?.code)) {
+              // An oversized formula is specific to its paragraph in the native engine.
+              const oversizedLocalSource = local && error?.code === 'TOKEN_BUDGET_EXCEEDED';
+              if (automatic && !saving && !oversizedLocalSource && TASK_BLOCKING.has(error?.code)) {
                 blockingSignature = provider.getState?.().engineSignature || '';
                 for (const entry of entries.values()) if (entry !== next && entry.translation === null && !['done', 'unknown'].includes(entry.status)) {
                   clearTimer(entry.id); active.get(entry.id)?.abort.abort();

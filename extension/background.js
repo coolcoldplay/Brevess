@@ -16,9 +16,16 @@ function handleOutboundPermission(msg,sender,reply) {
     const dispatch = async () => {
       if (article) {
         if (!Number.isInteger(msg.tabId) || !msg.documentId) throw Error('ARTICLE_CHANGED');
-        const document = await chrome.webNavigation.getFrame({tabId:msg.tabId,frameId:0});
-        if (!document || document.documentId !== msg.documentId) throw Error('ARTICLE_CHANGED');
-        sources.push(document.url);
+        if (typeof msg.turnLease==='string' && msg.turnLease.length<=128) {
+          const owner=await chrome.tabs.sendMessage(msg.tabId,{action:'verifyConnectedArticleOwner',id:msg.turnLease},
+            {documentId:msg.documentId,frameId:0});
+          if (!owner?.success || !owner.source) throw Error('ARTICLE_CHANGED');
+          sources.push(owner.source);
+        } else {
+          const document = await chrome.webNavigation.getFrame({tabId:msg.tabId,frameId:0});
+          if (!document || document.documentId !== msg.documentId) throw Error('ARTICLE_CHANGED');
+          sources.push(document.url);
+        }
       }
       await outboundPrivacy.reserve(sources,{units:msg.units});
     };
@@ -27,6 +34,9 @@ function handleOutboundPermission(msg,sender,reply) {
   const permission = async () => {
     const {rules}=await outboundPrivacy.assertSources(sources);
     const result={allowed:true,minimize:rules.minimize};
+    if (msg.articleIdentity===true && Number.isInteger(sender.tab?.id) && sender.frameId===0 && sender.documentId) {
+      result.browserDocumentId=sender.documentId;
+    }
     if (msg.researcherIdentity === true && ['workbench/index.html', 'popup.html', 'options.html'].some(
       path => String(sender.url || '').split(/[?#]/)[0] === chrome.runtime.getURL(path))) {
       const settings = await SciLLM.loadSettings(chrome.storage.local);
@@ -768,7 +778,7 @@ async function openOnboardingForTab(tab) {
   onboardingSnapshot = await onboardingController.begin(tab && actionPopupReadableTab(tab) ? {
     tabId: tab.id, windowId: tab.windowId, url: tab.url || ''
   } : {});
-  return openQuickSetupWindow();
+  return openQuickSetupWindow(tab?.windowId);
 }
 
 async function currentActivationTab(tab, expectedDocumentId) {
@@ -1377,6 +1387,8 @@ const ROUTED_MESSAGE_TYPES = new Set([
   'ARTICLE_WORKSPACE_SAVE_SUPPLEMENTAL_DRAFT',
   'ARTICLE_WORKSPACE_GET_ASSET',
   'ARTICLE_WORKSPACE_LIST_ASSETS',
+  'ARTICLE_WORKSPACE_GET_TURN',
+  'ARTICLE_WORKSPACE_CONFIRM_TURN',
   'ARTICLE_WORKSPACE_SAVE_TURN',
   'ARTICLE_WORKSPACE_UPDATE_TURN',
   'ARTICLE_WORKSPACE_DELETE_TURN',
@@ -1916,7 +1928,7 @@ async function persistOriginFigureCheckpoint(message, sender, checkpoint) {
     senderTabId, senderFrameId, senderDocumentId,
     operationId, workspaceLifecycle, figureId
   } = binding;
-  const response = await chrome.tabs.sendMessage(senderTabId, {
+  const payload = {
     action: 'llmFigureCheckpoint',
     checkpoint: {
       figureId,
@@ -1932,10 +1944,25 @@ async function persistOriginFigureCheckpoint(message, sender, checkpoint) {
         Math.floor(Number(checkpoint.validatedPanelCount) || 0))),
       checkpointEnvelope: checkpoint.checkpointEnvelope
     }
-  }, {
-    frameId: senderFrameId,
-    ...(senderDocumentId ? { documentId: senderDocumentId } : {})
-  });
+  };
+  const target = { frameId: senderFrameId, documentId: senderDocumentId };
+  // A dropped reply does not imply the write failed. Redeliver only the same
+  // signed checkpoint to the same live document. Never repeat the provider call.
+  const deliver = () => chrome.tabs.sendMessage(senderTabId, payload, target);
+  let response;
+  try {
+    response = await deliver();
+  } catch (error) {
+    if (!/message (?:port|channel) closed|receiving end does not exist|could not establish connection|frame .* removed/iu.test(String(error?.message))) throw error;
+  }
+  if (response == null) {
+    try { response = await deliver(); }
+    catch (cause) {
+      throw Object.assign(new Error('Figure checkpoint acknowledgement unavailable'), {
+        code: 'FIGURE_CHECKPOINT_TRANSPORT_UNAVAILABLE', cause
+      });
+    }
+  }
   if (response?.success !== true) {
     const error = new Error('Origin tab rejected the Figure checkpoint');
     error.code = String(response?.code || 'FIGURE_CHECKPOINT_PERSIST_FAILED');
@@ -2989,9 +3016,21 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
   if (options.signal?.aborted) { deadline.close(); throw exportAbortError(); }
   try {
     const authority = resourceAuthority(message,url);
+    // The public PLOS image route serves the DOI's artwork from a signed URL.
+    // Only this fixed route for the sender's published article uses anonymous redirects.
+    const plosOwner = authority.sameOrigin && url.origin === 'https://journals.plos.org' &&
+      !message.requireExactSource && !message.webMediaPreview ? new URL(message.resourceOwnerUrl) : null;
+    const articleDoi = plosOwner?.searchParams.get('id') || '';
+    const figureDoi = url.searchParams.get('id') || '';
+    const plosImage = /^10\.1371\/journal\.[a-z]+\.\d+$/i.test(articleDoi) &&
+      /^\/[a-z]+\/article$/.test(plosOwner.pathname) && url.pathname === plosOwner.pathname + '/figure/image' &&
+      figureDoi.startsWith(articleDoi + '.') && /^g\d+$/i.test(figureDoi.slice(articleDoi.length + 1)) &&
+      ['small','inline','medium','large','original'].includes(url.searchParams.get('size')) &&
+      [...url.searchParams.keys()].every(k => ['id','size','download'].includes(k) && url.searchParams.getAll(k).length === 1) &&
+      !url.searchParams.get('download');
     const request = credentials => fetch(url.href, {
       method: 'GET',
-      redirect: 'error',
+      redirect: plosImage && credentials === 'omit' ? 'follow' : 'error',
       cache: 'no-store',
       credentials,
       referrer: referrer || undefined,
@@ -3000,7 +3039,19 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
     });
     let response = await request('omit');
     let privateResponse = false;
-    if (authority.sameOrigin && [401,403].includes(response.status)) {
+    if (plosImage && response.url !== url.href) {
+      const delivered = new URL(response.url);
+      const [doiPrefix,journalId] = articleDoi.split('/');
+      const leaf = figureDoi.slice('10.1371/journal.'.length);
+      const parts = delivered.pathname.split('/');
+      if (delivered.origin !== 'https://corpus-prod.f505aadad1e46610c8f8563037eb3c4b.r2.cloudflarestorage.com' ||
+          delivered.username || delivered.password || parts.length !== 5 || parts[1] !== doiPrefix ||
+          parts[2] !== journalId || !/^\d+$/.test(parts[3]) || !parts[4].startsWith(leaf + '.')) {
+        await response.body?.cancel();
+        throw Object.assign(new Error('期刊图像地址与原图编号不符'), {code:'EXPORT_IMAGE_FETCH_FAILED'});
+      }
+    }
+    if (authority.sameOrigin && !plosImage && [401,403].includes(response.status)) {
       await response.body?.cancel();
       response = await request('include');
       privateResponse = true;
@@ -3042,7 +3093,7 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
       contentType,
       byteLength: bytes.length,
       httpStatus: response.status,
-      sourceUrl: response.url || url.href
+      sourceUrl: plosImage ? url.href : response.url || url.href
     };
   } catch (error) {
     deadline.abort();
@@ -3558,6 +3609,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!fromAction && (sender?.id !== chrome.runtime.id || sender.frameId !== 0 ||
         !['options.html', 'popup.html'].some(path => page === chrome.runtime.getURL(path)))) {
       sendResponse({ success: false, error: { code: 'QUICK_SETUP_OWNER_INVALID' } }); return false;
+    }
+    if (page === chrome.runtime.getURL('options.html')) {
+      onboardingController.begin({}).then(data => sendResponse({ success: true, data }))
+        .catch(error => sendResponse({ success: false, error: { message: error.message } }));
+      return true;
     }
     const tabs = fromAction
       ? actionPopupOwnerWindow(sender, message.windowId).then(windowId => chrome.tabs.query({ active: true, windowId }))

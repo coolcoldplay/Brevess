@@ -175,12 +175,13 @@
         TRANSLATION_RECEIPT_GET: ['taskId', 'expectedEngineSignature', 'sourceKey',
           'sourceText', 'sourceStart', 'sourceEnd', 'sourceLanguage', 'targetLanguage', 'navigationBatch', 'scientificContext'],
         TRANSLATION_CHECKPOINT_READ: ['taskId', 'engineSignature'],
-        TRANSLATION_CHECKPOINT_WRITE: ['taskId', 'engineSignature', 'translations', 'expectedRevision'],
+        TRANSLATION_CHECKPOINT_WRITE: ['taskId', 'engineSignature', 'translations', 'expectedRevision', 'receiptOnly'],
         LLM_CONTROL_OPERATION: ['operationId', 'command', 'taskId']
       }[message.type];
       const allowed = new Set(['type', 'documentBinding', ...extra]);
       if (Object.keys(message).some(key => !allowed.has(key)) || !plain(message.documentBinding) ||
           canonical(message.documentBinding).length > 32768) throw fault('TRANSLATION_INVALID_REQUEST');
+      if (message.receiptOnly !== undefined && message.receiptOnly !== true) throw fault('TRANSLATION_INVALID_REQUEST');
       const result = clone(message);
       if (TYPES.has(result.type) && result.type !== 'TRANSLATION_CHECKPOINT_READ' &&
           result.type !== 'TRANSLATION_CHECKPOINT_WRITE') validTask(result.taskId);
@@ -627,7 +628,7 @@
       }
       await verify(message, context, identity);
       await checkpointRoute(message);
-      return result;
+      return entries && message.receiptOnly ? { revision: result.revision } : result;
     }
     async function handle(input, context = {}) {
       try { return await dispatch(input, context); }

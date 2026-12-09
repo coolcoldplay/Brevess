@@ -572,13 +572,15 @@
       pageScrollFrame = requestAnimationFrame(() => {
         pageScrollFrame = 0;
         const viewerRect = element('pdfNativeViewer').getBoundingClientRect();
-        const page = [...document.querySelectorAll('.pdf-native-page')].map(item => {
+        const page = SciLLM.selectPdfNativePage([...document.querySelectorAll('.pdf-native-page')].map(item => {
           const rect = item.getBoundingClientRect();
-          const visibleHeight = Math.max(0, Math.min(rect.bottom, viewerRect.bottom) - Math.max(rect.top, viewerRect.top));
-          return { element: item, visibleHeight };
-        }).filter(item => item.visibleHeight > 0)
-          .sort((left, right) => right.visibleHeight - left.visibleHeight)[0]?.element;
+          return { element: item, top: rect.top, bottom: rect.bottom };
+        }), viewerRect)?.element;
         if (page && document.activeElement !== element('pdfReaderPageNumber')) element('pdfReaderPageNumber').value = page.dataset.pdfPageNumber;
+        if (page && state.view === 'original') {
+          state.nativeScale = Number(page.style.getPropertyValue('--scale-factor')) || state.nativeScale;
+          element('pdfReaderZoomValue').textContent = `${Math.round(state.nativeScale * 100)}%`;
+        }
       });
     }, { passive: true });
     element('pdfReaderStudy').addEventListener('click', () => {
@@ -664,7 +666,9 @@
   function openPdfBilingual() {
     const native = globalThis.__brevessNativePdfDocument;
     const hash = native?.structure?.documentHash, generation = native?.documentGeneration;
-    if (!hash || !native.pageCount || !state.nativeReader?.readPageTextContent) return null;
+    if (!hash || !native.pageCount || !native.readPageTextContent) return null;
+    const requestedHash = workspaceSourceUrl().match(/^file:\/\/\/brevess-local-pdf\/([a-f0-9]{64})\//)?.[1];
+    if (requestedHash && requestedHash !== hash) return null;
     if (bilingualPane?.hash === hash && bilingualPane.generation === generation) return bilingualPane.article;
     closePdfBilingual();
     const article = document.createElement('article');
@@ -684,7 +688,7 @@
       if (!isCurrent() || section.dataset.loaded) return;
       section.dataset.loaded = 'loading';
       try {
-        const page = await state.nativeReader.readPageTextContent(Number(section.dataset.page),{translationColors:true});
+        const page = await native.readPageTextContent(Number(section.dataset.page),{translationColors:true});
         if (!isCurrent() || page.documentGeneration !== generation || page.documentHash !== hash) return;
         const paragraphs = SciLLM.pdfTranslationPageParagraphs(page.textContent);
         const fragment = document.createDocumentFragment(), source = globalThis.BrevessTranslationSource;
@@ -761,7 +765,10 @@
     }
     return globalThis.BrevessTranslationSource.sourceRanges(document, source.segments, start, end);
   }
-  globalThis.__brevessPdfBilingualReading = {open:openPdfBilingual, close:closePdfBilingual,
+  globalThis.__brevessPdfBilingualReading = {
+    get hasSource() { return Boolean(state.localFile || workspaceSourceUrl()); },
+    get preparationError() { return state.nativeReaderFailure?.message || ''; },
+    open:openPdfBilingual, close:closePdfBilingual,
     openParagraph:openPdfBilingualParagraph, originalSentenceRanges};
   document.addEventListener('brevess:pdf-source-changing', () => {
     if (bilingualPane) void globalThis.__brevessBilingualTranslation?.setEnabled(false);

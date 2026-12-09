@@ -1135,6 +1135,7 @@
     'Panel 标题显示字段': 'Panel title display fields',
     '清空该网页的本地文件夹保存': 'Clear this webpage from local folder storage',
     '导出 PPT 材料包': 'Export PowerPoint materials',
+    '导出 Journal Club PPT 草稿': 'Export Journal Club PowerPoint draft',
     '导出增强网页和笔记到 Zotero': 'Export enhanced webpage and notes to Zotero',
     '高亮视觉家族': 'Highlight visual family',
     '按名称或 ID 搜索': 'Search by name or ID',

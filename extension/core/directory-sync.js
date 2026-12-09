@@ -1321,11 +1321,13 @@
 
     // Record the source reference without touching the optional filesystem.
     // A worker restart, missing permission or failed disk read leaves it pending.
-    async function deferWorkspaceAsset(workspace, relativePath) {
+    async function deferWorkspaceAsset(workspace, relativePath, { turnId } = {}) {
       const location = workspaceAssetPath(workspace, relativePath);
-      if (!workspaceAssetStore?.getAsset || !workspaceAssetStore?.getWorkspace) fail('WORKSPACE_STORE_UNAVAILABLE');
+      if (!workspaceAssetStore?.getWorkspace || !(turnId ? workspaceAssetStore.getTurn : workspaceAssetStore.getAsset)) fail('WORKSPACE_STORE_UNAVAILABLE');
+      if (turnId && relativePath !== 'chat/turns/' + encodeURIComponent(turnId).slice(0,240) + '.json') fail('INVALID_TURN_ID');
       await queueStore.put({
         type: 'workspace-mirror',
+        ...(turnId ? {turnId} : {}),
         relativePath: location.rootPath + '/.pending-mirror/' + location.assetPath,
         workspaceId: location.manifest.workspaceId,
         workspaceGeneration: location.manifest.workspaceGeneration,
@@ -1338,9 +1340,11 @@
         if ((await queueStore.get(item.relativePath))?.queueRevision !== item.queueRevision) return;
         const workspace = await workspaceAssetStore.getWorkspace(item.workspaceId);
         if (workspace && !workspace.deletionPending && workspace.workspaceGeneration === item.workspaceGeneration) {
-          const asset = await workspaceAssetStore.getAsset(workspace.workspaceId, item.assetPath);
+          const asset = item.turnId
+            ? await workspaceAssetStore.getTurn(workspace.workspaceId, item.turnId)
+            : await workspaceAssetStore.getAsset(workspace.workspaceId, item.assetPath);
           if (asset && asset.workspaceGeneration === workspace.workspaceGeneration) {
-            await enqueueWorkspaceAssetNow(workspace, item.assetPath, asset.content, {
+            await enqueueWorkspaceAssetNow(workspace, item.assetPath, item.turnId ? asset : asset.content, {
               revision: asset.revision, contentHash: asset.contentHash, updatedAt: asset.updatedAt,
               advanceFromDirectory: true, workspaceGeneration: workspace.workspaceGeneration
             });

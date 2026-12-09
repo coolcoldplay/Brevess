@@ -4,7 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const splitCaptionHeadings = new WeakMap();
-  const FIGURE_PANEL_DIRECTORY_VERSION = '16-owned-caption-blocks';
+  const FIGURE_PANEL_DIRECTORY_VERSION = '17-owned-caption-blocks';
   const FIGURE_SELECTOR = [
     'figure',
     '[role="figure"]',
@@ -428,6 +428,9 @@
       for (const label of group.matchAll(/\b([A-Z])\b/g)) addRange(label[1]);
     }
     for (const match of text.matchAll(/(?<![\p{L}\p{N}\p{M}_])((?:extended\s+data\s+)?fig(?:ure)?s?\.?\s*(?:S\s*)?\d{1,3})\s*([A-Z])(?![\p{L}\p{N}\p{M}_])/giu)) {
+      // A publisher may join a Figure label and an unpunctuated title, e.g.
+      // “Extended Data Fig. 5 T cell clones”. The cell type belongs to the title.
+      if (/\d\s+[BT]$/i.test(match[0]) && /^[-\s]+(?:cells?|lymphocytes?)\b/i.test(text.slice(match.index + match[0].length))) continue;
       if (sameFigureIdentity(parseFigureLabel(match[1]), target)) addRange(match[2].toUpperCase());
     }
     // Nature and several other publishers commonly write legend markers as

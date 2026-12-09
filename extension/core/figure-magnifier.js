@@ -187,11 +187,30 @@
     const shadow = host.attachShadow({ mode: 'open' }), style = doc.createElement('style');
     style.textContent = ':host{font:12px system-ui}.tools{box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:4px;width:46px;background:var(--bv-surface,#fffffff2);border:1px solid var(--bv-line,#cbd5e1);border-radius:9px;box-shadow:0 2px 8px #0002;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 36px;font:700 13px system-ui;width:100%;height:36px;padding:2px;border:0;border-radius:6px;background:var(--bv-raised,#f1f5f9);color:var(--bv-text,#334155);cursor:pointer}button svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}button:focus-visible{outline:2px solid #25634d;outline-offset:-2px}button[aria-pressed="true"]{background:#d7eee5;color:#145a43}button:disabled{opacity:.6}output{position:absolute;right:0;top:100%;box-sizing:border-box;font:12px system-ui;width:210px;max-width:calc(100vw - 16px);padding:6px;background:var(--bv-surface,#fff);color:#644;display:block}output:empty{display:none}';
     style.textContent += 'button{position:relative;overflow:hidden}button[data-holding]::after{content:"";position:absolute;left:3px;right:3px;bottom:2px;height:3px;background:var(--bv-blue,#20558a);transform-origin:left;animation:figure-pen-hold .5s linear forwards}@keyframes figure-pen-hold{from{transform:scaleX(0)}to{transform:scaleX(1)}}';
-    // Match the selection-tool preparation ring inside this isolated shadow root.
-    style.textContent += 'button[aria-busy="true"]{overflow:visible;opacity:1}button[aria-busy="true"]::after{content:"";position:absolute;inset:-2px;border:2px solid transparent;border-top-color:var(--bv-blue,#326b8c);border-right-color:var(--bv-blue,#326b8c);border-radius:50%;animation:sci-speech-preparing .85s linear infinite;pointer-events:none}@keyframes sci-speech-preparing{0%{transform:rotate(0);opacity:.4}50%{opacity:1}100%{transform:rotate(360deg);opacity:.4}}';
+    style.textContent += `
+      button[aria-busy="true"] { opacity: 1; cursor: progress; }
+      button[aria-busy="true"] .hr-label { display: none; }
+      button[aria-busy="true"]::before {
+        content: "";
+        box-sizing: border-box;
+        width: 18px;
+        height: 18px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: hr-spin .8s linear infinite;
+      }
+      @keyframes hr-spin { to { transform: rotate(1turn); } }
+      @media (prefers-reduced-motion: reduce) {
+        button[aria-busy="true"]::before { animation: none; }
+      }`;
     const bar = doc.createElement('div'); bar.className = 'tools';
     const hr = doc.createElement('button'), lens = doc.createElement('button'), pen = doc.createElement('button'), status = doc.createElement('output');
-    hr.type = lens.type = 'button'; hr.textContent = 'HR';
+    hr.type = lens.type = 'button';
+    const hrLabel = doc.createElement('span');
+    hrLabel.className = 'hr-label';
+    hrLabel.textContent = 'HR';
+    hr.append(hrLabel);
     lens.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.5"/><path d="m14.5 14.5 6 6"/></svg>';
     hr.setAttribute('aria-label', '启用正文高清图'); lens.setAttribute('aria-label', '切换此图放大镜');
     hr.title = '启用正文高清图'; lens.title = '切换此图放大镜';

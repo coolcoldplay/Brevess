@@ -48,7 +48,15 @@
       s.turns = result.items || []; render();
     } catch (e) { if (s === current) notice(errorText(e)); }
   }
-  async function chooseSources() {
+  let typedSourceShortcut = null;
+  function commitSourceShortcut(shortcut) {
+    if (!shortcut || typedSourceShortcut!==shortcut) return;
+    typedSourceShortcut=null;
+    const field=input();
+    if (field.value.slice(shortcut.at-2,shortcut.at)==='@@')
+      field.setRangeText('',shortcut.at-2,shortcut.at,'end');
+  }
+  async function chooseSources(shortcut = null) {
     if (!current) await sync();
     const s = current;
     if (!s || s.busy) return;
@@ -56,16 +64,16 @@
     try {
       const { id: windowId } = await chrome.windows.getCurrent();
       const tabs = await call('LIST', { windowId });
-      if (s !== current) return;
+      if (s !== current || (shortcut && typedSourceShortcut!==shortcut)) return;
       if (!tabs.some(t => t.id === s.tabId)) throw Error('PAGE_NOT_PERMITTED');
       if (!s.sources.length) { s.sources.push({ ...tabs.find(t => t.id === s.tabId), number: 1 }); s.nextNumber = 2; }
       for (const source of s.sources) source.title = tabs.find(t => t.id === source.id)?.title || source.title;
-      s.explicitSources = true;
+      if (!shortcut) s.explicitSources = true;
       render();
       const box = el('section', 'brevess-compare-picker'); picker = box;
       box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '选择网页或 PDF');
       const head = el('div', 'brevess-compare-picker-head');
-      const dismiss=button('×', () => { closePicker(true); void history(s); });
+      const dismiss=button('×', () => { commitSourceShortcut(shortcut); closePicker(true); void history(s); });
       dismiss.setAttribute('aria-label','关闭');head.append(el('strong', '', '选择网页或 PDF'),dismiss);
       const search = el('input'); search.type = 'search'; search.placeholder = '搜索已打开的标签页'; search.setAttribute('aria-label', search.placeholder);
       const rows = el('div', 'brevess-compare-rows');
@@ -79,6 +87,7 @@
           const selected = s.sources.find(t => t.id === tab.id);
           const text = el('span'); text.append(el('span', 'brevess-compare-source-name', tab.title || tab.url), el('small', '', (selected ? '网页 ' + selected.number + ' · ' : '') + (tab.kind === 'pdf' ? 'PDF' : tab.url) + (tab.id === s.tabId ? ' · 当前页' : '')));
           check.onchange = () => {
+            commitSourceShortcut(shortcut); s.explicitSources=true;
             if (check.checked) s.sources.push({ ...tab, number: s.nextNumber++ });
             else s.sources = s.sources.filter(t => t.id !== tab.id);
             s.turns = []; s.notice = ''; list(); render();
@@ -93,7 +102,7 @@
       box.style.left = Math.max(8, rect.left) + 'px';
       box.style.width = Math.min(rect.width, innerWidth - 16) + 'px';
       box.style.bottom = Math.max(8, innerHeight - rect.top + 8) + 'px';
-      list(); search.focus();
+      list(); if (!shortcut) search.focus();
     } catch (e) { notice(errorText(e)); }
   }
   async function locate(turn, ref, sources) {
@@ -209,10 +218,16 @@
   window.addEventListener('input', event => {
     if (event.target !== input() || event.isComposing || globalThis.WFGWorkflow?.isDisplay(form())) return;
     const field = event.target, at = field.selectionStart;
-    if (field.value.slice(0, at).endsWith('@@')) {
-      event.stopImmediatePropagation(); field.setRangeText('', at - 2, at, 'end');
+    const prefix = field.value.slice(0,at);
+    if (typedSourceShortcut) {
+      typedSourceShortcut=null;
+      closePicker();
+    }
+    if (/(?<![@＠])@@$/u.test(prefix)) {
+      event.stopImmediatePropagation();
       if (typeof closeArticleChatCommandMenu === 'function') closeArticleChatCommandMenu();
-      void chooseSources();
+      typedSourceShortcut={at};
+      void chooseSources(typedSourceShortcut);
     }
   }, true);
   window.addEventListener('keydown', event => {
@@ -225,6 +240,10 @@
     if (event.target !== form() || !usesSelectedSources(current) || globalThis.WFGWorkflow?.isDisplay(form())) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (globalThis.BrevessUnifiedComposer?.isEditing()) { notice('请先退出网页滤镜，再进行跨文献问答。'); return; }
+    if (globalThis.SciLLM?.articleChatMentionedModules?.(input().value).length) {
+      notice('模块操作作用于当前论文。请先移除跨网页来源。');
+      return;
+    }
     void ask();
   }, true);
   window.addEventListener('click', event => { if (event.target.closest?.('[data-add-sources]')) { event.preventDefault(); event.stopImmediatePropagation(); void chooseSources(); } }, true);

@@ -3570,9 +3570,16 @@
         'FIGURE_CHECKPOINT_TRANSPORT_UNAVAILABLE', 'FIGURE_WORKSPACE_MODEL_MERGE_STALE',
         'FIGURE_WORKSPACE_LIFECYCLE_CHANGED', 'ASSET_REVISION_CONFLICT',
         'ASSET_HASH_CONFLICT', 'WRITE_OUTCOME_UNKNOWN',
-        'CHECKPOINT_TRANSPORT_FAILED', 'CHECKPOINT_REJECTED', 'CHECKPOINT_COUNT_MISMATCH'
+        'CHECKPOINT_TRANSPORT_FAILED', 'CHECKPOINT_REJECTED', 'CHECKPOINT_COUNT_MISMATCH',
+        'FIGURE_WORKSPACE_REVISION_CONFLICT', 'DIRECTORY_SYNC_UNAVAILABLE'
       ]);
       if (causes.has(error?.causeCode)) result.causeCode = error.causeCode;
+      if (['synthesis', 'panels'].includes(error?.figureSaveStage)) {
+        result.figureSaveStage = error.figureSaveStage;
+        for (const key of ['validatedPanelCount', 'savedPanelCount']) {
+          if (Number.isInteger(error[key]) && error[key] >= 0 && error[key] <= 30) result[key] = error[key];
+        }
+      }
     }
     if (code === 'FIGURE_REQUEST_REPLAY_AMBIGUOUS') {
       const causes = new Set([
@@ -3650,6 +3657,11 @@
       }
       if (Number.isSafeInteger(error.figureSavedPanelCount) && error.figureSavedPanelCount >= 0 &&
           error.figureSavedPanelCount <= 30) result.savedPanelCount = error.figureSavedPanelCount;
+    }
+    if (error?.figureOverviewRetried === true && Number.isSafeInteger(error.figureSavedPanelCount) &&
+        error.figureSavedPanelCount > 0 && error.figureSavedPanelCount <= 30) {
+      result.figureOverviewRetried = true;
+      result.savedPanelCount = error.figureSavedPanelCount;
     }
     if (allowedDiagnosticStages.has(error?.diagnosticStage)) {
       result.diagnosticStage = error.diagnosticStage;
@@ -7719,6 +7731,23 @@
       };
     }
 
+    async function queueArticleChatTurnMirror(workspace, turn) {
+      if (!directorySync?.enqueueWorkspaceAsset) return false;
+      const path = 'chat/turns/' + encodeURIComponent(turn.turnId).slice(0, 240) + '.json';
+      try {
+        if (directorySync.deferWorkspaceAsset && articleWorkspaceStore.getTurn) {
+          await directorySync.deferWorkspaceAsset(workspace, path, {turnId: turn.turnId});
+        } else {
+          await directorySync.enqueueWorkspaceAsset(workspace, path, turn, {
+            revision: turn.revision, updatedAt: turn.updatedAt,
+            advanceFromDirectory: true, workspaceGeneration: workspace.workspaceGeneration
+          });
+        }
+        scheduleDirectoryFlush();
+        return true;
+      } catch (_) { return false; }
+    }
+
     function scheduleDirectoryFlush() {
       if (!directorySync?.flush) return;
       try {
@@ -8216,7 +8245,59 @@
         });
       }
 
-      async function requestValidated({
+      let overviewRetried = false;
+      async function requestValidated(options) {
+        try {
+          return await validateFigureRequestOnce(options);
+        } catch (error) {
+          const schema = options.request.schemaName;
+          if (overviewRetried || !durableCheckpointSaved || !figure.panelHints.length ||
+              error?.figureOwnerGuardFailure || !['INVALID_RESPONSE', 'OUTPUT_TRUNCATED'].includes(error?.code) ||
+              !/^figure_(?:synthesis|walkthrough)_(?:standard|deep)$/u.test(schema) ||
+              (schema.includes('walkthrough') && ['identity','panel_labels','empty_panel'].includes(error.figureValidationIssue)) ||
+              figure.panelHints.some(label => !acknowledgedFactPanels.has(label))) throw error;
+          const saved = figure.panelHints.map(label => JSON.parse(acknowledgedFactPanels.get(label)));
+          const visualInput = saved[0][0];
+          const panels = saved.map(([, panel]) => panel);
+          if (saved.some(([mode, panel], i) => mode !== visualInput || panel.panel !== figure.panelHints[i] ||
+              panel.status === 'not_identifiable')) throw error;
+          await waitForOperation(operation);
+          overviewRetried = true;
+          await progress({ ...options.progressDetails, phase: 'figure_overview_retry',
+            savedPanelCount: panels.length, expectedPanelCount: figure.panelHints.length });
+          const strict = { visualInput, analysisDepth, repairResponse: false,
+            requireCompletePanels: true, requireGroundedGrouping: true };
+          const prompt = shared.compileFigureSynthesisPrompt(figure, panels, strict);
+          // Keep the same owner, operation budget, checkpoint and validators.
+          try {
+            const form = shared.compileFigureOverviewForm(figure, panels, strict);
+            if (form) {
+              try {
+                return await validateFigureRequestOnce({ prompt: form.prompt,
+                  request: { ...form.prompt, images: [], outputUnits: panels.length, [FIGURE_SINGLE_DISPATCH]: true },
+                  progressDetails: options.progressDetails, validate: form.validate });
+              } catch (formError) {
+                if (formError?.figureOwnerGuardFailure || !['INVALID_RESPONSE', 'OUTPUT_TRUNCATED'].includes(formError?.code)) throw formError;
+                await waitForOperation(operation);
+              }
+            }
+            return await validateFigureRequestOnce({ prompt,
+              request: { ...prompt, images: [], outputUnits: panels.length },
+              factRepairEvidence: { figure, panels, visualInput },
+              progressDetails: options.progressDetails,
+              validate: raw => shared.validateFigureSynthesis(raw, figure, panels, strict) });
+          } catch (retryError) {
+            if (retryError && typeof retryError === 'object') {
+              nonVisualErrors.add(retryError);
+              retryError.figureOverviewRetried = true;
+              retryError.figureSavedPanelCount = panels.length;
+            }
+            throw retryError;
+          }
+        }
+      }
+
+      async function validateFigureRequestOnce({
         prompt,
         request,
         validate,
@@ -8816,7 +8897,7 @@
           .includes(inputMode) ? inputMode : 'caption_context';
         return {
           inputMode: normalizedInputMode,
-          savedPanelCount: 0,
+          savedPanelCount: durableSavedPanelCount,
           validatedPanelCount: panels.length,
           missingPanels,
           unresolvedPanels
@@ -8865,6 +8946,11 @@
           });
           return { ...fields, checkpointStatus: 'not_requested' };
         }
+        const saveFailure = causeCode => Object.assign(new Error('Validated Figure checkpoint could not be persisted'), {
+          code: 'FIGURE_CHECKPOINT_PERSIST_FAILED', causeCode,
+          savedPanelCount: durableSavedPanelCount, validatedPanelCount: fields.validatedPanelCount,
+          figureSaveStage: pendingPhase === 'figure_synthesis_checkpoint_pending' ? 'synthesis' : 'panels'
+        });
         let receipt;
         let checkpointDigest = '';
         let checkpointProof = null;
@@ -8907,16 +8993,10 @@
           if (cause?.code === 'FIGURE_REQUEST_REPLAY_AMBIGUOUS') {
             throw cause;
           }
-          const error = new Error('Validated Figure checkpoint could not be persisted');
-          error.code = 'FIGURE_CHECKPOINT_PERSIST_FAILED';
-          error.causeCode = String(cause?.causeCode || cause?.code || 'CHECKPOINT_TRANSPORT_FAILED');
-          throw error;
+          throw saveFailure(String(cause?.causeCode || cause?.code || 'CHECKPOINT_TRANSPORT_FAILED'));
         }
         if (receipt?.success !== true) {
-          const error = new Error('Validated Figure checkpoint could not be persisted');
-          error.code = 'FIGURE_CHECKPOINT_PERSIST_FAILED';
-          error.causeCode = String(receipt?.causeCode || receipt?.code || 'CHECKPOINT_REJECTED');
-          throw error;
+          throw saveFailure(String(receipt?.causeCode || receipt?.code || 'CHECKPOINT_REJECTED'));
         }
         await waitForOperation(operation);
         const savedPanelCount = Math.max(0, Math.min(
@@ -8924,10 +9004,7 @@
           Math.floor(Number(receipt.savedPanelCount) || 0)
         ));
         if (savedPanelCount < fields.validatedPanelCount) {
-          const error = new Error('Validated Figure checkpoint was only partially persisted');
-          error.code = 'FIGURE_CHECKPOINT_PERSIST_FAILED';
-          error.causeCode = 'CHECKPOINT_COUNT_MISMATCH';
-          throw error;
+          throw saveFailure('CHECKPOINT_COUNT_MISMATCH');
         }
         // The provider responses represented by this outer receipt become
         // replay-safe only after the caller has durably acknowledged the
@@ -9814,7 +9891,7 @@
           await waitForOperation(operation);
           result = await runCompactTwoPass(useVisualInput);
         }
-        if (!result && panelHints.length && visualTextFallbackReason(lastError)) {
+        if (!result && !overviewRetried && panelHints.length && visualTextFallbackReason(lastError)) {
           const canUseCaption = !useVisualInput || await beginTextFallback(lastError);
           if (canUseCaption) result = await runCompactTwoPass(false);
         }
@@ -16791,7 +16868,7 @@
             ['article/structure.json', 'article/paragraphs.json', 'article/bibliography.json', 'pdf/bibliography.json'].includes(asset.relativePath);
           directory = await mirrorWorkspaceAssetToDirectory(workspace, asset, {
             verify: message.requireDirectoryPersistence === true,
-            deferIfOptional: pdfIndex || asset.relativePath === 'figures/workspace-draft.json'
+            deferIfOptional: pdfIndex || ['figures/inventory.json', 'figures/workspace-draft.json', 'chat/index.json'].includes(asset.relativePath)
           });
         }
         return {
@@ -17013,7 +17090,7 @@
         }
         const directory = await mirrorWorkspaceAssetToDirectory(workspace, asset, {
           verify: message.requireDirectoryPersistence === true,
-          deferIfOptional: relativePath === 'figures/workspace-draft.json'
+          deferIfOptional: ['figures/inventory.json', 'figures/workspace-draft.json'].includes(relativePath)
         });
         return {
           confirmed: true,
@@ -17189,6 +17266,34 @@
         return { aborted: true, alreadyMissing: deleted?.alreadyMissing === true };
       }
 
+      if (message.type === 'ARTICLE_WORKSPACE_GET_TURN') {
+        requireArticleWorkspaceStore('getTurn');
+        const workspace = await articleWorkspaceStore.getWorkspace(message.workspaceId);
+        if (!workspace || workspace.deletionPending) return {turn:null};
+        assertWorkspaceMutationGeneration(workspace, message);
+        const turn = await articleWorkspaceStore.getTurn(workspace.workspaceId,message.turnId);
+        return turn && turn.workspaceGeneration === workspace.workspaceGeneration
+          ? {turn:publicStoredArticleChatTurn(turn),revision:turn.revision} : {turn:null};
+      }
+
+      if (message.type === 'ARTICLE_WORKSPACE_CONFIRM_TURN') {
+        requireArticleWorkspaceStore('getTurn');
+        const workspace = await articleWorkspaceStore.getWorkspace(message.workspaceId);
+        if (!workspace || workspace.deletionPending) return {saved:false};
+        assertWorkspaceMutationGeneration(workspace, message);
+        const stored = await articleWorkspaceStore.getTurn(workspace.workspaceId, message.turnId);
+        if (!stored || stored.workspaceGeneration !== workspace.workspaceGeneration ||
+            (message.expectedTurnRevision !== undefined && stored.revision <= message.expectedTurnRevision)) return {saved:false};
+        const wanted = publicStoredArticleChatTurn(message.turn);
+        const actual = publicStoredArticleChatTurn(stored);
+        // Storage assigns its own timestamps. All application fields must still agree.
+        delete actual.createdAt; delete actual.updatedAt;
+        delete wanted.createdAt; delete wanted.updatedAt;
+        const saved = Object.keys(actual).length === Object.keys(wanted).length &&
+          Object.keys(wanted).every(key => JSON.stringify(actual[key]) === JSON.stringify(wanted[key]));
+        return {saved};
+      }
+
       if (message.type === 'ARTICLE_WORKSPACE_SAVE_TURN') {
         requireArticleWorkspaceStore('appendTurn');
         requireArticleWorkspaceStore('getWorkspace');
@@ -17202,22 +17307,7 @@
         const turn = await articleWorkspaceStore.appendTurn(
           workspace.workspaceId, publicStoredArticleChatTurn(message.turn)
         );
-        let queued = false;
-        if (typeof directorySync?.enqueueWorkspaceAsset === 'function') {
-          const filename = encodeURIComponent(turn.turnId).slice(0, 240);
-          try {
-            await directorySync.enqueueWorkspaceAsset(
-              workspace, `chat/turns/${filename}.json`, turn, {
-                revision: turn.revision,
-                updatedAt: turn.updatedAt,
-                advanceFromDirectory: true,
-                workspaceGeneration: workspace.workspaceGeneration
-              }
-            );
-            queued = true;
-            scheduleDirectoryFlush();
-          } catch (_) {}
-        }
+        const queued = await queueArticleChatTurnMirror(workspace, turn);
         return {
           saved: true,
           queued,
@@ -17240,10 +17330,10 @@
         try {
           turn = await articleWorkspaceStore.updateTurn(
             workspace.workspaceId, message.turnId,
-            publicStoredArticleChatTurn(message.turn || {})
+            publicStoredArticleChatTurn(message.turn || {}), {expectedRevision:message.expectedTurnRevision}
           );
         } catch (error) {
-          if (error?.code !== 'TURN_NOT_FOUND' ||
+          if (error?.code !== 'TURN_NOT_FOUND' || message.expectedTurnRevision!==undefined ||
               typeof articleWorkspaceStore?.appendTurn !== 'function') {
             throw error;
           }
@@ -17256,22 +17346,7 @@
           );
           recreated = true;
         }
-        let queued = false;
-        if (typeof directorySync?.enqueueWorkspaceAsset === 'function') {
-          const filename = encodeURIComponent(turn.turnId).slice(0, 240);
-          try {
-            await directorySync.enqueueWorkspaceAsset(
-              workspace, `chat/turns/${filename}.json`, turn, {
-                revision: turn.revision,
-                updatedAt: turn.updatedAt,
-                advanceFromDirectory: true,
-                workspaceGeneration: workspace.workspaceGeneration
-              }
-            );
-            queued = true;
-            scheduleDirectoryFlush();
-          } catch (_) {}
-        }
+        const queued = await queueArticleChatTurnMirror(workspace, turn);
         return { saved: true, queued, recreated, turn: cloneJsonLike(turn) };
       }
 

@@ -18,12 +18,15 @@ body.brevess-pdf-reader[data-ui-surface="pdf"] .pdf-reader-toolbar {
   box-shadow: 0 1px 0 #00000008;
 }
 
-/* The reveal edge and toolbar overlay the page; neither reserves reading height. */
+/* Anchor reader controls to the visible viewport, including when pinch zoom pans it. */
 body[data-ui-surface="pdf"] .pdf-reader-toolbar-reveal {
   position: fixed;
-  inset: 0 0 auto;
+  top: var(--pdf-toolbar-view-y, 0px);
+  left: var(--pdf-toolbar-view-x, 0px);
   z-index: 40;
-  width: 100%;
+  width: var(--pdf-toolbar-view-width, 100%);
+  transform-origin: top left;
+  scale: var(--pdf-toolbar-view-inverse, 1);
   height: 14px;
   min-height: 0;
   margin: 0;
@@ -37,7 +40,12 @@ body[data-ui-surface="pdf"] .pdf-reader-toolbar-reveal {
 body[data-ui-surface="pdf"] .pdf-reader-toolbar-reveal[hidden] { display: none; }
 body.brevess-pdf-reader[data-pdf-toolbar-autohide] .pdf-reader-toolbar {
   position: fixed;
-  inset: 8px 10px auto;
+  top: calc(var(--pdf-toolbar-view-y, 0px) + 8px * var(--pdf-toolbar-view-inverse, 1));
+  left: calc(var(--pdf-toolbar-view-x, 0px) + 10px * var(--pdf-toolbar-view-inverse, 1));
+  width: calc(var(--pdf-toolbar-view-width, 100%) - 20px);
+  box-sizing: border-box;
+  transform-origin: top left;
+  scale: var(--pdf-toolbar-view-inverse, 1);
   z-index: 41;
   margin: 0;
   border-radius: 12px;

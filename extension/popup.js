@@ -1805,9 +1805,9 @@ const PopupUiHelpers = (() => {
         const format = typeof SciLLM !== 'undefined' ? SciLLM : {};
         const previousSemantic = format.literatureNoteSemanticSignature?.(previousValue);
         const nextSemantic = format.literatureNoteSemanticSignature?.(nextValue);
-        const preservedEvidence = previousValue !== nextValue &&
-            previousSemantic?.ok === true && nextSemantic?.ok === true &&
-            previousSemantic.signature === nextSemantic.signature;
+        const preservedEvidence = previousValue === nextValue ||
+            (previousSemantic?.ok === true && nextSemantic?.ok === true &&
+            previousSemantic.signature === nextSemantic.signature);
         values[safeFieldId] = nextValue;
         const statuses = state.fieldStatusByTemplate?.[safeTemplateId];
         if (statuses && !preservedEvidence) {
@@ -3575,7 +3575,7 @@ function ensureArticleWorkspaceSaveProgress() {
         list.appendChild(row);
     });
     panel.append(heading, list);
-    document.getElementById('statusMessage')?.after(panel);
+    document.getElementById('navigationTranslationRecovery')?.before(panel);
     return panel;
 }
 
@@ -3867,6 +3867,7 @@ let literatureNoteButtonFeedbackSequence = 0;
 let literatureNoteResizeObserver = null;
 const literatureNoteEditors = new WeakMap();
 const literatureNoteSourceEditors = new WeakMap();
+let literatureNoteLocatedQuotes = {scope:'',quotes:new Map()};
 const literatureNoteFieldSelections =
     typeof SciLLM.createLiteratureNoteFieldSelectionStore === 'function'
         ? SciLLM.createLiteratureNoteFieldSelectionStore()
@@ -4487,7 +4488,8 @@ function bilingualTranslationStatusText(state = {}) {
     if (['unavailable', 'error'].includes(state.phase) && typeof state.error === 'string' && state.error.trim()) {
         return state.error.trim();
     }
-    if (state.phase === 'unavailable') return '本地英中双语阅读不可用；仅支持具备 Translator API 的 HTML 网页';
+    if (state.phase === 'unavailable') return '当前浏览器的本机翻译暂不可用';
+    if (state.phase === 'preparing-document') return '正在读取 PDF 正文，就绪后自动翻译。点击可取消';
     if (state.active && state.mode === 'paragraph') return '当前为单段翻译；点击开启全页。悬停段落按 Alt 切换译文';
     if (state.phase === 'error') return '本地翻译失败；点击关闭后重试，未调用云端服务';
     if (state.phase === 'awaiting-user') return '浏览器需要在原网页操作一次才能启动翻译；点击此按钮可取消';
@@ -4542,6 +4544,7 @@ async function toggleBilingualTranslation() {
     try {
         const response = await sendTabMessage(context.tabId, {
             action: 'BREVESS_TRANSLATION_SET_ENABLED', enabled: bilingualTranslationState.enabled !== true,
+            wholePage: activePanelTabContext.pdfMode === true,
             expectedNavigationIdentity: expectedUrl, expectedPageId: bilingualTranslationState.pageId || undefined
         }, {
             expectedUrl, contextKey: context.key, isCurrent: () => isCurrentPanelContext(context)
@@ -4591,7 +4594,8 @@ function receiveBilingualTranslationState(message, sender) {
         Number(sender?.tab?.id) !== Number(activePanelTabContext.tabId) ||
         !bilingualTranslationState.pageId || message.state?.pageId !== bilingualTranslationState.pageId ||
         SciLLM.normalizeTabDocumentUrl(message.state?.url) !== activePanelTabContext.url ||
-        SciLLM.normalizeTabDocumentUrl(sender?.url) !== activePanelTabContext.url) return;
+        (SciLLM.normalizeTabDocumentUrl(sender?.url) !== activePanelTabContext.url &&
+            !isCurrentPdfReaderNoticeSender(sender, message.state.url))) return;
     const statusChanged = message.state.phase !== bilingualTranslationState.phase ||
         message.state.error !== bilingualTranslationState.error;
     bilingualTranslationState = message.state;
@@ -5036,7 +5040,7 @@ function formatTaskNotification(message, task) {
     if (!task.terminal) return message;
     const when = `开始 ${formatSidePanelNotificationTime(task.startedAt, true)} · 结束 ${formatSidePanelNotificationTime(task.finishedAt, true)}`;
     const interrupted = [...new Set([...task.failedChunks, ...(task.status === 'success' ? [] : task.pendingChunks)])];
-    const chunks = task.status === 'success' ? '' : ` · 中断分块：${interrupted.length ? interrupted.join('、') : '序号未提供'}${task.totalChunks ? `（已完成 ${task.completedChunks}/${task.totalChunks}）` : ''}`;
+    const chunks = task.status === 'success' || (!interrupted.length && !task.totalChunks) ? '' : ` · 中断分块：${interrupted.length ? interrupted.join('、') : '序号未提供'}${task.totalChunks ? `（已完成 ${task.completedChunks}/${task.totalChunks}）` : ''}`;
     return `${message} · ${when} · ${task.taskText || 'Token：未提供'}${chunks}`.slice(0, 2400);
 }
 
@@ -5244,7 +5248,7 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
     return sidePanelNotificationHistory[0];
 }
 
-function isCurrentPdfReaderNoticeSender(sender) {
+function isCurrentPdfReaderNoticeSender(sender, reportedUrl = '') {
     const context = activePanelTabContext;
     if (!context.pdfMode || !context.activated || sender?.id !== chrome.runtime.id ||
         (sender.frameId != null && sender.frameId !== 0) || !Number.isInteger(sender.tab?.id) ||
@@ -5254,6 +5258,8 @@ function isCurrentPdfReaderNoticeSender(sender) {
     const readerUrl = chrome.runtime.getURL('pdf-reader.html');
     if (documentUrl !== readerUrl && !documentUrl.startsWith(readerUrl + '?')) return false;
     // Choosing a PDF updates the tab URL in place. Chromium keeps the original sender.url.
+    if (reportedUrl && sender.documentId && sender.documentId === context.browserDocumentId &&
+        SciLLM.normalizeTabDocumentUrl(reportedUrl) === context.url) return true;
     return SciLLM.normalizeTabDocumentUrl(sender.tab.url || documentUrl) === context.url;
 }
 
@@ -5805,7 +5811,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     if (key !== activePanelTabContext.key) indicatePanelTabChange(tab?.id ?? null);
     const [activated, frame] = await Promise.all([
         key ? SciLLM.isTabActivated(chrome.storage.session, tab) : false,
-        key && /^(https?|file):/.test(tab.url || '') ? chrome.webNavigation.getFrame({tabId: tab.id, frameId: 0}).catch(() => null) : null
+        key && (/^(https?|file):/.test(tab.url || '') || String(tab.url || '').startsWith(chrome.runtime.getURL(''))) ? chrome.webNavigation.getFrame({tabId: tab.id, frameId: 0}).catch(() => null) : null
     ]);
     if (lookupId !== tabContextLookupSequence) return null;
     if (frame?.url && SciLLM.normalizeTabDocumentUrl(frame.url) !== SciLLM.normalizeTabDocumentUrl(tab.url)) {
@@ -5881,14 +5887,6 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     const title = document.getElementById('sidePanelPaperTitle');
     if (title) title.textContent = tab?.title || '正在连接当前页面…';
     revealBoundPanel(tab?.id ?? null);
-    // A transient notice belongs to its source page; the original per-page
-    // notification history was cached before changing the active binding.
-    if (previousPanelKey !== key) {
-        if (statusMessageTimer !== null) clearTimeout(statusMessageTimer);
-        statusMessageTimer = null;
-        const priorStatus = document.getElementById('statusMessage');
-        if (priorStatus) { priorStatus.classList.remove('show'); priorStatus.textContent = ''; }
-    }
     publisherReaderLayoutPending = false;
     void refreshPublisherReaderLayoutState();
     void refreshBilingualTranslationState();
@@ -5985,6 +5983,21 @@ function clearPdfContextRecovery() {
     pdfContextRecovery = null;
 }
 
+function refreshIndexedPdfInPlace(documentHash, generation, binding = null) {
+    if (!activePanelTabContext.pdfMode || !documentHash || !Number.isSafeInteger(generation) ||
+        generation < 1 || !currentWorkspaceSnapshot) return false;
+    const snapshot = currentWorkspaceSnapshot;
+    const figure = snapshot.figures?.figures?.find(item => item.sourceKind === 'pdf-page-caption');
+    const sameFigure = figure?.documentHash === documentHash && figure.pdfDocumentGeneration === generation;
+    if (snapshot.documentGeneration != null) {
+        if (snapshot.documentGeneration !== generation ||
+            (snapshot.documentHash !== documentHash && snapshot.documentId !== documentHash)) return false;
+    } else if (!sameFigure) return false;
+    if (binding) currentPdfRuntimeBinding = binding;
+    void refreshArticleWorkspace({ panelContext: capturePanelContext(), forceRefresh: true }).catch(() => {});
+    return true;
+}
+
 function schedulePdfContextRecovery(key, state) {
     const binding = state?.runtimeBinding;
     if (!pdfContextRecovery || pdfContextRecovery.key !== key ||
@@ -6037,7 +6050,10 @@ function schedulePdfContextRecovery(key, state) {
         recovery.running = false;
         if (next?.ready || next?.textCoverage?.checkedComplete && !next.textCoverage.textPages) {
             clearPdfContextRecovery();
-            scheduleActiveTabContextSync({ force: true });
+            const nextBinding = next.runtimeBinding;
+            if (!next.ready || !refreshIndexedPdfInPlace(nextBinding?.documentHash, nextBinding?.readerGeneration, nextBinding)) {
+                scheduleActiveTabContextSync({ force: true });
+            }
         } else {
             schedulePdfContextRecovery(key, next);
         }
@@ -6233,7 +6249,11 @@ function setupActiveTabSynchronization() {
                 }
                 const progressMessage = formatPanelLlmOperationProgress(message.progress);
                 if (progressMessage) {
-                    showStatus(progressMessage, 'success');
+                    const intent = sidebarBatchIntents.get(sidebarBatchKey('figures', capturePanelContext()));
+                    if (intent?.onProgress && (progress.operationId === intent.operationId ||
+                        (String(progress.taskType || '').startsWith('figure') && progress.figureId === intent.figureId)))
+                        intent.onProgress(progressMessage);
+                    else showStatus(progressMessage, 'success');
                     if (String(message.progress?.phase || '').startsWith('literature_note_') ||
                         (literatureNoteAutofillPromise &&
                             ['provider_request_started', 'provider_waiting']
@@ -6277,15 +6297,9 @@ function setupActiveTabSynchronization() {
                         `${Number(message.figureCount) || 0} 张完整 Figure；五个模块现在共用同一份正文`,
                 'success'
             );
-            const nativeFigure = currentWorkspaceSnapshot?.figures?.figures?.find(f => f.sourceKind === 'pdf-page-caption');
-            const nativeHash = nativeFigure?.documentHash || currentPdfRuntimeBinding?.documentHash;
-            const nativeGeneration = nativeFigure?.pdfDocumentGeneration ?? currentPdfRuntimeBinding?.readerGeneration;
-            if (message.source === 'pdf-native' && nativeHash && nativeHash === message.documentHash &&
-                nativeGeneration === message.documentGeneration) {
-                // Indexing can finish while the user is reviewing pages. Update the
-                // same paper in place so that the pending choice retains its owner.
-                void refreshArticleWorkspace({ panelContext: capturePanelContext(), forceRefresh: true }).catch(() => {});
-            } else scheduleActiveTabContextSync({ force: true });
+            if (message.source !== 'pdf-native' || !refreshIndexedPdfInPlace(message.documentHash, message.documentGeneration)) {
+                scheduleActiveTabContextSync({ force: true });
+            }
         }
         if (message?.type === 'PDF_WORKSPACE_ERROR' &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId)) {
@@ -8503,8 +8517,9 @@ function restoreNavigationUiState(uiState = {}) {
 function navigationTitleDisplayNode(node, sourceKind) {
     const source=node.translationSource || node;
     const saved = outlineTitleTranslations.get(outlineExpansionKey(sourceKind, source.sectionId));
-    return saved?.[2] === String(source.title || '')
+    const translated = saved?.[2] === String(source.title || '')
         ? { ...node, displayTitle: `${(node.displayTitle || node.title).split(/\n/)[0]}\n${globalThis.BrevessTranslationGlossary?.academicHeading(node.title) || saved[3]}` } : node;
+    return globalThis.BrevessArticleReadingTools?.displayHeading(translated,sourceKind,currentWorkspaceSnapshot) || translated;
 }
 
 function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSnapshot) {
@@ -12219,6 +12234,19 @@ function compactFigureDisplayNumber(figure) {
     return id ? id[1].toUpperCase() : '';
 }
 
+// Keep publisher figure identifiers for jumps and evidence citations.
+function figureBadgeNumber(figure) {
+    const source = compactFigureDisplayNumber(figure);
+    const scoped = /(?:figure supplement\s+|-s)(\d+)$/i.exec(figure?.figureLabel || '') ||
+        /-s(\d+)$/i.exec(figure?.figureId || '');
+    const id = /^figure-(ed|s|[a-z])?(\d+)$/i.exec(figure?.figureId || '');
+    const number = scoped?.[1] || String(source || '').match(/\d+$/)?.[0] || id?.[2];
+    if (!number) return '';
+    const supplemental = Boolean(scoped || figure?.isSupplemental || /^([a-z]+)/i.test(source) ||
+        id?.[1] || ['supplemental', 'extended-data', 'appendix'].includes(figure?.figureSeries));
+    return (supplemental ? 'S' : '') + number;
+}
+
 function compactFigureEvidencePanels(figure, values) {
     const number = compactFigureDisplayNumber(figure);
     const ids = [...new Set(values.map(value => {
@@ -13060,13 +13088,37 @@ function isFigureWorkspaceTaskRunning(figure, progress, status) {
         Boolean(figure?.figureId) && figure.deepLoading === true;
 }
 
+function applyFigureCardProgress(card, figure, progress, status) {
+    const running = isFigureWorkspaceTaskRunning(figure, progress, status);
+    card.classList.toggle('is-llm-pending', running);
+    if (!running) {
+        card.style.removeProperty('--figure-progress-width');
+        return;
+    }
+    // Only actual Figure events advance the fill. Waiting never simulates progress.
+    const phase = progress?.phase;
+    const milestones = {
+        preparing: 4, figure_inventory: 8, figure_inventory_ready: 12,
+        figure_requesting: 14, figure_model_processing: 16,
+        figure_response_received: 78, figure_validating: 84, figure_assembling: 92,
+        figure_synthesizing: 94, figure_synthesis_complete: 98
+    };
+    const expected = Number(progress?.expectedPanelCount) || progress?.expectedPanels?.length || 0;
+    const panels = Math.max(Number(progress?.savedPanelCount) || 0, Number(progress?.validatedPanelCount) || 0);
+    const batches = Number(progress?.totalPanelBatches) || 0;
+    const fraction = expected && panels ? panels / expected :
+        batches ? (Number(progress?.completedPanelBatches) || 0) / batches : 0;
+    const synthesizing = phase === 'figure_synthesizing' || phase === 'figure_synthesis_complete';
+    const width = fraction && !synthesizing ? Math.min(92, Math.round(100 * fraction)) : milestones[phase] || 4;
+    card.style.setProperty('--figure-progress-width', width + '%');
+}
+
 function syncFigureWorkspaceRunningState(status) {
     const entries = new Map(getFigureProgressEntries(status).map(entry => [String(entry?.figureId || ''), entry]));
     const figures = currentWorkspaceSnapshot?.figures?.figures || [];
     document.querySelectorAll('.workspace-figure-card[data-figure-id]').forEach(card => {
         const figure = figures.find(item => String(item.figureId) === card.dataset.figureId);
-        card.classList.toggle('is-llm-pending', isFigureWorkspaceTaskRunning(
-            figure, entries.get(card.dataset.figureId), status));
+        applyFigureCardProgress(card, figure, entries.get(card.dataset.figureId), status);
     });
 }
 
@@ -13233,6 +13285,7 @@ function formatFigureProgress(progress = {}, now = Date.now()) {
         figure_validating: '正在校验返回结构',
         figure_assembling: '正在整理 Figure 解读',
         figure_synthesizing: 'Panel 已提取，正在综合整图证据链',
+        figure_overview_retry: '正在用已保存的 Panel 自动重试整图概览',
         figure_synthesis_complete: '整图证据链综合完成',
         figure_schema_retry: '返回结构不完整，正在自动修正',
         figure_panel_planning: '正在规划 Panel 证据输入',
@@ -13355,6 +13408,10 @@ function figureSummaryPresentation(result, figure, view = null) {
         return value ? render(value, 'coreConclusion')
             : { text: '简要已清空', fullText: '', source: 'coreConclusion', state: 'cleared' };
     }
+    for (const key of ['coreConclusion', 'figureTitleZh', 'authorAssembly', 'figureQuestion']) {
+        const value = text(field(key).value) || text(result?.[key]);
+        if (/[\u3400-\u9fff]/u.test(value)) return render(value, key);
+    }
     // Source titles name unanalysed figures; they are not model conclusions.
     const caption = figureSourceCaption(figure);
     const parsed = SciLLM.parseFigureLabel?.(figure?.figureLabel || caption);
@@ -13367,10 +13424,6 @@ function figureSummaryPresentation(result, figure, view = null) {
     const sourceTitle = explicitTitle || text(fallback?.figureTitle);
     if (sourceTitle) return render(sourceTitle.replace(/^[|:]\s*/u, ''),
         figure?.figureTitleSource === 'caption-excerpt' ? 'captionExcerpt' : 'figureTitle');
-    for (const key of ['coreConclusion', 'authorAssembly', 'figureQuestion']) {
-        const value = text(field(key).value);
-        if (/[\u3400-\u9fff]/u.test(value)) return render(value, key);
-    }
     if (text(figure?.title)) return render(text(figure.title), 'figureTitle');
     return { text: '暂无图标题', fullText: '', source: '', state: 'missing' };
 }
@@ -14325,9 +14378,8 @@ function renderFigureQuickNav(figures) {
         return;
     }
     const labels = items.map((figure, index) => {
-        const number = compactFigureDisplayNumber(figure);
-        return /^(?:S|ED)/i.test(number) ? 'FS' + number.replace(/^(?:S|ED)/i,'') :
-            (figure.isSupplemental ? 'FS' : 'F') + (number || index + 1);
+        const number = figureBadgeNumber(figure);
+        return 'F' + (number || (figure.isSupplemental ? 'S' : '') + (index + 1));
     });
     // Reserve space for the longest hovered label, with no dead strip to its right.
     const longest = Math.max(...labels.map(label => label.length));
@@ -14341,7 +14393,7 @@ function renderFigureQuickNav(figures) {
     items.forEach((figure, index) => {
         const item = createWorkspaceElement('div', 'figure-quick-nav-item');
         item.dataset.figureId = figure.figureId;
-        item.dataset.figureKind = figure.isSupplemental === true ? 'supplemental' : 'main';
+        item.dataset.figureKind = labels[index].startsWith('FS') ? 'supplemental' : 'main';
         item.classList.toggle('is-supplemental', labels[index].startsWith('FS'));
         const marker = createWorkspaceElement('button', 'figure-quick-nav-marker');
         marker.type = 'button';
@@ -19574,8 +19626,9 @@ function renderFigureWorkspaceSnapshot(
         const progressDisplay = progress ? formatFigureProgress(progress) : null;
         const loading = figure.deepLoading === true || progress?.running === true;
         const details = createWorkspaceElement('details', 'workspace-figure-card');
-        details.classList.toggle('is-llm-pending', isFigureWorkspaceTaskRunning(figure, progress, liveStatus));
-        details.classList.toggle('is-supplemental', figure.isSupplemental === true);
+        applyFigureCardProgress(details, figure, progress, liveStatus);
+        const displayNumber = figureBadgeNumber(figure);
+        details.classList.toggle('is-supplemental', displayNumber.startsWith('S') || figure.isSupplemental === true);
         details.id = view.figureAnchorId;
         details.dataset.figureId = figure.figureId;
         details.open = figureExpansionState.has(figure.figureId)
@@ -19596,11 +19649,10 @@ function renderFigureWorkspaceSnapshot(
             if (event.defaultPrevented) return;
             if (updateFigureSelection(figure.figureId, event, displayFigures)) event.preventDefault();
         });
-        const displayNumber = compactFigureDisplayNumber(figure);
         const summaryHeading = createWorkspaceElement(
             'button',
             'workspace-figure-summary-heading',
-            `${displayNumber ? (/^ED/.test(displayNumber) ? `ED Fig ${displayNumber.slice(2)}` : `Fig${displayNumber}`) : (figure.figureLabel || 'Figure')}`
+            displayNumber ? `Fig ${displayNumber}` : (figure.figureLabel || 'Figure')
         );
         summaryHeading.type = 'button';
         summaryHeading.dataset.figureBadge = figure.figureId;
@@ -20413,8 +20465,12 @@ function displayQuickPrompts() {
 }
 
 function articleChatInputTrigger(input) {
-    const caret = Math.max(0, Number(input?.selectionStart) || 0);
+    if (!input) return null;
+    const caret = Math.max(0, Number(input.selectionStart) || 0);
     const prefix = String(input?.value || '').slice(0, caret);
+    const module = SciLLM.articleChatModuleTrigger(input.value, caret, input.selectionEnd);
+    if (module) return module;
+    if (/(?:[@＠]{3})[^\s@＠/]*$/u.test(prefix)) return null;
     const display = globalThis.WFGWorkflow?.isDisplay(input.form);
     const match = display
         ? (prefix.match(/(^|[\s\p{Script=Han}])(@@)([^\n@/]*)$/u) ||
@@ -20429,10 +20485,35 @@ function articleChatInputTrigger(input) {
     };
 }
 
+function positionArticleChatModuleMenu(input, menu) {
+    const bounds = input.getBoundingClientRect(), style = getComputedStyle(input);
+    const mirror = document.createElement('div');
+    mirror.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box';
+    for (const key of ['font','lineHeight','letterSpacing','padding','border','textAlign','direction','tabSize','textIndent']) mirror.style[key]=style[key];
+    mirror.style.width = (input.clientWidth + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth))+'px';
+    mirror.style.left = bounds.left+'px';
+    mirror.style.top = bounds.top+'px';
+    const caret = input.selectionStart;
+    const marker = document.createElement('span');
+    marker.textContent = input.value.slice(caret) || '\\u200b';
+    mirror.append(document.createTextNode(input.value.slice(0,caret)),marker);
+    document.body.append(mirror);
+    const line = marker.getClientRects()[0] || marker.getBoundingClientRect();
+    mirror.remove();
+    const x = line.left - input.scrollLeft, y = Math.max(bounds.top, Math.min(bounds.bottom,line.top-input.scrollTop));
+    const h = menu.offsetHeight, width = menu.offsetWidth;
+    menu.style.left = Math.max(5, Math.min(innerWidth-width-5,x))+'px';
+    const below = y + (parseFloat(style.lineHeight)||20) + 4;
+    menu.style.top = Math.max(4, Math.min(innerHeight-h-4,below+h+4<=innerHeight ? below : y-h-4))+'px';
+}
+
 function closeArticleChatCommandMenu() {
     const menu = document.getElementById('articleChatCommandMenu');
     if (menu) {
         menu.hidden = true;
+        delete menu.dataset.modulePicker;
+        menu.style.removeProperty('left'); menu.style.removeProperty('top');
+        document.getElementById('articleChatQuestion')?.removeAttribute('aria-activedescendant');
         menu.replaceChildren();
     }
     articleChatCommandItems = [];
@@ -20448,7 +20529,9 @@ function setArticleChatCommandActive(index) {
         const active = itemIndex === articleChatCommandActiveIndex;
         node.classList.toggle('is-active', active);
         node.setAttribute('aria-selected', active ? 'true' : 'false');
-        if (active) node.scrollIntoView({ block: 'nearest' });
+        if (active && node.id && articleChatCommandTrigger?.symbol === '@@@')
+            document.getElementById('articleChatQuestion')?.setAttribute('aria-activedescendant',node.id);
+        else if (active) node.scrollIntoView({ block: 'nearest' });
     });
 }
 
@@ -20461,6 +20544,26 @@ function updateArticleChatCommandMenu() {
         closeArticleChatCommandMenu();
         return;
     }
+    if (trigger.symbol === '@@@') {
+        const previous = articleChatCommandTrigger;
+        articleChatCommandItems = SciLLM.articleChatModuleChoices.filter(row => row.name.startsWith(trigger.query));
+        articleChatCommandActiveIndex = previous?.start===trigger.start && previous.query===trigger.query
+            ? Math.min(Math.max(0,articleChatCommandActiveIndex),articleChatCommandItems.length-1) : 0;
+        articleChatCommandTrigger = trigger;
+        menu.dataset.modulePicker = 'true';
+        menu.replaceChildren(...articleChatCommandItems.map((item,index)=>{
+            const button = document.createElement('button');
+            button.type='button'; button.className='article-chat-command-option'; button.dataset.commandIndex=String(index);
+            button.id='articleChatModuleOption'+index; button.setAttribute('role','option'); button.textContent=item.name;
+            button.addEventListener('mousedown',event=>event.preventDefault());
+            return button;
+        }));
+        menu.hidden=false;
+        positionArticleChatModuleMenu(input,menu);
+        setArticleChatCommandActive(articleChatCommandActiveIndex);
+        return;
+    }
+    if (menu.dataset.modulePicker) closeArticleChatCommandMenu();
     const workflow = globalThis.WFGWorkflow;
     const display = workflow?.isDisplay(input.form);
     const refreshTabs = display && trigger.symbol === '@@' && articleChatCommandTrigger?.symbol !== '@@';
@@ -20549,7 +20652,9 @@ function selectArticleChatCommand(index = articleChatCommandActiveIndex, useRefe
     const trigger = articleChatCommandTrigger;
     const input = document.getElementById('articleChatQuestion');
     if (!item || !trigger || !input) return false;
-    if (item.action) {
+    if (trigger.symbol === '@@@') {
+        input.setRangeText('@@@'+item.name,trigger.start,trigger.end,'end');
+    } else if (item.action) {
         input.setRangeText('', trigger.start, trigger.end, 'end');
     } else if (trigger.symbol === '@') {
         articleChatContextScopes.set(item.id, item);
@@ -21406,7 +21511,7 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
     const hasReasoning=items.some(item=>item.kind==='public_reasoning');
     const summary=details.querySelector('summary');
     const latest=items.at(-1);
-    if(active) summary.textContent=latest.kind==='search' ? latest.text.split(/[·\n]/u)[0].trim()
+    if(active) summary.textContent=latest.kind==='stage' ? latest.text : latest.kind==='search' ? latest.text.split(/[·\n]/u)[0].trim()
         : latest.kind==='public_reasoning' ? '思考中' : '正在处理';
     else summary.textContent=hasReasoning?'已思考':'处理过程';
     summary.title=matching?.truncated?'较早的过程已省略，显示最近的步骤':'仅显示本轮实际步骤和服务返回的公开思考';
@@ -21536,6 +21641,15 @@ function r17ChatTurnMetadata(turn = {}) {
         meta.classList.toggle('is-unverified-source', unverifiedSource);
     }
 
+    let correction = element.querySelector('.article-chat-reader-correction');
+    if (turn.readerCorrection) {
+        if (!correction) {
+            correction = createWorkspaceElement('p','article-chat-reader-correction');
+            element.querySelector('.article-chat-turn-status')?.before(correction);
+        }
+        correction.textContent = t('阅读批注') + ' · ' + turn.readerCorrection;
+    } else correction?.remove();
+
     const streamedBlocks = Array.isArray(turn.answerBlocks) ? turn.answerBlocks : [];
     const fallbackAnswer = String(turn?.answer || '').trim();
     const blocks = streamedBlocks.length ? streamedBlocks : (fallbackAnswer ? [{
@@ -21584,10 +21698,20 @@ function r17ChatTurnMetadata(turn = {}) {
     const status = element.querySelector('.article-chat-turn-status');
     const waitingForReader = globalThis.BrevessPresentationUI?.renderQuestion(element, turn);
     const processVisible = renderArticleChatProcess(element, turn, snapshot, waitingForReader);
-    const statusText = articleChatStatusText(turn);
+    const statusText = turn.status === 'error' ? '' : articleChatStatusText(turn);
     if (status) {
         status.textContent = statusText;
-        status.hidden = waitingForReader || !statusText || processVisible && ['queued', 'generating'].includes(turn.status);
+        if (turn.status === 'error') {
+            const details = createWorkspaceElement('button', 'btn-link', '查看错误通知');
+            details.type = 'button';
+            details.addEventListener('click', () => {
+                const message = (turn.selectedProfileId === 'profile_connected_agent' && turn.error) || articleChatFailureText(turn);
+                if (!sidePanelNotificationHistory.some(item => item.message === message)) showStatus(message, 'error');
+                document.getElementById('sidePanelNotificationSummary')?.click();
+            });
+            status.append(details);
+        }
+        status.hidden = waitingForReader || (!statusText && turn.status !== 'error') || processVisible && ['queued', 'generating'].includes(turn.status);
         status.classList.toggle('is-error', turn.status === 'error');
     }
     element.classList.toggle('is-queued', turn.status === 'queued');
@@ -21966,6 +22090,8 @@ function applyArticleChatStateEvent(event = {}) {
         turns = turns.filter(turn => turn.turnId !== event.turnId);
     } else if (event.turn?.turnId) {
         const index = turns.findIndex(turn => turn.turnId === event.turn.turnId);
+        if (event.turn.status === 'error' && turns[index]?.status !== 'error' &&
+            event.turn.selectedProfileId !== 'profile_connected_agent') showStatus(articleChatFailureText(event.turn), 'error');
         if (index >= 0) turns[index] = event.turn;
         else turns.push(event.turn);
     }
@@ -22071,6 +22197,19 @@ async function refreshPanelReadingQuote() {
     }
 }
 
+function publishConnectedArticleChatProgress(context, turnId, operationId, text) {
+    if (!turnId || !text || !isCurrentPanelContext(context)) return;
+    const snapshot = currentWorkspaceSnapshot;
+    const turn = snapshot?.chat?.turns?.find(value => value.turnId === turnId);
+    if (turn && (turn.operationId !== operationId || !['queued','generating'].includes(turn.status))) return;
+    const key = articleChatProcessKey({turnId}, snapshot);
+    const prior = articleChatProcessStates.get(key);
+    if (prior?.operationId === operationId && prior.items.at(-1)?.text === text) return;
+    const process = {kind:'stage', text, sequence:prior?.operationId === operationId ? prior.sequence + 1 : 1};
+    if (updateArticleChatProcess({operationId, phase:'chat_started', process}, turn || {turnId, operationId, status:'generating'}) && turn)
+        renderArticleChatTurn(turn, snapshot);
+}
+
 async function submitArticleChat(event, shortcut = null) {
     event?.preventDefault();
     if (articleChatSubmitPending && isCurrentPanelContext(articleChatSubmitPending)) return;
@@ -22088,8 +22227,21 @@ async function submitArticleChat(event, shortcut = null) {
     try { agentChoice = await globalThis.BrevessChatAgentControls?.choice(); }
     catch(error) { showStatus(error.message,'error'); return; }
     if (!isCurrentPanelContext(panelContext) || activeReadingQuote()?.id!==quote?.id) return;
+    const mentioned=SciLLM.articleChatMentionedModules(question);
+    if (mentioned.length && !agentChoice) {
+        const reason='请选择已接入的 Agent 来处理 @@@ 模块指令。';
+        showStatus(reason,'error'); return;
+    }
     if (question && !quote && globalThis.BrevessPresentationUI?.isRequest(input)) return BrevessPresentationUI.submit(input,external);
-    if (question && agentChoice && !agentChoice.profileId) return BrevessChatAgentControls.submitConnected(input,agentChoice,{question,readingQuoteId:quote?.id,preserveInput:Boolean(shortcut)});
+    if (question && agentChoice) {
+        const moduleMode = globalThis.BrevessArticleReadingTools?.modeFor(question,mentioned,
+            Boolean(quote || articleChatContextScopes.size || articleChatAttachments.length || ['on','deep'].includes(articleChatWebSearchMode))) || '';
+        if (mentioned.length && !moduleMode) {
+            showStatus('模块指令作用于整篇论文。请清除局部选区、附件、章节限定和联网检索，再发送。','error');return;
+        }
+        if (!agentChoice.profileId || moduleMode) return BrevessChatAgentControls.submitConnected(input,agentChoice,
+            {question,moduleMode,readingQuoteId:quote?.id,preserveInput:Boolean(shortcut),trustedFigureRequest:event?.isTrusted===true});
+    }
     const profileId = agentChoice?.profileId || document.getElementById('articleChatProfile')?.value || '';
     const agentOptions = agentChoice ? {model:agentChoice.model,reasoningEffort:agentChoice.reasoningEffort} : undefined;
     const webSearch = Object.freeze({
@@ -22270,11 +22422,20 @@ async function clearArticleChatHistory() {
     await refreshArticleWorkspace({ panelContext });
 }
 
-async function mutateArticleChatTurn(action, turnId) {
+async function mutateArticleChatTurn(action, turnId, trustedUserGesture = false) {
     const panelContext = capturePanelContext();
     const message = { action, turnId };
     if (action === 'regenerateArticleChatTurn') {
         const choice = await globalThis.BrevessChatAgentControls?.choice();
+        const old=currentWorkspaceSnapshot?.chat?.turns?.find(t=>t.turnId===turnId);
+        if (choice && old?.selectedProfileId==='profile_connected_agent' && !old.summary &&
+            !old.answerBlocks?.length && ['interrupted','error','cancelled'].includes(old.status) &&
+            !old.attachments?.length && !old.readingQuote && !old.contextScope?.scopes?.length) {
+            const modules=SciLLM.articleChatMentionedModules(old.question);
+            return BrevessChatAgentControls.submitConnected(document.getElementById('articleChatQuestion'),choice,{
+                question:old.question,resumeTurnId:turnId,preserveInput:true,trustedFigureRequest:trustedUserGesture,
+                moduleMode:BrevessArticleReadingTools.modeFor(old.question,modules,false)});
+        }
         if (choice && !choice.profileId) throw Error('此客户端请在输入框重新发送问题。');
         message.profileId = choice?.profileId || document.getElementById('articleChatProfile')?.value || '';
         message.agentOptions = choice ? {model:choice.model,reasoningEffort:choice.reasoningEffort} : null;
@@ -22372,7 +22533,7 @@ function handleArticleChatTurnAction(event) {
     const mutation = actions[button.dataset.articleChatAction];
     if (!mutation) return;
     button.disabled = true;
-    void mutateArticleChatTurn(mutation.action, button.dataset.turnId).catch(error => {
+    void mutateArticleChatTurn(mutation.action, button.dataset.turnId, event.isTrusted).catch(error => {
         button.disabled = false;
         showStatus(`无法修改本轮问答：${error.message}`, 'error');
     });
@@ -23378,6 +23539,18 @@ function renderArticleContentExportProgress(record) {
         ping: '连接 Zotero', target: '读取目标文库', items: '保存条目和笔记', snapshot: '保存网页快照',
         bundle: '生成 ZIP', fallback: '准备离线快照', cancelled: '已取消', complete: '已完成', failed: '失败' };
     const elapsed = Math.max(0, Date.now() - record.startedAt);
+    if (record.kind === 'journal') {
+        const stage = progress.detail || record.pendingMessage;
+        record.copy.textContent = '组会 PPT · ' + (record.cancelling ? '正在取消…' :
+            [stage,progress.substep].filter(Boolean).join(' · ')) +
+            (progress.total ? ' · 已排版 ' + progress.completed + '/' + progress.total + ' 页' : '') +
+            ' · ' + Math.floor(elapsed/1000) + ' 秒';
+        if (progress.total && !progress.finalizing) {
+            record.meter.max = progress.total; record.meter.value = progress.completed;
+        } else record.meter.removeAttribute('value');
+        record.cancel.disabled = Boolean(record.cancelling);
+        return;
+    }
     const count = Number.isFinite(Number(progress.discovered))
         ? ' · ' + (Number(progress.completed) || 0) + '/' + Number(progress.discovered) +
             ' 项 · ' + (Number(progress.active) || 0) + ' 项处理中' : '';
@@ -23391,6 +23564,7 @@ function renderArticleContentExportProgress(record) {
 function cancelArticleContentExportUi(record) {
     if (!record || record.cancelling) return;
     record.cancelling = true; renderArticleContentExportProgress(record);
+    if (record.kind === 'journal') { record.onCancel?.(); return; }
     sendTabMessage(record.panelContext.tabId, { action: 'cancelArticleContentExport', operationId: record.operationId }).catch(() => undefined);
     if (record.kind === 'ppt') sendTabMessage(record.panelContext.tabId, {
         action: 'cancelPptMaterialPreview', operationId: record.operationId
@@ -23409,6 +23583,12 @@ async function startArticleContentExportUi(kind, operationId, panelContext, pend
         cancel.addEventListener('click', () => cancelArticleContentExportUi(record));
         row.append(copy, cancel); container.appendChild(row); container.hidden = false;
         Object.assign(record, { row, copy, cancel });
+        if (kind === 'journal') {
+            row.classList.add('journal-club-export-progress');
+            record.meter = document.createElement('progress');
+            record.meter.setAttribute('aria-label','组会 PPT 导出进度');
+            copy.after(record.meter);
+        }
         record.timer = setInterval(() => renderArticleContentExportProgress(record), 1000);
     }
     renderArticleContentExportProgress(record);
@@ -23432,6 +23612,8 @@ function receiveArticleContentExportProgress(message, sender) {
         (record.documentUrl && record.documentUrl !== message.documentUrl) ||
         (record.sourceLifecycle !== undefined && record.sourceLifecycle !== Number(message.sourceLifecycle))) return false;
     record.documentUrl = message.documentUrl; record.sourceLifecycle = Number(message.sourceLifecycle);
+    if (record.kind === 'journal' && (!record.progress.figureId ||
+        message.progress?.figureId !== record.progress.figureId || !message.progress.substep)) return false;
     record.progress = { ...record.progress, ...(message.progress || {}) };
     if (record.progress.phase === 'preview') { record.paused = true; if (record.row) record.row.hidden = true; }
     renderArticleContentExportProgress(record);
@@ -25833,48 +26015,95 @@ function decorateLiteratureNoteReferences(textarea, projection, createButton) {
 
 function resolveLiteratureNoteSourceFocus(textarea, id, noteContext, localOnly = false) {
     if (!isCurrentLiteratureNoteContext(noteContext)) return null;
+    if (!localOnly) {
+        const local = resolveLiteratureNoteSourceFocus(textarea, id, noteContext, true);
+        // Keep only sources actually displayed in this field. Lazy article
+        // updates can change a heading and hence the paragraph's derived ID.
+        const snapshot = currentWorkspaceSnapshot;
+        const scope = JSON.stringify([noteContext.id, snapshot?.documentId, snapshot?.url,
+            snapshot?.documentGeneration != null ? snapshot.documentHash : '']);
+        if (literatureNoteLocatedQuotes.scope !== scope) literatureNoteLocatedQuotes = {scope,quotes:new Map()};
+        const saved = literatureNoteLocatedQuotes;
+        if (local) {
+            if (local.sourceText && local.sourceText.length < 4000) {
+                if (!saved.quotes.has(id) && saved.quotes.size >= 256) saved.quotes.delete(saved.quotes.keys().next().value);
+                saved.quotes.set(id,local.sourceText);
+            }
+            return local;
+        }
+        const peers = (noteContext.paperSources || []).filter(s => s.noteCitations?.[id] &&
+            s.documentId !== currentWorkspaceSnapshot?.documentId && s.documentHash !== currentWorkspaceSnapshot?.documentHash);
+        const peer = peers[0];
+        const previous = saved.quotes.get(id) || peer?.noteCitations[id];
+        if (previous && !SciLLM.parseNoteSelectionId(id) && previous.length >= 16 &&
+            peers.every(s => s.noteCitations[id] === previous)) {
+            const quote = SciLLM.noteSelectionTextIndex(previous).text;
+            const ids = new Set();
+            for (const p of snapshot?.paragraphs || []) {
+                if (p.sourceKey && p.text && p.text.length < 4000 &&
+                    SciLLM.noteSelectionTextIndex(p.text).text === quote) ids.add(p.paragraphId);
+            }
+            if (ids.size === 1) {
+                const current = resolveLiteratureNoteSourceFocus(textarea,[...ids][0],noteContext,true);
+                if (current?.sourceText === quote) return {...current,verified:true};
+            }
+        }
+        if (!peer || peers.some(s => s.noteCitations[id] !== peer.noteCitations[id])) return null;
+        return {verified:false, sectionTitle:peer.format === 'pdf' ? 'PDF 原文' : '网页原文',
+            target:{kind:'paper-quote',sourceHash:peer.documentHash,quote:peer.noteCitations[id]}};
+    }
     const span = SciLLM.parseNoteSelectionId(id);
     if (span) {
         const owner = resolveLiteratureNoteSourceFocus(textarea,span.paragraphId,noteContext,true);
-        if (owner) return {verified:true,sectionTitle:owner.sectionTitle,
+        if (!owner) return null;
+        const quote = owner.sourceText ? SciLLM.noteSelectionQuote(span,owner.sourceText) : '';
+        return {verified:Boolean(quote),located:true,sectionTitle:owner.sectionTitle,
             target:{kind:'literature-note-selection',selectionId:id}};
     }
-    const peer = !localOnly && noteContext.paperSources?.find(s => s.noteCitations?.[id]);
-    if (peer) {
-        const quote = peer.noteCitations[id];
-        return {verified:false,sectionTitle:peer.format === 'pdf' ? 'PDF 原文' : '网页原文',
-            target:{kind:'paper-quote',sourceHash:peer.documentHash,quote}};
-    }
-    if (span) return null;
     if (/^pdf-paragraph:[0-9a-f]{16}$/.test(id)) {
+        const navigation = currentPdfSemanticNavigation;
+        let savedQuote = '';
         const storedEvidence = literatureNoteDocumentState?.fieldEvidenceByTemplate
             ?.[literatureNoteDocumentState?.templateId]?.[textarea.dataset.literatureNoteField];
         const evidence = SciLLM.normalizeLiteratureNoteEvidenceRecord?.(storedEvidence);
         if (evidence?.status === 'verified' && evidence.locators.some(locator => locator.paragraphId === id)) {
             const matches = evidence.locators.map((locator, index) => ({ locator, index }))
                 .filter(value => value.locator.paragraphId === id);
-            if (matches.length !== 1) return null;
             const { locator, index } = matches[0];
             const documentId = currentWorkspaceSnapshot?.documentId || currentPdfSemanticNavigation?.documentId;
             const documentHash = currentWorkspaceSnapshot?.documentHash || currentPdfSemanticNavigation?.documentHash;
-            if (!documentId || !documentHash || locator.documentId !== documentId ||
-                locator.documentHash !== documentHash) return null;
-            const target = createLiteratureNoteEvidenceFocusTarget(evidence, index);
-            return target ? { target, verified: true, sectionTitle: locator.pageNumber || locator.ranges?.[0]?.pageNumber ? `PDF 第 ${locator.pageNumber || locator.ranges[0].pageNumber} 页` : 'PDF 原文' } : null;
+            if (matches.length === 1 && documentId && documentHash && locator.documentId === documentId &&
+                locator.documentHash === documentHash) {
+                savedQuote = locator.expectedNormalizedQuote;
+                if (!navigation || ['documentId','documentHash','revision','documentGeneration',
+                    'semanticCacheKey','semanticProvenanceKey'].every(key => locator[key] === navigation[key])) {
+                    const target = createLiteratureNoteEvidenceFocusTarget(evidence, index);
+                    if (target) return { target, verified: true, located:true, sectionTitle:'PDF 原文' };
+                }
+            }
         }
-        const navigation = currentPdfSemanticNavigation;
         if (!navigation || navigation.documentId !== currentWorkspaceSnapshot?.documentId ||
             navigation.documentHash !== currentWorkspaceSnapshot?.documentHash) return null;
-        const matches = [];
+        const matches = [], quotes = [];
         const visit = sections => (sections || []).forEach(section => {
             (section.paragraphTargets || []).forEach(target => {
-                if (target.paragraphId === id && isTrustedPopupPdfParagraphTarget(target, navigation)) {
-                    matches.push({ target, verified: false, sectionTitle: section.title || 'PDF 正文' });
+                if ((target.paragraphId === id || savedQuote && target.expectedNormalizedQuote?.includes(savedQuote)) &&
+                    isTrustedPopupPdfParagraphTarget(target, navigation)) {
+                    const sourceText = target.expectedNormalizedQuote;
+                    const entry = {target,verified:false,located:true,sourceText,sectionTitle:section.title || 'PDF 正文'};
+                    if (target.paragraphId === id) matches.push(entry);
+                    const start = savedQuote ? sourceText.indexOf(savedQuote) : -1;
+                    if (start >= 0) {
+                        const selectionId = SciLLM.makeNoteSelectionId(target.paragraphId,sourceText,start,start+savedQuote.length);
+                        quotes.push(selectionId && sourceText.indexOf(savedQuote,start+1) < 0 ?
+                            {...entry, verified:true,target:{kind:'literature-note-selection',selectionId}} : null);
+                    }
                 }
             });
             visit(section.children);
         });
         visit(navigation.sections);
+        if (quotes.length === 1 && quotes[0]) return quotes[0];
         return matches.length === 1 ? matches[0] : null;
     }
     const candidates = [...(currentWorkspaceSnapshot?.paragraphs || []),
@@ -25882,7 +26111,8 @@ function resolveLiteratureNoteSourceFocus(textarea, id, noteContext, localOnly =
         .filter(paragraph => paragraph.paragraphId === id);
     if (candidates.length !== 1 || !candidates[0].sourceKey) return null;
     const paragraph = candidates[0];
-    return { verified: false, sectionTitle: paragraph.sectionTitle || '正文', target: {
+    return { verified: false, located:true, sourceText: SciLLM.noteSelectionTextIndex(paragraph.text || '').text,
+        sectionTitle: paragraph.sectionTitle || '正文', target: {
         kind: paragraph.recordType === 'figure-caption' ? 'literature-note-caption' : 'paragraph',
         paragraphId: id, sourceKey: paragraph.sourceKey,
         ...(paragraph.recordType === 'figure-caption' ? {
@@ -25919,7 +26149,8 @@ function renderLiteratureNoteSourceList(textarea, projection) {
         button.disabled = !paragraph;
         if (button.textContent !== String(number)) button.textContent = String(number);
         const label = '来源 '+number+' · '+(paragraph
-            ? String(paragraph.sectionTitle || '正文').slice(0,120)+(paragraph.verified ? '' : '（引文待核验）')
+            ? String(paragraph.sectionTitle || '正文').slice(0,120) + (paragraph.verified ? ' · 精确引文' :
+                paragraph.located ? ' · 已定位原文段落' : ' · 跨版本引文，跳转时核对')
             : '位置待核验');
         button.title = label;
         button.setAttribute('aria-label', label);
@@ -27787,7 +28018,7 @@ function applyFigureAnalysisProgress(status, announce = true) {
         ...snapshot,
         running
     };
-    // Stop the outline immediately even when editing defers a full card render.
+    // Update the visible fill even when editing defers a full card render.
     syncFigureWorkspaceRunningState(figureAnalysisState);
     updateFigureButton();
     updateReviewOutlineButton();
@@ -27801,7 +28032,9 @@ function applyFigureAnalysisProgress(status, announce = true) {
     } else {
         updateFigureElapsedLabels(figureAnalysisState);
     }
-    if (announce && figureAnalysisState.running) {
+    const intent = sidebarBatchIntents.get(sidebarBatchKey('figures', capturePanelContext()));
+    const report = intent?.onProgress && intent.operationId === status.operationId ? intent.onProgress : null;
+    if ((announce || report) && figureAnalysisState.running) {
         const activeProgress = figureProgress.find(item => item?.running === true) ||
             figureProgress[figureProgress.length - 1];
         const message = activeProgress
@@ -27812,7 +28045,8 @@ function applyFigureAnalysisProgress(status, announce = true) {
                 ? `正在处理第 ${figureAnalysisState.currentFigure}/${figureAnalysisState.totalFigures} 张：` +
                     (figureAnalysisState.figureLabel || 'Figure')
                 : '正在读取论文中的 Figure…');
-        showStatus(message, 'success');
+        if (report) report(message);
+        else showStatus(message, 'success');
     }
     return figureAnalysisState;
 }
@@ -31053,6 +31287,8 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
     const startedAt = Date.now();
     let selectedFigureIds = allFigures ? [] : [...figureSelectedIds];
     let selectedDocumentHash = String(currentWorkspaceSnapshot?.documentHash || '');
+    const initialSelectionHash = selectedDocumentHash;
+    const initialSelection = selectedFigureIds.length ? SciLLM.selectedWebFigureIdentity?.(currentWorkspaceSnapshot, selectedFigureIds) : '';
     const submittedContext = capturePanelContext();
     const outerIntent = sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext));
     let figureUiOwnerBinding = null;
@@ -31233,6 +31469,15 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
                     throw Object.assign(new Error('本次继续范围已失效'), { code: 'CANCELLED' });
                 if (admittedBinding && ['documentIdentity', 'documentHash', 'workspaceLifecycle'].some(key => binding[key] !== admittedBinding[key]))
                     throw Object.assign(new Error('本次继续的论文身份已变化'), { code: 'FIGURE_SELECTION_STALE' });
+                // Late publisher text can revise the hash between selection and
+                // dispatch. Rebind only the original, unchanged explicit scope.
+                if (!admittedBinding && initialSelection && !submittedContext.pdfMode &&
+                    selectedDocumentHash === initialSelectionHash && selectedDocumentHash !== binding.documentHash &&
+                    submittedContext.browserDocumentId && submittedContext.browserDocumentId === activePanelTabContext.browserDocumentId &&
+                    currentWorkspaceSnapshot?.documentHash === binding.documentHash &&
+                    initialSelection === SciLLM.selectedWebFigureIdentity(currentWorkspaceSnapshot, selectedFigureIds)) {
+                    selectedDocumentHash = binding.documentHash;
+                }
                 admittedBinding = binding;
                 figureUserResumeBinding = { tabId: tab.id, documentIdentity: binding.documentIdentity,
                     navigationIdentity: SciLLM.normalizeTabDocumentUrl(submittedContext.url),
@@ -31291,6 +31536,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             sourceIncomplete: (figureSourcePreflight?.figureScopeComplete ?? figureSourcePreflight?.complete) === false,
             attachmentCatalogIncomplete: figureSourcePreflight?.complete === false,
             partial: sum('failedCount') > 0 || (figureSourcePreflight?.figureScopeComplete ?? figureSourcePreflight?.complete) === false,
+            failures: phaseResponses.flatMap(phase => phase.failures || []),
             phaseUsage: phaseResponses.map(phase => phase.usage).filter(Boolean) };
         if (response.phaseUsage.length && SciLLM.mergeTaskTelemetry) {
             response.usage = SciLLM.mergeTaskTelemetry(response.phaseUsage, {
@@ -31318,7 +31564,8 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
         if (partial) {
             showStatus(formatEffectiveRoute(
                 `逐图解读完成 ${analyzedCount}/${totalCount} 张，${failedCount} 张失败；` +
-                '成功结果已保留，重试时会复用缓存' +
+                (response.failures.map(f => f.message?.includes(f.figureLabel) ? f.message :
+                    [f.figureLabel || f.figureId, f.message || f.code].filter(Boolean).join('：')).join(' / ') || '可查看各图的解读状态') +
                 (details.length ? '（' + details.join('，') + '）' : ''),
                 response.route
             ),
@@ -31672,7 +31919,7 @@ async function runFigurePanelFollowup(
     return response;
 }
 
-async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, figureInputMode = '' } = {}) {
+async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, figureInputMode = '', signal, onProgress } = {}) {
     if (!requireUsableLlm('Figure 解读')) return;
     const panelContext = capturePanelContext();
     const key = sidebarBatchKey('figures', panelContext);
@@ -31686,14 +31933,14 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
     // result untouched and does not create a sidebar task.
     const choice = figureInputMode ||
         (typeof requestFigureInputModeChoice === 'function'
-            ? await requestFigureInputModeChoice({ figureLabel: figure?.figureLabel || figureId,targetIds:[figureId], singleFigureId:figureId })
+            ? await requestFigureInputModeChoice({ figureLabel: figure?.figureLabel || figureId,targetIds:[figureId], singleFigureId:figureId, signal })
             : 'vision');
     const selectedFigureInputMode = choice?.mode || choice;
-    if (!selectedFigureInputMode || !isCurrentPanelContext(panelContext)) return;
+    if (signal?.aborted || !selectedFigureInputMode || !isCurrentPanelContext(panelContext)) return;
     if (selectedFigureInputMode === 'vision' && figure?.sourceKind === 'pdf-page-caption' &&
         (currentWorkspaceSnapshot?.figures?.figures?.find(f=>f.figureId===figureId) || figure).artworkCoverage !== 'complete')
         throw Error('图像页尚未确认，请重新打开解图概览。');
-    const intent = { module: 'figures', context: panelContext,
+    const intent = { module: 'figures', context: panelContext, figureId, onProgress,
         operationId: `figure-${crypto.randomUUID()}`, documentId: record?.documentId || '',
         documentHash: record?.documentHash || '', busy: true, stopRequested: false, task: null };
     sidebarBatchIntents.set(key, intent);
@@ -31703,9 +31950,15 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
     let dispatched = false;
     let uiOwnerHidden = false;
     const onUiOwnerHide = () => { uiOwnerHidden = true; };
+    const stopForAgent = () => {
+        if (sidebarBatchIntents.get(key) !== intent || !isCurrentPanelContext(panelContext)) return;
+        intent.stopRequested = true;
+        void stopSidebarBatchIntent(intent).catch(() => {});
+    };
+    signal?.addEventListener('abort', stopForAgent, {once:true});
     if (trustedUserGesture) window.addEventListener('pagehide', onUiOwnerHide, { once: true });
     const assertCurrent = () => {
-        if (uiOwnerHidden || !isCurrentFigureTask(taskToken, tab?.id) || !isCurrentPanelContext(panelContext) ||
+        if (signal?.aborted || uiOwnerHidden || !isCurrentFigureTask(taskToken, tab?.id) || !isCurrentPanelContext(panelContext) ||
             isSidebarOperationStopping(intent.operationId) || sidebarBatchIntents.get(key) !== intent)
             throw Object.assign(new Error('本次解图已停止或页面归属已变化'), { code: 'CANCELLED' });
     };
@@ -31755,6 +32008,7 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
         startFigureProgressPolling(tab.id, { waitForSnapshot: true });
         showStatus(`\u6b63\u5728\u7cbe\u8bfb ${figureId}\u2026`, 'success');
         dispatched = true;
+        intent.analysisDispatched = true;
         const pending = sendTabMessage(tab.id, {
             action: 'analyzeSingleFigureWithLLM', figureId, forceRefresh: !resumeIncomplete, operationId: intent.operationId,
             figureInputMode: selectedFigureInputMode,
@@ -31776,6 +32030,8 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
             'success',
             response.usage
         );
+        return {completed:true,figureId,panelCount:response.result?.panels?.length ?? 0,
+            conclusion:response.result?.coreConclusion || ''};
     } catch (error) {
         if (!isCurrentFigureTask(taskToken, tab?.id)) return;
         const sourceChanged = error.cancellationOrigin === 'article-source-changed';
@@ -31783,7 +32039,9 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
             ? sourceChanged ? '正文已更新，本次解图已停止；已保存结果保留。' : '解图已取消，已有结果会保留。'
             : '\u5355\u56fe\u7cbe\u8bfb\u5931\u8d25\uff1a' + error.message,
         sourceChanged ? 'warning' : error?.code === 'CANCELLED' ? 'success' : 'error');
+        return {completed:false,error:error.message,code:error.code};
     } finally {
+        signal?.removeEventListener('abort',stopForAgent);
         if (trustedUserGesture) window.removeEventListener('pagehide', onUiOwnerHide);
         intent.busy = false;
         if (!dispatched && !intent.task) intent.stopRequested = false;
@@ -33010,7 +33268,18 @@ function setupEventListeners() {
     document.getElementById('articleChatQuestion')?.addEventListener('click', () => {
         updateArticleChatCommandMenu();
     });
+    const moduleInput = document.getElementById('articleChatQuestion');
+    moduleInput?.addEventListener('keyup',event=>{
+        if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) updateArticleChatCommandMenu();
+    });
+    const moveModuleMenu=()=>{
+        const menu=document.getElementById('articleChatCommandMenu');
+        if (moduleInput && menu?.dataset.modulePicker && !menu.hidden) positionArticleChatModuleMenu(moduleInput,menu);
+    };
+    moduleInput?.addEventListener('scroll',moveModuleMenu);
+    window.addEventListener('resize',moveModuleMenu);
     document.getElementById('articleChatQuestion')?.addEventListener('keydown', event => {
+        if (event.isComposing || event.keyCode === 229) return;
         if (!document.getElementById('articleChatCommandMenu')?.hidden) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
@@ -33173,7 +33442,6 @@ function setupEventListeners() {
 }
 
 // 显示状态消息
-let statusMessageTimer = null;
 
 function normalizedNotificationTokenUsage(value) {
     if (!value || typeof value !== 'object') return null;
@@ -33213,37 +33481,7 @@ function appendNotificationTokenUsage(message, usage) {
 
 function showStatus(message, type, usage = null) {
     const announcedMessage = appendNotificationTokenUsage(message, usage);
-    const statusEl = document.getElementById('statusMessage');
     recordSidePanelNotification(announcedMessage, type);
-    const abbreviationDialog = document.getElementById('articleAbbreviationDialog');
-    if (abbreviationDialog?.open) {
-        // The modal makes the global notification inert and visually obscures it.
-        // Mirror the current outcome in its header without losing global history
-        // or replacing the table's counts, inputs and unsaved draft.
-        const header = abbreviationDialog.querySelector('.abbreviation-dialog-header > div');
-        if (header) {
-            let feedback = document.getElementById('articleAbbreviationFeedback');
-            if (!feedback) {
-                feedback = document.createElement('div');
-                feedback.id = 'articleAbbreviationFeedback';
-                feedback.setAttribute('role', 'status');
-                feedback.setAttribute('aria-live', 'polite');
-                feedback.setAttribute('aria-atomic', 'true');
-                header.appendChild(feedback);
-            }
-            feedback.textContent = announcedMessage;
-            feedback.className = `status-message abbreviation-dialog-feedback ${type} show`;
-        }
-    }
-    if (!statusEl) return;
-    statusEl.textContent = announcedMessage;
-    statusEl.className = `status-message side-panel-global-status ${type} show`;
-
-    if (statusMessageTimer !== null) clearTimeout(statusMessageTimer);
-    statusMessageTimer = setTimeout(() => {
-        statusEl.classList.remove('show');
-        statusMessageTimer = null;
-    }, 3000);
 }
 
 function formatEffectiveRoute(status, route) {

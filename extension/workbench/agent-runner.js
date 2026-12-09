@@ -27,7 +27,7 @@
     const discriminatorCorrection=correction.length===1&&['operation','action'].includes(correction[0])&&['enum','const','required'].includes(failed.error?.details?.reason);
     if(operationKey(failed)!==operationKey(call)&&!discriminatorCorrection)return false;
     if(failed.name==='edit_project'&&Array.isArray(failed.args.operations)){const identity=args=>{const rows=args.operations?.map(row=>({op:row.op,path:row.path,...(row.index===undefined?{}:{index:row.index})}));return correction[0]==='operations'&&['enum','const','type','format','required','range','length','oneOf','anyOf','unknown','unique'].includes(failed.error?.details?.reason)?correctedTarget(rows,correction.slice(1)):rows;};if(JSON.stringify(canonical(identity(failed.args)))!==JSON.stringify(canonical(identity(call.args))))return false;}
-    for(const key of ['planId','figureId','hypothesisId','panelId','edgeId','resourceId','targetFigureId','scope','target','ids','edgeIds','title','name','id','kind','parentId','projectId','recycleId','workspaceId','workspaceGeneration','relativePath','change']){
+    for(const key of ['module','item','field','planId','figureId','hypothesisId','panelId','edgeId','resourceId','targetFigureId','scope','target','ids','edgeIds','title','name','id','kind','parentId','projectId','recycleId','workspaceId','workspaceGeneration','relativePath','change']){
       if(failed.args[key]===undefined)continue;
       let prior=failed.args[key],next=call.args[key];if(key==='change'){const identity=value=>value&&Object.fromEntries(['action','rowId','columnId','index',...(value.action==='add_row'||value.action==='add_column'?['value']:[])].filter(field=>value[field]!==undefined).map(field=>[field,value[field]]));prior=identity(prior);next=identity(next);}
       if(correction[0]===key){prior=correctedTarget(prior,correction.slice(1));next=correctedTarget(next,correction.slice(1));}
@@ -44,7 +44,7 @@
     const ids=new Set();for(const call of value.calls){if(!call||typeof call.id!=='string'||!call.id||call.id.length>128||ids.has(call.id)||typeof call.name!=='string'||!call.args||typeof call.args!=='object'||Array.isArray(call.args))throw fault('WORKBENCH_AGENT_INVALID_RESPONSE');ids.add(call.id);}
     return value;
   }
-  function createAgentRunner({tools,transport,onEvent=()=>{},approveChanges,maxRounds=12,maxCalls=40,maxCorrections=1,maxIdleRounds=2,systemInstructions=null}={}){
+  function createAgentRunner({tools,transport,onEvent=()=>{},approveChanges,authorizeDispatch,maxRounds=12,maxCalls=40,maxCorrections=1,maxIdleRounds=2,systemInstructions=null}={}){
     if(!tools?.execute||!tools?.context||!transport?.streamTurn)throw fault('WORKBENCH_AGENT_UNAVAILABLE');
     if(![maxRounds,maxCalls,maxIdleRounds].every(value=>Number.isSafeInteger(value)&&value>0)||!Number.isSafeInteger(maxCorrections)||maxCorrections<0)throw fault('WORKBENCH_AGENT_INVALID_LIMIT');
     let controller=null;
@@ -78,7 +78,7 @@
         if (globalThis.chrome?.runtime?.id) {
           const origins = materialSources(context); materialSources(modelReceipts,origins);
           const units = new TextEncoder().encode(userPrompt + modelInstructions).length + images.reduce((n,image)=>n+image.dataUrl.length,8192);
-          const permit = await chrome.runtime.sendMessage({type:'BREVESS_WORKBENCH_AGENT_DISPATCH',sources:[...origins],units});
+          const permit = authorizeDispatch ? await authorizeDispatch(units) : await chrome.runtime.sendMessage({type:'BREVESS_WORKBENCH_AGENT_DISPATCH',sources:[...origins],units});
           if (!permit?.allowed) throw fault(permit?.code || 'OUTBOUND_DENIED','隐私设置或使用额度已阻止这轮 Agent 请求');
         }
         for await(const event of transport.streamTurn({...transportOptions,systemPrompt:modelInstructions,userPrompt,images,signal:controller.signal,ephemeral:true,maxOutputTokens:8192,timeoutMs:300000})){

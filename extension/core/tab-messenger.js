@@ -25,6 +25,8 @@
     'core/result-validator.js',
     'core/sentence-boundary.js',
     'core/publisher-adapters.js',
+    'core/literature-url.js',
+    'core/reader-width-fit.js',
     'core/article-structure.js',
     'core/paragraph-note-markers.js',
     'core/article-extractor.js',
@@ -84,6 +86,7 @@
     'core/article-workspace-save.js',
     'core/article-archive.js',
     'core/export-bundle.js',
+    'core/journal-club-images.js',
     'core/ppt-agent-materials.js',
     'core/i18n-export.js',
     'core/mechanism-canvas-model.js',
@@ -99,7 +102,7 @@
     'core/translation-source.js',
     'core/translation-checkpoint.js',
     'core/selection-tts.js',
-    'core/translation-glossary.js', 'core/local-translator.js',
+    'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
     'core/input-tools.js',
     'core/bilingual-translation-controller.js',
     'bilingual-translation-content.js',
@@ -121,8 +124,17 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.3-reading-tools-r39';
+    '1.0.3-reading-tools-r49';
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r48',
+    '1.0.3-reading-tools-r46',
+    '1.0.3-reading-tools-r45',
+    '1.0.3-reading-tools-r44',
+    '1.0.3-reading-tools-r43',
+    '1.0.3-reading-tools-r42',
+    '1.0.3-reading-tools-r41',
+    '1.0.3-reading-tools-r40',
+    '1.0.3-reading-tools-r39',
     '1.0.3-reading-tools-r38',
     '1.0.3-reading-tools-r37',
     '1.0.3-reading-tools-r36',

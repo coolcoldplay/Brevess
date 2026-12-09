@@ -1,7 +1,7 @@
 /* Uses options.html's existing credential boundary and the normal directory store. */
 (function (root) {
   'use strict';
-  const quickRoute = () => ['#quick-setup', '#onboarding'].includes(location.hash);
+  let leavePage;
   const riskKey = 'brevessAiPrivacyAcknowledgementV1';
   const validRisk = value => value?.version === 1 && value.acknowledged === true &&
     Number.isSafeInteger(value.updatedAt) && value.updatedAt > 0;
@@ -11,28 +11,24 @@
     return result.data;
   }
   root.BrevessQuickSetup = {
-    isRoute: quickRoute,
-    open: () => call({ type: 'QUICK_SETUP_OPEN' }),
+    open: async () => activateSettingsPage('quick-setup'),
     async maybeOpen() {
+      if (location.hash) return;
       const state = await call({ type: 'ONBOARDING_GET' });
-      // Only the first settings visit prompts automatically. Closing the window
-      // leaves its always-visible navigation entry available without nagging.
-      if (!state.acknowledged && !state.startedAt) return this.open();
-      return { opened: false };
+      if (!state.acknowledged && !state.startedAt && !location.hash) await this.open();
     }
   };
-  if (!quickRoute()) return;
-  document.documentElement.classList.add('quick-setup-window');
-  document.addEventListener('DOMContentLoaded', mount, { once: true });
+  root.addEventListener('brevess-settings-pagechange', event => {
+    if (event.detail.page !== 'quick-setup') { leavePage?.(); return; }
+    const container = document.getElementById('focus-quick-setup');
+    if (container && !container.firstElementChild) void mount(container);
+  });
 
-  async function mount() {
-    document.title = 'BREVESS · 快速配置';
-    const host = document.createElement('main');
+  async function mount(container) {
+    const host = document.createElement('div');
     host.id = 'quickSetup';
     host.innerHTML = `
-      <header class="qs-brand"><img src="icons/icon128.png" alt=""><span>BREVESS</span></header>
       <form id="qsForm">
-        <h1>快速配置</h1>
         <section class="qs-section" aria-labelledby="qsFolderTitle">
           <div class="qs-heading"><span class="qs-number" aria-hidden="true">1</span><h2 id="qsFolderTitle">本地保存位置</h2></div>
           <div class="qs-directory"><div><p id="qsDirectoryName">当前浏览器</p><p class="qs-hint" id="qsDirectoryHint">选择文件夹可同步高亮和笔记。</p></div><div class="qs-directory-actions"><button id="qsChooseDirectory" type="button" class="qs-secondary" disabled>选择文件夹</button><button id="qsOtherDirectory" type="button" class="qs-text" hidden>另选文件夹</button></div></div>
@@ -81,11 +77,14 @@
         <p id="qsFinishStatus" class="qs-status" role="status" aria-live="polite"></p>
         <footer class="qs-footer"><button id="qsFullSettings" class="qs-text" type="button">查看完整设置</button><button id="qsStart" class="qs-primary" type="button">开始使用</button></footer>
       </section>`;
-    document.body.append(host);
-    const $ = id => document.getElementById(id);
+    container.append(host);
+    const $ = id => host.querySelector('#' + id);
     const identity = root.SciLLM.mountResearcherIdentityEditor($('qsIdentityFields'), 'qsReader', {
-      editTemplate: id => chrome.tabs.create({url: chrome.runtime.getURL('options.html#page=notes&template=' + encodeURIComponent(id))}),
-      editHighlight: id => chrome.tabs.create({url: chrome.runtime.getURL('options.html#page=modes&highlight=' + encodeURIComponent(id))})
+      editTemplate: id => {
+        replaceHash('#page=notes&template=' + encodeURIComponent(id));
+        openResearcherTemplateEditor(id);
+      },
+      editHighlight: id => openResearcherHighlightEditor(id)
     });
     const capabilityRows = [
       ['网页与本地 PDF 阅读、原文导航', true],
@@ -162,6 +161,15 @@
       const commit = () => chrome.storage.local.set({ [riskKey]: { version: 1, acknowledged: true, updatedAt: Date.now() } });
       if (navigator.locks) await navigator.locks.request(riskKey, commit); else await commit();
     }
+    let storageListener;
+    let edited = false;
+    host.addEventListener('input', () => { edited = true; });
+    leavePage = () => {
+      if (busy || (edited && !$('qsForm').hidden)) return;
+      if (storageListener) chrome.storage.onChanged.removeListener(storageListener);
+      host.remove();
+      leavePage = null;
+    };
     const privacy = $('qsPrivacyDialog');
     function closeModelPanel() {
       panelAuthorized = false;
@@ -303,7 +311,7 @@
       } finally { setBusy(false); }
     });
     $('qsLater').addEventListener('click', async () => {
-      if (!ready) { window.close(); return; }
+      if (!ready) { activateSettingsPage('models'); return; }
       if (busy) return; setBusy(true);
       try {
         if (!identity.validate()) { notice('请填写研究者身份提示词。', 'error'); return; }
@@ -314,33 +322,35 @@
       finally { setBusy(false); }
     });
     $('qsStart').addEventListener('click', async () => {
-      if (!prepared) { window.close(); return; }
+      if (!prepared) { activateSettingsPage('models'); return; }
       $('qsStart').disabled = true;
-      try { await call({ type: 'ONBOARDING_FINISH', sourceTab }); window.close(); }
+      try { await call({ type: 'ONBOARDING_FINISH', sourceTab }); activateSettingsPage('models'); }
       catch (_) { $('qsFinishStatus').textContent = '设置已保存。请回到网页，点击工具栏中的 BREVESS 开始阅读。'; $('qsStart').disabled = false; prepared = false; $('qsStart').textContent = '完成'; }
     });
     function openApps() {
-      chrome.tabs.create({ url: chrome.runtime.getURL('options.html#page=models&connect=apps') })
-        .then(() => window.close()).catch(() => notice('请在完整设置的「模型与连接」中打开「连接你的 Agent」。', 'error'));
+      activateSettingsPage('models');
+      document.getElementById('externalAgentManage')?.click();
     }
     $('qsOpenAgents').addEventListener('click', openApps);
     $('qsAppsOnly').addEventListener('click', openApps);
-    $('qsFullSettings').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('options.html#page=models') }).then(() => window.close()));
+    $('qsFullSettings').addEventListener('click', () => activateSettingsPage('models'));
     try {
       const [data, handle, state] = await Promise.all([
-        call({ type: 'LLM_GET_SETTINGS' }), root.SciLLM.loadDirectoryHandle(indexedDB), call({ type: 'ONBOARDING_GET' })
+        call({ type: 'LLM_GET_SETTINGS' }), root.SciLLM.loadDirectoryHandle(indexedDB), call({ type: 'QUICK_SETUP_OPEN' })
       ]);
+      if (!host.isConnected) return;
       settings = data.settings;
       root.SciLLM.setInterfaceLanguage(settings.language);
       directory = handle; sourceTab = state.sourceTab || {};
       directoryReady = Boolean(handle && await handle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt') === 'granted');
+      if (!host.isConnected) return;
       const hosts = { deepseek: 'https://api.deepseek.com', openai: 'https://api.openai.com', anthropic: 'https://api.anthropic.com', gemini: 'https://generativelanguage.googleapis.com' };
       choices = ['deepseek', 'openai', 'anthropic', 'gemini'].map(id => ({ id, providerId: id, ...data.providers[id], host: hosts[id] }));
       for (const preset of data.compatibleProviderPresets || []) if (preset.id !== 'custom') choices.push({ ...preset, id: `compatible:${preset.id}`, providerId: 'openai-compatible', host: preset.baseUrl, config: { presetId: preset.id, authHeader: preset.authHeader, authPrefix: preset.authPrefix, jsonMode: preset.jsonMode, supportsVision: preset.supportsVision } });
       choices.push({ id: 'custom', label: '自定义兼容接口', providerId: 'openai-compatible', defaultModel: '', custom: true, config: { presetId: 'custom', authHeader: 'Authorization', authPrefix: 'Bearer', jsonMode: true } });
       identity.load(settings.readerPrompt, settings.literatureNoteTemplates, settings, data.availableCategories);
-      // Keep unsaved identity text when the linked template editor saves in another tab.
-      chrome.storage.onChanged.addListener((changes, area) => {
+      // Reflect template changes while preserving the current identity draft.
+      storageListener = (changes, area) => {
         if (area !== 'local') return;
         if (changes[riskKey] && !validRisk(changes[riskKey].newValue) && panelAuthorized) {
           closeModelPanel();
@@ -349,7 +359,8 @@
         }
         const saved = changes.sciLlmSettingsV2?.newValue;
         if (saved?.analysisModes) {identity.setHighlights(saved); identity.setTemplates(saved.literatureNoteTemplates);}
-      });
+      };
+      chrome.storage.onChanged.addListener(storageListener);
       $('qsExistingConnection').hidden = data.llmReady !== true;
       const current = settings.profiles[settings.globalProfileId];
       let currentChoice = choices.find(item => item.providerId === current?.providerId && (item.providerId !== 'openai-compatible' || item.config.presetId === current.config?.presetId));
@@ -361,8 +372,9 @@
       renderDirectory(); ready = true; setBusy(false);
       notice('');
     } catch (_) {
-      notice('配置读取失败，请关闭此窗口后从设置中的「快速配置」重试。', 'error');
-      $('qsLater').disabled = false; $('qsLater').textContent = '关闭';
+      if (!host.isConnected) return;
+      notice('配置读取失败，请重新选择「快速配置」重试。', 'error');
+      $('qsLater').disabled = false; $('qsLater').textContent = '返回设置';
     }
   }
 })(globalThis);

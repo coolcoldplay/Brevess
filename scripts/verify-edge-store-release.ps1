@@ -24,6 +24,8 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 try {
   Expand-Archive -LiteralPath $extensionZip -DestinationPath $tempRoot
+  & node (Join-Path $PSScriptRoot 'release-hygiene.mjs') --directory $tempRoot
+  if ($LASTEXITCODE -ne 0) { throw 'Edge upload ZIP failed release hygiene validation.' }
   $manifestPath = Join-Path $tempRoot 'manifest.json'
   if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw 'manifest.json is not at the root of the Edge ZIP.'

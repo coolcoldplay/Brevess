@@ -1,7 +1,7 @@
 (function(g){
   'use strict';const S=g.WFGSchema,M=g.WFGModel;
   function install({browser:b,createTask}){
-    const repo=S.repository({readRaw:async()=>(await b.storage.local.get(S.KEY))[S.KEY],writeRaw:value=>b.storage.local.set({[S.KEY]:value})}),runs=new Map(),locks=new Map();
+    const repo=S.browserRepository(b),runs=new Map(),locks=new Map();
     const files=['schema.js','engine.js','ui.js','entry.js'].map(f=>'web-filters-general/'+f);
     async function rpc(tabId,frameId,command,data={}){const result=await b.tabs.sendMessage(tabId,{type:'WFG_FRAME',command,...data},{frameId});if(!result?.ok)throw Error(result?.error||'FRAME_UNAVAILABLE');return result.data;}
     async function frameList(tabId){return (await b.webNavigation.getAllFrames({tabId}))||[];}

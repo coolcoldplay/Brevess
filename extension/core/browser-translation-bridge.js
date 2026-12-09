@@ -90,7 +90,7 @@
       if (port.name !== channel) return;
       const sender = port.sender;
       if (sender?.id !== runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
-          !/^https?:\/\//i.test(sender.url || '')) { port.disconnect(); return; }
+          (!/^https?:\/\//i.test(sender.url || '') && sender.url?.split(/[?#]/u)[0] !== runtime.getURL?.('pdf-reader.html'))) { port.disconnect(); return; }
       let session, running, closed = false;
       const post = message => { if (!closed) { try { port.postMessage(message); } catch { /* Tab closed. */ } } };
       port.onDisconnect.addListener(() => {

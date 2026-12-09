@@ -3,7 +3,7 @@
 <p align="center"><strong>Brevity · Evidence · Essence</strong></p>
 <p align="center">面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。</p>
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
-<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc20"><strong>1.0.3 RC20</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
+<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42"><strong>1.0.3 RC42</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
 读论文时，划线、看图、问答和记笔记往往分散在不同工具里，关掉网页后很难再串回自己的课题。BREVESS 把**单篇精读**和**课题整理**放在同一套浏览器流程里：先在侧栏把单篇论文拆透，保存后的标注、图解和笔记会直接进入本地工作台，供后续梳理假说、规划组图时复用，每一条都能跳回原文核对。
 
@@ -88,7 +88,7 @@
 
 - **通用网页与 AI 对话**：划句翻译、双语对照阅读、选区朗读、高亮备注、大纲跳转、语义检索和侧栏问答不只限于论文页，也适合读技术文档、GitHub 仓库和长篇 AI 对话。可以在[官网“不止论文”场景](https://coolcoldplay.github.io/Brevess/#beyond-papers)里试一下 GitHub 仓库与经授权 ChatGPT 对话的整屏交互示例（AI 辅助为预置示例）。
 - **浏览器内读 PDF**：直接打开论文 PDF 也能激活 PDF 工作台并建立本地文字索引；配置可选的 MinerU Token 后，可提取章节、正文与图表并继续使用导航、解图和问答。（PDF 工作台暂不把高亮映射回原 PDF 坐标；需要精确原文高亮时建议优先打开 HTML 全文页。）
-- **数据存本机，方便迁移和导出**：设置、标注、文献记录和工作台默认保存在本机，也可同步到指定的本地文件夹；支持单篇 JSON 导入导出、整机迁移备份、导出到 Zotero，以及导出包含原图和结构化内容的 PPT 材料包（供 PowerPoint 或视觉模型继续制作汇报，非直接生成 `.pptx`）。
+- **数据存本机，方便迁移和导出**：设置、标注、文献记录和工作台默认保存在本机，也可同步到指定的本地文件夹；支持单篇 JSON 导入导出、整机迁移备份、导出到 Zotero、导出含原图的 PPT 材料包，也可将笔记和图版导出为可编辑的组会 PPT 草稿（`.pptx`）。
 
 ---
 
@@ -104,14 +104,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 
 ## 五、安装预览版
 
-1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc20/Brevess-v1.0.3-rc20-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
+1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc42/Brevess-v1.0.3.42-rc42-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
 2. 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 3. 点击工具栏中的 BREVESS 图标 →「开始配置」：
    - **用模型 API**：粘贴 DeepSeek API Key，确认发送给服务商的数据范围，点击「测试连接并完成」（其余模型可在设置页继续添加）。
    - **连本机应用**：点击「连接本机应用」，按界面指引对接已安装的客户端。
    - **先手动阅读**：点击「暂不配置，先手动阅读」，保存文件夹和模型配置都可以稍后再设。
 
-> **1.0.3 RC20 公开预览版**在网页和 BREVESS PDF 阅读器中自动准备大纲和图目录。正文英译中复用 Chrome 或 Edge 的本机翻译组件，首次使用时由浏览器准备语言包。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc20)和[完整使用教程](docs/使用教程.md)。
+> **1.0.3 RC42 公开预览版**（扩展版本 `1.0.3.42`）支持从工具栏弹窗直接启动整页英译中。除正文外，还会翻译图注、列表和表格里的文字，并自动补译页面稍后加载的文字。首次使用本机翻译时，浏览器会准备语言包。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42)和[完整使用教程](docs/使用教程.md)。
 
 ---
 
@@ -126,7 +126,7 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 ```sh
 npm ci
 npm run test:chrome-store
-npm run build:public -- --name Brevess-Public-v1.0.3-rc20
+npm run build:public -- --name Brevess-Public-v1.0.3-rc42
 ```
 
 公开预览包保留现有扩展标识，产物输出至 `dist/<名称>/`。需要构建商店上传包时：

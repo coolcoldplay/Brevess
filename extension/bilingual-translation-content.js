@@ -17,7 +17,8 @@
     const INTERACTIVE = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="menuitem"]';
     const OMIT_TEXT = UI + ',' + FOREIGN_TRANSLATION + ',script,style,template,noscript,input,textarea,select,button,math,.MathJax,.katex,[role="math"]';
     const OMIT_SOURCE = OMIT_TEXT + ',nav,footer,form,aside,[role="navigation"],' +
-        '[role="dialog"],[role="menu"],[role="doc-bibliography"],[contenteditable]:not([contenteditable="false"]),' +
+        '[role="dialog"],[role="menu"],[role="status"],[role="progressbar"],#loadingMetrics,' +
+        '[role="doc-bibliography"],[contenteditable]:not([contenteditable="false"]),' +
         '#references,.references,.ref-list,[id^="ref-list"],.c-article-references,' +
         'math,.MathJax,.katex,[role="math"],svg,canvas,pre,code';
     const READING = 'article,main,[role="main"],#main-content,#content,#article-body,#body,.Body,' +
@@ -32,6 +33,19 @@
     // Reading extraction has already identified these DIVs as paragraphs. Publisher
     // IDs cover the same source before extraction or focus-layout markers arrive.
     const CANDIDATE = SEMANTIC_CANDIDATE + ',div[data-sci-llm-paragraph-id],div[id^="p"],div[id^="fspara"]';
+    // Translate each block's own inline prose and handle nested blocks separately.
+    const PAGE_BLOCK = SEMANTIC_CANDIDATE + ',body,main,article,section,div,header,footer,nav,aside,' +
+        'li,dt,dd,blockquote,address,td,th,caption,summary,legend,label,button,' +
+        'nav a,header a,footer a,[role="navigation"] a,[role="button"],[role="listitem"]';
+    const PAGE_OMIT_TEXT = UI + ',' + FOREIGN_TRANSLATION + ',script,style,template,noscript,input,textarea,select,' +
+        'iframe,object,embed,svg,canvas,pre,code,[role="dialog"],' +
+        '[role="status"],[role="progressbar"],#loadingMetrics,[contenteditable]:not([contenteditable="false"])';
+    // Skip formulae as independent blocks while preserving them inside sentences.
+    const PAGE_OMIT = PAGE_OMIT_TEXT + ',math,.MathJax,.katex,[role="math"]';
+    const PAGE_BOUNDARY = PAGE_BLOCK + ',' + PAGE_OMIT_TEXT;
+    // Standalone identifiers stay readable as-is. Prose containing an identifier
+    // still goes through the translator.
+    const PAGE_IDENTIFIER = /^(?:https?:\/\/\S+|(?:doi:\s*)?10\.\d{4,9}\/\S+|(?:\.(?:pdf|tiff?|png|jpe?g|svg|csv|xlsx?)|TIFF?|PNG|JPEG|PDF)(?:\s+\.(?:pdf|tiff?|png|jpe?g))?)$/iu;
     function readSourceText(element) {
         if (globalThis.BrevessTranslationSource?.readSourceText) {
             return globalThis.BrevessTranslationSource.readSourceText(element, {
@@ -50,9 +64,10 @@
         }
         return parts.join('').replace(/\s+/gu, ' ').trim();
     }
-    function readSourceProjection(element) {
+    function readSourceProjection(element, pageBlock = false) {
         return globalThis.BrevessTranslationSource?.extractSource?.(element, {
-            allowHiddenRoot: element?.matches?.('.full-view-snippet') === true
+            allowHiddenRoot: element?.matches?.('.full-view-snippet') === true,
+            ...(pageBlock ? { excludeDescendants: PAGE_BOUNDARY, allowButtonRoot: true } : {})
         }) || {text:readSourceText(element)};
     }
     function sameScientificContext(a, b) {
@@ -64,7 +79,7 @@
         });
     }
     function sourceMatches(record) {
-        const source = readSourceProjection(record.element);
+        const source = readSourceProjection(record.element, record.pageBlock);
         return source.text === record.text && sameScientificContext(source.scientificContext, record.scientificContext);
     }
     function localTranslationErrorMessage(error) {
@@ -198,9 +213,9 @@
             completed: 0, total: 0, error: '', errorCode: '', errorDetails: null, url, pageId };
         let epoch = 0, serial = 0, initializing = null, destroyed = false;
         let selectionPreparation = null, readerPreparation = null;
-        let readerWarmState = 'idle';
-        const isReaderActive = () => view.__brevessPageToolsReaderActivated === true ||
-            (view.location?.protocol === 'chrome-extension:' && view.location.pathname.endsWith('/pdf-reader.html'));
+        let readerWarmState = 'idle', pendingPdfActivation = null;
+        const isPdfReader = view.location?.protocol === 'chrome-extension:' && view.location.pathname === '/pdf-reader.html';
+        const isReaderActive = () => view.__brevessPageToolsReaderActivated === true || isPdfReader;
         let scanTimer = null, publishTimer = null, pruneTimer = null, notice = null;
         let mutationObserver = null, intersectionObserver = null;
         const records = new Map(), elements = new WeakMap(), anchors = new WeakMap(), scans = new Map();
@@ -312,7 +327,7 @@
                 record.persisted = true;
                 if (entry.manuallyEdited && !record.reused) { record.reused = true; reusedCount++; }
                 cachedResults.set(record.element, { url, text: record.text, ...record.checkpoint, persisted: true });
-                view.dispatchEvent?.(new view.CustomEvent('brevess-translation-saved'));
+                notifySaved(record.pageBlock && state.enabled);
             }, error => {
                 if (token === epoch && record.checkpoint === entry) record.persistenceError = true;
                 throw error;
@@ -393,22 +408,33 @@
                 .map(entry => [exportIdentity(entry.sourceKey, entry.sourceText, entry.scientificContext), entry]));
             if (!snapshot) observeRevision(binding, engineSignature(), saved.revision);
             let restored = 0;
-            for (const element of document.querySelectorAll(CANDIDATE)) {
-                const anchor = sourceAnchor(element);
-                if (!anchor || !element.isConnected) continue;
-                const {text, scientificContext, appearance} = readSourceProjection(element), sourceKey = checkpointApi.sourceKey(element);
-                const entry = entries.get(exportIdentity(sourceKey, text, scientificContext));
+            if (!entries.size) return { restored: 0 };
+            const savedKeys = new Set([...entries.values()].map(entry => entry.sourceKey));
+            for (const element of document.querySelectorAll(isPdfReader ? CANDIDATE : PAGE_BLOCK + ',' + CANDIDATE)) {
+                const sourceKey = checkpointApi.sourceKey(element);
+                if (!savedKeys.has(sourceKey)) continue;
+                let pageBlock = false, anchor = sourceAnchor(element, false, false);
+                let source = anchor && readSourceProjection(element);
+                let entry = source && entries.get(exportIdentity(sourceKey, source.text, source.scientificContext));
+                if (!entry && !isPdfReader) {
+                    pageBlock = true;
+                    anchor = sourceAnchor(element, false, true);
+                    source = anchor && readSourceProjection(element, true);
+                    entry = source && entries.get(exportIdentity(sourceKey, source.text, source.scientificContext));
+                }
+                if (!source) continue;
+                const { text, scientificContext, appearance } = source;
                 if (!entry || (!snapshot && !reusableCheckpoint(entry))) continue;
                 const existing = elements.get(element);
                 // An explicit history display never overwrites an unsaved/manual edit.
                 if (existing && (confirmedEntry(existing)?.manuallyEdited || existing.persisted === false)) continue;
                 if (existing) forget(existing);
-                const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, sourceKey, epoch,
+                const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, pageBlock, sourceKey, epoch,
                     priority: priority(anchor), foreground: false, translation: null,
                     checkpoint: { ...entry }, persisted: true, reused: !entry.partial || entry.manuallyEdited };
                 if (record.reused) reusedCount++;
                 records.set(record.id, record); elements.set(element, record); anchors.set(anchor, record);
-                knownSources.set(sourceKey, { element, text, scientificContext });
+                knownSources.set(sourceKey, { element, text, scientificContext, pageBlock });
                 checkpoints.set(checkpointIdentity(sourceKey, text, entry.engineSignature, scientificContext), { ...entry });
                 acknowledgedResults.set(exportIdentity(sourceKey, text, scientificContext), { ...entry });
                 cachedResults.set(element, { url, text, ...entry, persisted: true });
@@ -455,7 +481,18 @@
             paragraphTasks.delete(source);
             finishTask(task, status);
         }
+        let savedNoticeTimer = null;
+        function notifySaved(batch) {
+            if (batch) {
+                if (savedNoticeTimer === null) savedNoticeTimer = view.setTimeout(() => notifySaved(false), 750);
+                return;
+            }
+            if (savedNoticeTimer !== null) view.clearTimeout(savedNoticeTimer);
+            savedNoticeTimer = null;
+            view.dispatchEvent?.(new view.CustomEvent('brevess-translation-saved'));
+        }
         function finishPageTask(status) {
+            if (savedNoticeTimer !== null) notifySaved(false);
             const task = pageTask;
             pageTask = null;
             finishTask(task, status);
@@ -466,7 +503,7 @@
         }
         function maybeFinishPageTask(value = controller?.getState?.()) {
             if (!pageTask || !state.active || !state.enabled || destroyed ||
-                scans.size || scanTimer !== null || publishTimer !== null || initializing || resuming ||
+                scans.size || scanTimer !== null || pruneTimer !== null || publishTimer !== null || initializing || resuming ||
                 !value?.enabled || value.phase !== 'ready' || state.paused || !scope) return;
             const progress = scopeProgress();
             if (progress.pending !== 0) return;
@@ -506,8 +543,18 @@
                 result?.catch?.(() => {});
             } catch { /* Extension can be reloaded while the page remains open. */ }
         }
+        let broadcastTimer = null;
         function update(patch) {
+            const previousPhase = state.phase;
             state = { ...state, ...patch, url, pageId };
+            if (state.phase === 'translating' && previousPhase === state.phase) {
+                if (broadcastTimer === null) broadcastTimer = view.setTimeout(() => {
+                    broadcastTimer = null;
+                    if (!destroyed) sendState();
+                }, 80);
+                return;
+            }
+            if (broadcastTimer !== null) { view.clearTimeout(broadcastTimer); broadcastTimer = null; }
             renderNotice();
             sendState();
         }
@@ -680,6 +727,7 @@
             if (destroyed || !isReaderActive() || !localProvider || readerPreparation ||
                 ['ready','on-demand','unavailable','disabled'].includes(readerWarmState)) return;
             if (readerWarmState === 'awaiting-gesture' && !isLocalGesture(event)) return;
+            if (isPdfReader && !view.__brevessNativePdfDocument?.structure?.documentHash) return;
             const controller = new view.AbortController();
             readerPreparation = controller;
             readerWarmState = 'checking';
@@ -1065,7 +1113,7 @@
         }
         function indexSentencePair(record, observe = true) {
             const element = record.translation;
-            const source = record.selectionSource || readSourceProjection(record.element);
+            const source = record.selectionSource || readSourceProjection(record.element, record.pageBlock);
             if (source.text !== record.text || !source.segments) return null;
             const text = element.textContent, sourceEnd = record.partial ? record.checkpoint?.sourceEnd : source.text.length;
             if (!text || !sourceEnd) return null;
@@ -1312,7 +1360,7 @@
             if (!partial) clearPending(record);
             clearFailure(record);
             if (!record.translation?.isConnected) {
-                record.translation = document.createElement('div');
+                record.translation = document.createElement(record.pageBlock ? 'span' : 'div');
                 record.translation.className = 'sci-bilingual-translation';
                 record.translation.setAttribute('data-sci-plugin-ui', '');
                 record.translation.setAttribute('data-sci-translation', '');
@@ -1351,7 +1399,13 @@
             }
             record.lastPaintedText = translatedText;
             record.translation.hidden = translationsHidden;
-            if (record.anchor.nextSibling !== record.translation) record.anchor.after(record.translation);
+            placeOutput(record, record.translation);
+        }
+        function placeOutput(record, output) {
+            // Preserve table columns, list numbering and the publisher's click targets.
+            if (record.pageBlock && record.anchor.matches('body,main,article,section,div,nav,header,footer,aside,li,td,th,caption,dt,dd,button,a,summary,label,legend,[role="button"],[role="listitem"]')) {
+                if (output.parentNode !== record.anchor) record.anchor.appendChild(output);
+            } else if (record.anchor.nextSibling !== output) record.anchor.after(output);
         }
         function clearFailure(record) {
             if (!record.failure) return;
@@ -1370,7 +1424,7 @@
             clearPending(record);
             if (!record.checkpoint) { record.translation?.remove(); record.translation = null; }
             if (!record.failure?.isConnected) {
-                record.failure = document.createElement('div');
+                record.failure = document.createElement(record.pageBlock ? 'span' : 'div');
                 record.failure.className = 'sci-bilingual-error';
                 record.failure.setAttribute('data-brevess-interface', '');
                 record.failure.setAttribute('data-sci-plugin-ui', '');
@@ -1386,10 +1440,14 @@
                 : error?.code === 'INVALID_TRANSLATION' ? '本段译文异常，已保留原文。'
                 : error?.code === 'EMPTY_TRANSLATION' ? '本段未返回译文，已保留原文。'
                 : error?.code === 'TRANSLATION_OUTCOME_UNKNOWN' ? '本段请求完成状态未知，已暂停再次调用；请先核对后台状态。' : '本段翻译失败，已保留原文。';
-            (record.translation?.isConnected ? record.translation : record.anchor).after(record.failure);
+            if (record.translation?.isConnected) record.translation.after(record.failure);
+            else placeOutput(record, record.failure);
         }
         const isPubmed = document.location.hostname === 'pubmed.ncbi.nlm.nih.gov';
-        function isSourceCandidate(element) {
+        function pageBlocks() { return wholePageScope && !isPdfReader; }
+        function excludedSource(full = pageBlocks()) { return full ? PAGE_OMIT : OMIT_SOURCE; }
+        function isSourceCandidate(element, full = pageBlocks()) {
+            if (full) return element.matches(PAGE_BLOCK);
             if (element.matches(SEMANTIC_CANDIDATE)) return true;
             if (element.tagName !== 'DIV') return false;
             if (element.getAttribute('data-sci-llm-paragraph-id')?.trim()) return true;
@@ -1397,7 +1455,7 @@
                 /^(?:p|fspara)\d+$/.test(element.id) && Boolean(element.closest(READING));
         }
         function closestSourceCandidate(target, extra = '') {
-            const selector = CANDIDATE + (extra ? ',' + extra : '');
+            const selector = (pageBlocks() ? PAGE_BLOCK : CANDIDATE) + (extra ? ',' + extra : '');
             let source = target?.closest(selector);
             // Prefix selectors are only discovery hints. An unrelated inner ID
             // must not hide a real source from hover, mutation or viewport scans.
@@ -1406,8 +1464,8 @@
             }
             return source || null;
         }
-        function sourceAnchor(element, explicitlySelected = selectedSources.has(element)) {
-            if (!element?.isConnected || element.closest(OMIT_SOURCE)) return null;
+        function sourceAnchor(element, explicitlySelected = selectedSources.has(element), full = pageBlocks()) {
+            if (!element?.isConnected || element.closest(excludedSource(full))) return null;
             if (isPubmed && element.closest('article.full-docsum .docsum-snippet')) {
                 const container = element.closest('.docsum-snippet');
                 const expanded = container.querySelector('[data-wfg-complete="true"] [data-wfg-abstract-body]:not([hidden])');
@@ -1417,13 +1475,24 @@
                 return source === element ? container : null;
             }
             if (view.__brevessPdfBilingualReading && !element.closest('[data-brevess-pdf-bilingual],#pdfReaderArticle')) return null;
-            if (!isSourceCandidate(element) || (!wholePageScope && !explicitlySelected && !element.closest(READING) &&
+            if (!isSourceCandidate(element, full) || (!full && !explicitlySelected && !element.closest(READING) &&
                 !element.matches('h1,.article-title,.c-article-title,.title-text'))) return null;
+            if (full) {
+                if (element.closest('[hidden],[aria-hidden="true"]')) return null;
+                for (let closed = element.closest('details:not([open])'); closed; closed = closed.parentElement?.closest('details:not([open])')) {
+                    if (!closed.querySelector(':scope > summary')?.contains(element)) return null;
+                }
+                // Skip empty layout containers before reading computed styles.
+                const ownsText = Array.from(element.childNodes).some(node => node.nodeType === 3
+                    ? /[A-Za-z]/.test(node.nodeValue) : node.nodeType === 1 &&
+                        !node.matches(PAGE_BOUNDARY) && /[A-Za-z]/.test(node.textContent));
+                return ownsText ? element : null;
+            }
             if (element.closest('header') && !element.closest(READING)) return null;
             if (element.closest('[hidden],[aria-hidden="true"]')) return null;
             // A caption wrapper containing paragraph candidates must not duplicate them.
             for (const candidate of element.querySelectorAll(CANDIDATE)) {
-                if (isSourceCandidate(candidate) && !candidate.closest(FOREIGN_TRANSLATION)) return null;
+                if (isSourceCandidate(candidate, full) && !candidate.closest(FOREIGN_TRANSLATION)) return null;
             }
             return element;
         }
@@ -1443,21 +1512,25 @@
             }, 30);
         }
         function publishEntries() {
-            // Admission is sliced; freeze only after the initial reading scan finishes.
-            if (!scope && (scans.size || scanTimer !== null)) return;
-            if (!scope || (!pageTask && [...records.keys()].some(id => !scope.has(id)))) {
+            // The viewport is discovered first. Local work may start there while the
+            // rest is being indexed. Final totals and remote requests need the full range.
+            const collecting = !scope && (scans.size > 0 || scanTimer !== null);
+            if (collecting && provider?.getState?.().mode !== 'local') return;
+            if (!collecting && (!scope || (!pageTask && [...records.keys()].some(id => !scope.has(id))))) {
                 if (!pageTask && state.enabled) pageTask = beginTask('全文翻译');
                 scope = new Map([...records.values()].map(record => [record.id, record.text]));
                 update({ rangeFrozen: true, logicalOperationId: pageTask?.taskId || '', total: scope.size });
             }
-            controller?.setEntries([...records.values()].filter(record => !record.reused && (scope.has(record.id) || record.foreground)).map(record => ({
+            controller?.setEntries([...records.values()].filter(record => !record.reused && (collecting || scope.has(record.id) || record.foreground)).map(record => ({
                 id: record.id, sourceKey: record.sourceKey, text: record.text, scientificContext: record.scientificContext, priority: record.priority, foreground: record.foreground,
                 automaticRecovery: state.enabled === true,
                 confirmedTranslation: record.checkpoint && (!record.checkpoint.partial || record.checkpoint.manuallyEdited) && record.persisted === false ? record.checkpoint.translatedText : undefined,
                 resumeFrom: record.checkpoint && !record.checkpoint.manuallyEdited ? { ...record.checkpoint } : undefined
             })));
-            update(scopeProgress());
-            maybeFinishPageTask();
+            if (scope) {
+                update(scopeProgress());
+                maybeFinishPageTask();
+            }
         }
         function forget(record) {
             if (readingPair?.record === record) clearSentencePair();
@@ -1467,6 +1540,7 @@
             clearFailure(record);
             record.translation?.remove();
             intersectionObserver?.unobserve(record.anchor);
+            if (provider?.getState?.().mode === 'local') scope?.delete(record.id);
             records.delete(record.id); elements.delete(record.element); anchors.delete(record.anchor);
         }
         function admit(element) {
@@ -1479,15 +1553,16 @@
                 if (existing) { forget(existing); queuePublish(); }
                 return;
             }
-            const {text, scientificContext, appearance} = readSourceProjection(element);
-            if (text.length < 3 || !/[A-Za-z]{2}/u.test(text)) {
+            const pageBlock = pageBlocks();
+            const {text, scientificContext, appearance} = readSourceProjection(element, pageBlock);
+            if (text.length < (pageBlock ? 2 : 3) || !/[A-Za-z]{2}/u.test(text) || (pageBlock && PAGE_IDENTIFIER.test(text))) {
                 if (existing) { forget(existing); queuePublish(); } return;
             }
             if (existing && existing.text === text && sameScientificContext(existing.scientificContext, scientificContext) && existing.anchor === anchor) return;
             if (existing) forget(existing);
-            const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, sourceKey: checkpointApi?.sourceKey(element),
+            const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, pageBlock, sourceKey: checkpointApi?.sourceKey(element),
                 priority: priority(anchor), foreground: selectedSources.has(element), epoch, translation: null };
-            if (record.sourceKey) knownSources.set(record.sourceKey, { element, text, scientificContext });
+            if (record.sourceKey) knownSources.set(record.sourceKey, { element, text, scientificContext, pageBlock });
             const nodeCache = cachedResults.get(element);
             const cached = nodeCache?.url === url && nodeCache.text === text && sameScientificContext(nodeCache.scientificContext, scientificContext) && (nodeCache.manuallyEdited || nodeCache.engineSignature === engineSignature())
                 ? nodeCache : checkpoints.get(checkpointIdentity(record.sourceKey, text, undefined, scientificContext));
@@ -1499,6 +1574,10 @@
                 if (!cached.partial) finishParagraphTask(record.element, 'success');
             }
             records.set(record.id, record); elements.set(element, record); anchors.set(anchor, record);
+            if (scope && state.enabled && provider?.getState?.().mode === 'local') {
+                if (!pageTask) pageTask = beginTask('全文翻译');
+                scope.set(record.id, text);
+            }
             if (!record.reused) paintPending(record);
             intersectionObserver?.observe(anchor);
             queuePublish();
@@ -1507,7 +1586,7 @@
             record.pending?.remove(); record.pending = null;
         }
         function paintPending(record) {
-            if (state.paused || record.pending?.isConnected || record.reused || !current(record.epoch) ||
+            if ((record.priority > 0 && !record.foreground) || state.paused || record.pending?.isConnected || record.reused || !current(record.epoch) ||
                 ['awaiting-user', 'unavailable'].includes(state.phase)) return;
             const spinner = document.createElement('span');
             spinner.className = 'sci-bilingual-pending';
@@ -1531,7 +1610,7 @@
                 if (!scope.isConnected) { scans.delete(scope); continue; }
                 const element = work.first ? (work.first = false, scope) : work.walker.nextNode();
                 if (!element) { scans.delete(scope); continue; }
-                if (element.nodeType === 1 && !element.closest(OMIT_SOURCE)) admit(element);
+                if (element.nodeType === 1) admit(element);
                 steps++;
             }
             if (scans.size) scanTimer = schedule(pumpScan);
@@ -1547,7 +1626,7 @@
             }
             if (!scans.has(scope)) {
                 scans.set(scope, { first: true, walker: document.createTreeWalker(scope, 1, {
-                    acceptNode: element => element.matches(OMIT_SOURCE) ? 2 : 1
+                    acceptNode: element => element.matches(excludedSource()) ? 2 : 1
                 }) });
             }
             if (scanTimer === null) scanTimer = schedule(pumpScan);
@@ -1556,7 +1635,11 @@
             pruneTimer = null;
             for (const record of records.values()) {
                 if (!record.element.isConnected || !record.anchor.isConnected) {
-                    selectedSources.delete(record.element); forget(record);
+                    // A publisher can replace a loading placeholder or re-render an article section.
+                    // Only the local operation follows the live document as sources are added or removed.
+                    if (provider?.getState?.().mode === 'local') scope?.delete(record.id);
+                    selectedSources.delete(record.element);
+                    forget(record);
                 }
             }
             if (!state.enabled && selectedSources.size === 0) { stop(); return; }
@@ -1578,7 +1661,9 @@
                 const parent = change.target.nodeType === 1 ? change.target : change.target.parentElement;
                 // Only changed source candidates and newly added subtrees, not their whole article.
                 const candidate = closestSourceCandidate(parent, '.full-view-snippet,.short-view-snippet');
-                if (candidate) queueScan(candidate);
+                if (candidate) {
+                    if (pageBlocks()) admit(candidate); else queueScan(candidate);
+                }
                 if (change.type === 'attributes') queueScan(parent);
                 for (const node of added) if (node.nodeType === 1 && !isUi(node)) queueScan(node);
                 if (removed.length && pruneTimer === null) pruneTimer = schedule(pruneDetached);
@@ -1586,9 +1671,12 @@
         }
         function observe() {
             if (mutationObserver) return;
+            // PDF.js rebuilds its canvas and text layers while scrolling. Only the
+            // companion column contains the paragraphs enrolled for PDF translation.
+            const readingRoot = (isPdfReader && document.querySelector('[data-brevess-pdf-bilingual]')) || document.body;
             mutationObserver = new view.MutationObserver(sourceMutations);
-            mutationObserver.observe(document.body, { subtree: true, childList: true, characterData: true,
-                attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'id', 'data-sci-llm-paragraph-id',
+            mutationObserver.observe(readingRoot, { subtree: true, childList: true, characterData: true,
+                attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'open', 'class', 'style', 'id', 'data-sci-llm-paragraph-id',
                     'mathvariant', 'linethickness', 'notation', 'accent', 'accentunder', 'stretchy', 'fence',
                     'separator', 'columnspan', 'rowspan', 'open', 'close', 'separators'] });
             if (view.IntersectionObserver) {
@@ -1621,7 +1709,7 @@
                     }
                 }
             }
-            queueScan(document.body);
+            queueScan(readingRoot);
         }
         async function startController(token) {
             if (!current(token)) return;
@@ -1830,12 +1918,46 @@
             return { version: 1, documentBinding: { ...binding }, translations, draftTranslations,
                 status: state.pending || state.failed || state.unknown || state.unfinished || state.stopUnknown || draftTranslations.length || translations.some(value => value.partial) ? 'partial' : translations.length ? 'complete' : 'pending' };
         }
+        async function editSavedTranslation(sourceKey, sourceText, previous, translatedText) {
+            const binding=captureBinding(), source=knownSources.get(sourceKey);
+            const fail=()=>Error('译文或原文已更新，请重新读取。');
+            if (!source || !source.element.isConnected || !sourceMatches(source) || source.text!==sourceText ||
+                !sourceAnchor(source.element, undefined, source.pageBlock) || typeof translatedText!=='string' || !translatedText.trim() ||
+                translatedText.length>6000 || !translationBridge?.writeCheckpoint) throw fail();
+            const liveKey=checkpointApi.sourceKey(source.element);
+            const occupied=knownSources.get(liveKey);
+            if (!liveKey || (occupied && occupied.element!==source.element && occupied.element.isConnected)) throw fail();
+            const entryKey=exportIdentity(sourceKey,sourceText,source.scientificContext);
+            const saved=acknowledgedResults.get(entryKey), record=elements.get(source.element);
+            if (!saved || saved.translatedText!==previous || (record && (record.persisted!==true ||
+                confirmedEntry(record,true)?.translatedText!==previous))) throw fail();
+            const originalRecord=record?.checkpoint;
+            // The same live source element can move in a publisher's DOM while the
+            // sidebar is open. Rebind the verified node before the normal write check.
+            const revised={...saved,sourceKey:liveKey,engineSignature:engineSignature(),translatedText,manuallyEdited:true};
+            knownSources.set(liveKey,source);
+            await persistEntries([revised]);
+            if (!matchesIdentity(binding) || !source.element.isConnected || !sourceMatches(source) ||
+                checkpointApi.sourceKey(source.element)!==liveKey || (record && record.checkpoint!==originalRecord)) throw fail();
+            if (liveKey!==sourceKey) {knownSources.delete(sourceKey);acknowledgedResults.delete(entryKey);}
+            acknowledgedResults.set(exportIdentity(liveKey,sourceText,source.scientificContext),revised);
+            checkpoints.set(checkpointIdentity(liveKey,sourceText,revised.engineSignature,source.scientificContext),revised);
+            cachedResults.set(source.element,{url,text:sourceText,...revised,persisted:true});
+            if (record && elements.get(source.element)===record) {
+                record.sourceKey=liveKey;record.checkpoint=revised;record.persisted=true;
+                if (!record.reused) {record.reused=true;reusedCount++;}
+                if (record.translation?.isConnected) paintTranslation(record,translatedText,{partial:revised.partial});
+            }
+            view.dispatchEvent?.(new view.CustomEvent('brevess-translation-saved'));
+            return {sourceKey:liveKey};
+        }
         function captureSavedTranslations() {
             const snapshot = captureExportSnapshot(captureBinding());
             return { version: 1, documentBinding: checkpointApi.stableBinding(snapshot.documentBinding),
                 translations: snapshot.translations.map(entry => ({ ...entry, confirmed: true })) };
         }
         function stop({ preserveTranslations = false } = {}) {
+            clearPendingPdfActivation();
             cancelReaderPreparation();
             clearSentencePair();
             const retainedProgress = preserveTranslations && scope ? scopeProgress() : null;
@@ -1898,6 +2020,7 @@
             if (!enabled) { stop({ preserveTranslations: true }); return getState(); }
             if (destroyed) return getState();
             const expandScope = options.wholePage === true && !wholePageScope;
+            if (expandScope || (enabled && state.active && !state.enabled)) scope = null;
             if (!state.active || options.wholePage === true) wholePageScope = options.wholePage === true;
             checkNavigation();
             if (state.active) {
@@ -1936,16 +2059,41 @@
             if (controller?.getState?.().initializationError) void resume({ retryFailed: true });
             else void initializeFromPage();
         }
+        function clearPendingPdfActivation() {
+            if (!pendingPdfActivation) return;
+            view.clearTimeout(pendingPdfActivation.timer);
+            pendingPdfActivation = null;
+        }
+        function pdfPreparationFailed(message) {
+            clearPendingPdfActivation();
+            update({ enabled: false, active: false, mode: 'off', phase: 'unavailable',
+                errorCode: 'PDF_TEXT_NOT_READY', error: message });
+        }
+        function queuePdfActivation(mode, pdfReader) {
+            if (!pdfReader?.hasSource) {
+                pdfPreparationFailed('请先在 PDF 阅读器中打开论文。');
+            } else if (pdfReader.preparationError) {
+                pdfPreparationFailed('PDF 正文无法读取。' + pdfReader.preparationError);
+            } else if (!pendingPdfActivation) {
+                pendingPdfActivation = {mode, timer: view.setTimeout(() =>
+                    pdfPreparationFailed('PDF 正文仍未就绪。请检查文件是否能选中文字，然后重试翻译。'), 120000)};
+                update({ enabled: mode === 'page', active: false, mode, phase: 'preparing-document', error: '', errorCode: '' });
+            }
+            return getState();
+        }
         async function activate(mode) {
             noticeDismissed = false;
             scope = null; resuming = false;
-            if (mode === 'page') pageTask = beginTask('全文翻译');
-            const pdfReader = view.__brevessPdfBilingualReading;
-            if (document.contentType === 'application/pdf' || (!/^https?:$/i.test(document.location.protocol) && !pdfReader?.open())) {
-                update({ enabled: false, phase: 'unavailable', error: '本批双语阅读仅支持 HTML 网页。' });
+            if (isPdfReader) {
+                const pdfReader = view.__brevessPdfBilingualReading;
+                if (!pdfReader?.open()) return queuePdfActivation(mode, pdfReader);
+            } else if (document.contentType === 'application/pdf' || !/^https?:$/i.test(document.location.protocol)) {
+                update({ enabled: false, active: false, mode: 'off', phase: 'unavailable',
+                    error: '请在论文网页或 BREVESS PDF 阅读器中打开文档后翻译。' });
                 finishPendingTasks('failed');
                 return getState();
             }
+            if (mode === 'page') pageTask = beginTask('全文翻译');
             const nextUrl = documentIdentity(document.location.href);
             if (url !== nextUrl) cachedResults = new WeakMap();
             url = nextUrl;
@@ -2183,7 +2331,7 @@
                 !matchesIdentity(expected, binding)) throw stale();
             function sourceFor(sourceKey, sourceText) {
                 const source = knownSources.get(sourceKey);
-                if (!source || !source.element.isConnected || !sourceAnchor(source.element) ||
+                if (!source || !source.element.isConnected || !sourceAnchor(source.element, undefined, source.pageBlock) ||
                     checkpointApi?.sourceKey(source.element) !== sourceKey || !sourceMatches(source) ||
                     (sourceText !== undefined && sourceText !== source.text)) throw stale();
                 return source;
@@ -2223,6 +2371,12 @@
         view.addEventListener('pagehide', onPageHide);
         for (const type of ['pointerdown','pointerup','click','keydown'])
             document.addEventListener?.(type, continueReaderPreparation, true);
+        if (isPdfReader) {
+            document.addEventListener('brevess:pdf-semantic-ready', onPdfReady);
+            document.addEventListener('brevess:native-pdf-ready', onPdfReady);
+            document.addEventListener('brevess:pdf-source-changing', cancelPendingPdfActivation);
+            document.addEventListener('brevess:native-pdf-error', onPdfError);
+        }
         if (isReaderActive()) preloadForReader();
         document.addEventListener?.('pointerdown', resumeLocalDemand, true);
         document.addEventListener?.('pointerdown', cancelAltOnPdfDrag, true);
@@ -2241,14 +2395,50 @@
         // SPA pushState has no DOM event; a cheap URL check also cancels quiet navigations.
         const navigationTimer = view.setInterval(() => { if (state.active || records.size || selectionTasks.size || selectionPreparation) checkNavigation(); }, 500);
         // A reopened document may display saved output without enabling translation.
-        if (!suppliedProvider && translationBridge) view.setTimeout(() => {
+        function restoreCurrentDocument() {
+            if (destroyed || state.active || suppliedProvider || !translationBridge) return;
+            const binding = captureBinding();
             void restoreSavedTranslations().catch(error => {
-                if (!destroyed && !state.active) update({ checkpointPersistence: 'failed', checkpointError: error?.code || 'TRANSLATION_CHECKPOINT_READ_FAILED' });
+                if (!destroyed && !state.active && matchesIdentity(binding))
+                    update({ checkpointPersistence: 'failed', checkpointError: error?.code || 'TRANSLATION_CHECKPOINT_READ_FAILED' });
             });
-        }, 0);
+        }
+        let preparedPdfGeneration;
+        function cancelPendingPdfActivation() {
+            if (pendingPdfActivation) stop();
+        }
+        function onPdfError(event) {
+            if (!pendingPdfActivation) return;
+            const generation = event.detail?.documentGeneration;
+            if (generation && view.__brevessNativePdfDocument?.documentGeneration &&
+                generation !== view.__brevessNativePdfDocument.documentGeneration) return;
+            pdfPreparationFailed('PDF 正文无法读取。' + (event.detail?.message || '请检查文件能否正常打开。'));
+        }
+        function onPdfReady() {
+            const pdf = view.__brevessNativePdfDocument;
+            if (pendingPdfActivation && view.__brevessPdfBilingualReading?.open()) {
+                const {mode} = pendingPdfActivation;
+                clearPendingPdfActivation();
+                checkNavigation();
+                void activate(mode);
+            }
+            if (!pdf?.structure?.documentHash || preparedPdfGeneration === pdf.documentGeneration) return;
+            preparedPdfGeneration = pdf.documentGeneration;
+            checkNavigation();
+            preloadForReader();
+            restoreCurrentDocument();
+        }
+        if (isPdfReader) onPdfReady();
+        else if (!suppliedProvider && translationBridge) view.setTimeout(restoreCurrentDocument, 0);
         function destroy() {
             stop(); cachedResults = new WeakMap(); destroyed = true; controller?.destroy(); provider?.destroy();
             view.clearInterval(navigationTimer);
+            if (isPdfReader) {
+                document.removeEventListener('brevess:pdf-semantic-ready', onPdfReady);
+                document.removeEventListener('brevess:native-pdf-ready', onPdfReady);
+                document.removeEventListener('brevess:pdf-source-changing', cancelPendingPdfActivation);
+                document.removeEventListener('brevess:native-pdf-error', onPdfError);
+            }
             view.chrome?.runtime?.onMessage?.removeListener(onMessage);
             removeGlossaryListener?.();
             view.chrome?.storage?.onChanged?.removeListener(onSettingsChanged);
@@ -2273,7 +2463,7 @@
             view.visualViewport?.removeEventListener?.('scroll', dismissMovedPair);
             if (hoverFrame) view.cancelAnimationFrame(hoverFrame);
         }
-        return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations,
+        return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations, editSavedTranslation,
             validateTranslationContext,
             captureDocumentBinding: captureBinding, sourceKeyForElement: checkpointApi?.sourceKey,
             captureTranslationSourceMap: () => new Map([...knownSources].filter(([sourceKey, source]) => source.element.isConnected &&

@@ -100,6 +100,7 @@ Brevess 双语阅读	BREVESS bilingual reading
 无效的页面工具设置。	Invalid page tool settings.
 请先启用语义检索。	Enable semantic search first.
 无法打开语义检索，请刷新后重试。	Semantic search could not open. Refresh and retry.
+启用整页翻译工具	Enable the full-page translation tool
 请先启用整页翻译。	Enable full-page translation first.
 无法启动翻译，请查看页面提示。	Translation could not start. Check the notice on the page.
 页面工具暂不可用，请刷新重试。	Page tools are unavailable. Refresh and retry.
