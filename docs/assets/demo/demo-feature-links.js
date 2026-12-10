@@ -50,5 +50,6 @@
      if(id===request){api.root.dataset.featureState='error';api.toast(document.documentElement.lang==='en'?'The demo could not load. Please refresh and try again.':'演示暂未加载完成，请刷新后重试。');}
    }finally{if(id===request)button.removeAttribute('aria-busy');}
  }
+ window.BV_OPEN_FEATURE=open;
  buttons.forEach(button=>button.addEventListener('click',()=>void open(button)));
 })();

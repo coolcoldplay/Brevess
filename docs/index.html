@@ -3,86 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="BREVESS 布理维思 · Brevity · Evidence · Essence。快速凝练真实有用的信息，构建知识结构，推动科学研究。大部分功能支持手动完成，也可由 AI 辅助。">
+  <meta name="description" content="BREVESS 布理维思 — 浏览器原生开源 Research Harness。从逐 Panel 视觉解图、证据审计、直连本机 Agent 协作，到假说因果图、组图规划与离线逐 Panel 组会 PPT，打通科研全链路。">
   <meta name="theme-color" content="#ffffff">
-  <meta property="og:title" content="BREVESS 布理维思 — 凝练信息，推动研究。">
-  <meta property="og:description" content="快速提取真实、有用的信息，构建自己的知识结构。手动完成，也可由 AI 辅助。">
-  <meta property="og:image" content="https://coolcoldplay.github.io/Brevess/assets/site/r23-19-9-alphafold/figures-zh-CN.webp">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="BREVESS 布理维思 — 科研论文精读与课题工作台 · 开源 Research Harness">
+  <meta property="og:description" content="浏览器原生开源 Research Harness（Chrome / Edge）。逐 Panel 拆解实验证据链、直连本机 Agent @模块协同、离线生成逐 Panel 可编辑组会 PPT，并直通假说图与组图规划。">
+  <meta property="og:image" content="https://coolcoldplay.github.io/Brevess/assets/site/r27-figures-after.webp">
   <meta property="og:url" content="https://coolcoldplay.github.io/Brevess/">
-  <title>BREVESS 布理维思 — 论文阅读与课题工作台</title>
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="BREVESS — The Open-Source Research Harness for Your Browser">
+  <meta name="twitter:description" content="Browser-native open-source Research Harness for Chrome &amp; Edge: panel-level visual breakdown, local Agent collaboration, offline per-panel .pptx, and hypothesis &amp; figure planning.">
+  <meta name="twitter:image" content="https://coolcoldplay.github.io/Brevess/assets/site/r27-figures-after.webp">
+  <title>BREVESS 布理维思 — 科研论文精读与课题工作台 · 开源 Research Harness</title>
   <link rel="canonical" href="https://coolcoldplay.github.io/Brevess/">
   <link rel="icon" href="assets/site/favicon.png">
-  <link rel="stylesheet" href="assets/site/homepage.css?v=20261119-ui9">
-  <link rel="stylesheet" href="assets/site/installed-gallery.css">
-  <script defer src="assets/site/installed-gallery.js?v=alphafold1"></script>
-  <script defer src="assets/site/site.js?v=20261119-ui9"></script>
-  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261119-ui12">
-  <script defer src="assets/site/scroll-story.js?v=20261119-ui12"></script>
-  <link rel="stylesheet" href="assets/demo/interactive-demo.css?v=20261119-ui9">
-  <script defer src="assets/demo/paper-data.js?v=20261119-ui9"></script>
-  <link rel="stylesheet" href="assets/demo/native/content.css?v=20261119-ui9">
-  <script defer src="assets/demo/native/core/category-store.js"></script>
-  <script defer src="assets/demo/native/core/adaptive-catalog.js"></script>
-  <script defer src="assets/demo/native/core/sentence-boundary.js"></script>
-  <script defer src="assets/demo/native/core/abbreviation-extractor.js"></script>
-  <script defer src="assets/demo/native/selection-component.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/highlight-examples.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/native-reading.js?v=20261119-ui9"></script>
-  <link rel="stylesheet" href="assets/demo/native/semantic-find.css?v=20261119-ui9">
-  <link rel="stylesheet" href="assets/demo/native/bilingual-translation.css?v=20261119-ui9">
-  <script defer src="assets/demo/native/core/semantic-find.js"></script>
-  <script defer src="assets/demo/native/semantic-find-controller.js"></script>
-  <script defer src="assets/demo/native/translation-component.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/reading-tools-data.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/native-reader-tools.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/native/core/figure-magnifier.js"></script>
-  <script defer src="assets/demo/native/core/figure-viewer.js"></script>
-  <script defer src="assets/demo/native/core/figure-annotations.js"></script>
-  <script defer src="assets/demo/native/core/figure-annotation-ui.js"></script>
-  <script defer src="assets/demo/native/core/web-media.js"></script>
-  <script defer src="assets/demo/native/figure-viewer-component.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/native-image-tools.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/native/core/i18n.js"></script>
-  <script defer src="assets/demo/native/core/i18n-extension.js"></script>
-  <script defer src="assets/demo/native/core/i18n-reader.js"></script>
-  <script defer src="assets/demo/native/core/i18n-reader-extra.js"></script>
-  <script defer src="assets/demo/native/core/i18n-system.js"></script>
-  <script defer src="assets/demo/native/core/i18n-tools.js"></script>
-  <script defer src="assets/demo/native/core/i18n-reader-patterns.js"></script>
-  <script defer src="assets/demo/native/core/i18n-builtins.js"></script>
-  <script defer src="assets/demo/demo-translations.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/demo-i18n.js?v=20261119-ui9"></script>
-  <script defer src="assets/demo/interactive-demo.js?v=20261124-r18"></script>
-  <link rel="stylesheet" href="assets/demo/nature-demo.css?v=20261119-ui9">
-  <script defer src="assets/demo/filter-demo.js?v=20261119-ui9"></script>
-  <link rel="stylesheet" href="assets/demo/mobile-demo.css?v=20261119-ui10">
-  <script defer src="assets/demo/mobile-demo.js?v=20261119-ui9"></script>
-  <link rel="stylesheet" href="assets/demo/demo-deck.css?v=20261119-ui11b">
+  <link rel="stylesheet" href="assets/site/homepage.css?v=20261211-v4">
+  <link rel="stylesheet" href="assets/site/installed-gallery.css?v=20261210-v2">
+  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261211-v10">
+  <script defer src="assets/site/installed-gallery.js?v=20261210-v2"></script>
+  <script defer src="assets/site/site.js?v=20261211-v3"></script>
+  <script defer src="assets/site/scroll-story.js?v=20261211-v10"></script>
+  <script defer src="assets/site/demo-loader.js?v=20261210-v2"></script>
 </head>
 <body>
 <svg class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
-  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="3"/></symbol>
-  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
-  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
 </defs></svg>
 <a class="skip" href="#main" data-en="Skip to content">跳到正文</a>
-<header class="shell nav staged-nav" inert aria-hidden="true">
-  <a class="brand" href="#" aria-label="BREVESS 首页"><img src="assets/site/logo.svg" width="40" height="40" alt=""><span class="brand-copy"><span>BREVESS<small>布理维思</small></span><span class="brand-meaning">Brevity · Evidence · Essence</span></span></a>
+<header class="shell nav staged-nav is-dark">
+  <a class="brand" href="#" aria-label="BREVESS 首页"><img src="assets/site/logo.svg" width="38" height="38" alt=""><span class="brand-copy"><span>BREVESS<small>布理维思</small></span><span class="brand-meaning">Brevity · Evidence · Essence</span></span></a>
   <nav aria-label="主导航">
+    <a href="#highlights-grid" data-en="Why BREVESS">核心优势</a>
     <a href="#installed" data-en="Screenshots">实装画面</a>
-    <a href="#features" data-en="Try it">交互体验</a>
-    <a href="#workbench" data-en="Workbench">工作台</a>
-    <a href="#beyond-papers" data-en="Beyond papers">不止论文</a>
-    <a href="https://github.com/coolcoldplay/Brevess#readme-ov-file">GitHub</a>
+    <a href="#features" data-en="Live demo">交互体验</a>
+    <a href="https://github.com/coolcoldplay/Brevess#readme-ov-file" target="_blank" rel="noopener">GitHub</a>
     <button id="language" type="button" aria-label="Switch to English">EN</button>
+    <a class="nav-cta" href="#install" data-en="Download">下载插件</a>
   </nav>
 </header>
 <main id="main">
   <section class="scroll-story is-static" aria-label="BREVESS：从论文发现到研究规划">
     <div class="story-sticky">
-      <div class="story-header" aria-hidden="true"><img src="assets/site/logo.svg" alt="" width="36" height="36"><span>BREVESS<small>布理维思</small></span></div>
       <div class="story-canvas">
         <div class="story-scene story-brand" aria-label="BREVESS，Brevity · Evidence · Essence">
           <div class="story-brand-layout" aria-hidden="true">
@@ -91,56 +52,321 @@
             <span class="story-seed">ESS<span class="story-extra">ENCE</span></span>
             <span class="story-meaning" data-en="Brevity">凝练信息</span><span class="story-meaning" data-en="Evidence">定位证据</span><span class="story-meaning" data-en="Essence">发现本质</span>
           </div>
+          <div class="story-hero-overlay">
+            <p class="story-hero-tagline" data-en="Open-Source Research Harness for Chrome &amp; Edge">科研精读与课题工作台 · 开源 Research Harness</p>
+            <ul class="story-hero-pills">
+              <li data-en="Panel-level figure &amp; evidence chain">逐 Panel 解图与证据链</li>
+              <li data-en="Hypothesis &amp; figure planner">精读直通假说与组图</li>
+              <li data-en="Local Agents · @module editing">直连本机 Agent · @模块协作</li>
+              <li data-en="Offline per-panel .pptx">离线逐 Panel 组会 PPTX</li>
+            </ul>
+            <div class="story-hero-actions">
+              <a class="button inverse" href="#install" data-en="Download for Chrome / Edge">免费下载 Chrome / Edge 插件</a>
+              <a class="button ghost-light" href="#features" data-en="Try live demo">在线亲手体验</a>
+            </div>
+            <div class="story-scroll-cue" aria-hidden="true">
+              <span data-en="Scroll to see how BREVESS works">向下滚动，看看插件如何在论文页工作</span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+          </div>
         </div>
-        <div class="story-scene story-position">
-          <div class="story-browser">
-            <div class="story-browser-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-            <span class="story-address" aria-hidden="true">nature.com</span>
-            <button class="story-extension" type="button" aria-label="展开 BREVESS 侧栏演示" aria-expanded="false" aria-controls="story-sidebar"><img src="assets/site/logo.svg" alt="BREVESS" width="24" height="28"></button>
-            <svg class="story-pointer" viewBox="0 0 28 36" aria-hidden="true"><path d="M3 2v27l7-8 6 12 5-3-6-11h11Z" fill="white" stroke="#090a0c" stroke-width="2"/></svg>
-            <div class="story-position-copy"><h1 data-en="A browser extension.">一个浏览器插件。</h1><p data-en="Turn reading into research.">让阅读，推进研究。</p><small>Chrome / Edge</small></div>
-            <div class="story-paper-preview" aria-hidden="true"><div>nature</div><span>Article · Open access</span><h2>Highly accurate protein structure prediction with AlphaFold</h2><p>John Jumper, Richard Evans, Alexander Pritzel et al.</p><h3>Abstract</h3><p>Proteins are essential to life, and understanding their structure can facilitate a mechanistic understanding of their function.</p><img src="assets/demo/figure-1.png" alt="" loading="lazy" width="1200" height="818"></div>
-            <div class="story-capabilities" aria-label="BREVESS 主要功能"><button class="story-capability" type="button" data-feature="outline" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14M5 12h9M5 19h14"/></svg><span data-en="Outline extraction">大纲提取</span></button><button class="story-capability" type="button" data-feature="evidence" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3 M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0"/></svg><span data-en="Evidence tracing">证据定位</span></button><button class="story-capability" type="button" data-feature="search" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0"/></svg><span data-en="Semantic search">语义检索</span></button><button class="story-capability" type="button" data-feature="highlights" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 16 10-12 5 4-10 12H5z M4 21h9"/></svg><span data-en="Highlights & notes">高亮备注</span></button><button class="story-capability" type="button" data-feature="figures" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3z M3 15l6-5 5 4 3-3 4 4 M17 7h.01"/></svg><span data-en="Figure analysis">智能解图</span></button><button class="story-capability" type="button" data-feature="chat" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v13H9l-5 4z M8 9h8m-8 4h5"/></svg><span data-en="Webpage Q&A">网页问答</span></button><button class="story-capability" type="button" data-feature="notes" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h14v18H6z M3 7h5m-5 5h5m-5 5h5m3-10h6m-6 5h6m-6 5h4"/></svg><span data-en="Automatic notes">自动笔记</span></button><button class="story-capability" type="button" data-feature="translate" aria-controls="reading-demo" inert><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h10M8 3v2m-3 0c0 5 3 8 7 10M12 5c0 5-3 8-7 10m9 6 4-12 4 12m-6-4h4"/></svg><span data-en="Translate & listen">翻译朗读</span></button></div>
-            <aside id="story-sidebar" class="story-sidebar" aria-hidden="true" inert><div><img src="assets/site/logo.svg" alt="" width="19" height="23">BREVESS</div><span class="story-sidebar-status" data-en="Loading sidebar…">正在加载侧栏…</span><iframe title="BREVESS 真实侧栏预览" tabindex="-1" loading="lazy" data-src="assets/demo/fast/popup.html?v=20261119-ui11"></iframe></aside>
+        <div class="story-scene story-position" data-step="0" data-mod="1">
+          <div class="story-stage-header" aria-live="polite">
+            <span class="stage-step-copy is-active" data-step="0" data-en="Side panel · Opens beside any paper in one click">呼出侧栏 · 点击扩展图标，在论文右侧直接展开</span>
+            <span class="stage-step-copy" data-step="1" data-en="01 Outline · Auto-extracted collapsible tree with one-click jump">01 大纲 · 自动提取可折叠目录，点击章节直跳原文</span>
+            <span class="stage-step-copy" data-step="2" data-en="02 Highlights · Semantic underlines plus inline translation &amp; notes">02 高亮 · 自动分层划重点，划句即看翻译与备注</span>
+            <span class="stage-step-copy" data-step="3" data-en="03 Figures · Panel-by-panel breakdown of design &amp; findings">03 图解 · 逐 Panel 拆解实验目的、观察与结论</span>
+            <span class="stage-step-copy" data-step="4" data-en="04 Q&amp;A · Ask anything and jump straight to cited passages">04 问答 · 基于全文追问，点击引用编号回原文核对</span>
+            <span class="stage-step-copy" data-step="5" data-en="05 Notes · Structured takeaways with figure refs, ready for your workbench">05 笔记 · 沉淀结构化笔记，关联图表并带入课题工作台</span>
+          </div>
+          <div class="story-browser" aria-hidden="true">
+            <div class="story-browser-dots"><i></i><i></i><i></i></div>
+            <span class="story-address">journal.org/article/multi-scale-framework</span>
+            <div class="story-extension"><img src="assets/site/logo.svg" alt="" width="20" height="24"><span class="story-click-ripple"></span></div>
+            <svg class="story-pointer" viewBox="0 0 28 36"><path d="M3 2v27l7-8 6 12 5-3-6-11h11Z" fill="white" stroke="#090a0c" stroke-width="2"/></svg>
+
+            <div class="story-doc-viewport" aria-hidden="true">
+              <div class="story-doc-sheet">
+                <div class="sd-journal-bar"><span>journal.org</span><small>Article</small></div>
+                <div class="sk-title"></div>
+                <div class="sk-sub"></div>
+
+                <section class="sd-sec" id="sd-sec-setup">
+                  <h4 class="sd-jump-heading"><span class="sd-jump-tag" data-en="Jump">定位</span><span>2.1 Methods</span></h4>
+                  <div class="sk-line"></div>
+                  <div class="sk-line is-short"></div>
+                </section>
+
+                <section class="sd-sec sd-manual-wrap">
+                  <p class="sd-p sd-line-tight">
+                    <span class="sd-hl-auto hl-bg">Baseline models degrade under batch shift.</span>
+                  </p>
+                  <p class="sd-p sd-line-tight">
+                    <span class="sd-hl-manual">Multi-scale fusion boosts robustness.</span>
+                  </p>
+                  <div class="sd-popover">
+                    <div class="sd-pop-row"><span class="sd-pop-tag" data-en="Trans">译</span><span data-en="Multi-scale fusion boosts robustness.">多尺度融合显著提升稳健性</span></div>
+                    <div class="sd-pop-row"><span class="sd-pop-tag is-note" data-en="Note">备注</span><span data-en="Supports core hypothesis">支撑核心假说</span></div>
+                  </div>
+                </section>
+
+                <section class="sd-sec" id="sd-sec-results">
+                  <figure class="sd-figure" id="sd-figure-1">
+                    <figcaption>Fig. 1</figcaption>
+                    <div class="sd-panels">
+                      <div class="sd-panel sd-panel-a">
+                        <span class="sd-panel-badge">Panel A</span>
+                        <svg viewBox="0 0 180 78" aria-hidden="true">
+                          <line x1="20" y1="64" x2="168" y2="64" stroke="#343b4b" stroke-width="1.5"/>
+                          <line x1="20" y1="12" x2="20" y2="64" stroke="#343b4b" stroke-width="1.5"/>
+                          <rect x="34" y="20" width="22" height="44" rx="3" fill="#2d3342"/>
+                          <rect x="68" y="28" width="22" height="36" rx="3" fill="#3a4254"/>
+                          <rect x="102" y="36" width="22" height="28" rx="3" fill="#515b72"/>
+                          <rect x="136" y="48" width="22" height="16" rx="3" fill="#f1f5f9"/>
+                          <text x="147" y="16" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">-38%</text>
+                        </svg>
+                      </div>
+                      <div class="sd-panel sd-panel-b">
+                        <span class="sd-panel-badge">Panel B</span>
+                        <svg viewBox="0 0 180 78" aria-hidden="true">
+                          <rect x="10" y="26" width="42" height="26" rx="6" fill="#1a1e28" stroke="#394152"/>
+                          <rect x="69" y="20" width="42" height="38" rx="6" fill="#252b38" stroke="#cbd5e1"/>
+                          <rect x="128" y="26" width="42" height="26" rx="6" fill="#1a1e28" stroke="#394152"/>
+                          <path d="M52 39h15m-3-3 3 3-3 3M111 39h15m-3-3 3 3-3 3" stroke="#64748b" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+                          <text x="31" y="42" text-anchor="middle" font-size="8" fill="#94a3b8">Input</text>
+                          <text x="90" y="42" text-anchor="middle" font-size="8" font-weight="600" fill="#f8fafc">Fusion</text>
+                          <text x="149" y="42" text-anchor="middle" font-size="8" fill="#94a3b8">Output</text>
+                        </svg>
+                      </div>
+                    </div>
+                  </figure>
+                  <div class="sd-cite-target" id="sd-cite-target">
+                    <span class="sk-line is-inline"></span><span class="sd-cite-badge">[1]</span><span class="sk-line is-inline is-short"></span>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <aside id="story-sb" class="story-sb" aria-hidden="true" inert>
+              <span class="sb-seam-pulse" aria-hidden="true"></span>
+              <div class="sb-top">
+                <span class="sb-brand"><img src="assets/site/logo.svg" alt="" width="17" height="20"><strong>BREVESS</strong></span>
+                <span class="sb-mod-indicator">
+                  <i class="sb-mod-dot" aria-hidden="true"></i>
+                  <span class="sb-mod-label" data-mod-label="1" data-en="01/05 · Outline">01/05 · 大纲</span>
+                  <span class="sb-mod-label" data-mod-label="2" data-en="02/05 · Highlight">02/05 · 高亮</span>
+                  <span class="sb-mod-label" data-mod-label="3" data-en="03/05 · Figures">03/05 · 图解</span>
+                  <span class="sb-mod-label" data-mod-label="4" data-en="04/05 · Q&amp;A">04/05 · 问答</span>
+                  <span class="sb-mod-label" data-mod-label="5" data-en="05/05 · Notes">05/05 · 笔记</span>
+                </span>
+              </div>
+              <div class="sb-body">
+                <div class="sb-view" data-mod="1">
+                  <div class="sb-tree">
+                    <div class="sb-tree-item">▾ 1. Abstract</div>
+                    <div class="sb-tree-branch">
+                      <div class="sb-tree-item is-open">▾ 2. Methods</div>
+                      <div class="sb-tree-children">
+                        <div class="sb-tree-leaf is-selected">
+                          <span>2.1 Setup</span>
+                          <small data-en="Multi-scale fusion">多尺度融合设计</small>
+                        </div>
+                        <div class="sb-tree-leaf"><span>2.2 Validation</span></div>
+                      </div>
+                    </div>
+                    <div class="sb-tree-item">▸ 3. Results</div>
+                  </div>
+                </div>
+
+                <div class="sb-view" data-mod="2">
+                  <div class="sb-dist">
+                    <span class="sb-chip" data-en="Auto 4">自动 4</span>
+                    <span class="sb-chip is-manual" data-en="Manual 1">手动 1</span>
+                  </div>
+                  <div class="sb-hl-card">
+                    <b data-en="Auto · Background">自动 · 背景</b>
+                    <p>Baseline models degrade under batch shift.</p>
+                  </div>
+                  <div class="sb-hl-card is-manual">
+                    <b data-en="Manual · Key">手动 · 核心句</b>
+                    <p>Multi-scale fusion boosts robustness.</p>
+                    <small data-en="Trans + Note saved">译文 + 备注已保存</small>
+                  </div>
+                </div>
+
+                <div class="sb-view" data-mod="3">
+                  <div class="sb-fig-head"><span>▾ Fig. 1</span><em data-en="Panel A">Panel A</em></div>
+                  <div class="sb-fig-rows">
+                    <div class="sb-fig-row"><b data-en="Objective">目的</b><span data-en="Compare fusion strategies">比较不同融合策略稳健性</span></div>
+                    <div class="sb-fig-row"><b data-en="Finding">观察</b><span data-en="Multi-scale cuts error 38%">多尺度组误差降低 38%</span></div>
+                    <div class="sb-fig-row"><b data-en="Conclusion">结论</b><span data-en="Cross-scale coupling wins">跨尺度耦合决定性能提升</span></div>
+                  </div>
+                </div>
+
+                <div class="sb-view" data-mod="4">
+                  <div class="sb-qa-user" data-en="Why two-stage validation?">为何采用双阶段验证？</div>
+                  <div class="sb-qa-ai">
+                    <span data-en="Separates calibration from scoring to prevent overfitting">分离特征校准与评分，避免跨队列过拟合</span>
+                    <span class="sb-qa-cite">[1]</span>
+                    <span class="sb-qa-cite is-dim">[2]</span>
+                  </div>
+                  <div class="sb-qa-input" data-en="Ask full text… @section">向全文提问… @章节</div>
+                </div>
+
+                <div class="sb-view" data-mod="5">
+                  <div class="sb-note-block">
+                    <b data-en="● Background">● 背景</b>
+                    <p data-en="Single-scale baselines degrade across batches">单尺度基线跨条件易退化</p>
+                  </div>
+                  <div class="sb-note-block">
+                    <b data-en="● Evidence">● 证据</b>
+                    <p data-en="Multi-scale fusion boosts robustness">多尺度融合显著提升稳健性</p>
+                    <div class="sb-note-refs"><span>@Fig.1A</span><span>#1</span></div>
+                  </div>
+                  <div class="sb-note-saved" data-en="✓ Saved to Research Workbench">✓ 已保存到课题工作台</div>
+                </div>
+              </div>
+              <div class="sb-tabs">
+                <span class="sb-tab-slider" aria-hidden="true"></span>
+                <div class="sb-tab is-active" data-mod-tab="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 6h14M5 12h9M5 18h14"/></svg><span data-en="Outline">大纲</span></div>
+                <div class="sb-tab" data-mod-tab="2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m5 16 10-12 4 3-10 12H5zM4 21h9"/></svg><span data-en="Highlight">高亮</span></div>
+                <div class="sb-tab" data-mod-tab="3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v14H4zM4 15l5-4 4 3 3-2 4 3"/></svg><span data-en="Figures">解图</span></div>
+                <div class="sb-tab" data-mod-tab="4"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v11H9l-5 4z"/></svg><span data-en="Q&amp;A">问答</span></div>
+                <div class="sb-tab" data-mod-tab="5"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 4h12v16H6zM9 9h6M9 13h6M9 17h4"/></svg><span data-en="Notes">笔记</span></div>
+              </div>
+            </aside>
+          </div>
+          <div class="story-mod-nav">
+            <ol class="story-mod-steps" aria-hidden="true">
+              <li data-mod-step="1" class="is-active" data-en="01 Outline">01 大纲</li>
+              <li data-mod-step="2" data-en="02 Highlights &amp; Notes">02 高亮翻译备注</li>
+              <li data-mod-step="3" data-en="03 Figures">03 图解</li>
+              <li data-mod-step="4" data-en="04 Q&amp;A">04 问答</li>
+              <li data-mod-step="5" data-en="05 Notes">05 笔记</li>
+            </ol>
+            <a class="story-try-link" href="#features" data-en="Try full interactive demo →">进入完整交互沙盒 →</a>
           </div>
         </div>
         <div class="story-scene story-workflow"><h2 data-en="From paper discovery to research planning.">从论文发现，到研究规划。</h2><ol class="story-flow"><li data-en="Discover">论文发现</li><li data-en="Read">论文精读</li><li data-en="Connect">体系构建</li><li data-en="Hypothesize">假说梳理</li><li data-en="Plan figures">组图规划</li></ol><p data-en="The same materials. Reusable. Traceable.">同一份材料 · 可复用 · 可回溯</p></div>
-        <div class="story-scene story-dual">
-          <div class="dual-layout"><div class="story-equation" role="img" aria-label="能工智人 × 人工智能 = 智工能人">
-            <div class="equation-cn" aria-hidden="true">
-              <div class="equation-row"><span class="equation-operator"></span><span class="equation-glyph" data-final="能">能</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="人">人</span></div>
-              <div class="equation-row"><span class="equation-operator">×</span><span class="equation-glyph" data-final="人">人</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="能">能</span></div>
-              <div class="equation-row equation-result"><span class="equation-operator">=</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="能">能</span><span class="equation-glyph" data-final="人">人</span></div>
-            </div>
-            <div class="equation-en" aria-hidden="true"><span>Human craft</span><span>× Artificial intelligence</span><span>= Augmented ingenuity</span></div>
-          </div>
-          <div class="thinker-system" role="img" aria-label="手托下巴思考的猿人，周围环绕人工智能厂商标志"><div class="thinker-orbit" aria-hidden="true"></div><img class="thinker-figure" src="assets/site/thinking-hominin.png" width="1254" height="1254" alt="黑底白线的思考者猿人" loading="lazy"><span class="orbit-logo" data-brand="openai" title="openai"><img src="assets/site/providers/openai.png" alt="openai" width="34" height="34"></span><span class="orbit-logo" data-brand="claude" title="claude"><img src="assets/site/providers/claude.png" alt="claude" width="34" height="34"></span><span class="orbit-logo" data-brand="gemini" title="gemini"><img src="assets/site/providers/gemini.png" alt="gemini" width="34" height="34"></span><span class="orbit-logo" data-brand="deepseek" title="deepseek"><img src="assets/site/providers/deepseek.ico" alt="deepseek" width="34" height="34"></span><span class="orbit-logo" data-brand="qwen" title="qwen"><img src="assets/site/providers/qwen.png" alt="qwen" width="34" height="34"></span><span class="orbit-logo" data-brand="kimi" title="kimi"><img src="assets/site/providers/kimi.ico" alt="kimi" width="34" height="34"></span><span class="orbit-logo" data-brand="grok" title="grok"><img src="assets/site/providers/grok.png" alt="grok" width="34" height="34"></span><span class="orbit-logo" data-brand="zhipu" title="zhipu"><img src="assets/site/providers/zhipu.png" alt="zhipu" width="34" height="34"></span></div></div>
-          <p class="story-dual-caption" data-en="A new paradigm for discovering, connecting and researching information.">新时代的信息获取整合研究范式</p>
-        </div>
-
       </div>
-      <div class="story-footer"><a href="#installed" data-en="Installed extension">实装画面</a><a href="#features" data-en="Try it yourself">亲手试试</a><a href="#install" data-en="Get BREVESS">开始使用</a></div>
+      <div class="story-footer"><a href="#installed" data-en="Screenshots">实装画面</a><a href="#features" data-en="Try live demo">亲手试试</a><a href="#install" data-en="Download">下载安装</a></div>
       <div class="story-scroll-track" aria-hidden="true"></div>
     </div>
   </section>
+  <section class="shell value-section" id="highlights-grid" aria-labelledby="value-heading">
+    <div class="section-heading">
+      <p class="eyebrow" data-en="WHY BREVESS · RESEARCH HARNESS">核心优势 · RESEARCH HARNESS</p>
+      <h2 id="value-heading" data-en="Models change. Research needs an evidence-first harness.">模型在变，科研需要属于你的 Research Harness。</h2>
+      <p class="lead value-lead" data-en="Connect your model APIs or local Agents to real papers and evidence chains — stored locally, ready across any model.">把模型 API 或本机 Agent 接入真实文献与证据链；所有研究沉淀在本机，换模型无缝续读。</p>
+    </div>
+    <div class="value-grid">
+      <article class="value-card">
+        <div class="value-card-top">
+          <div class="value-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 11 16.5 7M7.5 13l9 4"/></svg></div>
+          <span class="value-tag" data-en="WORKBENCH">课题闭环</span>
+        </div>
+        <h3 data-en="Turn reading directly into your own project">从读完论文，直接长出你的课题</h3>
+        <p data-en="Drag panels and evidence tagged support or oppose into hypothesis graphs, figure plans, and experimental group tables.">把 Panel 与证据块标上支持/反对拖入假说图，直接排出投稿组图与实验分组表，每条可回原文核对。</p>
+      </article>
+      <article class="value-card">
+        <div class="value-card-top">
+          <div class="value-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
+          <span class="value-tag" data-en="EVIDENCE">证据优先</span>
+        </div>
+        <h3 data-en="Panel-level causal breakdown &amp; audit">审稿级逐 Panel 拆图与证据审计</h3>
+        <p data-en="Separates experiments from schematics, maps causal chains, flags overclaims, never fakes vision, and distills offline rules.">区分实验图与示意图，逐 Panel 拆解因果链并提示过度推断；无视觉时显式回退，反馈可蒸馏离线规则。</p>
+      </article>
+      <article class="value-card">
+        <div class="value-card-top">
+          <div class="value-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m5 0h5"/></svg></div>
+          <span class="value-tag" data-en="AGENTS">AGENT 协同</span>
+        </div>
+        <h3 data-en="Bring local Agents into the sidebar">把本机 Agent 请进论文侧栏协作</h3>
+        <p data-en="Use your own model API keys or connect Claude Code, Codex, and Antigravity in the sidebar to @edit notes and sync via MCP.">接入自己的模型 API，或直连 Claude Code、Codex、Antigravity 等本机 Agent：问答中 @模块 改笔记，授权写工作台。</p>
+      </article>
+      <article class="value-card">
+        <div class="value-card-top">
+          <div class="value-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4M7 8h4v4H7zm6 0h4v4h-4z"/></svg></div>
+          <span class="value-tag" data-en="PPTX">组会直出</span>
+        </div>
+        <h3 data-en="Offline per-panel editable .pptx">离线直出逐 Panel 可拖放组会 PPT</h3>
+        <p data-en="Locally crops each panel from HD publisher artwork so Fig 1A/1B/1C stay individually draggable in PowerPoint with your notes.">本地从出版社高清原图按 Panel 精裁，导出 PowerPoint 后 Fig 1A / 1B / 1C 独立缩放，连同笔记与备注直接开讲。</p>
+      </article>
+      <article class="value-card value-card-wide">
+        <div class="value-card-top">
+          <div class="value-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></svg></div>
+          <span class="value-tag" data-en="NATIVE &amp; OFFLINE">原位底座</span>
+        </div>
+        <div class="value-wide-copy">
+          <h3 data-en="Read on journal pages — reopen offline without VPN">期刊原网页精读，离校断 VPN 照常打开</h3>
+          <p data-en="Skip PDF juggling: native TIFF &amp; supplements, zero-API on-device translation, script-free offline snapshots, and natural-language web filters for GitHub and AI chats.">不倒腾 PDF：原位解 TIFF 与补图、本机零 API 费整页英译中、去脚本离线快照；内置自然语言网页滤镜，同样通吃 GitHub 与长篇 AI 对话。</p>
+        </div>
+      </article>
+    </div>
+    <div class="ecosystem-strip">
+      <div class="eco-group">
+        <span class="eco-label" data-en="Supported Model APIs (your own API key)">支持接入主流模型 API（需填写自己的 API Key）</span>
+        <div class="eco-items">
+          <span class="eco-pill"><img src="assets/site/opt/providers/deepseek.png" alt="" width="18" height="18">DeepSeek</span>
+          <span class="eco-pill"><img src="assets/site/providers/openai.png" alt="" width="18" height="18">OpenAI</span>
+          <span class="eco-pill"><img src="assets/site/providers/claude.png" alt="" width="18" height="18">Claude</span>
+          <span class="eco-pill"><img src="assets/site/opt/providers/gemini.png" alt="" width="18" height="18">Gemini</span>
+          <span class="eco-pill"><img src="assets/site/providers/qwen.png" alt="" width="18" height="18">Qwen</span>
+          <span class="eco-pill"><img src="assets/site/providers/kimi.ico" alt="" width="18" height="18">Kimi</span>
+          <span class="eco-pill"><img src="assets/site/providers/zhipu.png" alt="" width="18" height="18">GLM</span>
+          <span class="eco-pill"><img src="assets/site/providers/grok.png" alt="" width="18" height="18">Grok</span>
+          <span class="eco-pill eco-more" data-en="+ OpenAI-compatible">+ OpenAI 兼容</span>
+        </div>
+      </div>
+      <div class="eco-group">
+        <span class="eco-label" data-en="Local Agents &amp; MCP">本机 Agent 与 MCP</span>
+        <div class="eco-items">
+          <span class="eco-tag">Claude Code</span>
+          <span class="eco-tag">Codex</span>
+          <span class="eco-tag">Antigravity</span>
+          <span class="eco-tag">Cursor</span>
+          <span class="eco-tag">DeepSeek Harness</span>
+          <span class="eco-tag">Qwen Code</span>
+          <span class="eco-tag">Kimi Code</span>
+          <span class="eco-tag">MCP</span>
+          <a class="eco-link" href="https://github.com/coolcoldplay/Brevess/blob/main/docs/AGENT_QUICK_CONNECT.md" target="_blank" rel="noopener" data-en="Agent setup guide →">查看 Agent 接入指南 →</a>
+        </div>
+      </div>
+    </div>
+  </section>
   <section class="shell installed-gallery" id="installed" aria-labelledby="installed-heading">
-    <div class="installed-heading"><div><h2 id="installed-heading" data-en="Inside BREVESS r23.19.9">r23.19.9 实装画面</h2>
-      <p data-en="Captured in Chrome for Testing and Microsoft Edge on macOS.">截自 macOS 上实际运行的 Chrome for Testing 与 Microsoft Edge。</p></div>
+    <div class="installed-heading"><div><h2 id="installed-heading" data-en="Inside BREVESS">实际运行画面</h2>
+      <p data-en="Real Chrome &amp; Edge captures on the Nature AlphaFold paper.">基于 Nature AlphaFold 原论文的真实浏览器侧栏与课题工作台实拍。</p></div>
       <button id="installed-language" type="button" lang="en" hidden>English</button></div>
     <div class="installed-stage"><div class="installed-choices" aria-label="截图 / Screenshots">
-      <a href="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" data-shot="figures" data-browser="Microsoft Edge" data-caption-zh="选择图 1，PDF 跳到原论文的结构预测对比图，侧栏保留原始图注。" data-caption-en="Selecting Fig. 1 opens the original structure comparisons in the PDF. The figure index keeps the published captions alongside them." aria-current="true" data-en="PDF figures">PDF 图目录</a>
-      <a href="assets/site/r23-19-9-alphafold/outline-zh-CN.webp" data-shot="outline" data-browser="Chrome for Testing" data-caption-zh="展开 AlphaFold 原论文大纲，按章节回到 Nature 网页。" data-caption-en="Expand the AlphaFold paper outline and navigate the original Nature article by section." data-en="Article outline">论文大纲</a>
-      <a href="assets/site/r23-19-9-alphafold/manual-highlight-zh-CN.webp" data-shot="manual-highlight" data-browser="Microsoft Edge" data-caption-zh="在摘要中选取一句话，标注后可在侧栏找回摘句。" data-caption-en="Select a sentence in the abstract and save a manual highlight. Find it again in the sidebar." data-en="Highlighting">手工高亮</a>
-      <a href="assets/site/r23-19-9-alphafold/notes-zh-CN.webp" data-shot="notes" data-browser="Chrome for Testing" data-caption-zh="在摘要旁记下 CASP14 的评价方法和自己的问题，切换视图后可继续编辑。" data-caption-en="Record how the paper evaluates CASP14 predictions and add a reading question. The note stays available after switching views." data-en="Reading notes">文献笔记</a>
-      <a href="assets/site/r23-19-9-alphafold/hypothesis-zh-CN.webp" data-shot="hypothesis" data-browser="Chrome for Testing" data-caption-zh="这份阅读课题用假说画布整理 MSA 深度与置信度之间待核查的关系。" data-caption-en="This reading project maps a question about alignment depth and prediction confidence." data-en="Hypothesis canvas">假说画布</a>
-      <a href="assets/site/r23-19-9-alphafold/plan-zh-CN.webp" data-shot="plan" data-browser="Microsoft Edge" data-caption-zh="按 Figure 和 Panel 排列拟开展的对照分析，将阅读想法保存为组图计划。" data-caption-en="Arrange a proposed comparison by figure and panel, and keep it with the reading project." data-en="Figure planning">组图规划</a>
+      <a href="assets/site/r27-figures-after.webp" data-shot="figures-ai" data-src-zh="assets/site/r27-figures-after.webp" data-src-en="assets/site/r23-19-9-alphafold/figures-en.webp" data-browser="Chrome · DeepSeek" data-caption-zh="原图与侧栏解读并排，按 Panel 1A/1B 拆出实验目的、证据类型与模块小结，支持追问与手动修订。" data-caption-en="Original figures alongside structured sidebar breakdowns. Selecting Fig. 1 jumps to the structure comparison with published captions preserved." aria-current="true" data-en="Figure analysis">智能逐图拆解</a>
+      <a href="assets/site/r27-chat-citation.webp" data-shot="chat" data-src-zh="assets/site/r27-chat-citation.webp" data-src-en="assets/site/r27-chat-citation.webp" data-browser="Chrome · DeepSeek" data-caption-zh="围绕论文细节追问模型，回答附带可点击的原文编号引用（如 [9][10]），一键跳回正文核对。" data-caption-en="Ask follow-up questions grounded in the full article; numbered inline citations jump straight back to the source passage for verification." data-en="Full-text Q&amp;A">全文问答与引用</a>
+      <a href="assets/site/real-navigation-after.webp" data-shot="outline" data-src-zh="assets/site/real-navigation-after.webp" data-src-en="assets/site/r23-19-9-alphafold/outline-en.webp" data-browser="Microsoft Edge / Chrome" data-caption-zh="自动提取分层标题树，按需生成每段核心摘要，点击段号直接定位原文对应段落。" data-caption-en="Extract the full heading tree locally, generate optional section summaries, and jump directly back to each paragraph." data-en="Article outline">大纲与段落摘要</a>
+      <a href="assets/site/real-highlights-after.webp" data-shot="highlights" data-src-zh="assets/site/real-highlights-after.webp" data-src-en="assets/site/r23-19-9-alphafold/manual-highlight-en.webp" data-browser="Microsoft Edge" data-caption-zh="按已知背景、科学问题、创新点、方法与结果自动分层高亮，并与手动荧光笔标注清晰区分。" data-caption-en="Combine local regex or semantic LLM highlighting with manual notes — distinct styles keep automatic and manual marks readable." data-en="Smart highlights">语义高亮与标注</a>
+      <a href="assets/site/real-notes-after.webp" data-shot="notes" data-src-zh="assets/site/real-notes-after.webp" data-src-en="assets/site/r23-19-9-alphafold/notes-en.webp" data-browser="Microsoft Edge / Chrome" data-caption-zh="围绕研究背景、科学问题与主要发现沉淀笔记，每条结论都保留可回溯的原文定位编号。" data-caption-en="Build structured notes around background, scientific questions, and key findings with traceable links back to the paper." data-en="Reading notes">结构化文献笔记</a>
+      <a href="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" data-shot="pdf" data-src-zh="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" data-src-en="assets/site/r23-19-9-alphafold/figures-en.webp" data-browser="Microsoft Edge PDF" data-caption-zh="直接在浏览器打开论文 PDF 也能激活侧栏图目录，点击 Fig.1 跳转原页并保留图注。" data-caption-en="Open paper PDFs directly in Chrome or Edge to browse the figure index, jump to pages, and keep captions alongside." data-en="PDF figures">PDF 原图目录</a>
+      <a href="assets/site/wb-hypothesis-poster.webp" data-shot="hypothesis" data-src-zh="assets/site/wb-hypothesis-poster.webp" data-src-en="assets/site/r23-19-9-alphafold/hypothesis-en.webp" data-browser="BREVESS Workbench" data-caption-zh="用主线、条件分支与反向反馈连线梳理科学假说，并从右侧材料库拖入文献与图表作为依据。" data-caption-en="Map main pathways, conditional branches, and feedback loops on an interactive canvas backed by saved paper evidence." data-en="Hypothesis canvas">假说梳理画布</a>
+      <a href="assets/site/wb-figures-poster.webp" data-shot="plan" data-src-zh="assets/site/wb-figures-poster.webp" data-src-en="assets/site/r23-19-9-alphafold/plan-en.webp" data-browser="BREVESS Workbench" data-caption-zh="按 Figure 与 Panel 规划实验论证顺序和逻辑目标，支持多套方案与组会 PPT 草稿导出。" data-caption-en="Plan manuscript figures panel-by-panel with clear argumentative goals, multiple drafts, and PowerPoint export." data-en="Figure planning">组图规划工作台</a>
     </div><figure class="installed-figure">
-      <a class="installed-image" href="assets/site/r23-19-9-alphafold/figures-zh-CN.webp"><img src="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" alt="AlphaFold 论文图 1 原页与侧栏图目录" width="1600" height="1050" loading="lazy" decoding="async"></a>
-      <figcaption><span id="installed-caption" aria-live="polite">选择图 1，PDF 跳到原论文的结构预测对比图，侧栏保留原始图注。</span><span id="installed-browser">Microsoft Edge</span></figcaption>
+      <a class="installed-image" href="assets/site/r27-figures-after.webp"><img src="assets/site/r27-figures-after.webp" alt="AlphaFold 图 1 与侧栏逐 Panel 解图" width="1600" height="1050" loading="lazy" decoding="async"><span class="installed-zoom-hint" data-en="Click to zoom">点击放大查看</span></a>
+      <figcaption><span id="installed-caption" aria-live="polite">原图与侧栏解读并排，按 Panel 1A/1B 拆出实验目的、证据类型与模块小结，支持追问与手动修订。</span><span id="installed-browser">Chrome · DeepSeek</span></figcaption>
     </figure></div>
     <p class="installed-source"><span data-en="Paper and Fig. 1 by">原文及图 1 出处</span> Jumper, J., Evans, R., Pritzel, A. et al., <cite>Highly accurate protein structure prediction with AlphaFold</cite>, <i>Nature</i> 596, 583–589 (2021). <a href="https://doi.org/10.1038/s41586-021-03819-2">DOI 10.1038/s41586-021-03819-2</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
       <span data-en="Screenshots are cropped and resized. Reading notes, hypotheses and plans are BREVESS examples.">截图经裁切、缩放。笔记、假说及组图计划为 BREVESS 阅读示例。</span></p>
   </section>
+  <dialog id="gallery-lightbox" class="gallery-lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-bar">
+      <span id="lightbox-counter" class="lightbox-counter">1 / 8</span>
+      <div class="lightbox-actions">
+        <button type="button" id="lightbox-prev" class="icon-button" aria-label="上一张"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+        <button type="button" id="lightbox-next" class="icon-button" aria-label="下一张"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+        <a id="lightbox-raw" class="lightbox-raw" href="assets/site/r27-figures-after.webp" target="_blank" rel="noopener" data-en="Open original ↗">打开原图 ↗</a>
+        <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </div>
+    <div class="lightbox-stage"><img id="lightbox-img" src="" alt=""></div>
+    <p id="lightbox-caption" class="lightbox-caption"></p>
+  </dialog>
   <section class="shell reading-showcase" id="features" aria-labelledby="reading-title">
     <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="HANDS ON">亲手试试</p><h2 id="reading-title" data-en="Your paper. Your workspace.">论文旁，就是你的工作区。</h2></div><p data-en="Select a sentence. Follow a figure. Ask a question.">划一句重点，读一张图，追问一个问题。</p></div>
     <div id="reading-demo" class="bv-demo"><p class="demo-fallback" data-en="Loading the interactive demo…">正在准备交互体验…</p></div>
@@ -159,10 +385,76 @@
 
   <section class="install-band" id="install" aria-labelledby="install-title">
     <div class="shell">
-      <h2 id="install-title" data-en="Start your next read with BREVESS.">下一次阅读，从 BREVESS 开始</h2>
-      <p class="lead" data-en="1.0.3 RC42 public preview for Chrome and Edge. Start full-page English-to-Chinese translation from the toolbar, including captions, lists and tables.">1.0.3 RC42 公开预览版，支持 Chrome 和 Edge。点击扩展弹窗中的「整页翻译」，即可翻译英文正文、图注、列表和表格。</p>
-      <div class="hero-actions"><a class="button inverse" href="https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc42/Brevess-v1.0.3.42-rc42-Chrome-Edge.zip" data-en="Download for Chrome / Edge">下载 Chrome / Edge 安装包</a><button type="button" class="text-link" data-dialog="install-guide" data-en="Installation guide">安装指南</button></div>
-      <ol class="install-steps"><li><span aria-hidden="true">01</span><b data-en="Download &amp; unzip">下载并解压</b></li><li><span aria-hidden="true">02</span><b data-en="Load the extension">加载扩展</b></li><li><span aria-hidden="true">03</span><b data-en="Connect your model">配置模型</b></li></ol>
+      <p class="install-badge" data-en="v1.0.3 Public Preview · Free &amp; Open Source (AGPL-3.0)">v1.0.3 公开预览版 · 免费开源（AGPL-3.0）</p>
+      <h2 id="install-title" data-en="Start your next paper with BREVESS.">下一次读论文，从 BREVESS 开始</h2>
+      <p class="lead" data-en="Local-first and ready out of the box — connect your own model API key or local Agent in 1 minute.">本地零配置即用，接入自己的模型 API 或本机 Agent，1 分钟装进 Chrome / Edge。</p>
+      <div class="hero-actions">
+        <a class="button inverse" href="https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc42/Brevess-v1.0.3.42-rc42-Chrome-Edge.zip" data-en="Download for Chrome / Edge (ZIP)">下载 Chrome / Edge 安装包（ZIP）</a>
+        <button type="button" class="button ghost-light" data-dialog="install-guide" data-en="Detailed guide &amp; FAQ">详细教程与常见问题</button>
+        <a class="text-link light-link" href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42" target="_blank" rel="noopener" data-en="Release notes (v1.0.3)">更新日志</a>
+      </div>
+      <div class="install-mobile-card">
+        <p data-en="Browsing on mobile? Save the link to install on Chrome / Edge at your desk:">正在用手机浏览？先存下链接，回电脑 Chrome / Edge 1 分钟安装：</p>
+        <div class="install-mobile-actions">
+          <button type="button" class="copy-chip" data-copy="https://coolcoldplay.github.io/Brevess/#install" data-en="Copy link for desktop">复制官网链接</button>
+          <a class="copy-chip" href="https://github.com/coolcoldplay/Brevess" target="_blank" rel="noopener" data-en="Star on GitHub ★">去 GitHub 收藏 ★</a>
+        </div>
+      </div>
+      <ol class="install-cards">
+        <li class="install-card">
+          <span class="install-card-num" aria-hidden="true">01</span>
+          <h3 data-en="Download &amp; unzip">下载并解压 ZIP</h3>
+          <p data-en="Extract to a permanent folder. Future updates simply overwrite it.">解压到长期保留的独立文件夹，后续更新直接覆盖同目录即可。</p>
+        </li>
+        <li class="install-card">
+          <span class="install-card-num" aria-hidden="true">02</span>
+          <h3 data-en="Load unpacked in Developer mode">开发者模式加载</h3>
+          <p data-en="Open extensions, enable Developer mode, click Load unpacked, and pick the folder.">打开扩展管理页并开启「开发者模式」，点击「加载已解压的扩展程序」选中该文件夹。</p>
+          <div class="copy-row">
+            <button type="button" class="copy-code" data-copy="chrome://extensions/"><span>chrome://extensions/</span><small data-en="Copy">复制</small></button>
+            <button type="button" class="copy-code" data-copy="edge://extensions/"><span>edge://extensions/</span><small data-en="Copy">复制</small></button>
+          </div>
+        </li>
+        <li class="install-card">
+          <span class="install-card-num" aria-hidden="true">03</span>
+          <h3 data-en="Pin the icon &amp; start reading">固定图标，即刻开读</h3>
+          <p data-en="Click BREVESS on any paper: read manually, add your API key, or connect a local Agent.">在论文页点 BREVESS 图标：零配置手动开读，或填入自己的模型 API / 连接本机 Agent。</p>
+        </li>
+      </ol>
+      <div class="install-trust">
+        <span data-en="Why a ZIP? Chrome &amp; Edge Web Store review is in progress — this preview matches our public GitHub source.">为什么是 ZIP 包？Chrome / Edge 商店审核准备中，预览包与 GitHub 开源代码完全一致</span>
+        <span data-en="AGPL-3.0 open source · No login wall · 100% local storage · Verifiable SHA-256">AGPL-3.0 开源可审计 · 无账号登录墙 · 数据 100% 存本机 · 支持 SHA-256 校验</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="story-finale" id="paradigm" aria-label="能工智人 × 人工智能 = 智工能人">
+    <div class="story-finale-sticky">
+      <div class="story-dual">
+        <div class="dual-layout">
+          <div class="story-equation" role="img" aria-label="能工智人 × 人工智能 = 智工能人">
+            <div class="equation-cn" aria-hidden="true">
+              <div class="equation-row"><span class="equation-operator"></span><span class="equation-glyph" data-final="能">能</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="人">人</span></div>
+              <div class="equation-row"><span class="equation-operator">×</span><span class="equation-glyph" data-final="人">人</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="能">能</span></div>
+              <div class="equation-row equation-result"><span class="equation-operator">=</span><span class="equation-glyph" data-final="智">智</span><span class="equation-glyph" data-final="工">工</span><span class="equation-glyph" data-final="能">能</span><span class="equation-glyph" data-final="人">人</span></div>
+            </div>
+            <div class="equation-en" aria-hidden="true"><span>Human craft</span><span>× Artificial intelligence</span><span>= Augmented ingenuity</span></div>
+          </div>
+          <div class="thinker-system" role="img" aria-label="手托下巴思考的猿人，周围环绕人工智能厂商标志">
+            <div class="thinker-orbit" aria-hidden="true"></div>
+            <img class="thinker-figure" src="assets/site/thinking-hominin.png" width="1254" height="1254" alt="黑底白线的思考者猿人" loading="lazy" decoding="async">
+            <span class="orbit-logo" data-brand="openai" title="OpenAI"><img src="assets/site/providers/openai.png" alt="OpenAI" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="claude" title="Claude"><img src="assets/site/providers/claude.png" alt="Claude" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="gemini" title="Gemini"><img src="assets/site/opt/providers/gemini.png" alt="Gemini" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="deepseek" title="DeepSeek"><img src="assets/site/opt/providers/deepseek.png" alt="DeepSeek" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="qwen" title="Qwen"><img src="assets/site/providers/qwen.png" alt="Qwen" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="kimi" title="Kimi"><img src="assets/site/providers/kimi.ico" alt="Kimi" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="grok" title="Grok"><img src="assets/site/providers/grok.png" alt="Grok" width="34" height="34" loading="lazy"></span>
+            <span class="orbit-logo" data-brand="zhipu" title="Zhipu GLM"><img src="assets/site/providers/zhipu.png" alt="Zhipu GLM" width="34" height="34" loading="lazy"></span>
+          </div>
+        </div>
+        <p class="story-dual-caption" data-en="A new paradigm for discovering, connecting and researching information.">新时代的信息获取整合研究范式</p>
+      </div>
     </div>
   </section>
 </main>
@@ -174,14 +466,17 @@
 <dialog id="install-guide" class="info-dialog" aria-labelledby="guide-title">
   <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   <h2 id="guide-title" data-en="Start with your next paper.">从下一篇论文开始。</h2>
-  <ol class="guide-steps"><li><h3 data-en="Download &amp; unzip">下载并解压</h3><p data-en="Extract the ZIP to a permanent folder. To update, replace the files in the same folder and reload BREVESS.">将 ZIP 解压到长期保留的文件夹。更新时将新版文件覆盖到原目录，再重新加载 BREVESS。</p></li><li><h3 data-en="Load into Chrome or Edge">在 Chrome 或 Edge 中加载</h3><p data-en="Open the extension manager, enable Developer mode and choose Load unpacked. Select the extracted folder.">打开浏览器扩展管理，开启「开发者模式」，点击「加载已解压的扩展程序」，选择刚才的文件夹。</p></li><li><h3 data-en="Set up BREVESS">开始配置</h3><p data-en="Click the BREVESS toolbar icon and choose Start setup. Paste a DeepSeek API key, connect a local app, or skip setup to read. You can choose a folder later.">点击浏览器工具栏的 BREVESS 图标，再点「开始配置」。可以填写 DeepSeek 密钥、连接本机应用，或直接开始手动阅读。保存文件夹可稍后选择。</p></li></ol>
-  <a class="button primary" href="https://www.nature.com/articles/s41586-021-03819-2" target="_blank" rel="noopener" data-en="Try the AlphaFold paper">打开 AlphaFold 论文</a>
+  <ol class="guide-steps"><li><h3 data-en="Download &amp; unzip">下载并解压</h3><p data-en="Extract the ZIP to a permanent folder. To update, replace the files in the same folder and reload BREVESS.">将 ZIP 解压到长期保留的文件夹。更新时将新版文件覆盖到原目录，再重新加载 BREVESS。</p></li><li><h3 data-en="Load into Chrome or Edge">在 Chrome 或 Edge 中加载</h3><p data-en="Open the extension manager, enable Developer mode and choose Load unpacked. Select the folder containing manifest.json.">打开浏览器扩展管理页，开启「开发者模式」，点击「加载已解压的扩展程序」，选择直接包含 manifest.json 的文件夹。</p><div class="copy-row copy-row-light"><button type="button" class="copy-code" data-copy="chrome://extensions/"><span>chrome://extensions/</span><small data-en="Copy">复制</small></button><button type="button" class="copy-code" data-copy="edge://extensions/"><span>edge://extensions/</span><small data-en="Copy">复制</small></button></div></li><li><h3 data-en="Set up BREVESS">开始配置</h3><p data-en="Click the BREVESS toolbar icon and choose Start setup. Paste a DeepSeek or other API key, connect a local app, or skip setup to read manually. You can choose a sync folder later.">点击浏览器工具栏的 BREVESS 图标，再点「开始配置」。可以填写模型密钥、连接本机 Agent，或直接开始手动阅读。保存文件夹可稍后选择。</p></li></ol>
+  <div class="dialog-actions">
+    <a class="button primary" href="https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc42/Brevess-v1.0.3.42-rc42-Chrome-Edge.zip" data-en="Download ZIP">下载安装包</a>
+    <a class="button secondary-outline" href="https://www.nature.com/articles/s41586-021-03819-2" target="_blank" rel="noopener" data-en="Try the AlphaFold paper">打开 AlphaFold 论文</a>
+  </div>
   <p class="dialog-links"><a href="https://github.com/coolcoldplay/Brevess/blob/v1.0.3-rc42/docs/AGENT_QUICK_CONNECT.md" data-en="Connect an Agent">连接 Agent</a><a href="https://github.com/coolcoldplay/Brevess/blob/main/docs/使用教程.md" data-en="Full guide">完整教程</a><a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42" data-en="Release notes">版本说明</a></p>
 </dialog>
 <dialog id="capture-notes" class="info-dialog" aria-labelledby="capture-title">
   <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   <h2 id="capture-title" data-en="A real paper. An interactive preview.">真实论文，可交互体验。</h2>
-  <p data-en="The installed screenshots show r23.19.9. The interactive demo runs the r18 BREVESS sidebar and workbench UI with isolated example data. AI results and translations are prepared examples, not live model requests or speed benchmarks. Your edits stay in this page until reset or refresh.">上方实装截图来自 r23.19.9。可操作的侧栏和工作台演示使用 BREVESS r18 的界面代码，以隔离的示例数据运行。AI 结果与翻译为预置示例，不是实时模型请求，也不代表生成速度。你的编辑只保留在当前页面，重置或刷新后清除。</p>
+  <p data-en="The gallery screenshots are real Chrome and Edge captures across the AlphaFold paper and BREVESS workbench. The interactive demo runs the real BREVESS sidebar and workbench UI with isolated example data. AI results and translations are prepared examples, not live model requests or speed benchmarks. Your edits stay in this page until reset or refresh.">上方实装截图均来自真实运行的 Chrome 与 Edge 浏览器（涵盖 AlphaFold 论文网页、PDF 及课题工作台）。可操作的侧栏和工作台演示运行 BREVESS 真实界面组件与隔离示例数据。AI 结果与翻译为预置示例，不是实时模型请求，也不代表生成速度。你的编辑只保留在当前页面，重置或刷新后清除。</p>
   <p data-en="Beyond Papers reproduces the GitHub repository interface and complete README from a public snapshot. The ChatGPT view reproduces an authorized, complete conversation snapshot. It does not connect to a visitor’s account.">“不止论文”根据公开快照还原 GitHub 仓库界面与完整 README；ChatGPT 使用经授权的完整对话快照还原阅读界面，不接入访客账号。</p>
   <p data-en="Paper excerpts and Figures 1–5: Jumper et al., Nature (2021), CC BY 4.0. Excerpts omit citation markers; figures are resized. Interpretations and research plans are editorial examples, separate from the published paper.">论文节选及图 1–5 来自 Jumper 等，Nature（2021），采用 CC BY 4.0。节选省略引用编号，图片按页面尺寸缩放。解读与研究规划为另行编写的示例，不属于原论文内容。</p>
   <a href="https://www.nature.com/articles/s41586-021-03819-2" class="text-link" target="_blank" rel="noopener" data-en="Read the original paper">查看原论文</a>
@@ -193,9 +488,6 @@
   <p class="dialog-links"><a href="https://github.com/coolcoldplay/Brevess/issues" data-en="Report an issue">反馈问题</a><a href="https://github.com/coolcoldplay/Brevess/blob/main/CONTRIBUTING.md" data-en="Contribute">参与贡献</a><a href="https://github.com/coolcoldplay/Brevess/blob/main/LICENSE">AGPL-3.0</a></p>
   <details class="support"><summary data-en="Support development">赞赏支持</summary><div class="qr-pair"><figure><img src="assets/support/wechat-plugin-display.png" alt="微信赞赏二维码 / WeChat support QR" width="160" height="160" loading="lazy"><figcaption data-en="WeChat">微信赞赏</figcaption></figure><figure><img src="assets/support/alipay-plugin-display.png" alt="支付宝赞赏二维码 / Alipay support QR" width="160" height="160" loading="lazy"><figcaption data-en="Alipay">支付宝赞赏</figcaption></figure></div></details>
 </dialog>
-<script defer src="assets/demo/demo-deck.js?v=20261119-ui12"></script>
-<script defer src="assets/demo/demo-feature-links.js?v=20261119-ui10b"></script>
-<script defer src="assets/demo/web-section.js?v=20261119-ui9"></script>
 <script id="cloudflare-analytics" type="module">
 if (location.origin === 'https://coolcoldplay.github.io' && (location.pathname === '/Brevess' || location.pathname.startsWith('/Brevess/'))) {
   const beacon = document.createElement('script');

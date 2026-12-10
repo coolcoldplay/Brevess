@@ -3,66 +3,166 @@
   const story = document.querySelector('.scroll-story');
   if (!story) return;
   const sticky = story.querySelector('.story-sticky');
-  const nav=document.querySelector('.staged-nav'), browser=story.querySelector('.story-browser'), extension=story.querySelector('.story-extension'), frame=story.querySelector('.story-sidebar iframe');
-  let manualPanel=null;
-  const tiles=[...story.querySelectorAll('.story-capability')];
-  // Extra distance is a scroll-controlled pause, never an autoplay delay.
-  // Repeated endpoints hold the completed scene before its crossfade begins.
-  const score=[[.26,0],[.26,.75],[.35,0],[.35,.35],[.38,0],[.44,.6],[.45,.6],[.71,0],[.71,.6],[.76,0],[.926,.75],[.94,.7],[1,0]];
-  const extraDistance=score.reduce((sum,[,extra])=>sum+extra,0);
-  story.style.setProperty('--story-hold-distance',extraDistance);
-  function navigation(){const visible=story.getBoundingClientRect().bottom<=(nav?.getBoundingClientRect().height||0)+2;nav?.classList.toggle('is-visible',visible);if(nav){nav.inert=!visible;nav.setAttribute('aria-hidden',String(!visible));}}
-  function browserScene(p,visible){
-    const opened=manualPanel===null?phase(p,.384,.435):Number(manualPanel);
-    const reveal=manualPanel===null?phase(p,.35,.39):1;
-    browser.style.setProperty('--panel-open',opened);browser.style.setProperty('--paper-show',reveal);
-    browser.style.setProperty('--pointer-travel',phase(p,.346,.382));browser.style.setProperty('--pointer-visible',manualPanel===null?phase(p,.34,.35)*(1-phase(p,.405,.425)):0);
-    extension.style.setProperty('--icon-press',phase(p,.378,.384)*(1-phase(p,.39,.4)));
-    extension.setAttribute('aria-expanded',String(opened>.5));extension.setAttribute('aria-label',opened>.5?'收起 BREVESS 侧栏演示':'展开 BREVESS 侧栏演示');
-    const tileReveal=manualPanel===false?0:phase(p,.394,.416);
-    browser.style.setProperty('--capabilities-show',tileReveal);
-    tiles.forEach((tile,i)=>{
-      const reveal=manualPanel===false?0:phase(p,.39+i*.003,.413+i*.003);
-      tile.style.setProperty('--tile-in',reveal);
-      tile.inert=!visible||tileReveal<.9||reveal<.9;
+  const nav = document.querySelector('.staged-nav');
+  const brandScene = story.querySelector('.story-brand');
+  const positionScene = story.querySelector('.story-position');
+  const browser = story.querySelector('.story-browser');
+  const sb = story.querySelector('#story-sb');
+  const heroOverlay = story.querySelector('.story-hero-overlay');
+  const storyFooter = story.querySelector('.story-footer');
+
+  const docViewport = story.querySelector('.story-doc-viewport');
+  const docSheet = story.querySelector('.story-doc-sheet');
+  const elSetup = story.querySelector('#sd-sec-setup');
+  const elManual = story.querySelector('.sd-manual-wrap');
+  const elFigure = story.querySelector('#sd-figure-1');
+  const elCite = story.querySelector('#sd-cite-target');
+
+  const stepCopies = [...story.querySelectorAll('.stage-step-copy')];
+  const modSteps = [...story.querySelectorAll('.story-mod-steps [data-mod-step]')];
+  const sbTabs = [...story.querySelectorAll('.sb-tabs [data-mod-tab]')];
+
+  const clamp = v => Math.max(0, Math.min(1, v));
+  const smooth = v => { v = clamp(v); return v * v * v * (v * (v * 6 - 15) + 10); };
+  const phase = (p, a, b) => smooth((p - a) / (b - a));
+  const mix = (a, b, p) => a + (b - a) * p;
+
+  const darkSections = [story, document.querySelector('#install'), document.querySelector('.story-finale')].filter(Boolean);
+
+  function navigation() {
+    if (!nav) return;
+    const navH = (nav.getBoundingClientRect().height || 72) + 2;
+    const onDark = darkSections.some(el => {
+      const r = el.getBoundingClientRect();
+      return r.top < navH && r.bottom > navH;
     });
-    browser.inert=!visible;browser.style.pointerEvents=visible?'auto':'none';
-    const prepare=reduced.matches?visible:p>.18&&p<.51;
-    if(prepare&&!frame.getAttribute('src')){browser.classList.remove('is-sidebar-ready');frame.loading='eager';frame.src=frame.dataset.src;}
-    if(!prepare&&frame.getAttribute('src')){frame.removeAttribute('src');browser.classList.remove('is-sidebar-ready');}
+    nav.classList.toggle('is-dark', onDark);
   }
-  addEventListener('message',event=>{if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.source==='brevess-native-demo'&&event.data.type==='ready')browser.classList.add('is-sidebar-ready');});
-  extension?.addEventListener('click',()=>{manualPanel=extension.getAttribute('aria-expanded')!=='true';browser.classList.add('is-manual');browserScene(Number(story.dataset.progress)||.4,true);});
-  const orbitLogos=[...story.querySelectorAll('.orbit-logo')];
-  const equation=story.querySelector('.story-equation'),glyphs=[...story.querySelectorAll('.equation-glyph')];
-  // A seeded scroll score: every letter has its own flip cadence. No autoplay timer.
-  let equationFrame='';
-  function renderEquation(p,still=false,orbitProgress=clamp((p-.73)/.27)){
-    const key=still?'static':p.toFixed(5)+':'+orbitProgress.toFixed(5);if(equationFrame===key)return;equationFrame=key;
-    const progress=still?1:clamp((p-.765)/.145),alphabet=['能','工','智','人'];
-    equation.style.setProperty('--equation-reveal',still?1:phase(p,.755,.8));
-    equation.style.setProperty('--equation-settled',still?1:phase(p,.895,.926));
-    equation.dataset.settled=String(progress>=1);
-    const orbitTurn=still?.2:orbitProgress*Math.PI*3.5;
-    orbitLogos.forEach((logo,i)=>{
-      const angle=orbitTurn+i*Math.PI*2/orbitLogos.length,depth=Math.sin(angle);
-      logo.style.setProperty('--orbit-x',Math.cos(angle).toFixed(4));logo.style.setProperty('--orbit-y',depth.toFixed(4));
-      logo.style.opacity=(.5+(depth+1)*.25).toFixed(3);logo.style.zIndex=depth>0?'4':'1';logo.style.setProperty('--orbit-scale',(.76+(depth+1)*.15).toFixed(3));
-    });
-    glyphs.forEach((glyph,i)=>{
-      const delay=((i*7+3)%12)/100,local=still?1:clamp((progress-delay)/(1-delay));
-      const count=3+(i*5+1)%4,position=local*count,step=Math.floor(position),fraction=position-step;
-      const angle=local===1?0:(fraction<.5?fraction*180:fraction*180-180);
-      const frame=step+(fraction>=.5?1:0),final=local===1||frame>=count;
-      const letter=final?glyph.dataset.final:alphabet[(frame*3+i*7+(frame*i)%3)%4];
-      if(glyph.textContent!==letter)glyph.textContent=letter;
-      const drift=(1-smooth(local)),x=((i*13)%7-3)*12*drift,z=((i*11)%5-2)*32*drift;
-      glyph.style.transform='translate3d('+x.toFixed(2)+'px,'+((i%3-1)*10*drift).toFixed(2)+'px,'+z.toFixed(2)+'px) rotateX('+angle.toFixed(2)+'deg)';
-      glyph.style.opacity=(.42+.58*smooth(local)).toFixed(3);
-      glyph.style.setProperty('--glyph-echo',(Math.sin(Math.PI*local)*.12).toFixed(3));
-      glyph.dataset.ghost=alphabet[(frame+i+2)%4];
-    });
+
+  function paperOffset(el, topRatio = .16) {
+    if (!el || !docViewport || !docSheet) return 0;
+    const vpH = docViewport.clientHeight || 220;
+    const sheetH = docSheet.scrollHeight || 420;
+    const maxScroll = Math.max(0, sheetH - vpH);
+    const target = Math.max(0, Math.min(maxScroll, el.offsetTop - vpH * topRatio));
+    return -target;
   }
+
+  let lastMod = 0, switchTimer = 0;
+
+  function applyStageState(step, mod, open) {
+    positionScene.dataset.step = String(step);
+    positionScene.dataset.mod = String(mod);
+    browser.style.setProperty('--active-mod', String(mod));
+    stepCopies.forEach(c => c.classList.toggle('is-active', Number(c.dataset.step) === step));
+    modSteps.forEach(el => {
+      const m = Number(el.dataset.modStep);
+      el.classList.toggle('is-active', m === mod);
+      el.classList.toggle('is-done', step > 0 && m < mod);
+    });
+    sbTabs.forEach(el => el.classList.toggle('is-active', Number(el.dataset.modTab) === mod));
+    if (sb) {
+      sb.inert = !open;
+      sb.setAttribute('aria-hidden', String(!open));
+      if (!reduced.matches && open && step > 0 && lastMod > 0 && mod !== lastMod) {
+        sb.classList.remove('is-switching');
+        void sb.offsetWidth;
+        sb.classList.add('is-switching');
+        clearTimeout(switchTimer);
+        switchTimer = setTimeout(() => sb.classList.remove('is-switching'), 520);
+      }
+    }
+    lastMod = step > 0 ? mod : 0;
+  }
+
+  function renderBrowserShowcase(p) {
+    const opened = phase(p, .195, .235);
+    const open = opened > .5;
+
+    let step = 0;
+    let mod = 1;
+    if (p >= .235 && p < .36) { step = 1; mod = 1; }
+    else if (p >= .36 && p < .485) { step = 2; mod = 2; }
+    else if (p >= .485 && p < .61) { step = 3; mod = 3; }
+    else if (p >= .61 && p < .735) { step = 4; mod = 4; }
+    else if (p >= .735) { step = 5; mod = 5; }
+
+    applyStageState(step, mod, open);
+
+    browser.style.setProperty('--panel-open', opened.toFixed(4));
+    browser.style.setProperty('--pointer-travel', phase(p, .16, .195));
+    browser.style.setProperty('--pointer-visible', (phase(p, .15, .165) * (1 - phase(p, .225, .24))).toFixed(3));
+    browser.style.setProperty('--icon-press', (phase(p, .19, .205) * (1 - phase(p, .21, .225))).toFixed(3));
+    browser.style.setProperty('--ripple', phase(p, .195, .23).toFixed(3));
+
+    const outlineExpand = phase(p, .245, .28);
+    const jumpActive = phase(p, .275, .305);
+    const hlAuto = phase(p, .365, .39);
+    const hlManual = phase(p, .385, .41);
+    const popoverShow = phase(p, .405, .43) * (1 - phase(p, .475, .49));
+    const figFocus = phase(p, .50, .53);
+    const figReveal = phase(p, .51, .545);
+    const qaReveal = phase(p, .62, .65);
+    const citeShow = phase(p, .645, .675);
+    const noteReveal = phase(p, .745, .78);
+    const noteSave = phase(p, .78, .805);
+
+    browser.style.setProperty('--outline-expand', outlineExpand.toFixed(3));
+    browser.style.setProperty('--jump-active', jumpActive.toFixed(3));
+    browser.style.setProperty('--hl-auto', hlAuto.toFixed(3));
+    browser.style.setProperty('--hl-manual', hlManual.toFixed(3));
+    browser.style.setProperty('--popover-show', popoverShow.toFixed(3));
+    browser.style.setProperty('--fig-focus', figFocus.toFixed(3));
+    browser.style.setProperty('--fig-reveal', figReveal.toFixed(3));
+    browser.style.setProperty('--qa-reveal', qaReveal.toFixed(3));
+    browser.style.setProperty('--cite-show', citeShow.toFixed(3));
+    browser.style.setProperty('--note-reveal', noteReveal.toFixed(3));
+    browser.style.setProperty('--note-save', noteSave.toFixed(3));
+
+    const isMob = sticky.clientWidth <= 640;
+    const ySetup = paperOffset(elSetup, isMob ? .06 : .14);
+    const yManual = paperOffset(elManual, isMob ? .06 : .16);
+    const yFig = paperOffset(elFigure, isMob ? .04 : .12);
+    const yCite = paperOffset(elCite, isMob ? .10 : .20);
+
+    let paperY = 0;
+    if (p < .36) {
+      paperY = mix(0, ySetup, phase(p, .245, .285));
+    } else if (p < .485) {
+      paperY = mix(ySetup, yManual, phase(p, .36, .39));
+    } else if (p < .61) {
+      paperY = mix(yManual, yFig, phase(p, .485, .51));
+    } else {
+      paperY = mix(yFig, yCite, phase(p, .61, .635));
+    }
+    browser.style.setProperty('--paper-y', `${paperY.toFixed(1)}px`);
+    positionScene.style.pointerEvents = 'none';
+    browser.inert = true;
+  }
+
+  function renderStatic() {
+    lastMod = 5;
+    applyStageState(5, 5, true);
+    browser.style.setProperty('--active-mod', '5');
+    browser.style.setProperty('--panel-open', '1');
+    browser.style.setProperty('--pointer-visible', '0');
+    browser.style.setProperty('--outline-expand', '1');
+    browser.style.setProperty('--jump-active', '1');
+    browser.style.setProperty('--hl-auto', '1');
+    browser.style.setProperty('--hl-manual', '1');
+    browser.style.setProperty('--popover-show', '1');
+    browser.style.setProperty('--fig-focus', '1');
+    browser.style.setProperty('--fig-reveal', '1');
+    browser.style.setProperty('--qa-reveal', '1');
+    browser.style.setProperty('--cite-show', '1');
+    browser.style.setProperty('--note-reveal', '1');
+    browser.style.setProperty('--note-save', '1');
+    const isMob = sticky.clientWidth <= 640;
+    browser.style.setProperty('--paper-y', `${paperOffset(elFigure, isMob ? .04 : .12).toFixed(1)}px`);
+    positionScene.style.pointerEvents = 'none';
+    browser.inert = true;
+  }
+
   const scenes = [...story.querySelectorAll('.story-scene')];
   const seeds = [...story.querySelectorAll('.story-seed')];
   const extras = [...story.querySelectorAll('.story-extra')];
@@ -72,76 +172,205 @@
   const flow = story.querySelector('.story-flow');
   let pending = false;
   let geometry;
-  const clamp = v => Math.max(0, Math.min(1, v));
-  const smooth = v => { v = clamp(v); return v*v*v*(v*(v*6-15)+10); };
-  const phase = (p,a,b) => smooth((p-a)/(b-a));
-  const mix = (a,b,p) => a+(b-a)*p;
-  // DOM measurement keeps the wordmark aligned with the actual system font.
+
   const probe = document.createElement('span');
-  probe.setAttribute('aria-hidden','true');
-  probe.style.cssText='position:absolute;visibility:hidden;white-space:pre;line-height:1;font-weight:650;letter-spacing:-.045em;pointer-events:none';
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;line-height:1;font-weight:650;letter-spacing:-.045em;pointer-events:none';
   sticky.append(probe);
-  const width = (text,size) => { probe.style.fontSize=`${size}px`; probe.textContent=text; return probe.getBoundingClientRect().width; };
+  const width = (text, size) => { probe.style.fontSize = `${size}px`; probe.textContent = text; return probe.getBoundingClientRect().width; };
+
   function measure() {
-    const w=sticky.clientWidth,h=sticky.clientHeight,mobile=w<=640;
-    const start=Math.max(64,Math.min(190,w*.117));
-    const end=mobile?Math.min(42,w*.099):Math.min(70,w*.044);
-    const wholeWidth=width('BREVESS',start),origin=(w-wholeWidth)/2;
-    const xs=mobile?[w*.5,w*.5,w*.5]:[w*.195,w*.5,w*.805];
-    const ys=mobile?[h*.25,h*.45,h*.65]:[h*.43,h*.43,h*.43];
-    const prefixes=['','BR','BREV'];
-    const whole=['BREVITY','EVIDENCE','ESSENCE'];
-    geometry={w,h,start,end,origin,xs,ys,starts:prefixes.map(s=>origin+width(s,start)),ends:whole.map((s,i)=>xs[i]-width(s,end)/2),seedWidths:['BRE','EV','ESS'].map(s=>width(s,end)),mobile};
+    const w = sticky.clientWidth, h = sticky.clientHeight, mobile = w <= 640;
+    const start = Math.round(Math.max(60, Math.min(184, w * .115)));
+    const end = Math.round(mobile ? Math.min(40, w * .095) : Math.min(68, w * .044));
+    const ratio = end / start;
+    const wholeWidth = width('BREVESS', start), origin = (w - wholeWidth) / 2;
+    const xs = mobile ? [w * .5, w * .5, w * .5] : [w * .195, w * .5, w * .805];
+    const ys = mobile ? [h * .25, h * .45, h * .65] : [h * .43, h * .43, h * .43];
+    const prefixes = ['', 'BR', 'BREV'];
+    const whole = ['BREVITY', 'EVIDENCE', 'ESSENCE'];
+    geometry = {
+      w, h, start, end, ratio, origin, xs, ys,
+      starts: prefixes.map(s => origin + width(s, start)),
+      ends: whole.map((s, i) => xs[i] - (width(s, start) * ratio) / 2),
+      seedStartWidths: ['BRE', 'EV', 'ESS'].map(s => width(s, start)),
+      mobile
+    };
   }
+
   function render() {
-    pending=false;
+    pending = false;
     navigation();
-    if(reduced.matches){renderEquation(1,true);const r=browser.getBoundingClientRect();browserScene(.44,r.bottom>0&&r.top<innerHeight);return;}
-    if(!geometry) measure();
-    const g=geometry;
-    const range=story.offsetHeight-sticky.offsetHeight;
-    const unit=story.offsetHeight/((geometry.mobile?4.2:4.4)+extraDistance);
-    const baseRange=Math.max(1,range-unit*extraDistance);
-    const distance=Math.max(0,-story.getBoundingClientRect().top);
-    let cursor=0,previous=0,p=1;
-    for(const [end,extra] of score){
-      const length=(end-previous)*baseRange+extra*unit;
-      if(distance<=cursor+length){p=previous+clamp((distance-cursor)/length)*(end-previous);break;}
-      cursor+=length;previous=end;
+    if (reduced.matches) {
+      brandScene?.classList.remove('is-animating');
+      if (heroOverlay) {
+        heroOverlay.style.opacity = '1';
+        heroOverlay.inert = false;
+        heroOverlay.style.pointerEvents = 'auto';
+      }
+      renderStatic();
+      return;
     }
-    const beforeOrbit=score.filter(([end])=>end<=.73).reduce((sum,[,extra])=>sum+extra,0);
-    const orbitProgress=clamp((distance-baseRange*.73-unit*beforeOrbit)/(baseRange*.27+unit*(extraDistance-beforeOrbit)));
-    story.style.setProperty('--story-progress',p.toFixed(5));
-    story.dataset.progress=p.toFixed(4);
-    const browserVisible=p>.29&&p<.51;
-    if(!browserVisible){manualPanel=null;browser.classList.remove('is-manual');}
-    browserScene(p,browserVisible);
-    const spread=phase(p,.025,.18),reveal=phase(p,.14,.235);
-    const size=mix(g.start,g.end,spread),scale=size/g.end;
-    seeds.forEach((seed,i)=>{
-      const x=mix(g.starts[i],g.ends[i],spread), y=mix(g.h*.42,g.ys[i],spread);
-      seed.style.fontSize=`${g.end}px`;
-      seed.style.transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
-      extras[i].style.fontSize=`${g.end}px`;
-      extras[i].style.left=`${g.seedWidths[i]}px`;
-      extras[i].style.opacity=reveal;
-      meanings[i].style.transform=`translate3d(${g.xs[i]}px,${y+size+(g.mobile?17:31)}px,0) translateX(-50%)`;
-      meanings[i].style.opacity=phase(p,.18,.25);
+    if (!geometry) measure();
+    const g = geometry;
+    const range = Math.max(1, story.offsetHeight - sticky.offsetHeight);
+    const distance = Math.max(0, -story.getBoundingClientRect().top);
+    const p = clamp(distance / range);
+
+    story.style.setProperty('--story-progress', p.toFixed(5));
+    story.dataset.progress = p.toFixed(4);
+
+    if (heroOverlay) {
+      const heroOpacity = 1 - phase(p, .008, .035);
+      heroOverlay.style.opacity = heroOpacity.toFixed(3);
+      heroOverlay.style.transform = `translate3d(-50%, ${(-phase(p, .008, .035) * 18).toFixed(2)}px, 0)`;
+      heroOverlay.inert = heroOpacity < .35;
+      heroOverlay.style.pointerEvents = heroOpacity > .2 ? 'auto' : 'none';
+    }
+    if (storyFooter) {
+      storyFooter.classList.toggle('is-visible', p > .15);
+    }
+
+    const spread = phase(p, .025, .105), reveal = phase(p, .065, .115);
+    const scale = mix(1, g.ratio, spread);
+    const size = mix(g.start, g.end, spread);
+    const startY = g.h * (g.mobile ? .20 : .24);
+    brandScene?.classList.toggle('is-animating', spread > 0 && p < .175);
+
+    seeds.forEach((seed, i) => {
+      const x = mix(g.starts[i], g.ends[i], spread), y = mix(startY, g.ys[i], spread);
+      seed.style.fontSize = `${g.start}px`;
+      if (spread === 0) {
+        seed.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+      } else {
+        seed.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0) scale(${scale.toFixed(4)})`;
+      }
+      extras[i].style.fontSize = `${g.start}px`;
+      extras[i].style.left = `${g.seedStartWidths[i]}px`;
+      extras[i].style.opacity = reveal;
+      meanings[i].style.transform = `translate3d(${g.xs[i]}px,${y + size + (g.mobile ? 17 : 31)}px,0) translateX(-50%)`;
+      meanings[i].style.opacity = phase(p, .08, .125);
     });
-    shared.style.opacity=phase(p,.035,.10);
-    const opacities=[1-phase(p,.26,.32),phase(p,.29,.35)*(1-phase(p,.45,.51)),phase(p,.48,.55)*(1-phase(p,.71,.79)),phase(p,.73,.8)];
-    scenes.forEach((scene,i)=>{scene.style.opacity=opacities[i];scene.setAttribute('aria-hidden',opacities[i]<.5?'true':'false');if(i)scene.style.transform=`translateY(${(1-opacities[i])*24}px)`;});
-    renderEquation(p,false,orbitProgress);
-    story.style.setProperty('--dual-progress',phase(p,.79,.92));
-    const progress=phase(p,.55,.7);flow.style.setProperty('--flow-progress',progress);
-    [...flow.children].forEach((li,i)=>li.classList.toggle('is-active',progress>=i/4));
+    shared.style.opacity = phase(p, .03, .07);
+
+    renderBrowserShowcase(p);
+
+    const opacities = [
+      1 - phase(p, .135, .165),
+      phase(p, .145, .175) * (1 - phase(p, .85, .88)),
+      phase(p, .86, .89)
+    ];
+    scenes.forEach((scene, i) => {
+      scene.style.opacity = opacities[i];
+      scene.setAttribute('aria-hidden', opacities[i] < .5 ? 'true' : 'false');
+      if (i) scene.style.transform = `translateY(${((1 - opacities[i]) * 18).toFixed(2)}px)`;
+    });
+
+    const progress = phase(p, .88, .96);
+    flow.style.setProperty('--flow-progress', progress);
+    [...flow.children].forEach((li, i) => li.classList.toggle('is-active', progress >= i / 4));
   }
-  function schedule(){if(!pending){pending=true;requestAnimationFrame(render);}}
-  function mode(){story.classList.toggle('is-static',reduced.matches);scenes.forEach(s=>s.setAttribute('aria-hidden','false'));geometry=null;schedule();}
-  addEventListener('scroll',schedule,{passive:true});
-  addEventListener('resize',()=>{geometry=null;schedule();},{passive:true});
-  document.addEventListener('brevess-languagechange',()=>{geometry=null;schedule();});
-  reduced.addEventListener('change',mode);
-  document.fonts?.ready.then(()=>{geometry=null;schedule();});
+
+  const finale = document.querySelector('.story-finale');
+  const equation = finale?.querySelector('.story-equation');
+  const glyphs = [...(finale?.querySelectorAll('.equation-glyph') || [])];
+  const orbitLogos = [...(finale?.querySelectorAll('.orbit-logo') || [])];
+  let finaleFrame = '', finaleInView = false, ambientAngle = 0, ambientLast = 0, ambientRaf = 0;
+
+  function renderFinale(now = performance.now()) {
+    if (!finale || !equation) return;
+    const still = reduced.matches;
+    const rect = finale.getBoundingClientRect();
+    const vh = innerHeight || 800;
+    const range = Math.max(1, finale.offsetHeight - vh);
+    const eqProgress = still ? 1 : clamp((vh * .25 - rect.top) / Math.max(1, range * .58 + vh * .25));
+    const scrollOrbit = still ? 0 : clamp((vh * .45 - rect.top) / (range + vh * .45)) * Math.PI * 3.5;
+
+    if (!still && finaleInView) {
+      if (ambientLast) ambientAngle += ((now - ambientLast) / 1000) * .22;
+      ambientLast = now;
+    } else {
+      ambientLast = 0;
+    }
+
+    const orbitTurn = still ? .2 : scrollOrbit + ambientAngle;
+    const key = still ? 'static' : `${eqProgress.toFixed(4)}:${orbitTurn.toFixed(4)}`;
+    if (finaleFrame !== key) {
+      finaleFrame = key;
+      const alphabet = ['能', '工', '智', '人'];
+      equation.style.setProperty('--equation-reveal', still ? 1 : smooth(clamp(eqProgress / .28)));
+      equation.style.setProperty('--equation-settled', still ? 1 : smooth(clamp((eqProgress - .78) / .22)));
+      finale.style.setProperty('--equation-caption', still ? 1 : smooth(clamp((eqProgress - .55) / .4)));
+      equation.dataset.settled = String(eqProgress >= 1);
+
+      orbitLogos.forEach((logo, i) => {
+        const angle = orbitTurn + i * Math.PI * 2 / orbitLogos.length, depth = Math.sin(angle);
+        logo.style.setProperty('--orbit-x', Math.cos(angle).toFixed(4));
+        logo.style.setProperty('--orbit-y', depth.toFixed(4));
+        logo.style.opacity = (.5 + (depth + 1) * .25).toFixed(3);
+        logo.style.zIndex = depth > 0 ? '4' : '1';
+        logo.style.setProperty('--orbit-scale', (.76 + (depth + 1) * .15).toFixed(3));
+      });
+
+      glyphs.forEach((glyph, i) => {
+        const delay = ((i * 7 + 3) % 12) / 100, local = still ? 1 : clamp((eqProgress - delay) / (1 - delay));
+        const count = 3 + (i * 5 + 1) % 4, position = local * count, step = Math.floor(position), fraction = position - step;
+        const angle = local === 1 ? 0 : (fraction < .5 ? fraction * 180 : fraction * 180 - 180);
+        const frame = step + (fraction >= .5 ? 1 : 0), final = local === 1 || frame >= count;
+        const letter = final ? glyph.dataset.final : alphabet[(frame * 3 + i * 7 + (frame * i) % 3) % 4];
+        if (glyph.textContent !== letter) glyph.textContent = letter;
+        const drift = 1 - smooth(local), x = ((i * 13) % 7 - 3) * 12 * drift, z = ((i * 11) % 5 - 2) * 32 * drift;
+        glyph.style.transform = `translate3d(${x.toFixed(2)}px,${((i % 3 - 1) * 10 * drift).toFixed(2)}px,${z.toFixed(2)}px) rotateX(${angle.toFixed(2)}deg)`;
+        glyph.style.opacity = (.42 + .58 * smooth(local)).toFixed(3);
+        glyph.style.setProperty('--glyph-echo', (Math.sin(Math.PI * local) * .12).toFixed(3));
+        glyph.dataset.ghost = alphabet[(frame + i + 2) % 4];
+      });
+    }
+
+    if (finaleInView && !still) {
+      ambientRaf = requestAnimationFrame(renderFinale);
+    } else {
+      ambientRaf = 0;
+    }
+  }
+
+  function startAmbientOrbit() {
+    if (!finale || !finaleInView || reduced.matches || ambientRaf) return;
+    ambientLast = performance.now();
+    ambientRaf = requestAnimationFrame(renderFinale);
+  }
+
+  function stopAmbientOrbit() {
+    if (ambientRaf) { cancelAnimationFrame(ambientRaf); ambientRaf = 0; }
+    ambientLast = 0;
+  }
+
+  if (finale && 'IntersectionObserver' in globalThis) {
+    new IntersectionObserver(entries => {
+      finaleInView = entries.some(e => e.isIntersecting);
+      if (finaleInView) {
+        renderFinale();
+        startAmbientOrbit();
+      } else {
+        stopAmbientOrbit();
+      }
+    }, { threshold: .02 }).observe(finale);
+  }
+
+  function schedule() { if (!pending) { pending = true; requestAnimationFrame(render); } }
+  function mode() {
+    story.classList.toggle('is-static', reduced.matches);
+    scenes.forEach(s => s.setAttribute('aria-hidden', 'false'));
+    geometry = null;
+    if (reduced.matches) stopAmbientOrbit(); else startAmbientOrbit();
+    finaleFrame = '';
+    renderFinale();
+    schedule();
+  }
+  addEventListener('scroll', () => { schedule(); renderFinale(); }, { passive: true });
+  addEventListener('resize', () => { geometry = null; finaleFrame = ''; schedule(); renderFinale(); }, { passive: true });
+  document.addEventListener('brevess-languagechange', () => { geometry = null; finaleFrame = ''; schedule(); renderFinale(); });
+  reduced.addEventListener('change', mode);
+  document.fonts?.ready.then(() => { geometry = null; schedule(); });
   mode();
 })();
