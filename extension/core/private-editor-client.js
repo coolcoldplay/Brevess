@@ -18,16 +18,15 @@
     const doc = field.ownerDocument;
     if (!/^(https?|file):/.test(doc.location?.protocol || '')) return field;
     const wrapper = doc.createElement('div'), frame = doc.createElement('iframe');
-    const fallback = doc.createElement('button');
     const url = chrome.runtime.getURL('core/private-editor.html');
     const origin = new URL(url).origin;
     const key = crypto.randomUUID();
-    let port, ready = false, loaded = false, opened = false, focusPending = false;
+    let port, ready = false, loaded = false, focusPending = false;
     let hasView = false, pendingRead;
     frame.title = field.getAttribute('aria-label') || field.placeholder || 'BREVESS 私密编辑';
     frame.loading = 'lazy'; frame.referrerPolicy = 'no-referrer';
-    frame.style.cssText = 'display:block;width:100%;height:' + Math.max(54, (field.rows || 3) * 23) + 'px;border:0';
-    fallback.type = 'button'; fallback.textContent = '在扩展窗口编辑';
+    frame.style.cssText = 'display:block;width:100%;height:var(--sci-editor-height,' +
+      Math.max(54, (field.rows || 3) * 23) + 'px);border:0;margin:0;padding:0;';
     wrapper.dataset.sciPluginUi = 'true';
     const post = message => { try { port?.postMessage(message); } catch {} };
     const introduce = () => {
@@ -64,7 +63,7 @@
       const connection = chrome.runtime.connect({name:'brevess-private-text-client'});
       port = connection;
       connection.onMessage.addListener(m => {
-        if (m.type === 'ready') { ready = true; introduce(); if (opened) {opened = false; post({type:'window'});} }
+        if (m.type === 'ready') { ready = true; introduce(); }
         if (m.type === 'load') { hasView = true; present(); if (focusPending) { focusPending = false; post({type:'focus'}); } }
         if (m.type === 'input') {
           if (value?.set) value.set.call(field,m.value); else field.value = m.value;
@@ -81,7 +80,6 @@
     field.focus = () => {focusPending = true; if (ready && frame.isConnected) post({type:'focus'});};
     field.addEventListener('brevess-private-refresh',present);
     frame.addEventListener('load', () => {loaded = true; connect(); introduce();});
-    fallback.addEventListener('click', event => { if (!event.isTrusted) return; connect(); if (ready) post({type:'window'}); else opened = true; });
-    frame.src = url; wrapper.append(frame,fallback); return wrapper;
+    frame.src = url; wrapper.append(frame); return wrapper;
   };
 })();

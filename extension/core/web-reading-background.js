@@ -27,9 +27,9 @@
     const legacyContext=await current(windowId),legacy=legacyContext.paper?null:await persistence.read(legacyContext.snapshot);
     if([...operations.values()].some(o=>o.context.sourceUrl===legacyContext.snapshot?.sourceUrl))fail('WEB_OPERATION_ACTIVE');
     const result=await deletePaper(m,tab);
-    if(legacy?.asset){try{
+    if(legacy?.asset && (m.deletePage || m.deleteUserData || m.deleteModules?.some(key => ['highlights','notes','chat'].includes(key)))){try{
       await current(windowId,legacyContext.context);
-      const saved=await persistence.save(legacyContext.snapshot,{deletePage:m.deletePage===true,deleteUserData:m.deleteUserData===true},legacy.asset.revision);
+      const saved=await persistence.save(legacyContext.snapshot,{deletePage:m.deletePage===true,deleteUserData:m.deleteUserData===true && m.deleteModules===undefined,deleteModules:m.deleteModules},legacy.asset.revision);
       await page(tab,'RESTORE',{annotations:saved.asset.content.annotations||[]});result.legacyDeleted=true;
     }catch(error){throw Error('原模块所选资料已删除，旧网页记录尚未删除，请重试：'+error.message);}}
     return result;

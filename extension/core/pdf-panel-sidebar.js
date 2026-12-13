@@ -5,6 +5,7 @@
   let target, timer, closeTimer, selection, gallery;
   const sizeKey = 'brevessFigurePreviewSize';
   let previewSize, sidebarScreenLeft;
+  const pinned = new Map();
   chrome.storage.local.get(sizeKey).then(values=>{if(previewSize===undefined)previewSize=values[sizeKey];}).catch(()=>{});
   chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local' && sizeKey in changes)previewSize=changes[sizeKey].newValue;});
   function validSize(value) {
@@ -23,7 +24,7 @@
   function hide() {
     clearTimeout(timer);
     clearTimeout(closeTimer);
-    dismiss(selection);
+    if (!selection?.pinned) dismiss(selection);
     selection = null;
     target = null;
   }
@@ -58,6 +59,10 @@
   function sync() {
     const scope = capturePanelContext();
     const web = isWeb(scope) && isCurrentPanelContext(scope);
+    for (const [token,item] of pinned) if (!scopeValid(item.scope)) {
+      dismiss(item);
+      pinned.delete(token);
+    }
     open.hidden = !scope.pdfMode && !web;
     if (!web || view.hidden || (scan && !scopeValid(scan.scope))) stopScan();
     if (web && !view.hidden && !scan) {
@@ -65,9 +70,14 @@
       scanTimer = setTimeout(() => scanNext(state), 350);
     }
     if (gallery && !scopeValid(gallery.scope)) gallery = null;
-    if ((view.hidden && !target?.closest('#figureQuickNav')) || (selection && !scopeValid(selection.scope))) hide();
+    if ((view.hidden && !selection?.pinned && !target?.closest('#figureQuickNav')) || (selection && !scopeValid(selection.scope))) hide();
   }
+  const editionPreviews = new WeakMap();
   function locate(el) {
+    const editionTag = el.closest?.('[data-edition-preview]');
+    if (editionTag && editionPreviews.has(editionTag)) {
+      return { badge: editionTag, figureId: editionTag.dataset.editionPreview, label: '' };
+    }
     const badge = el.closest?.(
       '[data-figure-badge],.figure-quick-nav-marker,.workspace-panel-id,.workspace-panel-description,.figure-quick-nav-panel-button'
     );
@@ -78,6 +88,8 @@
   function replacement(info) {
     if (info.badge.isConnected) return info.badge;
     const id = CSS.escape(info.figureId);
+    if (info.badge.hasAttribute('data-edition-preview'))
+      return view.querySelector('[data-edition-preview="' + id + '"]');
     if (info.badge.hasAttribute('data-figure-badge'))
       return view.querySelector('[data-figure-badge="' + id + '"]');
     const kind = [
@@ -117,6 +129,10 @@
     return response.data;
   }
   globalThis.BrevessNotePanels = {
+    registerEditionPreview(tag, identity, load) {
+      tag.dataset.editionPreview = 'edition-' + identity;
+      editionPreviews.set(tag,load);
+    },
     editFigure: (scope,id) => editor(scope,id),
     list: scope => request(scope,'listNoteFigures'),
     labels: (scope,item) => request(scope,'listNotePanels',{figureId:item.figureId,index:item.index}),
@@ -135,9 +151,13 @@
     selection = selected;
     try {
       const size = previewSize;
+      const loadEdition = editionPreviews.get(badge);
+      const editionImage = loadEdition ? await loadEdition() : null;
+      if (loadEdition && !editionImage) return;
       if (selection !== selected || !scopeValid(scope)) return;
       await request(selected.scope, 'showArticleFigurePreview', {
         size: validSize(size) ? size : null,
+        ...(editionImage ? {editionImage} : {}),
         figureId: info.figureId,
         label: info.label,
         token: selected.token,
@@ -147,7 +167,7 @@
         sidebarScreenLeft,
         anchor: Math.max(0, Math.min(1, (rect.top + rect.height / 2) / innerHeight))
       });
-      if (selection !== selected) dismiss(selected);
+      if (selection !== selected && !selected.pinned) dismiss(selected);
     } catch (e) {
       if (selection === selected) {
         hide();
@@ -171,6 +191,13 @@
       return;
     }
     if (target === info.badge) return;
+    const alreadyPinned = [...pinned.values()].find(item => item.pinned && item.figureId === info.figureId &&
+      item.label === info.label && scopeValid(item.scope));
+    if (alreadyPinned) { hide(); selection = alreadyPinned; target = info.badge; return; }
+    if (scan?.items) {
+      const index = scan.items.findIndex(item => item.figureId === info.figureId);
+      if (index > 0) scan.items.unshift(scan.items.splice(index,1)[0]);
+    }
     hide();
     target = info.badge;
     timer = setTimeout(() => show(info), 75);
@@ -191,8 +218,12 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hide();
   });
-  view.addEventListener('scroll', hide, { passive: true });
-  addEventListener('pagehide', hide);
+  view.addEventListener('scroll', () => { if (!selection?.pinned) hide(); }, { passive: true });
+  addEventListener('pagehide', () => {
+    hide();
+    for (const item of pinned.values()) dismiss(item);
+    pinned.clear();
+  });
   function attach(p) {
     const name = [p.name, p.label].filter(Boolean).join(' ');
     const extension = {'image/jpeg':'.jpg','image/webp':'.webp','image/png':'.png'}[p.mediaType] || '.png';
@@ -256,7 +287,7 @@
   open.onclick = () => editor(capturePanelContext()).catch((e) => showStatus(e.message, 'error'));
   chrome.runtime.onMessage.addListener((m, sender) => {
     if (m?.type !== 'BREVESS_FIGURE_SURFACE_ACTION' || sender.id !== chrome.runtime.id) return;
-    const item = [selection, gallery].find(
+    const item = [selection, gallery, pinned.get(m.token)].find(
       (x) => x && x.token === m.token && x.scope.tabId === sender.tab?.id
     );
     if (
@@ -265,19 +296,31 @@
       (item.scope.panelDocumentIdentity && m.documentIdentity !== item.scope.panelDocumentIdentity)
     )
       return;
-    if (m.kind === 'resize' && item === selection && validSize(m.size)) {
+    if (m.kind === 'pin-child' && m.figureId === item.figureId && typeof m.childToken === 'string' && m.label) {
+      pinned.set(m.childToken,{scope:item.scope,figureId:item.figureId,label:m.label,token:m.childToken,pinned:true});
+      return;
+    }
+    if (m.kind === 'closed') { pinned.delete(m.token); if (selection === item) selection = null; return; }
+    if (item !== gallery && (m.kind === 'pin' || m.kind === 'unpin')) {
+      item.pinned = m.kind === 'pin';
+      if (item.pinned) pinned.set(m.token,item);
+      else if (item === selection) pinned.delete(m.token);
+      clearTimeout(closeTimer);
+      return;
+    }
+    if (m.kind === 'resize' && item !== gallery && validSize(m.size)) {
       void chrome.storage.local.set({ [sizeKey]: { width: m.size.width, height: m.size.height } })
         .catch(() => showStatus('预览尺寸未保存', 'error'));
       return;
     }
-    if (m.kind === 'pages' && item === selection && item.scope.pdfMode && !item.label && item.figureId === m.figureId) {
+    if (m.kind === 'pages' && item !== gallery && item.scope.pdfMode && !item.label && item.figureId === m.figureId) {
       const figure = currentWorkspaceSnapshot?.figures?.figures?.find(f => f.figureId === item.figureId);
       if (figure?.sourceKind !== 'pdf-page-caption') return;
       const trigger = target;
       hide();
       void openPdfFigureArtworkDialog(figure, trigger);
     }
-    const reframe = m.kind === 'reframe' && item === selection && item.scope.pdfMode &&
+    const reframe = m.kind === 'reframe' && item !== gallery && item.scope.pdfMode &&
       !item.label && item.figureId === m.figureId;
     if (m.kind === 'review' || reframe) {
       hide();

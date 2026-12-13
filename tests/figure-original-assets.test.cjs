@@ -95,7 +95,8 @@ test('explicit viewer acquisition also prefers the saved original before publish
 test('complete save persists already acquired originals without another publisher request', async () => {
   const source=fs.readFileSync(require.resolve('../extension/content.js'),'utf8');
   const image={isConnected:true},figure={figureId:'Fig1',imageElements:[image]},writes=[],hints=[];
-  const captured={article:{documentHash:'hash1'},originalBindings:new Map([[image,{figureId:'Fig1',imageIndex:0,sourceIdentity:'original-srcset'}]]),
+  const captured={article:{documentHash:'hash1'},requireDirectoryPersistence:true,
+    originalBindings:new Map([[image,{figureId:'Fig1',imageIndex:0,sourceIdentity:'original-srcset'}]]),
     collected:{inventoryById:new Map([['Fig1',figure]])}};
   const bundle={embeddedImageByElement:new Map([[image,{data:bytes,dataUrl,pixelWidth:1,pixelHeight:1,requestedSourceUrl:originalUrl}]])};
   const context=vm.createContext({crypto:globalThis.crypto,figureOriginalDisplayPageIdentity:()=> 'navigation',
@@ -159,9 +160,11 @@ test('small Figure previews share publisher lookups and discard a result after n
   vm.runInContext(fs.readFileSync(require.resolve('../extension/core/web-panel-reader.js'), 'utf8'), context);
   const upgrade = () => context.SciLLM.webPanelReader.upgradeThumbnailPreview('figure-1');
   const first = upgrade(), second = upgrade();
+  const forAnalysis = context.SciLLM.webPanelReader.readOwnedViewerSources(figure, image, link);
   assert.equal(requests, 1);
   release();
   assert.equal((await first).dataUrl, original);
+  assert.deepEqual(Array.from(await forAnalysis), [original]);
   assert.equal(await second, await first);
   assert.equal(await upgrade(), await first);
   assert.equal(requests, 1);

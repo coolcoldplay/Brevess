@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { highlights } = require('./helpers/offline-highlights.js');
 const assert = require('node:assert/strict');
 
 require('../extension/core/category-store.js');
@@ -172,21 +173,5 @@ for (const [categoryId, cases] of Object.entries(CASES)) {
 }
 
 function matches(category, text) {
-  const flags = category.regex.caseSensitive ? '' : 'i';
-  const phraseMatch = category.regex.phrases.some(phrase => {
-    const index = category.regex.caseSensitive
-      ? text.indexOf(phrase) : text.toLowerCase().indexOf(phrase.toLowerCase());
-    if (index < 0) return false;
-    if (!category.regex.wholeWord) return true;
-    return !isWordCharacter(text[index - 1]) &&
-      !isWordCharacter(text[index + phrase.length]);
-  });
-  if (phraseMatch) return true;
-  return category.regex.expressions.some(expression =>
-    new RegExp(expression, flags).test(text)
-  );
-}
-
-function isWordCharacter(value) {
-  return Boolean(value) && /[\p{L}\p{N}_]/u.test(value);
+  return highlights(category, text).length > 0;
 }

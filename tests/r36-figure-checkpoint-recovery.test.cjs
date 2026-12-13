@@ -249,6 +249,26 @@ test('R36 content CAS persists a recovered Panel proposal while retaining the ba
   );
 });
 
+
+test('recover the exact verified figure after a lost commit reply and never acknowledge a different result', async () => {
+  const resultA = result(panels.slice(0, 3)), signed = envelope(resultA);
+  const base = {schemaVersion:1, figures:[{figureId, panelHints:panels, figureInputHash:'r36-input'}]};
+  const incoming = plain(base);
+  Object.assign(incoming.figures[0], {pendingStandard:{...resultA, operationId:'checkpoint-owner'}, pendingStandardCheckpointEnvelope:signed});
+  for (const change of [false,true]) {
+    const {c, assets} = checkpointContext(base);
+    const write = c.persistWorkspaceAssetCheckpoint;
+    c.persistWorkspaceAssetCheckpoint = async (path, value, options) => {
+      await write(path, value, options);
+      if (change) assets.get(path).content.figures[0].pendingStandard.panels[0].directObservation = 'different observation';
+      throw new Error('The message channel closed before a response was received.');
+    };
+    const run = c.persistFigureInventoryWithCasMutation(incoming, {figureId,analysisDepth:'standard',checkpointEnvelope:signed});
+    if (change) await assert.rejects(run, /channel closed/);
+    else {const receipt=await run; assert.equal(receipt.readBack,true);assert.deepEqual(plain(receipt.content.figures[0].pendingStandard.panels),resultA.panels);}
+  }
+});
+
 test('R36 legacy finalized checkpoint without an operationPlan can clear only with exact signed coverage', async () => {
   const finalResult = result(panels, { final: true, operationId: 'completion-owner' });
   const unsignedFinal = { ...finalResult };

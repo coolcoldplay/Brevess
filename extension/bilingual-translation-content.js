@@ -11,7 +11,7 @@
         });
     }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
-    const UI = '[data-sci-plugin-ui],[data-sci-translation]';
+    const UI = '[data-sci-plugin-ui],[data-sci-translation],.bv-offline-translation';
     // Exclude only identified translated output, never generic .notranslate source text.
     const FOREIGN_TRANSLATION = '.immersive-translate-target-wrapper,[data-immersive-translate-translation-element-mark="1"]';
     const INTERACTIVE = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="menuitem"]';
@@ -37,7 +37,12 @@
     const PAGE_BLOCK = SEMANTIC_CANDIDATE + ',body,main,article,section,div,header,footer,nav,aside,' +
         'li,dt,dd,blockquote,address,td,th,caption,summary,legend,label,button,' +
         'nav a,header a,footer a,[role="navigation"] a,[role="button"],[role="listitem"]';
-    const PAGE_OMIT_TEXT = UI + ',' + FOREIGN_TRANSLATION + ',script,style,template,noscript,input,textarea,select,' +
+    // Author bylines are often nested buttons, names, affiliations and hidden popovers.
+    // Keep the publisher's compact interactive header intact in full-page mode.
+    const BYLINE = '[property~="author"],[itemprop~="author"],[rel~="author"],a[href^="mailto:"],' +
+        '.contributors,.c-article-author-list,.author-group,.core-authors,.byline';
+    const referenceTools = globalThis.BrevessTranslationSource?.referenceTools || '.c-article-references__links';
+    const PAGE_OMIT_TEXT = UI + ',' + BYLINE + ',' + referenceTools + ',' + FOREIGN_TRANSLATION + ',script,style,template,noscript,input,textarea,select,' +
         'iframe,object,embed,svg,canvas,pre,code,[role="dialog"],' +
         '[role="status"],[role="progressbar"],#loadingMetrics,[contenteditable]:not([contenteditable="false"])';
     // Skip formulae as independent blocks while preserving them inside sentences.
@@ -212,20 +217,43 @@
         let state = { enabled: false, active: false, mode: 'off', phase: 'idle', availability: '', progress: 0,
             completed: 0, total: 0, error: '', errorCode: '', errorDetails: null, url, pageId };
         let epoch = 0, serial = 0, initializing = null, destroyed = false;
-        let selectionPreparation = null, readerPreparation = null;
+        let selectionPreparation = null, readerPreparation = null, navigationTimer = null;
         let readerWarmState = 'idle', pendingPdfActivation = null;
         const isPdfReader = view.location?.protocol === 'chrome-extension:' && view.location.pathname === '/pdf-reader.html';
+        const extensionId = view.chrome?.runtime?.id;
+        function liveContext() {
+            if (!extensionId) return true;
+            try { return view.chrome?.runtime?.id === extensionId; }
+            catch { return false; }
+        }
+        function supportsSetup() {
+            try { return !!view.chrome?.runtime?.getURL?.('')?.startsWith('chrome-extension:'); }
+            catch { return false; }
+        }
         const isReaderActive = () => view.__brevessPageToolsReaderActivated === true || isPdfReader;
         let scanTimer = null, publishTimer = null, pruneTimer = null, notice = null;
         let mutationObserver = null, intersectionObserver = null;
         const records = new Map(), elements = new WeakMap(), anchors = new WeakMap(), scans = new Map();
         const selectedSources = new Set(), displaySources = new WeakMap();
+        // Updating the extension replaces its isolated world, but not the DOM.
+        // Old output has no source binding or input handlers in this instance.
+        // Remove only our own decorations, never publisher or offline text.
+        function clearOrphanDisplays(root) {
+            for (const el of root.querySelectorAll?.('.sci-translation-notice[data-sci-plugin-ui][data-brevess-translation-ui]') || []) {
+                if (el !== notice) el.remove();
+            }
+            const selector = 'span[data-sci-plugin-ui][data-sci-translation]:is(.sci-bilingual-translation,.sci-bilingual-pending,.sci-bilingual-error)';
+            for (const output of root.querySelectorAll?.(selector) || []) {
+                if (!displaySources.has(output) && !output.closest?.('.bv-offline-translation')) output.remove();
+            }
+        }
+        if (!isPdfReader) clearOrphanDisplays(document);
         const sentenceApi = view.BrevessTranslationSource || globalThis.BrevessTranslationSource;
         const pairColor = 'brevess-bilingual-pair';
         let readingPair = null, hoverFrame = 0;
         let wholePageScope = false;
-        const standaloneTranslationAllowed = () => view.__brevessPageToolsReaderActivated === true ||
-            view.__brevessPageToolsPreferences?.pageTranslation !== false;
+        const standaloneTranslationAllowed = () => liveContext() && (view.__brevessPageToolsReaderActivated === true ||
+            view.__brevessPageToolsPreferences?.pageTranslation !== false);
         const selectionTasks = new Set();
         const paragraphTasks = new Map();
         let pageTask = null, taskSequence = 0;
@@ -268,11 +296,15 @@
             checkpointRevision = key === checkpointRevisionKey ? Math.max(checkpointRevision, revision) : revision;
             checkpointRevisionKey = key;
         }
+        function articleTerms() {
+            return view.__brevessLocalTranslationTaskNotifications?.articleTerms?.() || null;
+        }
         function reusableCheckpoint(entry) {
             // RC16 stored bundled and browser output under the same signature.
             // Keep history and edits while regenerating unlabelled automatic text
             // when the reader asks the current browser engine for a translation.
-            return entry && (entry.manuallyEdited || provider?.getState?.().mode !== 'local' || entry.localEngine === 'browser');
+            return entry && (entry.manuallyEdited || provider?.getState?.().mode !== 'local' ||
+                (entry.localEngine === 'browser' && (entry.termRevision || '') === (articleTerms()?.termRevision || '')));
         }
         function confirmedEntry(record, userEdit = false) {
             const saved = record.checkpoint;
@@ -297,7 +329,7 @@
             }
             const entry = checkpointApi.normalizeEntry({ sourceKey: record.sourceKey, sourceText: record.text, scientificContext: record.scientificContext,
                 translatedText, sourceStart: 0, sourceEnd, confirmed: true,
-                ...(provider?.getState?.().mode === 'local' ? {localEngine:'browser'} : {}),
+                ...(provider?.getState?.().mode === 'local' ? {localEngine:'browser', termRevision:record.termRevision} : {}),
                 sourceLanguage: 'en', targetLanguage: 'zh', engineSignature: engineSignature() });
             if (!entry) return Promise.resolve();
             // Final output repeats the last validated progress snapshot. Reuse
@@ -319,11 +351,17 @@
                 if (state.enabled && !pageTask) pageTask = beginTask('全文翻译');
                 update({ ...scopeProgress(), ...(state.enabled && !state.paused ? { phase: 'translating', progress: Math.min(.99, state.progress) } : {}) });
             }
-            const operation = persistEntries([entry]).then(() => {
+            const operation = persistEntries([entry], record).then(committedEntries => {
                 if (token !== epoch || destroyed) return;
+                const committed = committedEntries?.[0] || entry;
                 // Keep the last acknowledged revision even if the displayed draft changed while saving.
-                acknowledgedResults.set(exportIdentity(entry.sourceKey, entry.sourceText, entry.scientificContext), { ...entry });
+                acknowledgedResults.set(exportIdentity(committed.sourceKey, committed.sourceText, committed.scientificContext), { ...committed });
                 if (record.checkpoint !== entry) return;
+                if (committed.sourceKey !== entry.sourceKey) {
+                    record.sourceKey = committed.sourceKey;
+                    record.checkpoint = committed;
+                    checkpoints.set(checkpointIdentity(committed.sourceKey, record.text, committed.engineSignature, record.scientificContext), committed);
+                }
                 record.persisted = true;
                 if (entry.manuallyEdited && !record.reused) { record.reused = true; reusedCount++; }
                 cachedResults.set(record.element, { url, text: record.text, ...record.checkpoint, persisted: true });
@@ -340,21 +378,47 @@
             record.persistence.catch(() => {});
             return record.persistence;
         }
-        function persistEntries(entries) {
-            if (!translationBridge?.writeCheckpoint || !entries.length) return Promise.resolve();
+        function currentCheckpointEntry(record, entry) {
+            const liveKey = checkpointApi.sourceKey(record.element);
+            if (liveKey === entry.sourceKey) return entry;
+            // A late publisher banner can shift every DOM path below it. Only the
+            // same registered, connected source with its original text can move.
+            const occupied = knownSources.get(liveKey);
+            if (!liveKey || elements.get(record.element) !== record || !record.element.isConnected ||
+                !sourceAnchor(record.element, undefined, record.pageBlock) || !sourceMatches(record) ||
+                (occupied && occupied.element !== record.element && occupied.element.isConnected &&
+                    checkpointApi.sourceKey(occupied.element) === liveKey)) {
+                throw Object.assign(Error('Translation source changed before saving.'), { code: 'TRANSLATION_CONTEXT_STALE' });
+            }
+            knownSources.set(liveKey, record);
+            return { ...entry, sourceKey: liveKey };
+        }
+        function persistEntries(entries, record) {
+            if (!translationBridge?.writeCheckpoint || !entries.length) return Promise.resolve(entries);
             const binding = captureBinding(), signature = engineSignature();
             const token = epoch;
             persistenceTail = persistenceTail.catch(() => {}).then(async () => {
                 if (token !== epoch || !matchesIdentity(binding) || signature !== engineSignature() || destroyed) throw Object.assign(Error('Translation save cancelled.'), { code: 'ABORTED' });
                 try {
-                    const saved = await translationBridge.writeCheckpoint(binding, signature, entries, {
+                    let batch = record ? [currentCheckpointEntry(record, entries[0])] : entries;
+                    const write = () => translationBridge.writeCheckpoint(binding, signature, batch, {
                         expectedRevision: checkpointRevisionKey === revisionIdentity(binding, signature) ? checkpointRevision : 0 });
+                    let saved;
+                    try { saved = await write(); }
+                    catch (error) {
+                        if (error?.code !== 'TRANSLATION_CONTEXT_STALE' || !record || !current(token) || !matchesIdentity(binding)) throw error;
+                        const rebound = currentCheckpointEntry(record, batch[0]);
+                        if (rebound === batch[0]) throw error;
+                        batch = [rebound];
+                        saved = await write();
+                    }
                     if (!matchesIdentity(binding) || signature !== engineSignature() || destroyed) return;
                     // A retired write can finish after same-document restart. Its ACK updates only the
                     // serial CAS cursor; the current epoch must save its own revision before completing.
                     observeRevision(binding, signature, saved.revision);
                     if (token !== epoch) return;
                     update({ checkpointPersistence: 'saved', checkpointError: '' });
+                    return batch;
                 } catch (error) {
                     if (token === epoch && matchesIdentity(binding) && !destroyed) update({ checkpointPersistence: 'failed', checkpointError: error?.code || 'TRANSLATION_CHECKPOINT_SAVE_FAILED' });
                     throw error;
@@ -380,7 +444,7 @@
             }
             update({ checkpointPersistence: 'saved', checkpointError: '' });
         }
-        let displayRestoreGeneration = 0;
+        let displayRestoreGeneration = 0, pdfDisplayHistory = null;
         async function restoreSavedTranslations({ snapshot, expectedIdentity } = {}) {
             if (destroyed || state.active) return { restored: 0, skipped: true };
             checkNavigation();
@@ -396,8 +460,9 @@
                 saved = await translationBridge.readCheckpoint(binding, engineSignature());
             }
             if (!valid()) return { restored: 0, stale: true };
-            if (!saved || saved.version !== 1 || !checkpointApi ||
-                JSON.stringify(checkpointApi.stableBinding(saved.documentBinding)) !== JSON.stringify(checkpointApi.stableBinding(binding))) {
+            const stable = checkpointApi?.stableBinding(binding);
+            if (!saved || saved.version !== 1 || !stable ||
+                JSON.stringify(checkpointApi.stableBinding(saved.documentBinding)) !== JSON.stringify(stable)) {
                 throw Object.assign(Error('Translation history belongs to another document.'), { code: 'TRANSLATION_CHECKPOINT_IDENTITY_MISMATCH' });
             }
             if (!Array.isArray(saved.translations) || saved.translations.length > 2000 || JSON.stringify(saved.translations).length > 2000000) {
@@ -407,10 +472,32 @@
             const entries = new Map(saved.translations.map(checkpointApi.normalizeEntry).filter(Boolean)
                 .map(entry => [exportIdentity(entry.sourceKey, entry.sourceText, entry.scientificContext), entry]));
             if (!snapshot) observeRevision(binding, engineSignature(), saved.revision);
-            let restored = 0;
             if (!entries.size) return { restored: 0 };
-            const savedKeys = new Set([...entries.values()].map(entry => entry.sourceKey));
-            for (const element of document.querySelectorAll(isPdfReader ? CANDIDATE : PAGE_BLOCK + ',' + CANDIDATE)) {
+            const history = { entries, savedKeys: new Set([...entries.values()].map(entry => entry.sourceKey)), explicit: Boolean(snapshot) };
+            let root = document;
+            if (isPdfReader) {
+                const firstDisplay = pdfDisplayHistory?.hash !== binding.documentHash || pdfDisplayHistory?.generation !== binding.pdfGeneration;
+                pdfDisplayHistory = { ...history, hash: binding.documentHash, generation: binding.pdfGeneration };
+                root = document.querySelector('[data-brevess-pdf-bilingual]') ||
+                    (firstDisplay && !translationsHidden && view.__brevessPdfBilingualReading?.open());
+            }
+            const restored = root ? paintSavedTranslations(root, history) : 0;
+            update({ restoredTranslations: restored, checkpointPersistence: 'saved', checkpointError: '' });
+            return { restored };
+        }
+        function restorePdfSection(section, hash, generation) {
+            const history = pdfDisplayHistory;
+            if (!isPdfReader || destroyed || state.active || !section.isConnected || !section.closest('[data-brevess-pdf-bilingual]') ||
+                !history || history.hash !== hash || history.generation !== generation ||
+                view.__brevessNativePdfDocument?.structure?.documentHash !== hash ||
+                view.__brevessNativePdfDocument?.documentGeneration !== generation) return;
+            const restored = paintSavedTranslations(section, history);
+            if (restored) update({ restoredTranslations: (state.restoredTranslations || 0) + restored });
+        }
+        function paintSavedTranslations(root, { entries, savedKeys, explicit }) {
+            let restored = 0;
+            if (!isPdfReader) clearOrphanDisplays(root);
+            for (const element of root.querySelectorAll(isPdfReader ? CANDIDATE : PAGE_BLOCK + ',' + CANDIDATE)) {
                 const sourceKey = checkpointApi.sourceKey(element);
                 if (!savedKeys.has(sourceKey)) continue;
                 let pageBlock = false, anchor = sourceAnchor(element, false, false);
@@ -424,16 +511,20 @@
                 }
                 if (!source) continue;
                 const { text, scientificContext, appearance } = source;
-                if (!entry || (!snapshot && !reusableCheckpoint(entry))) continue;
+                if (!entry || (!explicit && !reusableCheckpoint(entry))) continue;
                 const existing = elements.get(element);
                 // An explicit history display never overwrites an unsaved/manual edit.
-                if (existing && (confirmedEntry(existing)?.manuallyEdited || existing.persisted === false)) continue;
+                if (existing && (confirmedEntry(existing)?.manuallyEdited || existing.persisted === false ||
+                    (existing.translation?.isConnected && existing.checkpoint?.translatedText === entry.translatedText &&
+                        existing.checkpoint?.sourceEnd === entry.sourceEnd && existing.checkpoint?.engineSignature === entry.engineSignature &&
+                        existing.checkpoint?.manuallyEdited === entry.manuallyEdited))) continue;
                 if (existing) forget(existing);
                 const record = { id: 'bilingual-' + (++serial), element, anchor, text, scientificContext, appearance, pageBlock, sourceKey, epoch,
                     priority: priority(anchor), foreground: false, translation: null,
                     checkpoint: { ...entry }, persisted: true, reused: !entry.partial || entry.manuallyEdited };
                 if (record.reused) reusedCount++;
                 records.set(record.id, record); elements.set(element, record); anchors.set(anchor, record);
+                ensureNavigationMonitor();
                 knownSources.set(sourceKey, { element, text, scientificContext, pageBlock });
                 checkpoints.set(checkpointIdentity(sourceKey, text, entry.engineSignature, scientificContext), { ...entry });
                 acknowledgedResults.set(exportIdentity(sourceKey, text, scientificContext), { ...entry });
@@ -441,8 +532,7 @@
                 paintTranslation(record, entry.translatedText, { partial: entry.partial });
                 restored++;
             }
-            update({ restoredTranslations: restored, checkpointPersistence: 'saved', checkpointError: '' });
-            return { restored };
+            return restored;
         }
         // Weak keys tie cached results to the actual source node, not just matching text.
         // A closed reader can reuse completed results without retaining detached DOM.
@@ -459,7 +549,7 @@
             try { binding = view.__brevessLocalTranslationTaskNotifications?.capture?.() || null; } catch { /* Optional task observer. */ }
             return { taskId: `local-translation:${pageId}:${++taskSequence}`, label, startedAt: wallNow(), binding };
         }
-        function finishTask(task, status) {
+        function finishTask(task, status, translationProgress) {
             if (!task || task.finished) return;
             task.finished = true;
             if (!task.binding) return;
@@ -467,7 +557,7 @@
             // No source text, translated text or arbitrary provider errors enter metadata.
             try {
                 const operation = view.__brevessLocalTranslationTaskNotifications?.emit?.({
-                    taskId: task.taskId, label: task.label, status,
+                    taskId: task.taskId, label: task.label, status, translationProgress,
                     engine: '浏览器本地翻译', models: [], requests: 0,
                     elapsedMs: Math.max(0, wallNow() - task.startedAt),
                     inputTokens: null, outputTokens: null, totalTokens: null,
@@ -491,11 +581,11 @@
             savedNoticeTimer = null;
             view.dispatchEvent?.(new view.CustomEvent('brevess-translation-saved'));
         }
-        function finishPageTask(status) {
+        function finishPageTask(status, progress) {
             if (savedNoticeTimer !== null) notifySaved(false);
             const task = pageTask;
             pageTask = null;
-            finishTask(task, status);
+            finishTask(task, status, progress);
         }
         function finishPendingTasks(status) {
             finishPageTask(status);
@@ -509,7 +599,12 @@
             if (progress.pending !== 0) return;
             const failed = progress.failed > 0 || progress.unknown > 0 || progress.completed !== progress.total;
             update({ ...progress, phase: failed ? 'partial' : 'complete', progress: failed ? Math.min(.99, progress.total ? progress.completed / progress.total : 0) : 1 });
-            finishPageTask(failed ? 'failed' : 'success');
+            const failedRecord = failed && [...scope.keys()].map(id => records.get(id))
+                .find(record => record?.errorCode && ['failed', 'blocked', 'unknown', 'save-failed'].includes(record.entryStatus));
+            finishPageTask(failed ? 'failed' : 'success', { total: progress.total, completed: progress.completed,
+                cause: progress.saveFailed ? 'save' : progress.unknown ? 'receipt' :
+                    failedRecord?.errorCode === 'TRANSLATION_TIMEOUT' ? 'timeout' :
+                    failedRecord?.errorCode === 'TRANSLATION_FAILED' ? 'engine' : '' });
             if ([...records.keys()].some(id => !scope.has(id))) queuePublish();
         }
         function scopeProgress() {
@@ -547,6 +642,7 @@
         function update(patch) {
             const previousPhase = state.phase;
             state = { ...state, ...patch, url, pageId };
+            if (state.active) ensureNavigationMonitor();
             if (state.phase === 'translating' && previousPhase === state.phase) {
                 if (broadcastTimer === null) broadcastTimer = view.setTimeout(() => {
                     broadcastTimer = null;
@@ -585,12 +681,38 @@
             }
             return localTranslationErrorMessage(error);
         }
-        function removeNotice() { notice?.remove(); notice = null; }
-        function renderNotice() {
-            if (!document.body) return;
+        let noticeTimer = null;
+        function removeNotice() {
+            if (noticeTimer !== null) view.clearTimeout(noticeTimer);
+            noticeTimer = null;
+            notice?.remove();
+            notice = null;
+        }
+        function renderNotice(afterDelay = false) {
+            if (!document.body || !liveContext()) { removeNotice(); return; }
             const phases = ['checking', 'awaiting-user', 'initializing', 'downloading', 'error', 'unavailable'];
             phases.push('paused', 'partial');
             if (noticeDismissed || !phases.includes(state.phase)) { removeNotice(); return; }
+            // The chosen paragraph already has an inline spinner. Only show a
+            // separate notice for a slow start, a download or an action.
+            if (!afterDelay && !notice && state.mode === 'paragraph' &&
+                ['checking','initializing'].includes(state.phase)) {
+                if (noticeTimer === null) noticeTimer = view.setTimeout(() => {
+                    noticeTimer = null;
+                    renderNotice(true);
+                }, 1000);
+                return;
+            }
+            if (noticeTimer !== null) view.clearTimeout(noticeTimer);
+            noticeTimer = null;
+            try { paintNotice(); }
+            catch (error) {
+                // Page styles or a retired extension API must not stop the task.
+                removeNotice();
+                if (liveContext()) view.console?.warn?.('Brevess: translation notice unavailable', error?.name);
+            }
+        }
+        function paintNotice() {
             if (!notice) {
                 notice = document.createElement('section');
                 notice.className = 'sci-translation-notice';
@@ -612,7 +734,7 @@
                 });
                 const close = document.createElement('button');
                 close.type = 'button'; close.className = 'sci-translation-dismiss';
-                close.textContent = '收起提示'; close.title = '仅收起提示，保留译文和翻译进度';
+                close.textContent = '×'; close.title = '仅收起提示，保留译文和翻译进度';
                 close.setAttribute('aria-label', close.title);
                 close.addEventListener('click', dismissNotice);
                 const pauseButton = document.createElement('button');
@@ -631,9 +753,12 @@
                     void view.chrome.runtime.sendMessage({type:'BREVESS_OPEN_TRANSLATOR_SETUP', pageId})
                         .catch(() => update({error:'请刷新网页后重试。'}));
                 });
+                for (const button of [initialize, setup, pauseButton, retry, hide]) button.hidden = true;
                 notice.append(text, progress, initialize, setup, pauseButton, retry, hide, close);
-                document.body.appendChild(notice);
             }
+            const singleParagraph = state.mode === 'paragraph' && !state.enabled;
+            notice.dataset.scope = singleParagraph ? 'paragraph' : 'page';
+            notice.dataset.phase = state.phase;
             const messages = {
                 checking: '正在检查翻译引擎配置与可用性…',
                 'awaiting-user': '首次使用请点击“开启本地翻译”，浏览器会准备英中语言包。',
@@ -663,18 +788,19 @@
             button.hidden = state.phase !== 'awaiting-user';
             button.textContent = '开启本地翻译';
             const setup = notice.querySelector('.sci-translation-setup');
-            setup.hidden = !view.chrome?.runtime?.getURL?.('')?.startsWith('chrome-extension:') ||
-                !['BROWSER_SETUP_REQUIRED','NATIVE_PAIR_REJECTED','CAPABILITY_TIMEOUT','INITIALIZATION_FAILED','INITIALIZATION_TIMEOUT','USER_ACTIVATION_REQUIRED'].includes(state.errorCode);
+            setup.hidden = !['error','unavailable','partial'].includes(state.phase) ||
+                !['BROWSER_SETUP_REQUIRED','NATIVE_PAIR_REJECTED','CAPABILITY_TIMEOUT','INITIALIZATION_FAILED','INITIALIZATION_TIMEOUT','USER_ACTIVATION_REQUIRED'].includes(state.errorCode) ||
+                !supportsSetup();
             const pauseButton = notice.querySelector('.sci-translation-pause');
-            const singleParagraph = state.mode === 'paragraph' && !state.enabled;
-            pauseButton.hidden = !state.active || singleParagraph;
+            pauseButton.hidden = !state.active || (singleParagraph && !state.paused);
             pauseButton.textContent = state.paused ? '继续翻译' : '暂停翻译';
             const retry = notice.querySelector('.sci-translation-retry');
             retry.hidden = !state.active || !['error', 'partial'].includes(state.phase) || state.retrying > 0;
             retry.textContent = singleParagraph ? '重试翻译' : '继续未完成翻译';
             const hide = notice.querySelector('.sci-translation-hide');
-            hide.hidden = singleParagraph || !records.size;
+            hide.hidden = singleParagraph || !records.size || !state.enabled;
             hide.textContent = translationsHidden ? '显示译文' : '隐藏译文';
+            if (!notice.isConnected) document.body.appendChild(notice);
         }
         function providerState(value = {}) {
             if (value.phase === 'ready' && isReaderActive() && localProvider?.getState?.().phase === 'ready') readerWarmState = 'ready';
@@ -702,7 +828,7 @@
             update(patch);
         }
         const localProvider = suppliedProvider || view.BrevessLocalTranslator?.createProvider({
-            Translator: view.Translator, onState: providerState
+            Translator: view.Translator, onState: providerState, articleTerms
         });
         const provider = !suppliedProvider && translationBridge && view.BrevessLocalTranslator?.createTaskProvider
             ? view.BrevessLocalTranslator.createTaskProvider({ taskId: 'full_text_translation', localProvider,
@@ -819,6 +945,7 @@
                 editable(target) || isUi(target)) return;
             if (!hoveredCandidate(target) && !target.closest('.pdf-native-text-layer')) return;
             const preparation = new view.AbortController(); selectionPreparation = preparation;
+            ensureNavigationMonitor();
             // Retire this attempt, not a newer gesture's waiter. Cancellation or
             // failure must not exhaust cached-model preparation for the document.
             const settled = () => { if (selectionPreparation === preparation) selectionPreparation = null; };
@@ -839,6 +966,7 @@
             const cancel = () => task.controller.abort();
             signal?.addEventListener('abort', cancel, { once: true });
             selectionTasks.add(task);
+            ensureNavigationMonitor();
             const valid = () => !destroyed && !task.controller.signal.aborted &&
                 identity === documentIdentity(document.location.href);
             let rejectAbort;
@@ -942,6 +1070,7 @@
                         !record.element.isConnected || !record.anchor.isConnected || !sourceMatches(record) ||
                         typeof value?.translatedText !== 'string' || !value.translatedText.trim() ||
                         value.sourceStart !== 0 || !(value.sourceEnd > 0 && value.sourceEnd <= entry.text.length)) return;
+                    record.termRevision = value.termRevision;
                     remember(record, value.translatedText, value.sourceEnd);
                     paintTranslation(record, record.checkpoint?.translatedText || value.translatedText, { partial: value.sourceEnd < entry.text.length });
                 },
@@ -953,7 +1082,10 @@
                         if (record && current(record.epoch) && record.text === entry.text) finishParagraphTask(record.element, 'cancelled');
                         return;
                     }
-                    paintFailure(record, error);
+                    if (entry.status === 'save-failed') {
+                        // The translated paragraph is already visible. Report persistence once in the task UI.
+                        clearPending(record); clearFailure(record);
+                    } else paintFailure(record, error);
                     record.errorCode = error?.code || '';
                     if (!entry.recovering) finishParagraphTask(record.element, 'failed');
                     noticeDismissed = false;
@@ -1290,9 +1422,9 @@
             if (!ranges.length) return;
             const visibleSource = record.selectionSource || sourceSentenceVisible(ranges);
             let nativeVisible = false;
-            if (!visibleSource && view.__brevessPdfBilingualReading) {
-                const nativeRanges = view.__brevessPdfBilingualReading?.originalSentenceRanges?.(
-                    record.element, record.text, match.sourceStart, match.sourceEnd);
+            if (!record.selectionSource && view.__brevessPdfBilingualReading) {
+                const nativeRanges = sourceSpans.flatMap(span => view.__brevessPdfBilingualReading.originalSentenceRanges?.(
+                    record.element, record.text, span.start, span.end) || []);
                 nativeVisible = !!nativeRanges?.length && sourceSentenceVisible(nativeRanges);
                 if (nativeVisible) ranges.push(...nativeRanges);
             }
@@ -1360,7 +1492,7 @@
             if (!partial) clearPending(record);
             clearFailure(record);
             if (!record.translation?.isConnected) {
-                record.translation = document.createElement(record.pageBlock ? 'span' : 'div');
+                record.translation = document.createElement('span');
                 record.translation.className = 'sci-bilingual-translation';
                 record.translation.setAttribute('data-sci-plugin-ui', '');
                 record.translation.setAttribute('data-sci-translation', '');
@@ -1402,10 +1534,20 @@
             placeOutput(record, record.translation);
         }
         function placeOutput(record, output) {
-            // Preserve table columns, list numbering and the publisher's click targets.
-            if (record.pageBlock && record.anchor.matches('body,main,article,section,div,nav,header,footer,aside,li,td,th,caption,dt,dd,button,a,summary,label,legend,[role="button"],[role="listitem"]')) {
-                if (output.parentNode !== record.anchor) record.anchor.appendChild(output);
-            } else if (record.anchor.nextSibling !== output) record.anchor.after(output);
+            let slot = record.outputSlot;
+            if (!slot?.parent.isConnected || record.sourceParent !== record.anchor.parentNode ||
+                (slot.before && slot.before.parentNode !== slot.parent) || (slot.after && slot.after.parentNode !== slot.parent)) {
+                slot = record.outputSlot = sentenceApi?.translationSlot?.(record.anchor) || { parent: record.anchor };
+                record.sourceParent = record.anchor.parentNode;
+            }
+            if (output.parentNode === slot.parent) return;
+            let before = slot.before || null;
+            if (slot.after || slot.atStart) {
+                before = slot.atStart ? slot.parent.firstChild : slot.after.nextSibling;
+                // Two compact labels can share the same normal-flow insertion point.
+                while (before && (displaySources.get(before)?.compareDocumentPosition(record.element) & 4)) before = before.nextSibling;
+            }
+            slot.parent.insertBefore(output, before);
         }
         function clearFailure(record) {
             if (!record.failure) return;
@@ -1424,7 +1566,7 @@
             clearPending(record);
             if (!record.checkpoint) { record.translation?.remove(); record.translation = null; }
             if (!record.failure?.isConnected) {
-                record.failure = document.createElement(record.pageBlock ? 'span' : 'div');
+                record.failure = document.createElement('span');
                 record.failure.className = 'sci-bilingual-error';
                 record.failure.setAttribute('data-brevess-interface', '');
                 record.failure.setAttribute('data-sci-plugin-ui', '');
@@ -1486,7 +1628,7 @@
                 const ownsText = Array.from(element.childNodes).some(node => node.nodeType === 3
                     ? /[A-Za-z]/.test(node.nodeValue) : node.nodeType === 1 &&
                         !node.matches(PAGE_BOUNDARY) && /[A-Za-z]/.test(node.textContent));
-                return ownsText ? element : null;
+                return ownsText && !sentenceApi?.isReferenceLookupRow?.(element) ? element : null;
             }
             if (element.closest('header') && !element.closest(READING)) return null;
             if (element.closest('[hidden],[aria-hidden="true"]')) return null;
@@ -1516,12 +1658,16 @@
             // rest is being indexed. Final totals and remote requests need the full range.
             const collecting = !scope && (scans.size > 0 || scanTimer !== null);
             if (collecting && provider?.getState?.().mode !== 'local') return;
-            if (!collecting && (!scope || (!pageTask && [...records.keys()].some(id => !scope.has(id))))) {
+            // Restoring another paragraph's checkpoint does not select it for
+            // translation or resumption when the user presses Alt.
+            const entries = state.enabled ? [...records.values()]
+                : [...selectedSources].map(source => elements.get(source)).filter(Boolean);
+            if (!collecting && (!scope || (!pageTask && entries.some(record => !scope.has(record.id))))) {
                 if (!pageTask && state.enabled) pageTask = beginTask('全文翻译');
-                scope = new Map([...records.values()].map(record => [record.id, record.text]));
+                scope = new Map(entries.map(record => [record.id, record.text]));
                 update({ rangeFrozen: true, logicalOperationId: pageTask?.taskId || '', total: scope.size });
             }
-            controller?.setEntries([...records.values()].filter(record => !record.reused && (collecting || scope.has(record.id) || record.foreground)).map(record => ({
+            controller?.setEntries(entries.filter(record => !record.reused && (collecting || scope.has(record.id) || record.foreground)).map(record => ({
                 id: record.id, sourceKey: record.sourceKey, text: record.text, scientificContext: record.scientificContext, priority: record.priority, foreground: record.foreground,
                 automaticRecovery: state.enabled === true,
                 confirmedTranslation: record.checkpoint && (!record.checkpoint.partial || record.checkpoint.manuallyEdited) && record.persisted === false ? record.checkpoint.translatedText : undefined,
@@ -1574,6 +1720,7 @@
                 if (!cached.partial) finishParagraphTask(record.element, 'success');
             }
             records.set(record.id, record); elements.set(element, record); anchors.set(anchor, record);
+            ensureNavigationMonitor();
             if (scope && state.enabled && provider?.getState?.().mode === 'local') {
                 if (!pageTask) pageTask = beginTask('全文翻译');
                 scope.set(record.id, text);
@@ -1586,7 +1733,7 @@
             record.pending?.remove(); record.pending = null;
         }
         function paintPending(record) {
-            if ((record.priority > 0 && !record.foreground) || state.paused || record.pending?.isConnected || record.reused || !current(record.epoch) ||
+            if ((record.translation?.isConnected && !record.partial) || (record.priority > 0 && !record.foreground) || state.paused || record.pending?.isConnected || record.reused || !current(record.epoch) ||
                 ['awaiting-user', 'unavailable'].includes(state.phase)) return;
             const spinner = document.createElement('span');
             spinner.className = 'sci-bilingual-pending';
@@ -1597,7 +1744,8 @@
             spinner.setAttribute('aria-label', '正在本地翻译此段');
             spinner.setAttribute('title', '正在本地翻译此段');
             record.pending = spinner;
-            record.anchor.appendChild(spinner);
+            displaySources.set(spinner, record.element);
+            placeOutput(record, spinner);
         }
         function clearAllPending() { for (const record of records.values()) clearPending(record); }
         function pumpScan() {
@@ -1642,7 +1790,10 @@
                     forget(record);
                 }
             }
-            if (!state.enabled && selectedSources.size === 0) { stop(); return; }
+            if (!state.enabled && selectedSources.size === 0) {
+                stop({ preserveTranslations: !isPdfReader && records.size > 0 });
+                return;
+            }
             queuePublish();
         }
         function sourceMutations(mutations) {
@@ -1883,10 +2034,25 @@
             void operation.finally(() => { if (settingsResumption === operation) settingsResumption = null; });
             return operation;
         }
+        function captureDisplayedTranslations() {
+            const result = new Map();
+            for (const record of records.values()) {
+                const shown = record.translation;
+                if (!shown?.isConnected || shown.hidden || !record.element.isConnected || !sourceMatches(record) ||
+                    !record.lastPaintedText || record.lastPaintedDisplay !== shown.textContent) continue;
+                const entry = confirmedEntry(record);
+                if (!entry || entry.translatedText !== record.lastPaintedText) continue;
+                const pair = indexSentencePair(record, false);
+                const matches = pair && sentenceApi.hoverSentenceMatches(record.text.slice(0,entry.sourceEnd),
+                    shown.textContent, pair.matches, sentenceApi.citationPeriods(readSourceProjection(record.element,record.pageBlock)));
+                result.set(record.element, {entry, shown, pair, matches});
+            }
+            return result;
+        }
         function captureExportSnapshot(expectedIdentity) {
             const binding = captureBinding();
             if (!matchesIdentity(expectedIdentity, binding) || documentIdentity(document.location.href) !== url ||
-                JSON.stringify(checkpointApi?.stableBinding(binding) || { url }) !== controllerDocumentKey) {
+                controllerDocumentKey !== null && JSON.stringify(checkpointApi?.stableBinding(binding) || { url }) !== controllerDocumentKey) {
                 throw Object.assign(new Error('Translation export source changed.'), { code: 'TRANSLATION_EXPORT_IDENTITY_STALE' });
             }
             const translations = [], draftTranslations = [], capturedKeys = new Set();
@@ -2082,6 +2248,7 @@
             return getState();
         }
         async function activate(mode) {
+            if (!isPdfReader) clearOrphanDisplays(document);
             noticeDismissed = false;
             scope = null; resuming = false;
             if (isPdfReader) {
@@ -2163,6 +2330,12 @@
             checkNavigation();
             if (!sourceAnchor(source, true) || readSourceText(source).length < 3 || !/[A-Za-z]{2}/u.test(readSourceText(source))) return;
             const record = elements.get(source);
+            // A restored translation can be visible before a translation job starts.
+            if (!state.active && !isPdfReader && record?.translation?.isConnected &&
+                !record.translation.hidden && !record.partial && sourceMatches(record)) {
+                forget(record);
+                return;
+            }
             if (state.active && !state.enabled && provider?.getState?.().mode === 'local' &&
                 ['error','partial','awaiting-user'].includes(state.phase) && (!record?.translation || record.partial)) {
                 hiddenSources.delete(source);
@@ -2185,7 +2358,11 @@
                 if (record) forget(record);
                 // Retire a pending entry synchronously; late results cannot redisplay it.
                 publishEntries();
-                if (!state.enabled && selectedSources.size === 0) stop();
+                if (!state.enabled && selectedSources.size === 0) {
+                    // Closing the last shortcut paragraph must not remove
+                    // unrelated translations restored from this article.
+                    stop({ preserveTranslations: !isPdfReader && records.size > 0 });
+                }
                 return;
             }
             if (!state.active) { selectedSources.clear(); hiddenSources = new WeakSet(); }
@@ -2385,15 +2562,29 @@
         document.addEventListener?.('pointermove', rememberPoint, {capture:true,passive:true});
         document.addEventListener?.('pointerout', leaveDocument, true);
         document.addEventListener?.('keydown', onKeyDown, true);
-        document.addEventListener?.('keyup', onKeyUp, true);
+        // After extension reload a retired document listener may still see
+        // trusted Alt releases. Claim only a valid shortcut before that listener
+        // can cancel the event, without stopping propagation to the page.
+        view.addEventListener('keyup', onKeyUp, true);
         view.addEventListener('blur', leaveDocument);
         document.addEventListener?.('visibilitychange', clearSentencePair);
         document.addEventListener?.('scroll', dismissMovedPair, true);
         view.addEventListener?.('resize', dismissMovedPair);
         view.visualViewport?.addEventListener?.('resize', dismissMovedPair);
         view.visualViewport?.addEventListener?.('scroll', dismissMovedPair);
-        // SPA pushState has no DOM event; a cheap URL check also cancels quiet navigations.
-        const navigationTimer = view.setInterval(() => { if (state.active || records.size || selectionTasks.size || selectionPreparation) checkNavigation(); }, 500);
+        // Reader bindings can change without a URL change. Monitor only while
+        // there is a translation, selection or restored record to invalidate.
+        function ensureNavigationMonitor() {
+            if (navigationTimer !== null || destroyed) return;
+            navigationTimer = view.setInterval(() => {
+                if (state.active || records.size || selectionTasks.size || selectionPreparation) {
+                    checkNavigation();
+                    return;
+                }
+                view.clearInterval(navigationTimer);
+                navigationTimer = null;
+            }, 500);
+        }
         // A reopened document may display saved output without enabling translation.
         function restoreCurrentDocument() {
             if (destroyed || state.active || suppliedProvider || !translationBridge) return;
@@ -2405,6 +2596,7 @@
         }
         let preparedPdfGeneration;
         function cancelPendingPdfActivation() {
+            pdfDisplayHistory = null;
             if (pendingPdfActivation) stop();
         }
         function onPdfError(event) {
@@ -2454,7 +2646,7 @@
             document.removeEventListener?.('pointermove', rememberPoint, true);
             document.removeEventListener?.('pointerout', leaveDocument, true);
             document.removeEventListener?.('keydown', onKeyDown, true);
-            document.removeEventListener?.('keyup', onKeyUp, true);
+            view.removeEventListener('keyup', onKeyUp, true);
             view.removeEventListener('blur', leaveDocument);
             document.removeEventListener?.('visibilitychange', clearSentencePair);
             document.removeEventListener?.('scroll', dismissMovedPair, true);
@@ -2463,13 +2655,14 @@
             view.visualViewport?.removeEventListener?.('scroll', dismissMovedPair);
             if (hoverFrame) view.cancelAnimationFrame(hoverFrame);
         }
-        return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations, editSavedTranslation,
-            validateTranslationContext,
+        return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureDisplayedTranslations, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations, editSavedTranslation,
+            clearSavedTranslations: () => stop(),
+            validateTranslationContext, restorePdfSection,
             captureDocumentBinding: captureBinding, sourceKeyForElement: checkpointApi?.sourceKey,
             captureTranslationSourceMap: () => new Map([...knownSources].filter(([sourceKey, source]) => source.element.isConnected &&
                 checkpointApi?.sourceKey(source.element) === sourceKey && sourceMatches(source))
                 .map(([sourceKey, source]) => [source.element, sourceKey])),
             translateSelection, preloadForReader, linkSelectionTranslation, sourceRangeForTranslation, prepareSelection, releaseSelectionPreparation, destroy };
     }
-    return { createPageTranslator, readSourceText, localTranslationErrorMessage, localProgressStep, localProgressClock };
+    return { createPageTranslator, readSourceText, readSourceProjection, localTranslationErrorMessage, localProgressStep, localProgressClock };
 });

@@ -35,6 +35,22 @@
       return url.origin + url.pathname;
     } catch { return ''; }
   }
+  function citationLink(node, raw) {
+    if (globalThis.BrevessTranslationSource?.isReferenceLookupRow?.(node)) {
+      const url = new URL(raw);
+      const pmid = url.searchParams.get('list_uids');
+      if (url.hostname === 'www.ncbi.nlm.nih.gov' && url.pathname === '/entrez/query.fcgi' &&
+          url.searchParams.get('db')?.toLowerCase() === 'pubmed' && /^\d{1,9}$/.test(pmid || '')) {
+        return 'https://pubmed.ncbi.nlm.nih.gov/' + pmid + '/';
+      }
+      const doi = url.searchParams.get('doi');
+      if (url.hostname === 'scholar.google.com' && url.pathname === '/scholar_lookup' &&
+          /^10\.\d{4,9}\/[a-z0-9._();:/-]{1,180}$/i.test(doi || '')) {
+        return 'https://scholar.google.com/scholar_lookup?doi=' + encodeURIComponent(doi);
+      }
+    }
+    return publicUrl(raw);
+  }
   function safeDataUrl(value, kind) {
     const type = kind === 'font' ? '(?:font\/(?:woff2?|ttf|otf)|application\/(?:font-woff|x-font-woff|vnd.ms-fontobject|x-font-ttf|x-font-opentype))' : 'image\/(?:avif|gif|jpe?g|png|webp|bmp|tiff?)';
     return new RegExp(`^data:${type};base64,[a-z0-9+/]+={0,2}$`, 'i').test(String(value || ''));
@@ -148,6 +164,56 @@
     });
   }
 
+  function copyTranslationText(node, output, textCopies) {
+    if (node.nodeType === 3) {
+      const copy = output.createTextNode(node.data);
+      textCopies.set(node,copy);
+      return copy;
+    }
+    const copy = output.createElement(['sub','sup'].includes(tagOf(node)) ? tagOf(node) : 'span');
+    if (node.style?.color) copy.style.color = node.style.color;
+    for (const child of node.childNodes) if (child.nodeType === 1 || child.nodeType === 3)
+      copy.appendChild(copyTranslationText(child, output, textCopies));
+    return copy;
+  }
+  function bindOfflineSentences(output, live, copies, translated, group, rules) {
+    if (!live.pair || !live.matches?.length) return;
+    const cuts = new Map(), groupIds = new Map();
+    function mark(node,start,end,cls) {
+      const copy = copies.get(node);
+      if (!copy || start >= end) return;
+      if (!cuts.has(copy)) cuts.set(copy,[]);
+      cuts.get(copy).push({start,end,cls});
+    }
+    for (const match of live.matches) {
+      const key = match.sourceStart + '-' + match.sourceEnd;
+      let id = groupIds.get(key);
+      if (!id) {
+        id = group + '-' + (groupIds.size + 1);
+        groupIds.set(key,id);
+        const ranges = globalThis.BrevessTranslationSource.sourceRanges(live.shown.ownerDocument,live.pair.segments,match.sourceStart,match.sourceEnd);
+        for (const range of ranges) mark(range.startContainer,range.startOffset,range.endOffset,'bv-source-'+id);
+        rules.push('.'+group+':has(.bv-trans-'+id+':hover) :is(.bv-source-'+id+',.bv-trans-'+id+'){background-color:var(--bv-offline-pair,#ffe29a)!important;color:var(--bv-offline-ink,#282114)!important;text-decoration:underline #a66e21}');
+      }
+      for (const [node, offset] of live.pair.nodes) {
+        if (offset >= match.end) break;
+        if (offset+node.length > match.start) mark(node,Math.max(0,match.start-offset),Math.min(node.length,match.end-offset),'bv-trans-'+id);
+      }
+    }
+    for (const [node, spans] of cuts) {
+      const original = node.data, fragment = output.createDocumentFragment();
+      let end = 0;
+      for (const span of spans.sort((a,b)=>a.start-b.start)) {
+        if (span.start < end) continue;
+        if (span.start > end) fragment.append(original.slice(end,span.start));
+        const part = output.createElement('span');
+        part.className = span.cls; part.textContent = original.slice(span.start,span.end);
+        fragment.append(part); end = span.end;
+      }
+      fragment.append(original.slice(end)); node.replaceWith(fragment);
+    }
+    translated.parentElement.classList.add(group);
+  }
   function translationSourceText(node, options) {
     if (typeof options.readTranslationSourceText === 'function') return options.readTranslationSourceText(node);
     if (globalThis.BrevessTranslationSource?.readSourceText) return globalThis.BrevessTranslationSource.readSourceText(node, { allowHiddenRoot: node?.matches?.('.full-view-snippet') === true });
@@ -199,7 +265,17 @@
         options.exportSnapshot.documentBinding?.documentHash !== options.expectedDocumentBinding.documentHash) {
       throw fail('EXPORT_TRANSLATION_IDENTITY_INVALID', 'Translation snapshot document hash changed.');
     }
+    const displayedByKey = new Map(), displayedKeys = new WeakMap(), outputPositions = new Map();
     const translationByKey = new Map(translations.map(entry => [entry.sourceKey, entry]));
+    for (const [element, record] of options.displayedTranslations || []) {
+      if (element.ownerDocument !== source || options.translationSourceByElement?.get(element) !== record.entry.sourceKey) continue;
+      translationByKey.set(record.entry.sourceKey, record.entry);
+      displayedByKey.set(record.entry.sourceKey, record);
+      displayedKeys.set(record.shown, record.entry.sourceKey);
+    }
+    const translationCopies = new WeakMap(), pairRules = [];
+    const hasStoredOnly = displayedByKey.size < translationByKey.size;
+    capture.pairRules = pairRules;
     const translatedClones = new Map(); const noteAnchors = new Map();
     const copiedIds = new Set(); const svgReferences = new Set();
     const generatedIds = new Set();
@@ -282,7 +358,7 @@
           if (SVG_ATTRS.has(name)) { const reference = decodeCss(value).match(/^url\(\s*['"]?#([a-z0-9_.:-]+)['"]?\s*\)$/i); if (reference) svgReferences.add(reference[1]); }
         } else if ((name === 'href' || name === 'xlink:href') && ['a', 'area', 'use', 'mpath', 'textpath'].includes(tag)) {
           if (/^#[^\s]*$/.test(value)) { clone.setAttribute(attribute.name, value); if (tag !== 'a' && tag !== 'area') svgReferences.add(value.slice(1)); }
-          else if (['a', 'area'].includes(tag)) { const url = remoteUrl(value, capture.baseUrl); if (url) { clone.setAttribute(attribute.name, publicUrl(url)); clone.setAttribute('rel', 'noopener noreferrer'); } }
+          else if (['a', 'area'].includes(tag)) { const url = remoteUrl(value, capture.baseUrl); if (url) { clone.setAttribute(attribute.name, citationLink(live,url)); clone.setAttribute('rel', 'noopener noreferrer'); } }
           else if (value) warn(capture.report, 'An external SVG definition could not be embedded; its referenced graphic may be incomplete.');
         } else if (name === 'cite' && ['q', 'blockquote'].includes(tag)) {
           const url = remoteUrl(value, capture.baseUrl); if (url) clone.setAttribute(name, publicUrl(url));
@@ -361,23 +437,37 @@
     };
     const cloneTree = live => {
       if (++nodeCount > LIMITS.maxNodes) throw fail('EXPORT_SNAPSHOT_TOO_MANY_NODES', 'Article DOM exceeds the snapshot limit.');
-      if (live.nodeType === 3) return output.createTextNode(live.nodeValue || '');
+      if (live.nodeType === 3) {
+        const copy = output.createTextNode(live.nodeValue || '');
+        if (translationByKey.size) translationCopies.set(live,copy);
+        return copy;
+      }
       if (live.nodeType !== 1) return null;
+      if (displayedKeys.has(live)) {
+        const position = output.createTextNode('');
+        outputPositions.set(displayedKeys.get(live), position);
+        return position;
+      }
       if (excluded(live)) { if (['canvas', 'iframe', 'object', 'embed'].includes(tagOf(live))) warn(capture.report, 'Some active or canvas content could not be exported as inert source DOM.'); return null; }
       const node = live.namespaceURI && live.namespaceURI !== 'http://www.w3.org/1999/xhtml'
         ? output.createElementNS(live.namespaceURI, live.localName || tagOf(live)) : output.createElement(tagOf(live));
       cleanAttributes(live, node);
       const paragraphId = options.paragraphElements?.get(live);
       if (paragraphId) node.setAttribute('data-brevess-paragraph', paragraphId);
+      if (hasStoredOnly) translationCopies.set(live,node);
       const sectionId = options.sectionElements?.get(live);
       if (sectionId) node.setAttribute('data-brevess-section', sectionId);
       if (live.shadowRoot) warn(capture.report, 'Shadow DOM content is not included in this snapshot.');
       for (const child of Array.from(live.childNodes || [])) { const copy = cloneTree(child); if (copy) node.appendChild(copy); }
       const sourceKey = options.translationSourceByElement?.get?.(live);
       const translation = translationByKey.get(sourceKey);
-      if (translation && translationSourceText(live, options) === translation.sourceText) {
+      if (translation && globalThis.BrevessTranslationSource?.isReferenceLookupRow?.(live)) {
+        translationByKey.delete(sourceKey);
+      } else if (translation && (options.displayedTranslations?.has(live) ||
+        translationSourceText(live, options) === translation.sourceText ||
+        globalThis.BrevessBilingualTranslationContent?.readSourceProjection?.(live,true).text === translation.sourceText)) {
         if (translatedClones.has(sourceKey)) throw fail('EXPORT_TRANSLATION_ANCHOR_AMBIGUOUS', 'A translation source has multiple DOM anchors.');
-        translatedClones.set(sourceKey, node);
+        translatedClones.set(sourceKey, {source:live, node});
       }
       return node;
     };
@@ -510,15 +600,35 @@
         options.exportSnapshot.status === 'partial' || translations.some(entry => entry.partial) ? 'partial' : translations.length ? 'complete' : 'pending';
       appendix.appendChild(textElement('p', text(capture.report.translationStatus === 'complete' ? '已确认译文已保留。' : '翻译尚未全部完成；仅保留已确认内容，未译部分仍为原文。')));
     }
-    for (const [index, entry] of translations.entries()) {
+    for (const [index, entry] of [...translationByKey.values()].entries()) {
       const target = translatedClones.get(entry.sourceKey);
-      const translated = output.createElement('div');
+      // A DIV inside a paragraph closes it when the offline HTML is parsed again.
+      const translated = output.createElement('span');
+      translated.className = 'bv-offline-translation';
       translated.setAttribute('lang', entry.targetLanguage);
-      translated.setAttribute('style', 'display:block!important;visibility:visible!important;color:#333!important;background:#f6f8fa!important;padding:.5em!important;white-space:pre-wrap!important');
-      translated.appendChild(textElement('small', text(entry.partial ? '译文（部分完成）' : '译文')));
-      translated.appendChild(textElement('p', entry.translatedText));
-      if (target?.parentNode) {
-        target.parentNode.insertBefore(translated, target.nextSibling);
+      const live = displayedByKey.get(entry.sourceKey);
+      if (live) {
+        translated.setAttribute('dir','auto');
+        const style = source.defaultView.getComputedStyle(live.shown);
+        for (const property of ['display','box-sizing','contain','min-inline-size','max-inline-size','margin','padding','border','border-inline-start','background-color','color','font-family','font-size','font-weight','line-height','white-space','overflow-wrap','text-align','text-indent'])
+          translated.style.setProperty(property,style.getPropertyValue(property));
+        for (const child of live.shown.childNodes) translated.appendChild(copyTranslationText(child,output,translationCopies));
+      } else {
+        translated.setAttribute('style', 'display:block;box-sizing:border-box;contain:inline-size;max-inline-size:100%;text-indent:0;overflow-wrap:anywhere;border-inline-start:2px solid #d1d5db;padding-inline-start:.75em;margin:.35em 0 1.1em;white-space:pre-wrap');
+        translated.textContent = entry.translatedText;
+      }
+      if (target?.node.parentNode) {
+        const position = outputPositions.get(entry.sourceKey);
+        if (position?.parentNode) {
+          position.parentNode.replaceChild(translated,position);
+        } else {
+          const slot = globalThis.BrevessTranslationSource?.translationSlot?.(target.source);
+          const parent = translationCopies.get(slot?.after)?.parentNode || translationCopies.get(slot?.parent) || target.node;
+          let next = slot?.atStart ? slot.parent.firstChild : slot?.after ? slot.after.nextSibling : slot?.before;
+          while (next && translationCopies.get(next)?.parentNode !== parent) next = next.nextSibling;
+          parent.insertBefore(translated,translationCopies.get(next) || null);
+        }
+        if (live) bindOfflineSentences(output,live,translationCopies,translated,'bv-pair-'+index,pairRules);
         capture.report.preservedTranslations++;
       } else {
         appendix.appendChild(textElement('h3', message`译文 ${index + 1}（原文位置未匹配）`));
@@ -564,7 +674,11 @@
     if (hasNoteLinks) capture.stylesheets.push({ text: 'a.brevess-static-note-link:focus{outline:2px solid currentColor!important;outline-offset:2px!important}', baseUrl: capture.baseUrl, media: '' });
     if (annotationList.some(item => String(item.note || '').trim() && !annotatedIds.has(String(item.id || item.annotationId || '')))) warn(capture.report, 'Some manual notes have no matching highlight in the captured article.');
     capture.report.layoutScope = 'article-with-inert-sibling-slots';
-    if (capture.layoutSlots.size) warn(capture.report, 'Non-article regions are empty layout slots; layouts depending on their intrinsic content or interactive state may differ.');
+    capture.report.inertLayoutSlots = capture.layoutSlots.size;
+    if (capture.report.inertLayoutSlots) {
+      capture.report.layoutNotice = 'Non-article regions are empty layout slots; layouts depending on their intrinsic content or interactive state may differ.';
+      warn(capture.report, capture.report.layoutNotice);
+    }
     return capture;
   }
 
@@ -901,6 +1015,11 @@
     const csp = output.createElement('meta'); csp.setAttribute('http-equiv', 'Content-Security-Policy'); csp.setAttribute('content', CSP); output.head.appendChild(csp);
     const title = output.createElement('title'); title.textContent = String(capture.options.title || capture.options.document.title || 'Article'); output.head.appendChild(title);
     for (const sheet of bundle.stylesheets) { const node = output.createElement('style'); if (sheet.media) node.setAttribute('media', sheet.media); node.textContent = sheet.text; output.head.appendChild(node); }
+    if (capture.pairRules?.length) {
+      const style = output.createElement('style');
+      style.textContent = capture.pairRules.join('\n') + '\n@media(prefers-color-scheme:dark){.bv-offline-translation,body{--bv-offline-pair:#665329;--bv-offline-ink:#fff3cf}}';
+      output.head.appendChild(style);
+    }
     for (const entry of bundle.inlineStyles) {
       // Keep frozen state outside the publisher text during sanitization. Drop
       // an unclosed trailing declaration before appending final !important
@@ -951,7 +1070,15 @@
     try {
       const marker = /name=["']brevess-offline-snapshot["']\s+content=["']([^"']+)["']/i.exec(previousHtml);
       const previous = JSON.parse(decodeURIComponent(marker?.[1] || ''));
-      if (previous.complete !== false || previous.documentHash !== next.documentHash) return false;
+      if (previous.complete !== false) return false;
+      if (previous.documentHash !== next.documentHash) {
+        // A publisher or extraction update can change the paragraph revision under the same saved paper.
+        // The reader binds the HTML to the newly saved structure, so compare fidelity within that workspace.
+        const samePaper = /^workspace:[a-f0-9]{64}$/.test(next.workspaceId || '') &&
+          previous.workspaceId === next.workspaceId && Number.isSafeInteger(next.workspaceGeneration) &&
+          next.workspaceGeneration > 0 && previous.workspaceGeneration === next.workspaceGeneration;
+        if (!samePaper || !previous.documentHash || !next.documentHash) return false;
+      }
       // A newer partial capture may improve an older partial capture, but must
       // never replace a complete copy or introduce another missing resource.
       const key = row => JSON.stringify([row.kind, row.url, row.reason]);

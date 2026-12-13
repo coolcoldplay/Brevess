@@ -48,6 +48,7 @@
       sample.style.color=hex;inkNames.set(hex,name);inkNames.set(sample.style.color,name);
     }
     let rich=options.initialPreview!==false,range=null,composing=false,writing=false,destroyed=false,last='',lastRenderedMarkdown='';
+    let pendingEdit = false;
     const listeners=[];const on=(e,t,f,o)=>{e.addEventListener(t,f,o);listeners.push(()=>e.removeEventListener(t,f,o));};
     const element=doc.createElement('div');element.className='literature-note-editor';element.dataset.brevessInterface='';
     const toolbar=doc.createElement('div');toolbar.className='literature-note-editor-toolbar';toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label',translate('笔记格式工具'));
@@ -73,10 +74,12 @@
         delete img.dataset.notePendingImage;
       }
       const next=markdown(surface);
-      if(next===lastRenderedMarkdown)return true;
+      pendingEdit = next !== lastRenderedMarkdown;
+      if (!pendingEdit) return true;
       if(next.length>12000 || api.parseLiteratureNoteMarkdown(next).error){status.textContent='内容或格式超出笔记限制，请撤销本次修改。';return false;}
       writing=true;const ok=sourceEditor.replaceRange(next,0,textarea.value.length);writing=false;
       if(!ok){status.textContent='未能保存修改，请撤销后重试。';return false;}
+      pendingEdit = false;
       last=sourceEditor.canonicalValue();decorate();lastRenderedMarkdown=markdown(surface);status.textContent='';return true;
     }
     function refresh(){if(destroyed)return;textarea.hidden=rich;surface.hidden=!rich;element.dataset.previewing=String(rich);surface.contentEditable=String(!textarea.disabled&&!textarea.readOnly);if(rich&&!writing&&last!==sourceEditor.canonicalValue())draw();}
@@ -124,8 +127,9 @@
     insertButton(insertGroup, 'citation', '插入原文引文');
     insertButton(insertGroup, 'image', '插入图片');
     insertButton(insertGroup, 'table', '插入表格');
-    const clearGroup = group('清空');
+    const clearGroup = group('字段操作');
     clearGroup.classList.add('is-clear');
+    insertButton(clearGroup, 'save', '保存此字段');
     insertButton(clearGroup, 'clear', '清空此字段');
     const tableTools = api.attachLiteratureNoteTableTools({surface, on, restore, commit, canEdit, translate, announce});
 
@@ -235,6 +239,11 @@
     });
     on(surface, 'keydown', event => {
       const chip = event.target.closest('[data-note-citation-chip]');
+      if (chip && !event.isComposing && ['Enter', ' '].includes(event.key)) {
+        event.preventDefault();
+        if (!event.repeat) chip.click();
+        return;
+      }
       if (chip && ['Backspace','Delete'].includes(event.key) && canEdit()) {
         event.preventDefault();
         removeCitation(chip);
@@ -245,8 +254,15 @@
     on(surface, 'compositionend', () => { composing = false; commit(); capture(); });
     on(doc, 'selectionchange', capture);
     const activate = event => {
-      element.dataset.active = String(element.contains(event.target) || event.target === textarea);
+      // Revealing or collapsing a formatting bar between pointerdown and click
+      // moves the citation out from under the pointer, including in another field.
+      if (event.target.closest?.('[data-note-source-id]')) return;
+      const active = String(element.contains(event.target) || event.target === textarea);
+      if (element.dataset.active !== active) element.dataset.active = active;
     };
+    on(surface, 'mousedown', event => {
+      if (event.button === 0 && event.target.closest?.('[data-note-source-id]')) event.preventDefault();
+    });
     on(doc, 'focusin', activate);
     on(doc, 'pointerdown', activate, true);
     on(surface,'paste',e=>{if([...e.clipboardData.items].some(i=>i.kind==='file'&&i.type.startsWith('image/')))return;e.preventDefault();restore();doc.execCommand('insertText',false,e.clipboardData.getData('text/plain'));commit();});
@@ -255,7 +271,18 @@
     const observer=new MutationObserver(refresh);observer.observe(textarea,{attributes:true,attributeFilter:['disabled','readonly']});
     refresh();if(rich)draw();
     return {element,surface,refresh,capture,insert,commit,announce,removeCitation,get composing(){return composing;},get rich(){return rich;},bookmark(){capture();return range?.cloneRange();},focus(){rich?restore():textarea.focus({preventScroll:true});},canSetPreview:()=>!composing,
-      setPreview(next){if(composing||rich&&!commit())return false;if (rich !== Boolean(next)) textarea.dispatchEvent(new Event('brevess-note-view-change'));
-        tableTools.clear();rich=Boolean(next);refresh();if(rich)draw();return true;},destroy(){destroyed=true;textarea.dispatchEvent(new Event('brevess-note-view-change'));tableTools.clear();observer.disconnect();listeners.forEach(f=>f());element.remove();textarea.hidden=false;}};
+      setPreview(next) {
+        if (composing) return false;
+        // Inputs and editor commands commit their own changes. A presentation
+        // refresh can redecorate citations without any change to the saved note.
+        if (rich === Boolean(next)) { refresh(); return true; }
+        if (rich && pendingEdit && !commit()) return false;
+        textarea.dispatchEvent(new Event('brevess-note-view-change'));
+        tableTools.clear();
+        rich = Boolean(next);
+        refresh();
+        if (rich) draw();
+        return true;
+      },destroy(){destroyed=true;textarea.dispatchEvent(new Event('brevess-note-view-change'));tableTools.clear();observer.disconnect();listeners.forEach(f=>f());element.remove();textarea.hidden=false;}};
   };
 })();

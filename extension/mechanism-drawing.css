@@ -207,3 +207,7 @@
 .md-heading-tools button[aria-pressed=true] { background:var(--bv-selected, #222);color:var(--bv-on-selected, white); }
 .md-header-actions { margin-left:auto; }
 .md-canvas-tools [data-action=undo],.md-canvas-tools [data-action=redo] { font-size:11px; }
+
+.md-studio-shell{position:fixed;z-index:2147483645;inset:0;background:var(--bv-surface,#fff);overflow:hidden}
+.md-studio-shell[hidden]{display:none}.md-studio-shell iframe{display:block;border:0;width:100%;height:100%}
+.md-studio-return{position:fixed;bottom:16px;left:16px;z-index:2147483647;padding:5px 12px}

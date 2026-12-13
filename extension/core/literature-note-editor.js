@@ -38,6 +38,7 @@
         columnLeft: 'M13 3h7v18h-7zM3 12h6M6 9v6',
         columnRight: 'M4 3h7v18H4zM15 12h6M18 9v6',
         columnDelete: 'M4 3h6v18H4zM14 12h7',
+        save: 'M4 3h12l5 5v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 3v6h8V3M7 21v-8h10v8',
         clear: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
         preview: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
         edit: 'M14 5l5 5M3 21l5-1L21 7a2 2 0 0 0-5-5L3 15v6Z'
@@ -195,7 +196,8 @@
     on(toggle, 'click', () => setPreview(!previewing, { focus: true }));
     if (showToggle) toolbar.appendChild(toggle);
     if (fieldAction) for (const [action, label] of [
-      ['citation','插入原文引文'], ['image','插入图片'], ['table','插入 Markdown 表格'], ['clear','清空此字段']
+      ['citation','插入原文引文'], ['image','插入图片'], ['table','插入 Markdown 表格'],
+      ['save','保存此字段'], ['clear','清空此字段']
     ]) {
       const button = make('button','literature-note-editor-action');
       button.type = 'button'; button.dataset.noteFormatAction = action;

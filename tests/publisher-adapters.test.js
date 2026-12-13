@@ -21,6 +21,10 @@ test('selects the confirmed publisher family by hostname', () => {
     ['journals.plos.org', 'plos'],
     ['www.frontiersin.org', 'frontiers'],
     ['www.mdpi.com', 'mdpi'],
+    ['acp.copernicus.org', 'copernicus'],
+    ['www.thno.org', 'ivyspring'],
+    ['iopscience.iop.org', 'iop'],
+    ['peerj.com', 'peerj'],
     ['pubs.acs.org', 'acs'],
     ['pubs.rsc.org', 'rsc'],
     ['www.science.org', 'aaas'],
@@ -42,7 +46,7 @@ test('selects the confirmed publisher family by hostname', () => {
 });
 
 test('defines immutable bounded structural contracts for every adapter', () => {
-  assert.equal(PUBLISHER_ADAPTER_VERSION, '3');
+  assert.equal(PUBLISHER_ADAPTER_VERSION, '5');
   assert.ok(PUBLISHER_ADAPTERS.length >= 16);
   for (const adapter of PUBLISHER_ADAPTERS) {
     assert.ok(Object.isFrozen(adapter), adapter.id);

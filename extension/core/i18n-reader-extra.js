@@ -849,6 +849,14 @@ const pairs=[
     ]
   ],
   [
+    "已完成 {0} 个导航标题翻译。本机翻译用时 {1} 毫秒，等待保存确认 {2} 毫秒。",
+    "Translated {0} navigation titles locally in {1} ms. Save confirmation took another {2} ms."
+  ],
+  [
+    "标题已处理，正在确认保存",
+    "Titles processed. Confirming save…"
+  ],
+  [
     "已完成 {0} 个导航标题翻译。",
     "Translated {0} navigation titles."
   ],

@@ -32,6 +32,8 @@
     result.id = String(article.id||'');
     result.title = t.sanitizeString(article.title, 4000);
     result.journal = t.sanitizeString(article.journal, 500);
+    Object.assign(result, m.radarIssns(article.issns),
+      m.radarCitation(article.citation?.count,article.citation?.provider,article.citation?.at));
     result.doi = t.sanitizeString(article.doi, 500);
     result.url = t.sanitizeString(article.url, 2000);
     result.authors = (Array.isArray(article.authors) ? article.authors : [])

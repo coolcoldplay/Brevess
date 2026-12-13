@@ -156,6 +156,47 @@
     return value ? { value, hadControl } : null;
   }
 
+  // A PDF rotation flag describes the page, not necessarily the text. Measure
+  // the actual baseline after both transforms. Only use full, ordered lines
+  // from a single sideways column. Never rotate native focus rectangles.
+  function sidewaysParagraphBreaks(accepted, metrics) {
+    if (accepted.length < 6) return null;
+    const [a, b, c, d] = metrics.transform;
+    let direction, margin, thickness, previous;
+    const advances = [];
+    for (const { item, value, geometry } of accepted) {
+      const r = geometry.rect;
+      if (!r || item.dir === 'ttb' || value.length < 8 ||
+          r.bottom - r.top < (r.right - r.left) * 5) return null;
+      const [x, y, u, v] = item.transform;
+      const baseline = b * x + d * y, up = a * u + c * v;
+      if (Math.abs(a * x + c * y) > 1e-5 || Math.abs(b * u + d * v) > 1e-5 ||
+          !(baseline * up > 0)) return null;
+      const sign = Math.sign(baseline);
+      const start = sign > 0 ? r.top : r.bottom;
+      const position = sign > 0 ? -r.right : r.left;
+      if (previous === undefined) {
+        direction = sign;
+        margin = start;
+        thickness = r.right - r.left;
+      } else {
+        const advance = position - previous;
+        if (direction !== sign || Math.abs(start - margin) > thickness ||
+            Math.abs(r.right - r.left - thickness) > thickness * 0.2 || advance < thickness * 0.85) return null;
+        advances.push(advance);
+      }
+      previous = position;
+    }
+    const normal = [...advances].sort((x, y) => x - y)[Math.floor(advances.length / 2)];
+    if (normal > thickness * 2.1 ||
+        advances.filter(step => Math.abs(step - normal) < thickness * 0.25).length < advances.length * 0.55) return null;
+    const breaks = new Set();
+    for (let i = 0; i < advances.length; i++) {
+      if (advances[i] > Math.max(normal * 1.65, thickness * 2.1)) breaks.add(i + 1);
+    }
+    return breaks;
+  }
+
   function createCanonicalPdfPageRecord(input = {}) {
     const documentHash = strictDocumentHash(input.documentHash);
     const documentGeneration = positiveInteger(input.documentGeneration,
@@ -202,20 +243,23 @@
         if (typeof item?.str === 'string') droppedItemCount += 1;
         continue;
       }
-      accepted.push({ item, sourceOrder, ...canonical });
+      const geometry = canonical.hadControl
+        ? { reason: 'control-character' } : pdfTextItemRect(item, metrics);
+      accepted.push({ item, sourceOrder, ...canonical, geometry });
     }
+    const breaks = sidewaysParagraphBreaks(accepted, metrics);
     let pageText = '';
     const spans = accepted.map((entry, index) => {
       const start = pageText.length;
       pageText += entry.value;
       const end = pageText.length;
       if (index < accepted.length - 1) pageText += entry.item.hasEOL ? '\n' : ' ';
-      const geometry = entry.hadControl
-        ? { reason: 'control-character' } : pdfTextItemRect(entry.item, metrics);
+      const { geometry } = entry;
       const positioned = Boolean(geometry.rect);
       return Object.freeze({
         text: entry.value, start, end, rawStart: start, rawEnd: end,
         sourceOrder: entry.sourceOrder, readingOrder: index,
+        ...(breaks?.has(index) ? { physicalBreakBefore: true } : {}),
         fontSize: Math.abs(Number(entry.item.height)) ||
           Math.hypot(Number(entry.item.transform?.[2]) || 0,
             Number(entry.item.transform?.[3]) || 0),
@@ -248,6 +292,7 @@
         text: span.text, start: span.start, end: span.end,
         rawStart: span.rawStart, rawEnd: span.rawEnd,
         sourceOrder: span.sourceOrder, readingOrder: span.readingOrder,
+        ...(span.physicalBreakBefore ? { physicalBreakBefore: true } : {}),
         fontSize: span.fontSize, fontName: span.fontName, bold: span.bold,
         geometryStatus: span.geometryStatus, geometryPrecision: span.geometryPrecision,
         fallbackReason: span.fallbackReason || null, rect: span.rect || null

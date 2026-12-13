@@ -1,12 +1,12 @@
 const vm = require('node:vm');
 
-const REVISION_MARKER =
-  'document.documentElement.dataset.sciLlmContentRevision';
 const MAX_REVISION_STATEMENT_LENGTH = 512;
 
 function extractContentRevisionAssignment(source) {
   const script = String(source);
-  const markerIndex = script.indexOf(REVISION_MARKER);
+  // The receiver first reads the previous marker to retire the old UI.
+  // Execute only the actual assignment, never that earlier read.
+  const markerIndex = script.search(/^\s*document\.documentElement\.dataset\.sciLlmContentRevision\s*=(?!=)/mu);
   if (markerIndex < 0) throw new Error('CONTENT_REVISION_ASSIGNMENT_MISSING');
   const statementStart = script.lastIndexOf('\n', markerIndex - 1) + 1;
   const statementEnd = script.indexOf(';', markerIndex);

@@ -546,12 +546,20 @@ test('normalizes offline snapshots, literature templates, remembered template, a
 
 test('Panel heading fields use the approved defaults and return fresh copies', () => {
   const expected = {
-    evidenceType: true,
     purpose: false,
+    evidenceType: true,
+    phenotypeName: false,
     experimentalMethods: true,
-    statisticalMethods: true,
+    design: false,
     comparison: false,
-    directObservation: false
+    statisticalMethods: true,
+    directObservation: false,
+    localInference: false,
+    note: false,
+    contribution: false,
+    methodSource: false,
+    observationSource: false,
+    inputBasis: false
   };
   const first = createDefaultSettings();
   const second = createDefaultSettings();
@@ -576,6 +584,7 @@ test('strictly normalizes Panel heading fields and drops unknown keys', () => {
   const normalized = normalizeFigurePanelHeaderFields(source);
 
   assert.deepEqual(normalized, {
+    ...DEFAULT_FIGURE_PANEL_HEADER_FIELDS,
     evidenceType: false,
     purpose: true,
     experimentalMethods: true,
@@ -600,6 +609,7 @@ test('merge and save normalize Panel heading fields without aliasing storage inp
   const storedFields = { purpose: true, evidenceType: false, unknown: true };
   const merged = mergeSettings({ version: 5, figurePanelHeaderFields: storedFields });
   assert.deepEqual(merged.figurePanelHeaderFields, {
+    ...DEFAULT_FIGURE_PANEL_HEADER_FIELDS,
     evidenceType: false,
     purpose: true,
     experimentalMethods: true,
@@ -617,6 +627,7 @@ test('merge and save normalize Panel heading fields without aliasing storage inp
     figurePanelHeaderFields: { comparison: true, directObservation: true }
   });
   assert.deepEqual(saved.figurePanelHeaderFields, {
+    ...DEFAULT_FIGURE_PANEL_HEADER_FIELDS,
     evidenceType: true,
     purpose: false,
     experimentalMethods: true,
@@ -1423,4 +1434,21 @@ test('defensively normalizes malformed overrides and preserves unknown saved fie
   assert.deepEqual(merged.categoryOverrides, {});
   assert.deepEqual(merged.customCategories[0].future, { keep: true });
   assert.deepEqual(merged.futureSettings, { nested: { keep: true } });
+});
+
+test('reader extraction isolates field names, defaults, limits and scopes from other task policies', () => {
+  const api = require('../extension/core/settings-store.js');
+  const profile = api.normalizeFigureExtraction({panel:{selected:[],custom:[
+    {label:'实验目的'}, {label:'  样本范围 '}, {label:'样本范围'}, {label:' '}, {label:'组别代码',instruction:'x'.repeat(300)}
+  ]},overview:{custom:Array.from({length:8},(_,i)=>({label:String(i)}))}});
+  assert.equal(profile.overview.custom.length,6);
+  assert.equal(profile.overview.selected.length,5);
+  assert.deepEqual(profile.panel.selected,[]);
+  assert.deepEqual(profile.panel.custom.map(f=>f.label),['样本范围','组别代码']);
+  assert.equal(profile.panel.custom[1].instruction.length,180);
+  assert.deepEqual(api.figureExtractionPolicy({},'figure_walkthrough'),{});
+  assert.deepEqual(api.figureExtractionPolicy({figureExtraction:profile},'article_chat'),{});
+  assert.equal(api.figureExtractionPolicy({figureExtraction:profile},'figure_panel_interpretation').figureExtraction.overview, undefined);
+  const keys=api.normalizeFigurePanelHeaderFields({'custom:样本范围':true,'custom:组别代码':false});
+  assert.equal(keys['custom:样本范围'],true);assert.equal(keys['custom:组别代码'],undefined);
 });

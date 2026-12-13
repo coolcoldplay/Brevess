@@ -9,7 +9,8 @@ const call = { index: 0, id: 'tool-1', type: 'deepseek_web_search', kind: 'deep_
   sources: [{ url, title: 'Public paper', snippet: 'Macrophages modulate pathology.' }] };
 const chunk = extra => ({ id: 'chatcmpl-research', model: 'deepseek-flash', object: 'chat.completion.chunk', ...extra });
 const nativeStream = (ending = 'complete') => {
-  const frames = [chunk({ choices: [{ index: 0, delta: {}, server_tool_event: { type: 'call_started', call } }] }),
+  const frames = [chunk({ choices: [{ index: 0, delta: { reasoning_content: 'Checking the supplied source. ' } }] }),
+    chunk({ choices: [{ index: 0, delta: {}, server_tool_event: { type: 'call_started', call } }] }),
     chunk({ choices: [{ index: 0, delta: { content: 'Evidence summary.' } }] })];
   if (ending === 'error') frames.push({ error: { code: 'server_error' }, choices: [], usage: { prompt_tokens: 100 } });
   else if (ending === 'complete') frames.push(chunk({ choices: [{ index: 0, delta: { server_tool_calls: [{ calls: [call] }],
@@ -73,6 +74,17 @@ test('deep mode survives input and filter routing without enabling network in di
   const route = require('../extension/web-filters-general/ux-context.js').route;
   assert.equal(route({ webSearch: { mode: 'deep' } }).webSearch.enabled, true);
   assert.equal(route({ adjusting: true, webSearch: { mode: 'deep' } }).webSearch.enabled, false);
+});
+
+test('native research streams public thinking and reading status before the grounded answer', async () => {
+  const { events } = await run();
+  const types=events.map(event=>event.type);
+  const thinking=events.find(event=>event.type==='public_reasoning_delta');
+  assert.equal(thinking.visibility,'public');
+  assert.equal(thinking.text,'Checking the supplied source. ');
+  assert.ok(types.indexOf('public_reasoning_delta')<types.indexOf('search_progress'));
+  assert.ok(events.some(event=>event.type==='search_progress' && event.stage==='reading' && event.sources[0].url===url));
+  assert.equal(events.at(-1).type,'completed');
 });
 
 test('large native results retain cited sources without violating bounded grounding inputs', async()=>{

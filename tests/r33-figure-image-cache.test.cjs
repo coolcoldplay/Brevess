@@ -59,6 +59,7 @@ function harness(options = {}) {
     }
   };
   vm.createContext(backgroundContext);
+  vm.runInContext(functionSource(background, 'resourceAuthority'), backgroundContext);
   vm.runInContext(functionSource(background, 'fetchExportImageResource'), backgroundContext);
   const urls = new Map();
   const TestURL = class extends URL {};
@@ -96,7 +97,9 @@ function harness(options = {}) {
       assert.equal(type, 'EXPORT_FETCH_IMAGE_RESOURCE');
       events.push({ stage: 'resource-request', message, signal });
       if (options.resourceFailure) throw errorWithCode(options.resourceFailure);
-      const resource = await backgroundContext.fetchExportImageResource(message, { signal });
+      const resource = await backgroundContext.fetchExportImageResource(
+        {...message, resourceOwnerUrl:pageUrl, resourceOwnerDocument:'test-document'}, { signal }
+      );
       if (options.beforeCacheReturn && resource.cacheHit) await options.beforeCacheReturn();
       if (options.tamper && resource.cacheHit) options.tamper(resource);
       return resource;
@@ -324,6 +327,18 @@ test('R33 receipt verification shares the deadline and cannot decode a late dige
   deliver(digest(jpeg));
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(h.count('page-network') + h.count('decode'), 0);
+});
+
+test('a Figure fetch is aborted when its phase timer expires just before the overall timer', async () => {
+  const h = harness({ page: 'hang', enabled: false });
+  // A timer and Date.now() may round the same instant differently. Hold the
+  // wall clock still and let the phase race win before the outer timeout.
+  h.context.Date = { now: () => 1000 };
+  let scheduled = 0;
+  h.context.setTimeout = fn => setTimeout(fn, ++scheduled === 1 ? 500 : 20);
+  await assert.rejects(h.run(500), { code: 'FIGURE_IMAGE_TIMEOUT' });
+  assert.equal(h.events.find(event => event.stage === 'page-network').request.signal.aborted, true);
+  assert.equal(h.count('background-network') + h.count('decode'), 0);
 });
 
 test('R33 a delayed cache miss leaves only the original remaining network deadline', async () => {

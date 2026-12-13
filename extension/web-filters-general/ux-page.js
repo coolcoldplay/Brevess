@@ -44,8 +44,10 @@ function create({document:doc,engine,onDirect}) {
  handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',abort);move(e);
  }
  const changes=new win.MutationObserver(()=>{if(chosen.some(n=>!n.isConnected)){chosen=[];clear();label('所选元素已变化，请重新选择。');}});changes.observe(doc.documentElement,{childList:true,subtree:true});
- win.addEventListener('scroll',draw,true);win.addEventListener('resize',draw);
- return {pick,finishPick:()=>finishPick?.()||false,setTargets,clear:remove,destroy(){remove();changes.disconnect();root.remove();win.removeEventListener('scroll',draw,true);win.removeEventListener('resize',draw);}};
+ let viewportFrame=0;
+ function viewportChanged(){if(!chosen.length||dragging||viewportFrame)return;viewportFrame=win.requestAnimationFrame(()=>{viewportFrame=0;if(chosen.length)draw();});}
+ win.addEventListener('scroll',viewportChanged,{capture:true,passive:true});win.addEventListener('resize',viewportChanged);
+ return {pick,finishPick:()=>finishPick?.()||false,setTargets,clear:remove,destroy(){remove();changes.disconnect();root.remove();win.cancelAnimationFrame(viewportFrame);win.removeEventListener('scroll',viewportChanged,true);win.removeEventListener('resize',viewportChanged);}};
 }
 g.WFGUXPage={create};
 })(globalThis);

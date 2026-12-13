@@ -7,24 +7,107 @@
   // Only read metadata belonging to a recognized search-result title; never infer a publication date.
   function searchOutlineSpec(doc){
     const u=new URL(doc.URL),host=u.hostname.replace(/^www\./,'');
-    if(host==='pubmed.ncbi.nlm.nih.gov'&&u.searchParams.has('term'))return {title:'.docsum-title',card:'.full-docsum,.docsum-content,article',journal:'.full-journal-citation,.docsum-journal-citation',date:'.full-journal-citation,.docsum-journal-citation',citation:true};
+    if(host==='pubmed.ncbi.nlm.nih.gov'&&u.pathname==='/'&&(u.searchParams.has('term')||u.searchParams.has('page')))return {
+      title:'.docsum-title,.results-article .heading-title a',card:'.full-docsum,.docsum-content,.article-overview,article',
+      journal:'.full-journal-citation,.docsum-journal-citation',citation:true,pubmed:true
+    };
+    if(host==='pmc.ncbi.nlm.nih.gov'&&/^\/search\/?$/.test(u.pathname))return {
+      title:'.docsum-wrap .docsum-title',card:'.docsum-wrap',journal:'.citation-part:not(.pmcid)',citation:true
+    };
+    if(/^scholar\.google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})$/.test(host)&&u.pathname==='/scholar')return {
+      title:'.gs_r .gs_rt a',card:'.gs_r',journal:'.gs_a',scholar:true
+    };
+    if(host==='semanticscholar.org'&&u.pathname.startsWith('/search'))return {
+      title:'.cl-paper-title,[data-test-id="paper-link"]',card:'.cl-paper-row,[data-test-id="paper-row"]',
+      journal:'.cl-paper-venue,[data-test-id="venue"]',date:'.cl-paper-pub-year,[data-test-id="year"]'
+    };
+    if(host==='scopus.com'&&u.pathname.includes('/results'))return {
+      title:'[data-testid="result-title"],[data-testid="document-title"],a.ddmDocTitle',
+      card:'[data-testid="result-item"],[data-testid="record"],tr',
+      journal:'[data-testid="source-title"],[data-testid="source-name"],.ddmSourceTitle',date:'[data-testid="publication-year"]'
+    };
+    if(host==='europepmc.org'&&u.pathname.startsWith('/search'))return {
+      title:'[data-testid="article-title"],.search-result-title a,.abs_link',
+      card:'.search-result,.search-result-item,.citation,.result,[data-testid="search-result"]',
+      journal:'.journal-title,.journal-name,[data-testid="journal-title"],a[href*="JOURNAL:"]',date:'.pub-date,.publication-date'
+    };
     if(host==='webofscience.com'&&(/\/(?:summary|summary-results)\//.test(u.pathname)||doc.querySelector('app-record')))return {title:'app-record .title,app-record .summary-title,app-record a[data-ta="summary-record-title-link"],app-record a[data-ta="summary-record-title"],app-record a[href*="/full-record/"]',card:'app-record',journal:'.source-title,.summary-source-title,[data-ta="summary-record-source-title"],[data-ta="summary-record-journal-name"],a[href*="/publication/"],a[href*="/journal/"]',date:'.publication-date,.summary-pubdate,[data-ta="summary-record-pubdate"]'};
     if(['biorxiv.org','medrxiv.org'].includes(host)&&u.pathname.startsWith('/search'))return {title:'.highwire-cite-title',card:'.highwire-citation,.search-result',journal:'.highwire-cite-metadata-journal',date:'.highwire-cite-metadata-date,.highwire-cite-metadata-pages',source:host==='biorxiv.org'?'bioRxiv':'medRxiv'};
     if(host==='arxiv.org'&&u.pathname.startsWith('/search'))return {title:'.arxiv-result .title',card:'.arxiv-result',journal:'.journal-ref',date:'.is-size-7',source:'arXiv'};
     return null;
   }
+  // Only use a result's own title, identifiers and explicitly labelled cited-by
+  // fields. Reference lists, related papers and generic numbers are out of scope.
+  function searchCitations(node,card,spec,read){
+    const page=new URL(node.ownerDocument.URL),origin=page.origin;
+    const link=node.closest('a[href]')||node.querySelector('a[href]');
+    const result={origin};
+    if(link?.href)try {
+      const target=new URL(link.href,origin);
+      if(/^(?:(?:pubmed|pmc)\.ncbi\.nlm\.nih\.gov|europepmc\.org|(?:dx\.)?doi\.org)$/.test(target.hostname))
+        result.url=target.origin+target.pathname.slice(0,260);
+    }catch{}
+    if(spec.pubmed){
+      const pmid=node.getAttribute('data-article-id')||read('.docsum-pmid,.current-id');
+      if(/^[1-9]\d{0,8}$/.test(pmid))result.pmid=pmid;
+    }
+    const id=node.getAttribute('data-ga-label');
+    if(/^PMC[1-9]\d{0,9}$/.test(id))result.pmcid=id;
+    const rawDoi=(node.getAttribute('data-doi')||card.getAttribute('data-doi')||
+      read('.citation-doi,.highwire-cite-metadata-doi,[data-testid="doi"],.doi')||
+      (spec.citation?read(spec.journal).match(/\bdoi:\s*(10\.\S+)/i)?.[1]:'')||'')
+      .replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/i,'').replace(/\.$/,'');
+    if(rawDoi.length<=200&&/^10\.\d{4,9}\/[a-z0-9._;()+:/-]+$/i.test(rawDoi))result.doi=rawDoi;
+    const host=page.hostname.replace(/^www\./,'');
+    const selector=spec.scholar?'.gs_fl a[href*="cites="]':({
+      'semanticscholar.org':'[data-test-id="citation-count"],.cl-paper-stats__citation-count',
+      'webofscience.com':'[data-ta="summary-record-times-cited"],[data-ta="summary-record-citation-count"],.times-cited',
+      'scopus.com':'[data-testid="cited-by-count"],.ddmCitationCount',
+      'europepmc.org':'[data-testid="citation-count"],.cited-by-count,.citation-count'
+    })[host];
+    if(selector){
+      const match=read(selector).match(/^(?:(?:cited by|times cited|citations?|被引用次数|被引量|被引|引用次数)\s*[:：]?\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\s*(?:citations?|times cited|次))?$/i);
+      if(match&&Number.isSafeInteger(Number(match[1].replaceAll(',','')))){
+        result.citationCount=Number(match[1].replaceAll(',',''));
+        result.citationSource=spec.scholar?'Google Scholar':host;
+      }
+    }
+    return result;
+  }
   function searchOutlineMetadata(node,win){
     const spec=searchOutlineSpec(node.ownerDocument);if(!spec||!node.matches(spec.title))return {};
     const card=node.closest(spec.card);if(!card)return {};
-    const read=selector=>[...card.querySelectorAll(selector)].map(n=>outlineSourceText(n,win,500)).filter(Boolean).join(' ');
-    let journal=read(spec.journal),date=read(spec.date),month='';
+    // Responsive layouts often repeat the citation. Read a single visible copy.
+    const read=selector=>[...card.querySelectorAll(selector)].map(n=>outlineSourceText(n,win,500)).find(Boolean)||'';
+    let journal=read(spec.journal),date=spec.citation?journal:spec.date?read(spec.date):'',month='';
+    if(spec.pubmed&&card.matches('.article-overview')){
+      const heading=node.closest('.full-view,.short-view')||card;
+      journal=heading.querySelector('.journal-actions-trigger[title]')?.title?.trim().slice(0,500)||'';
+      date=read('.article-source .cit').split(';')[0];
+    }else if(spec.citation){
+      // Ignore PMC's copy label and dates embedded in the DOI or Epub note.
+      const citation=journal.replace(/\.\s+Author manuscript\./i,'.').split(/\bdoi\s*:|\bEpub\b/i)[0];
+      const yearAt=citation.search(/\b(?:19|20)\d{2}\b(?!\))/);
+      date=yearAt===-1?'':citation.slice(yearAt).split(';')[0];
+      journal=(yearAt===-1?citation:citation.slice(0,yearAt)).replace(/[.\s;]+$/,'');
+    }else if(spec.scholar){
+      // Discard truncated venues, author lists and repository names.
+      const match=journal.match(/\s[-–]\s+(.+?),\s*((?:19|20)\d{2})(?:\s+[-–]|$)/u);
+      journal=match&&!/…|\.{3}/.test(match[1])?match[1].trim():'';
+      month=match?.[2]||'';
+    }
     const iso=date.match(/\b((?:19|20)\d{2})[-/.](0?[1-9]|1[0-2])(?:[-/.]\d{1,2})?\b/);
     const names='jan feb mar apr may jun jul aug sep oct nov dec'.split(' '),named=date.match(/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i),year=date.match(/\b(?:19|20)\d{2}\b/);
     if(iso)month=iso[1]+'-'+iso[2].padStart(2,'0');else if(named&&year)month=year[0]+'-'+String(names.indexOf(named[0].slice(0,3).toLowerCase())+1).padStart(2,'0');
-    if(spec.citation)journal=journal.split(/\b(?:19|20)\d{2}\b/)[0].replace(/[.\s;]+$/,'');
+    if(!month&&year&&!spec.source)month=year[0];
     journal=journal.replace(/^Journal(?:\s+reference)?\s*:\s*/i,'').trim()||spec.source||'';
+    const serials=[card,...card.querySelectorAll('[data-issn],[data-eissn],[itemprop="issn"]')].slice(0,8);
+    const searchIssns=serials.flatMap(el=>[el.getAttribute('data-issn'),el.getAttribute('data-eissn'),
+      el.matches('[itemprop="issn"]')?el.getAttribute('content')||outlineSourceText(el,win,12):''])
+      .filter(v=>/^\d{4}-?\d{3}[\dx]$/i.test(v)).slice(0,8);
     const size=parseFloat(win.getComputedStyle(node).fontSize);
-    return {...(Number.isFinite(size)&&size>0?{searchTitleFontSize:size}:{}),searchPublication:[journal,month].filter(Boolean).join(' · ')};
+    return {...(Number.isFinite(size)&&size>0?{searchTitleFontSize:size}:{}),searchPublication:[journal,month].filter(Boolean).join(' · '),
+      searchCitation:searchCitations(node,card,spec,read),...(!spec.source?{searchJournal:journal,searchIssns}:{})};
   }
 
   function colorProtected(el){for(let n=el;n;n=n.parentElement||n.getRootNode?.().host){if(n.nodeType!==1)continue;if(n.matches('[data-wfg-owned],[data-wfg-reading-owned],[data-wfe-owned],input,textarea,select,option,[contenteditable]:not([contenteditable="false"]),canvas,[role="application"]')||/^brevess-(?:panel|sidebar|semantic-find)/.test(n.id)||/password|csrf|token|secret|credential/i.test([n.id,n.getAttribute('name'),n.getAttribute('autocomplete')].filter(Boolean).join(' ')))return true;}return false;}
@@ -241,7 +324,7 @@ function headingGroups(){
  }
  return groups;
 }
-function outlineProjection(){scan();const groups=[];let remaining=500,omitted=0;if(active)active.plan.operations.forEach((op,i)=>{if(op.type!=='outline'||op.placement!=='sidebar')return;const items=[];if(op.extraction){const rows=collectOutlineEntries(resolve(op.target),op,{window:win,exclude:n=>own(n)||sensitive(n),read:safeText});for(const [index,row]of rows.entries()){if(remaining--<=0){omitted++;continue;}const r=focusRecord(row.node),id='wfg:'+active.plan.id+':'+i+':'+r.id+':'+(row.fieldKey||'item');items.push({id,title:row.title,fullText:row.fullText,textTruncated:row.textTruncated,quote:row.quote,level:row.level,target:r.target,...searchOutlineMetadata(row.node,win),...(row.parent===null?{}:{parentId:items[row.parent]?.id}),fieldKey:row.fieldKey||'item'});}groups.push({operation:i,label:op.label,items,extraction:true});return;}for(const el of resolve(op.target)){const r=focusRecord(el);if(r.redacted||el.closest('aside,nav,footer,form,[hidden],[aria-hidden="true"]'))continue;if(remaining--<=0){omitted++;continue;}const title=safeText(el,150)||r.tag;items.push({id:'wfg:'+active.plan.id+':'+i+':'+r.id,title,quote:title,level:/^h[1-6]$/.test(r.tag)?Number(r.tag.slice(1)):1,target:r.target,...searchOutlineMetadata(el,win)});}groups.push({operation:i,label:op.label,items});});if(!groups.length){const spec=searchOutlineSpec(doc);if(spec){const items=[],seenCards=new Set();for(const el of doc.querySelectorAll(spec.title)){const card=el.closest(spec.card);if(seenCards.has(card))continue;const r=focusRecord(el),title=safeText(el,150);if(!title||r.redacted||own(el)||sensitive(el))continue;seenCards.add(card);if(remaining--<=0){omitted++;continue;}items.push({id:'search:'+r.id,title,quote:title,level:1,target:r.target,...searchOutlineMetadata(el,win)});}if(items.length)groups.push({operation:0,label:'检索结果',items});}}const snapshot=new Map(groups.flatMap(group=>group.items).map(item=>[item.id,JSON.stringify({target:item.target,quote:item.quote})]));outlineSnapshots.set(version,snapshot);while(outlineSnapshots.size>8)outlineSnapshots.delete(outlineSnapshots.keys().next().value);return {session,version,groups,omitted,searchResults:!!searchOutlineSpec(doc),temporary:true};}
+function outlineProjection(){scan();const groups=[];let remaining=500,omitted=0;if(active)active.plan.operations.forEach((op,i)=>{if(op.type!=='outline'||op.placement!=='sidebar')return;const items=[];if(op.extraction){const rows=collectOutlineEntries(resolve(op.target),op,{window:win,exclude:n=>own(n)||sensitive(n),read:safeText});for(const [index,row]of rows.entries()){if(remaining--<=0){omitted++;continue;}const r=focusRecord(row.node),id='wfg:'+active.plan.id+':'+i+':'+r.id+':'+(row.fieldKey||'item');items.push({id,title:row.title,fullText:row.fullText,textTruncated:row.textTruncated,quote:row.quote,level:row.level,target:r.target,...searchOutlineMetadata(row.node,win),...(row.parent===null?{}:{parentId:items[row.parent]?.id}),fieldKey:row.fieldKey||'item'});}groups.push({operation:i,label:op.label,items,extraction:true});return;}for(const el of resolve(op.target)){const r=focusRecord(el);if(r.redacted||el.closest('aside,nav,footer,form,[hidden],[aria-hidden="true"]'))continue;if(remaining--<=0){omitted++;continue;}const title=safeText(el,150)||r.tag;items.push({id:'wfg:'+active.plan.id+':'+i+':'+r.id,title,quote:title,level:/^h[1-6]$/.test(r.tag)?Number(r.tag.slice(1)):1,target:r.target,...searchOutlineMetadata(el,win)});}groups.push({operation:i,label:op.label,items});});if(!groups.length){const spec=searchOutlineSpec(doc);if(spec){const items=[],seenCards=new Set();for(const el of doc.querySelectorAll(spec.title)){const card=el.closest(spec.card);if(!card||seenCards.has(card))continue;const r=focusRecord(el),title=safeText(el,150);if(!title||r.redacted||own(el)||sensitive(el))continue;seenCards.add(card);if(remaining--<=0){omitted++;continue;}items.push({id:'search:'+r.id,title,quote:title,level:1,target:r.target,...searchOutlineMetadata(el,win)});}if(items.length)groups.push({operation:0,label:'检索结果',items});}}const snapshot=new Map(groups.flatMap(group=>group.items).map(item=>[item.id,JSON.stringify({target:item.target,quote:item.quote})]));outlineSnapshots.set(version,snapshot);while(outlineSnapshots.size>8)outlineSnapshots.delete(outlineSnapshots.keys().next().value);return {session,version,groups,omitted,searchResults:!!groups.length&&!!searchOutlineSpec(doc),temporary:true};}
 function locateOutline(ref){const expected=outlineSnapshots.get(ref.version)?.get(ref.id);const projection=outlineProjection();if(ref.session!==session||!expected)throw Error('OUTLINE_DOCUMENT_CHANGED');const item=projection.groups.flatMap(g=>g.items).find(i=>i.id===ref.id);if(!item||expected!==JSON.stringify({target:item.target,quote:item.quote}))throw Error('OUTLINE_ITEM_CHANGED');const nodes=resolve(item.target).filter(n=>safeText(n,150)===item.quote);if(nodes.length!==1)throw Error('OUTLINE_ITEM_AMBIGUOUS');nodes[0].scrollIntoView({block:'center',behavior:'instant'});return {located:true,target:item.target,revalidated:ref.version!==version};}
     const navigation=setInterval(checkPage,350);
     return {archivePresentation:()=>active && active.url===getURL() ? {styles:active.styles,orders:active.orders,created:active.created} : null,normalizePlan,headingGroups,outlineProjection,locateOutline,describeElement,resolve,query,analyse,apply,undo,refresh,pick,locate(target,quote,kind='text'){if(typeof quote!=="string"||!quote.trim())throw Error("QUOTE_REQUIRED");const nodes=resolve(target).filter(el=>{if(kind!=='description')return bodyTextIndex().items.some(r=>lookup.get(r.id.split('.')[0])?.el===el&&r.text.includes(quote))||safeText(el).includes(quote);const r=focusRecord(el);pinned.set(r.id,el);const detail=query('inspect',{session,id:r.id});return !detail.redacted&&JSON.stringify({tag:detail.tag,role:detail.role||'',attributes:detail.attributes||{},layout:detail.layout||null,styles:detail.styles||null,pixelsProvided:false}).includes(quote);});if(nodes.length!==1)throw Error("CITATION_GONE_OR_AMBIGUOUS");nodes[0].scrollIntoView({block:"center",behavior:"instant"});return {located:true,target};},commit(){if(active){report.mode='applied';return report;}throw Error('NO_PREVIEW');},previewPlan:()=>active?S.clone(active.plan):null,status:()=>report,session:()=>{checkPage();return session;},destroy(){destroyed=true;clearInterval(navigation);clearTimeout(timer);observers.forEach(o=>o.disconnect());return undo();}};

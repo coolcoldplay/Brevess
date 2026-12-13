@@ -8,7 +8,7 @@ function harness(controllers={}){
  const broker={allUndo:async id=>{rpcCalls.push({id,command:'UNDO_ALL'});},overview:async id=>({frames:[{frameId:0,ok:true,data:{session:'s-'+id,version:0}}]}),rpc:async(id,frame,command,data)=>{rpcCalls.push({id,command,data});return {};}};
  const c=context.WFGUX.install({browser,broker,multi:{cancel(){}}}),sender={id:'extension',url:'chrome-extension://extension/popup.html'};
  const call=(command,data={})=>c.handle({command,...data},sender);
- return {c,call,tabs,events,rpcCalls,reload:()=>documentVersion++};
+ return {c,call,tabs,events,broker,rpcCalls,reload:()=>documentVersion++};
 }
 test('cross-tab editing preserves targets, preview and conversation; returning restores overlays',async()=>{
  const h=harness();await h.call('STATE');const st=h.c.states.get(1);Object.assign(st,{adjusting:true,targets:[{id:'p1',frameId:0}],plan:{name:'draft'},preview:true,displayConversation:[{question:'22px'}]});
@@ -80,4 +80,29 @@ test('My scripts exposes built-ins, saved copies and an active preview with pers
   const removed = await h.call('SCRIPT_DELETE', disabled.find(entry => entry.id===original));
   assert.ok(!removed.some(entry => entry.id===original));
   assert.ok((await repo.read()).deletedBuiltins.includes(first.entries[0].builtinId));
+});
+
+test('restoring a reading preview after lazy loading checks the same nodes and article again',async()=>{
+ const h=harness();await h.call('STATE');
+ const state=h.c.states.get(1),target={frame:'top',roots:[],selector:'#paper'};
+ const proof={target,ids:['paper-node']};
+ Object.assign(state,{plan:{operations:[{type:'style',target,styles:{width:'100%'}}]},automaticModuleView:false,
+  binding:[{frameId:0,session:'s-1',version:1}],sampleEvidence:{session:'s-1',groups:[proof]},preview:false});
+ let replaced=false,applied=0,revalidated=0;
+ h.broker.overview=async()=>({frames:[{frameId:0,ok:true,data:{session:'s-1',version:2}}]});
+ h.broker.rpc=async(_id,_frame,command,data)=>{
+  if(command==='TOOL'&&data.tool==='planTargets'){
+   assert.equal(data.args.previous[0].ids[0],'paper-node');
+   if(replaced)throw Error('SOURCE_TARGET_CHANGED');
+   return {groups:[proof]};
+  }
+  if(command==='READING_VALIDATE_PLAN'){revalidated++;return {rules:{roots:['#paper']}};}
+  return {};
+ };
+ h.broker.action=async()=>{applied++;return [{verified:true}];};
+ await h.call('TOGGLE');assert.equal(applied,1);assert.equal(revalidated,1);
+ state.preview=false;state.binding[0].version=1;replaced=true;
+ await assert.rejects(h.call('TOGGLE'),/SOURCE_TARGET_CHANGED/);assert.equal(applied,1);
+ state.binding[0].session='different-article';
+ await assert.rejects(h.call('TOGGLE'),/PREVIEW_DOCUMENT_CHANGED/);assert.equal(applied,1);
 });

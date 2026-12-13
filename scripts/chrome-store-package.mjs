@@ -49,6 +49,13 @@ export function stageUnpackedWorker(manifest, files) {
   // Run the real entry here so a reload cannot import a cached copy of the
   // preceding background.js while existing extension tabs remain open.
   files.set(entry, Buffer.concat([Buffer.from(activate), files.get(worker)]));
+  if (files.has('offscreen.html')) {
+    const html = files.get('offscreen.html').toString('utf8');
+    const marker = '<meta name="brevess-background-worker" content="' + worker + '">';
+    if (!html.includes(marker)) throw new Error('Offscreen document is missing its background worker declaration');
+    files.set('offscreen.html', Buffer.from(html.replace(marker,
+      '<meta name="brevess-background-worker" content="' + entry + '">')));
+  }
   manifest.background.service_worker = entry;
 }
 

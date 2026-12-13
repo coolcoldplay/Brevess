@@ -15,7 +15,7 @@ function load(script, name, context) {
 test('publish only serializable page figure fields, including a completed empty paper catalog', () => {
     const context = {
         activeNativePdfStructure: () => null, isWebMediaPage: () => false,
-        contentDocumentIdentity: 'doc', SciLLM: { extractFigureTitle: () => ({title:'Title'}) }
+        contentDocumentIdentity: 'doc', SciLLM: { extractFigureCaptionTitle: () => ({figureTitle:'Title'}) }
     };
     const catalog = load(content, 'htmlReadingFigureCatalog', context);
     const figure = {figureId:'figure-1', figureLabel:'Figure 1', caption:'Source text', imageElements:[{}], deep:{}, element:{}};
@@ -98,6 +98,15 @@ test('early figure cards offer caption, preview and guarded navigation while the
     context.readingNavigationPreview = null;
     await badge.handlers.click(event);
     assert.equal(actions.length, 1);
+    const pdfPreview = { ...preview, pdfBookmarkPreview: true, documentHash: 'pdf-hash', documentGeneration: 2 };
+    context.readingNavigationPreview = pdfPreview;
+    const pdfCatalog = new Element('div');
+    render(pdfCatalog, pdfPreview);
+    await pdfCatalog.children[0].children[0].children[0].handlers.click(event);
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.at(-1))), {
+        kind: 'native-pdf-preview-figure', figureId: 'figure-1',
+        documentHash: 'pdf-hash', documentGeneration: 2
+    });
     const empty = new Element('div');
     render(empty, {...preview, figureCatalog:{...preview.figureCatalog, figures:[]}});
     assert.match(empty.children[0].text, /暂未识别到图/u);

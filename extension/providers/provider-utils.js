@@ -1167,6 +1167,16 @@
     const timeout = setTimeout(() => {
       abort('timeout');
     }, timeoutMs);
+    // TCP keep-alives and SSE comments aren't answer progress. Limit only
+    // silence, leaving the configured total budget and reasoning mode intact.
+    const idleMs = Math.min(timeoutMs, Number(request.streamIdleMs) > 0
+      ? Number(request.streamIdleMs) : (publicProcess || request.captureDeepSeekTools ? 90000 : 60000));
+    let idleTimer;
+    const markActivity = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => abort('timeout'), idleMs);
+    };
+    markActivity();
     const startedAt = Date.now();
     const requestBytes = requestByteLength(fetchOptions.body);
     let responseStatus = 0;
@@ -1213,6 +1223,7 @@
           fallback = '';
           const parsedFrame=parseStreamJson(frame);if(parsedFrame.done)streamDone=true;
           const parsed = parsedFrame.data;
+          if (parsed?.choices?.[0]?.delta?.reasoning_content || parsed?.choices?.[0]?.delta?.tool_calls?.length) markActivity();
           // These are internal provider events, consumed by the DeepSeek adapter.
           // Never flatten signatures or tool output into user-visible answer text.
           if (request.captureDeepSeekTools === true && protocol === 'openai-chat' && parsed) {
@@ -1276,9 +1287,12 @@
         }
         for (const event of consume(decoder.push(chunk))) {
           throwIfAborted();
+          markActivity();
           yield event;
           throwIfAborted();
         }
+        // Some gateways leave the response open after the SSE terminator.
+        if (streamDone) break;
       }
       throwIfAborted();
       for (const event of consume(decoder.finish())) {
@@ -1390,6 +1404,7 @@
       }
     } finally {
       clearTimeout(timeout);
+      clearTimeout(idleTimer);
       externalSignal?.removeEventListener('abort', forwardAbort);
     }
   }

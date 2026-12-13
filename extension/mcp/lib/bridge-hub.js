@@ -8,6 +8,17 @@ const DEFAULT_POLL_WAIT_MS = 20000;
 const DEFAULT_TOOL_TIMEOUT_MS = 300000;
 const DEFAULT_BRIDGE_STALE_MS = 70000;
 const MAX_META_STRING = 240;
+const connectionKey = bridge => bridge.id + '/' + bridge.extensionVersion;
+const paperCall = name => name.startsWith('mechanism.') ||
+  ['brevess.request_document_write_scope', 'brevess.revoke_document_write_scope'].includes(name);
+function supportsPaperPlans(version) {
+  if (!/^\d+(?:\.\d+){1,3}$/u.test(version)) return false;
+  const parts = version.split('.').map(Number);
+  for (const [i, min] of [1,0,3,61].entries()) {
+    if ((parts[i] || 0) !== min) return (parts[i] || 0) > min;
+  }
+  return true;
+}
 
 function text(value, maximum = MAX_META_STRING) {
   return typeof value === 'string' ? value.slice(0, maximum) : '';
@@ -47,8 +58,9 @@ class BridgeHub {
     this.connectUrl = text(options.connectUrl, 2000);
     this.audit = typeof options.audit === 'function' ? options.audit : () => {};
     this.bridge = null;
-    this.waiter = null;
-    this.controlWaiter = null;
+    this.waiters = new Map();
+    this.controlWaiters = new Map();
+    this.paperBridge = null;
     this.queue = [];
     this.controlQueue = [];
     this.active = null;
@@ -93,6 +105,7 @@ class BridgeHub {
     return {
       online: this.isBridgeOnline(),
       bridge: publicBridge(this.bridge),
+      paperBridge: publicBridge(this.paperBridge),
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       scopes: this.allowWrite ? ['read', 'write'] : ['read'],
       queued: this.queue.length,
@@ -101,7 +114,7 @@ class BridgeHub {
     };
   }
 
-  register(meta) {
+  register(meta, control = false) {
     const protocolVersion = Number(meta?.protocolVersion);
     if (protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
       throw new BrevessMcpError(
@@ -121,7 +134,7 @@ class BridgeHub {
         field: 'clientId'
       }, { status: 400 });
     }
-    this.bridge = {
+    const client = {
       id,
       name: text(meta.name, 120) || 'BREVESS Workbench',
       extensionVersion: text(meta.extensionVersion, 80) || 'unknown',
@@ -130,10 +143,39 @@ class BridgeHub {
       lastSeenAt: Date.now(),
       staleAfterMs: this.bridgeStaleMs
     };
-    return publicBridge(this.bridge);
+    if (!control || !this.isBridgeOnline() || connectionKey(this.bridge) === connectionKey(client)) this.bridge = client;
+    if (!control && supportsPaperPlans(client.extensionVersion)) this.paperBridge = client;
+    return publicBridge(client);
   }
 
-  poll(meta) {
+  // Each loaded extension validates the client identity in its own reply.
+  // A second browser's control poll must never relabel a pending work poll.
+  _wait(pool, bridge, control, signal) {
+    if (signal?.aborted) return Promise.resolve({type:'closed'});
+    const key = connectionKey(bridge);
+    const previous = pool.get(key);
+    if (previous) {
+      clearTimeout(previous.timer);
+      previous.resolve(control ? {type:'idle'} : {type:'reconnect',bridge:previous.bridge});
+    }
+    if (!previous && pool.size >= 16) throw new BrevessMcpError('BRIDGE_CLIENT_LIMIT', 'Too many simultaneous browser connections.');
+    return new Promise(resolve=>{
+      const waiter = {bridge,resolve:value=>{
+        clearTimeout(waiter.timer);
+        signal?.removeEventListener('abort',cancel);
+        if (pool.get(key) === waiter) pool.delete(key);
+        resolve(value);
+      }};
+      const cancel = ()=>waiter.resolve({type:'closed'});
+      signal?.addEventListener('abort',cancel,{once:true});
+      waiter.timer=setTimeout(()=>waiter.resolve(control ? {type:'idle'} : {type:'idle',bridge,waitMs:this.pollWaitMs}),this.pollWaitMs);
+      pool.delete(key);
+      pool.set(key,waiter);
+      if (!control) this._drainWaiter();
+    });
+  }
+
+  poll(meta, signal) {
     if (this.closed) {
       throw new BrevessMcpError('BRIDGE_CLOSED', 'The MCP bridge is shutting down.', undefined, {
         retryable: true,
@@ -142,48 +184,23 @@ class BridgeHub {
     }
     const bridge = this.register(meta);
     if (meta.hello === true) return Promise.resolve({type:'idle', bridge, waitMs:0});
-    if (this.waiter) {
-      clearTimeout(this.waiter.timer);
-      this.waiter.resolve({ type: 'reconnect', bridge });
-      this.waiter = null;
-    }
-    if (!this.active && this.queue.length) return Promise.resolve(this._sendNext());
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        resolve: value => resolve(value),
-        reject: error => reject(error),
-        timer: null
-      };
-      waiter.timer = setTimeout(() => {
-        if (this.waiter === waiter) this.waiter = null;
-        resolve({ type: 'idle', bridge, waitMs: this.pollWaitMs });
-      }, this.pollWaitMs);
-      this.waiter = waiter;
-      this.bridge.lastSeenAt = Date.now();
-    });
+    return this._wait(this.waiters, bridge, false, signal);
   }
 
-  controlPoll(meta) {
-    this.register(meta);
-    if (this.controlQueue.length) return Promise.resolve(this.controlQueue.shift());
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        resolve: value => resolve(value),
-        reject: error => reject(error),
-        timer: null
-      };
-      waiter.timer = setTimeout(() => {
-        if (this.controlWaiter === waiter) this.controlWaiter = null;
-        resolve({ type: 'idle' });
-      }, this.pollWaitMs);
-      this.controlWaiter = waiter;
-    });
+  controlPoll(meta, signal) {
+    if (this.closed || signal?.aborted) return Promise.resolve({type:'closed'});
+    const bridge = this.register(meta, true);
+    const key = connectionKey(bridge);
+    const index = this.controlQueue.findIndex(row=>row.key===key);
+    if (index >= 0) return Promise.resolve(this.controlQueue.splice(index,1)[0].control);
+    return this._wait(this.controlWaiters, bridge, true, signal);
   }
 
-  _sendNext() {
+  _sendNext(bridge) {
     const job = this.queue.shift();
     if (!job) return { type: 'idle', bridge: publicBridge(this.bridge) };
     job.sent = true;
+    job.sentTo = connectionKey(bridge);
     job.sentAt = Date.now();
     this.active = job;
     return {
@@ -194,7 +211,7 @@ class BridgeHub {
       args: job.args,
       hostOptions: job.hostOptions || {},
       timeoutMs: job.timeoutMs,
-      bridge: publicBridge(this.bridge)
+      bridge
     };
   }
 
@@ -226,6 +243,7 @@ class BridgeHub {
       job.timer = setTimeout(() => {
         if (this.jobs.get(id) !== job) return;
         this.jobs.delete(id);
+        this.controlQueue = this.controlQueue.filter(row=>row.control.targetRequestId!==id);
         if (this.active === job) this.active = null;
         else this.queue = this.queue.filter(row => row !== job);
         reject(new BrevessMcpError(
@@ -251,12 +269,17 @@ class BridgeHub {
   }
 
   _drainWaiter() {
-    if (this.active || !this.queue.length || !this.waiter) return;
-    const waiter = this.waiter;
-    this.waiter = null;
+    if (this.active || !this.queue.length || !this.waiters.size) return;
+    const paper = this.paperBridge;
+    const first = this.queue[0];
+    const key = paperCall(first.name) && paper && Date.now()-paper.lastSeenAt <= paper.staleAfterMs
+      ? connectionKey(paper) : Array.from(this.waiters.keys()).at(-1);
+    const waiter = this.waiters.get(key);
+    if (!waiter) return;
+    this.waiters.delete(key);
     clearTimeout(waiter.timer);
     try {
-      waiter.resolve(this._sendNext());
+      waiter.resolve(this._sendNext(waiter.bridge));
     } catch (error) {
       waiter.reject(error);
     }
@@ -274,6 +297,7 @@ class BridgeHub {
     }
     clearTimeout(job.timer);
     this.jobs.delete(job.id);
+    this.controlQueue = this.controlQueue.filter(row=>row.control.targetRequestId!==job.id);
     this.active = null;
     if (this.bridge) this.bridge.lastSeenAt = Date.now();
     if (payload?.success === true) {
@@ -312,13 +336,13 @@ class BridgeHub {
       targetRequestId: target.id,
       reason: 'client_cancelled'
     };
-    if (this.controlWaiter) {
-      const waiter = this.controlWaiter;
-      this.controlWaiter = null;
+    const waiter = this.controlWaiters.get(target.sentTo);
+    if (waiter) {
+      this.controlWaiters.delete(target.sentTo);
       clearTimeout(waiter.timer);
       waiter.resolve(control);
     } else {
-      this.controlQueue.push(control);
+      this.controlQueue.push({key:target.sentTo,control});
     }
     return { cancelled: true, requestId: target.id, sent: true };
   }
@@ -326,16 +350,14 @@ class BridgeHub {
   close(error) {
     this.closed = true;
     const failure = asError(error || new BrevessMcpError('BRIDGE_CLOSED', 'The MCP bridge closed.'));
-    if (this.waiter) {
-      clearTimeout(this.waiter.timer);
-      this.waiter.resolve({ type: 'closed' });
-      this.waiter = null;
+    for (const pool of [this.waiters,this.controlWaiters]) {
+      for (const waiter of pool.values()) {
+        clearTimeout(waiter.timer);
+        waiter.resolve({type:'closed'});
+      }
+      pool.clear();
     }
-    if (this.controlWaiter) {
-      clearTimeout(this.controlWaiter.timer);
-      this.controlWaiter.resolve({ type: 'closed' });
-      this.controlWaiter = null;
-    }
+    this.controlQueue.length=0;
     for (const job of [...this.jobs.values()]) {
       clearTimeout(job.timer);
       job.reject(failure);

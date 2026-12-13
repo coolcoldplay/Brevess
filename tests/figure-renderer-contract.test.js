@@ -415,7 +415,7 @@ test('Figure workspace renderer uses the shared no-LLM view and compact Panel id
     popup, 'appendFigurePanelCatalog', 'createCollapsibleFigureResultSection'
   );
   assert.match(renderer, /figureWorkspaceViewState\.resolve\(/);
-  assert.match(renderer, /appendFigureWorkspaceOverview\(details, view, snapshot, figure\)/);
+  assert.match(renderer, /appendFigureWorkspaceOverview\(details, view, snapshot, figure, result\?\.extraction\)/);
   assert.match(renderer, /appendFigurePanelCatalog\(details, figure, result, view\)/);
   assert.match(catalog, /viewPanel\.displayId/);
   assert.doesNotMatch(catalog, /`Panel \$\{panelId\}`/);
@@ -442,15 +442,16 @@ test('DOM-discovered Panels are available before LLM analysis and can be analyze
   assert.match(panelCatalog, /view\.panels/);
   assert.match(panelCatalog, /viewPanel\.panelId/);
   assert.match(panelCatalog, /runSingleFigurePanelAnalysis\(figure\.figureId, panelId\)/);
-  assert.match(panelCatalog,
-    /createPanelFollowupControl\(figure, panel, viewPanel\.displayId\)/);
+  assert.doesNotMatch(panelCatalog, /createPanelFollowupControl|appendPanelCommentControl|workspace-panel-actions|提问此 Panel/);
+  assert.match(panelCatalog, /appendPanelFollowupHistory\(panelDetails, figure, panelId, viewPanel\.displayId\)/);
+  assert.match(read('core/article-figure-surface.js'), /data-ask aria-label="带图提问"/);
   assert.match(content, /async function analyzeSingleFigurePanelWithLLM/);
   assert.match(content, /type: 'LLM_ANALYZE_FIGURE_PANEL'/);
   assert.match(content, /figure_panel_schema_retry/);
   assert.match(content, /figure_panel_transient_retry/);
   assert.match(content, /computePageDocumentHash\(\)/);
   assert.match(content,
-    /prepareFigurePanelProductionInput\(\s*state\.figure,\s*normalizedPanelId,\s*visionAdmission,\s*'figure_panel_interpretation'\s*\)/u);
+    /prepareFigurePanelProductionInput\(\s*state\.figure,\s*normalizedPanelId,\s*visionAdmission,\s*'figure_panel_interpretation',\s*requirePanelCrop\s*\)/u);
   assert.match(content, /request\.action === 'analyzeSingleFigurePanelWithLLM'/);
   const workflow = functionBody(
     content, 'analyzeSingleFigurePanelWithLLM', 'askFigurePanelWithLLM'

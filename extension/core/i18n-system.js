@@ -15,7 +15,7 @@ BREVESS · 快速配置	BREVESS · Quick setup
 当前浏览器	This browser
 另选文件夹	Choose another folder
 研究者身份	Researcher identity
-可选择多个研究领域。所选领域决定优先显示的高亮和笔记模板。身份提示词和模板均可编辑。	Select one or more research fields. They determine which highlight and note templates appear first. You can edit the identity prompts and templates.
+可多选研究领域，用于设置身份提示词和推荐常用笔记模板。高亮类别由阅读情境决定。	Choose research fields for identity prompts and note template suggestions. The reading scenario controls highlight categories.
 研究领域（可多选）	Research fields (select one or more)
 通用与自定义	General and custom
 编辑哪个领域的提示词	Field to edit
@@ -31,6 +31,11 @@ BREVESS · 快速配置	BREVESS · Quick setup
 自动（按所选领域和论文结构）	Automatic (selected fields and paper structure)
 选择其他模板…	Choose another template…
 其他模板…	Other templates…
+按本文类型自动选择	Auto-select by document type
+按文本类型推荐	Recommended for this document
+最近常用	Frequently used
+固定到常用	Pin to frequently used
+取消固定	Unpin
 收起其他模板	Hide other templates
 生命与健康	Life and health sciences
 数理与计算	Mathematics and computing
@@ -86,7 +91,8 @@ API Key 保存在本机扩展存储中，测试和调用时用于向所选接口
 可手动高亮和记录笔记。需要 AI 时，可重新打开快速配置。	You can highlight text and take notes manually. Reopen Quick setup to connect AI later.
 高亮与笔记先保存在此浏览器。选择文件夹可将资料同步到本地磁盘。	Highlights and notes are saved in this browser. Choose a folder to sync them to your local disk.
 已授权 · 文件保存到此目录的 Brevess 文件夹	Access granted. Files are saved in the Brevess subfolder.
-需要重新授权此文件夹的读写权限。	Grant read and write access to this folder again.
+文件先保存在浏览器中。需要同步到此目录时，可点「授权文件夹」。	Files are saved in this browser. Choose Grant folder access to sync them to this folder.
+文件夹已授权，部分文件尚待同步。可继续配置模型。	Folder access is granted. Some files are waiting to sync. You can continue setting up the model.
 授权文件夹	Grant folder access
 可使用	Available
 未能保存隐私确认。请重试，或返回手动阅读。	Could not save the privacy acknowledgement. Retry or continue with manual reading.
@@ -242,6 +248,7 @@ API Key 未通过验证，请检查密钥与服务商是否匹配。	The API key
 PDF 阅读工具栏	PDF reading toolbar
 更多阅读工具	More reading tools
 侧栏打开工作台	Open workbench in sidebar
+打开研读侧栏	Open reading sidebar
 完成首次配置 →	Complete initial setup →
 删除本地资料…	Delete local data…
 网页滤镜	Web filters

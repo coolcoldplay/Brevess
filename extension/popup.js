@@ -788,9 +788,14 @@ const PopupUiHelpers = (() => {
 
     function describeLiteratureNoteSourceFocusResult(response = {}) {
         const result = response?.citationResult || response;
-        const isPdf = result.precision || /PDF_/u.test(String(result.reasonCode || result.reason || ''));
-        if (!isPdf && response.success === true && response.focused === true) {
-            return Object.freeze({ state: 'located', message: '已定位来源，请核对它是否支持当前笔记。' });
+        const code = String(result.reasonCode || result.reason || response.code || '');
+        if (!result.precision && !result.pageNumber && !result.focusedGranularity && !code.startsWith('PDF_')) {
+            if (/(CHANGED|MISMATCH|AMBIGUOUS|NOT_FOUND|MISSING|STALE|SUPERSEDED)/u.test(code)) {
+                return describePdfSemanticFocusResult(response);
+            }
+            return response.success && response.focused
+                ? Object.freeze({ state: 'located', message: '已定位来源，请核对它是否支持当前笔记。' })
+                : Object.freeze({ state: 'failed', message: '当前页面未找到这条引文对应的原文。' });
         }
         return describePdfSemanticFocusResult(response);
     }
@@ -3473,14 +3478,7 @@ let highlightMode = 'word';
 let analysisMode = 'regex';
 let persistedAnalysisMode = 'regex';
 let llmSettingsState = null;
-const DEFAULT_FIGURE_PANEL_HEADER_FIELDS = Object.freeze({
-    evidenceType: true,
-    purpose: false,
-    experimentalMethods: true,
-    statisticalMethods: true,
-    comparison: false,
-    directObservation: false
-});
+const DEFAULT_FIGURE_PANEL_HEADER_FIELDS = globalThis.SciLLM?.DEFAULT_FIGURE_PANEL_HEADER_FIELDS;
 const FIGURE_PANEL_HEADER_MAX_LIST_ITEMS = 3;
 const FIGURE_PANEL_HEADER_MAX_SEGMENT_CODE_POINTS = 80;
 const FIGURE_PANEL_HEADER_MAX_DETAILS_CODE_POINTS = 280;
@@ -3620,13 +3618,13 @@ function renderArticleWorkspaceSaveProgress(progress = {}) {
     ARTICLE_WORKSPACE_SAVE_STAGES.forEach((item, index) => {
         const row = panel.querySelector(`[data-save-stage="${item.id}"]`);
         if (!row) return;
-        let nextStatus = row.dataset.status || 'pending';
+        let nextStatus = progress.initialize ? 'pending' : row.dataset.status || 'pending';
         if (index < stageIndex && nextStatus === 'pending') nextStatus = 'done';
         if (item.id === stage) nextStatus = status;
         row.dataset.status = nextStatus;
         row.className = `article-workspace-save-stage is-${nextStatus}`;
         const detail = row.querySelector('.article-workspace-save-stage-detail');
-        if (detail && (item.id === stage || detail.textContent === '等待')) {
+        if (detail && (progress.initialize || item.id === stage || detail.textContent === '等待')) {
             detail.textContent = item.id === stage
                 ? articleWorkspaceSaveStageDetail(item.id, nextStatus, progress)
                 : articleWorkspaceSaveStageDetail(item.id, nextStatus);
@@ -3639,7 +3637,7 @@ function renderArticleWorkspaceSaveProgress(progress = {}) {
             : status === 'warning'
                 ? '主要内容已保存'
                 : stage === 'sync' && status === 'done'
-                    ? '全部保存完成'
+                    ? (progress.browserOnly ? '已保存到浏览器文献库' : '全部保存完成')
                     : `${ARTICLE_WORKSPACE_SAVE_STAGES[stageIndex]?.label || '本地内容'}处理中`;
     }
     panel.dataset.status = status === 'error' ? 'error'
@@ -3649,26 +3647,6 @@ function renderArticleWorkspaceSaveProgress(progress = {}) {
         status === 'error' || (stage === 'sync' && ['done', 'warning'].includes(status)),
         status === 'done' ? 3200 : 6000);
 }
-let articleWorkspaceDirectoryHandle = null;
-let articleWorkspaceDirectoryHandleLoaded = false;
-let articleWorkspaceDirectoryHandleReady = Promise.resolve(null);
-function refreshArticleWorkspaceDirectoryHandle() {
-    articleWorkspaceDirectoryHandleReady = (
-        typeof SciLLM.loadDirectoryHandle === 'function'
-            ? SciLLM.loadDirectoryHandle(indexedDB)
-            : Promise.resolve(null)
-    ).then(handle => {
-        articleWorkspaceDirectoryHandle = handle || null;
-        articleWorkspaceDirectoryHandleLoaded = true;
-        return articleWorkspaceDirectoryHandle;
-    }).catch(() => {
-        articleWorkspaceDirectoryHandle = null;
-        articleWorkspaceDirectoryHandleLoaded = true;
-        return null;
-    });
-    return articleWorkspaceDirectoryHandleReady;
-}
-refreshArticleWorkspaceDirectoryHandle();
 let confidenceThreshold = 0.8;
 let confidenceDistributionState = null;
 let confidenceDistributionRequest = 0;
@@ -3867,6 +3845,7 @@ let literatureNoteButtonFeedbackSequence = 0;
 let literatureNoteResizeObserver = null;
 const literatureNoteEditors = new WeakMap();
 const literatureNoteSourceEditors = new WeakMap();
+const literatureNoteSourceContexts = new WeakMap();
 let literatureNoteLocatedQuotes = {scope:'',quotes:new Map()};
 const literatureNoteFieldSelections =
     typeof SciLLM.createLiteratureNoteFieldSelectionStore === 'function'
@@ -4081,7 +4060,7 @@ function createMechanismActionCoordinator(options) {
                 }
             }
             guard?.assertCurrent?.();
-            return persist(mutation, context);
+            return persist(mutation, context, guard);
         });
         tail = operation.catch(() => null);
         return operation;
@@ -4404,7 +4383,7 @@ let currentArticleAbbreviationSnapshot = {
     translatedCount: 0
 };
 let globalAbbreviationMemoryEntryCount = 0;
-let abbreviationTranslationPending = false;
+let abbreviationTranslationPending = null;
 let abbreviationDialogRequestSequence = 0;
 let abbreviationDialogSession = 0;
 let abbreviationDraftDocument = "";
@@ -4498,6 +4477,22 @@ function bilingualTranslationStatusText(state = {}) {
     return SciLLM.SidebarUI.translationStatusLabel(state);
 }
 
+function renderTranslationProgress(button, state) {
+    // Native download progress can remain at 1 while the page is still being
+    // indexed. Only use paragraph counts once the translation range is known.
+    let ratio;
+    if (state?.phase === 'downloading') ratio = state.progress;
+    else if (state?.rangeFrozen !== false && Number.isFinite(state?.total) && state.total > 0 &&
+        Number.isFinite(state.completed)) ratio = state.completed / state.total;
+    if (Number.isFinite(ratio)) {
+        button.style.setProperty('--bt-progress', Math.min(100, Math.max(0, ratio * 100)) + '%');
+        button.dataset.progressKnown = 'true';
+    } else {
+        button.style.removeProperty('--bt-progress');
+        delete button.dataset.progressKnown;
+    }
+}
+
 function renderBilingualTranslationToggle() {
     const button = document.getElementById('toggleBilingualTranslation');
     if (!button) return;
@@ -4509,6 +4504,9 @@ function renderBilingualTranslationToggle() {
     button.setAttribute('aria-busy', String(bilingualTranslationPending));
     button.disabled = unsupported || bilingualTranslationPending || !activePanelTabContext.activated;
     button.dataset.translationPhase = bilingualTranslationState.phase || 'idle';
+    const showProgress = !unsupported && activePanelTabContext.activated &&
+        ['translating', 'running', 'downloading'].includes(bilingualTranslationState.phase);
+    renderTranslationProgress(button, showProgress ? bilingualTranslationState : null);
     const announcement = document.getElementById('bilingualTranslationAnnouncement');
     if (announcement && announcement.textContent !== label) announcement.textContent = label;
 }
@@ -4702,10 +4700,17 @@ function renderPublisherReaderLayoutToggle() {
     const label = supported
         ? (original ? '切换到网页滤镜；BREVESS 保持激活' : '恢复原网页布局；BREVESS 保持激活')
         : '当前页面不支持切换原网页布局';
-    button.title = label;
-    button.setAttribute('aria-label', label);
+    button.title = supported
+        ? t(original ? '原网页布局' : '网页滤镜') + ' · ' + t(label) + ' · ' +
+          (document.documentElement.lang.startsWith('en') ? 'Double-click to view the filter source' : '双击查看滤镜源码')
+        : t(label);
+    const pageActivity = button.dataset.pageActivity;
+    const en = document.documentElement.lang.startsWith('en');
+    if (pageActivity === 'loading') button.title = en ? 'Page loading. Please wait.' : '网页正在加载，请稍候';
+    if (pageActivity === 'changing') button.title = en ? 'Page content is changing. Please wait.' : '网页内容正在变动，请稍候';
+    button.setAttribute('aria-label', pageActivity ? button.title : label);
     button.setAttribute('aria-pressed', String(original));
-    button.setAttribute('aria-busy', String(publisherReaderLayoutPending));
+    button.setAttribute('aria-busy', String(Boolean(pageActivity || publisherReaderLayoutPending)));
     button.disabled = !supported || publisherReaderLayoutPending;
     const labelElement = document.getElementById('sidePanelDocumentLabel');
     if (!labelElement) return;
@@ -5090,8 +5095,10 @@ function renderSidePanelNotificationHistory() {
         ? formatSidePanelNotificationTime(newest.timestamp) : '--:--';
     time.dateTime = newest ? new Date(newest.timestamp).toISOString() : '';
     const bell = document.getElementById('sidePanelNotificationSummary');
-    bell.classList.toggle('has-error', Boolean(newest && isSidePanelError(newest)));
-    if (!newest) bell.classList.remove('has-unread');
+    const unread = recent.filter(item => item.unread === true);
+    bell.classList.toggle('has-unread', unread.length > 0);
+    bell.classList.toggle('has-error', unread.some(isSidePanelError));
+    bell.setAttribute('aria-label', t('通知历史') + (unread.length ? ' · ' + unread.length + (unread.some(isSidePanelError) ? ' 条未读，含报错' : ' 条未读') : ''));
     document.getElementById('copyNotificationErrors').disabled = !recent.some(isSidePanelError);
     document.getElementById('copyNotificationAll').disabled = !newest;
     if (!center.open) return;
@@ -5160,7 +5167,7 @@ async function loadSidePanelNotificationHistory(panelKey = notificationPanelKey(
                 message: String(item?.message || '').trim().slice(0, item?.taskNotice ? 2400 : 600),
                 ...(item?.taskNotice ? { taskNotice: normalizeTaskNotification(item.taskNotice, null, Number(item.timestamp) || Date.now()) } : {}),
                 type: ['error', 'warning', 'success'].includes(item.type) ? item.type : 'info',
-                timestamp: Number(item.timestamp),
+                timestamp: Number(item.timestamp), unread: item.unread === true,
                 ...(item?.pdfNoticeKey ? { pdfNoticeKey: String(item.pdfNoticeKey).slice(0, 100) } : {})
             }))
             .filter(item => item.message).sort((a, b) => b.timestamp - a.timestamp);
@@ -5187,11 +5194,15 @@ async function loadSidePanelNotificationHistory(panelKey = notificationPanelKey(
     }
 }
 
+function sidePanelNoticeText(message) {
+    return String(message || '').normalize('NFKC').replace(/\s+/gu, ' ').trim().slice(0, 600);
+}
+
 function recordSidePanelNotification(message, type = 'info', timestamp = Date.now(), pdfNoticeKey = '', taskProgress = null) {
-    const normalizedMessage = String(message || '').normalize('NFKC')
-        .replace(/\s+/g, ' ').trim().slice(0, 600);
+    const normalizedMessage = sidePanelNoticeText(message);
     if (!normalizedMessage) return null;
     const normalizedType = ['error', 'warning', 'success'].includes(type) ? type : 'info';
+    const unread = !document.getElementById('sidePanelNotificationCenter')?.open;
     const now = Date.now();
     const normalizedTimestamp = Math.min(Number(timestamp) || now, now);
     if (!recentSidePanelNotice({timestamp: normalizedTimestamp}, now)) return null;
@@ -5201,11 +5212,9 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
     const taskNotice = normalizeTaskNotification(taskProgress, priorTask?.taskNotice, normalizedTimestamp);
     if (taskNotice) {
         const item = { message: formatTaskNotification(normalizedMessage, taskNotice), type: normalizedType,
-            timestamp: normalizedTimestamp, taskNotice };
+            timestamp: normalizedTimestamp, taskNotice, unread };
         sidePanelNotificationHistory = [item, ...sidePanelNotificationHistory.filter(row => row.taskNotice?.key !== taskNotice.key)]
             .sort((a, b) => b.timestamp - a.timestamp);
-        const center = document.getElementById('sidePanelNotificationCenter');
-        if (center && !center.open) document.getElementById('sidePanelNotificationSummary')?.classList.add('has-unread');
         sidePanelNotificationMutationRevision += 1;
         renderSidePanelNotificationHistory();
         persistSidePanelNotificationHistory();
@@ -5231,17 +5240,16 @@ function recordSidePanelNotification(message, type = 'info', timestamp = Date.no
         newest.message = normalizedMessage;
         newest.timestamp = normalizedTimestamp;
         newest.type = normalizedType;
+        newest.unread = unread;
     } else {
         sidePanelNotificationHistory.unshift({
             message: normalizedMessage,
-            type: normalizedType,
+            type: normalizedType, unread,
             timestamp: normalizedTimestamp,
             ...(pdfNoticeKey ? { pdfNoticeKey } : {})
         });
         if (newest && normalizedTimestamp < newest.timestamp) sidePanelNotificationHistory.sort((a, b) => b.timestamp - a.timestamp);
     }
-    const center = document.getElementById('sidePanelNotificationCenter');
-    if (center && !center.open) document.getElementById('sidePanelNotificationSummary')?.classList.add('has-unread');
     sidePanelNotificationMutationRevision += 1;
     renderSidePanelNotificationHistory();
     persistSidePanelNotificationHistory();
@@ -5422,7 +5430,9 @@ function setupSidePanelNotificationCenter() {
         if (center.open) return;
         center.showModal();
         summary.setAttribute('aria-expanded', 'true');
-        summary.classList.remove('has-unread');
+        sidePanelNotificationHistory = sidePanelNotificationHistory.map(item => item.unread ? {...item,unread:false} : item);
+        ++sidePanelNotificationMutationRevision;
+        persistSidePanelNotificationHistory();
         document.getElementById('sidePanelNotificationHistory').scrollTop = 0;
         renderSidePanelNotificationHistory();
         if (activePanelTabContext.pdfMode && activePanelTabContext.activated) void refreshPdfReaderNotices();
@@ -5595,6 +5605,11 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     paragraphSummaryTaskGeneration += 1;
     abbreviationDialogRequestSequence += 1;
     abbreviationDrafts.clear();
+    abbreviationTranslationPending = null;
+    const abbreviationButton = document.getElementById('translateArticleAbbreviations');
+    if (abbreviationButton) { abbreviationButton.disabled = false; abbreviationButton.removeAttribute('aria-busy'); }
+    const abbreviationResult = document.getElementById('articleAbbreviationFeedback');
+    if (abbreviationResult) { abbreviationResult.textContent = ''; abbreviationResult.hidden = true; }
     abbreviationDraftDocument = '';
     figureAnalysisState = {
         running: false, phase: 'idle', currentFigure: 0, totalFigures: 0,
@@ -5751,7 +5766,7 @@ async function activateCurrentTabFromSidePanel() {
 function setupInactiveTabClickActivation() {
     document.addEventListener('click', event => {
         // Account access does not depend on activating a paper in the current tab.
-        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#openBrevessAccount,#readingFocusRoot,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings')) return;
+        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#openBrevessAccount,#readingFocusRoot,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings,#sidePanelMoreToolsSummary,.mechanism-plan-preview')) return;
         if (!panelUiReady || activePanelTabContext.activated ||
             inactiveTabActivationPromise) return;
         event.preventDefault();
@@ -5878,6 +5893,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
         tabContextSequence
     };
     tabContextBindingRequestSequence = requestId;
+    globalThis.BrevessFilterActivity?.bind(activePanelTabContext, tab);
     globalThis.BrevessUnifiedReading?.watch?.(activePanelTabContext);
     const saveButton = document.getElementById('saveCurrentArticleWorkspace');
     if (saveButton) {
@@ -6123,6 +6139,7 @@ function setupActiveTabSynchronization() {
     window.addEventListener('focus', reconcile);
     document.addEventListener('visibilitychange', reconcile);
     chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+        globalThis.BrevessFilterActivity?.status(tabId, changeInfo.status);
         if (changeInfo.url && tab?.active && (panelOwnerWindowId === null || tab.windowId === panelOwnerWindowId)) {
             indicatePanelTabChange(tabId);
             scheduleActiveTabContextSync();
@@ -6133,6 +6150,12 @@ function setupActiveTabSynchronization() {
             void Promise.resolve(owner.activated && globalThis.BrevessUnifiedReading?.sameLoadedDocument?.(owner))
                 .then(same => { if (!same && activePanelTabContext === owner) scheduleActiveTabContextSync({ force:true }); });
         }
+    });
+    chrome.webNavigation.onBeforeNavigate?.addListener(details => {
+        if (details.frameId === 0) globalThis.BrevessFilterActivity?.status(details.tabId, 'loading');
+    });
+    chrome.webNavigation.onErrorOccurred?.addListener(details => {
+        if (details.frameId === 0) globalThis.BrevessFilterActivity?.status(details.tabId, 'complete');
     });
     chrome.webNavigation.onCommitted.addListener(details => {
         const owner = activePanelTabContext;
@@ -6210,6 +6233,10 @@ function setupActiveTabSynchronization() {
             mechanismDrawingPanel.handle(message, sender).then(sendResponse).catch(error =>
                 sendResponse({ success: false, code: error.code || 'MECHANISM_DRAWING_REQUEST_FAILED' }));
             return true;
+        }
+        if (sender?.id === chrome.runtime.id &&
+            (message?.type === 'ARTICLE_STRUCTURE_UPDATING' || message?.type === 'ARTICLE_STRUCTURE_CHANGED')) {
+            globalThis.BrevessFilterActivity?.mutation(sender, message.type === 'ARTICLE_STRUCTURE_UPDATING');
         }
         receiveArticleContentExportProgress(message, sender);
         receiveBilingualTranslationState(message, sender);
@@ -6372,6 +6399,11 @@ function setupActiveTabSynchronization() {
             activePanelTabContext.activated) {
             const dialog = document.getElementById('articleAbbreviationDialog');
             if (dialog?.open) void showArticleAbbreviationTable();
+            if (!sender.frameId && message.terms?.documentHash && message.terms.documentHash === currentWorkspaceSnapshot?.documentHash &&
+                message.terms.termRevision !== currentWorkspaceSnapshot.abbreviations?.termRevision) {
+                currentWorkspaceSnapshot.abbreviations = { ...currentWorkspaceSnapshot.abbreviations, ...message.terms };
+                if (outlineTitleTranslator?.getState()?.mode === 'local') primeNavigationTitleTranslator({force:true});
+            }
         }
         if (message?.type === 'ARTICLE_CHAT_READING_SELECTION_CHANGED' &&
             sender.tab?.id === activePanelTabContext.tabId && !sender.frameId && activePanelTabContext.activated) {
@@ -6622,7 +6654,7 @@ function switchWorkspaceView(viewId, { persist = true, loadNotes = true, restori
     if (target === 'chat' && (persist || activeWorkspaceView !== 'chat')) {
         void globalThis.BrevessPresentationUI?.discoverClients(true);
     }
-    if (target === 'chat') void refreshPanelReadingQuote();
+    if (target === 'chat') void refreshPanelReadingQuote(true);
     const openingFigures = target === 'figures' && activeWorkspaceView !== target;
     literatureNoteOpenSequence += 1;
     activeWorkspaceView = target;
@@ -6768,13 +6800,29 @@ async function restoreSessionCachedSidePanelUiState(tabId, contextKey) {
     return restoreSnapshotSidePanelUiState(cached.uiState);
 }
 
+function outlineRowDepth(node) {
+    const explicit = Number(node.getAttribute('aria-level'));
+    if (explicit) return explicit;
+    let depth = 1;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (parent.matches('details.workspace-tree-node')) depth++;
+    }
+    return depth;
+}
+
+function rememberOutlineLevelGesture() {
+    const sources = new Map();
+    return node => recordOutlineExpansionChoice(node, {explicit:true, sources});
+}
+
 function setOutlineExpansionLevel(level) {
     const tree = document.getElementById('articleNavigationTree');
     if (!tree) return;
+    const remember = rememberOutlineLevelGesture();
     for (const node of tree.querySelectorAll('details.workspace-tree-node')) {
-        const depth = Number(node.getAttribute('aria-level')) || 1 + [...tree.querySelectorAll('details.workspace-tree-node')].filter(parent => parent !== node && parent.contains(node)).length;
+        const depth = outlineRowDepth(node);
         node.open = node.dataset.leaf !== 'true' && depth < level;
-        recordOutlineExpansionChoice(node, { explicit: true });
+        remember(node);
     }
     scheduleActiveWorkspaceUiStateSave();
 }
@@ -6795,10 +6843,13 @@ function setupOutlineLevelControl() {
             menu = document.createElement('div'); menu.dataset.outlineLevelMenu = ''; menu.setAttribute('role', 'menu');
             menu.className = 'outline-level-menu';
             const nodes = [...document.querySelectorAll('#articleNavigationTree details.workspace-tree-node')];
-            const max = Math.max(1, ...nodes.map(n => Number(n.getAttribute('aria-level')) || 1 + nodes.filter(p => p !== n && p.contains(n)).length));
+            const max = Math.max(1, ...nodes.map(outlineRowDepth));
             for (const level of [...Array.from({length:max},(_,i)=>i+1), Infinity]) {
                 const choice = document.createElement('button'); choice.type = 'button'; choice.dataset.outlineLevel = String(level);
-                choice.setAttribute('role', 'menuitem'); choice.textContent = level === Infinity ? '展开全部层级' : '显示至第 ' + level + ' 级标题';
+                choice.setAttribute('role', 'menuitem');
+                choice.textContent = document.documentElement.lang.startsWith('en')
+                    ? (level === Infinity ? 'Expand all levels' : 'Show through level ' + level)
+                    : (level === Infinity ? '展开全部层级' : '显示至第 ' + level + ' 级标题');
                 choice.onclick = () => { setOutlineExpansionLevel(level); close(); button.focus(); }; menu.append(choice);
             }
             document.body.append(menu); const r = button.getBoundingClientRect();
@@ -6814,9 +6865,7 @@ function setupOutlineLevelControl() {
 function setAllOutlineLevelsExpanded(expanded) {
     const container = document.getElementById('articleNavigationTree');
     if (!container) return;
-    const remember = details => {
-        recordOutlineExpansionChoice(details, { explicit: true });
-    };
+    const remember = rememberOutlineLevelGesture();
     if (!expanded) {
         container.querySelectorAll('details.workspace-tree-node').forEach(details => {
             details.open = false;
@@ -6974,6 +7023,11 @@ async function loadArticleAbbreviationSnapshot({ forceRefresh = false } = {}) {
         tabId: Number(tab.id),
         documentIdentity: identity?.documentIdentity || ""
     };
+    if (currentWorkspaceSnapshot?.documentHash === currentArticleAbbreviationSnapshot.documentHash &&
+        currentWorkspaceSnapshot?.abbreviations?.termRevision !== currentArticleAbbreviationSnapshot.termRevision) {
+        currentWorkspaceSnapshot.abbreviations = currentArticleAbbreviationSnapshot;
+        if (outlineTitleTranslator?.getState()?.mode === 'local') primeNavigationTitleTranslator({force:true});
+    }
     return currentArticleAbbreviationSnapshot;
 }
 
@@ -7076,8 +7130,10 @@ async function saveAbbreviationField(entry, field, binding) {
     } finally { draft.saving = null; }
 }
 
-function showAbbreviationDetails(entry, binding) {
+let abbreviationDetailTarget = null;
+function showAbbreviationDetails(entry, binding, updated = false) {
     if (!isCurrentAbbreviationBinding(binding, true)) return;
+    const target = abbreviationDetailTarget = { entry, binding };
     const dialog = document.getElementById('abbreviationDetailDialog');
     document.getElementById('abbreviationDetailTitle').textContent = entry.abbreviation || entry.fullName;
     document.getElementById('abbreviationDetailEnglish').textContent = entry.displayFullName || entry.fullName;
@@ -7086,13 +7142,14 @@ function showAbbreviationDetails(entry, binding) {
     document.getElementById('abbreviationDetailMeaning').textContent =
         abbreviationDraft(entry, 'definitionZh').value.trim() || '尚未填写含义，可在表格中手动填写或双击该行让 AI 补全。';
     const status = document.getElementById('abbreviationDetailStatus');
-    status.textContent = '正在定位原文…';
+    status.textContent = updated ? t('已保存词条修改') : '正在定位原文…';
     if (!dialog.open) dialog.showModal();
+    if (updated) return;
     void jumpToArticleAbbreviationSource(entry).then(found => {
-        if (dialog.open && isCurrentAbbreviationBinding(binding, true)) {
+        if (dialog.open && abbreviationDetailTarget === target && isCurrentAbbreviationBinding(binding, true)) {
             status.textContent = found ? '已定位到正文首次出现的位置' : '未找到当前原文位置；含义仍可查看';
         }
-    }).catch(() => { if (dialog.open) status.textContent = '原文定位暂不可用；含义仍可查看'; });
+    }).catch(() => { if (dialog.open && abbreviationDetailTarget === target) status.textContent = '原文定位暂不可用；含义仍可查看'; });
 }
 
 async function openAbbreviationLookup(entry, binding) {
@@ -7147,7 +7204,11 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
         start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd
     } : null;
     body.replaceChildren();
-    document.getElementById('removeArticleAbbreviationEntry').disabled = true;
+    const setSelectionEnabled = enabled => {
+        document.getElementById('removeArticleAbbreviationEntry').disabled = !enabled;
+        document.getElementById('editArticleAbbreviationEntry').disabled = !enabled;
+    };
+    setSelectionEnabled(false);
     entries.forEach(entry => {
         const row = document.createElement('tr');
         row.className = 'abbreviation-table-row';
@@ -7220,14 +7281,14 @@ function renderArticleAbbreviationTable(snapshot = currentArticleAbbreviationSna
             if (!isCurrentAbbreviationBinding(binding, true)) return;
             body.querySelector('[data-selected="true"]')?.removeAttribute('data-selected');
             radio.checked = true; row.dataset.selected = 'true'; abbreviationSelectedPair = row.dataset.pair;
-            document.getElementById('removeArticleAbbreviationEntry').disabled = false;
+            setSelectionEnabled(true);
         };
         radio.addEventListener('click', event => {
             event.stopPropagation();
             if (!isCurrentAbbreviationBinding(binding,true)) return;
             if (abbreviationSelectedPair !== row.dataset.pair) { choose(); return; }
             radio.checked = false; row.removeAttribute('data-selected'); abbreviationSelectedPair = null;
-            document.getElementById('removeArticleAbbreviationEntry').disabled = true;
+            setSelectionEnabled(false);
         });
         row.addEventListener('focusin', event => { if (event.target !== radio) choose(); });
         row.addEventListener('click', choose);
@@ -7271,7 +7332,7 @@ async function refreshGlobalAbbreviationMemoryCount() {
 async function showArticleAbbreviationTable({ forceRefresh = false } = {}) {
     const dialog = document.getElementById('articleAbbreviationDialog');
     if (!dialog) return;
-    document.getElementById('articleAbbreviationFeedback')?.remove();
+
     const requestSequence = ++abbreviationDialogRequestSequence;
     try {
         const [snapshot] = await Promise.all([
@@ -7353,10 +7414,18 @@ async function importCurrentArticleAbbreviationsToGlobal() {
     }
 }
 
+function abbreviationFeedback(message, level = 'info', usage) {
+    const node = document.getElementById('articleAbbreviationFeedback');
+    node.hidden = !message;
+    node.textContent = message;
+    if (message && level !== 'progress') showStatus(message, level, usage);
+}
+
 async function enrichArticleAbbreviations({ entry = null, fields = ['meaningZh'] } = {}) {
-    if (abbreviationTranslationPending || !requireUsableLlm('缩写释义与翻译')) return;
     const binding = abbreviationBinding();
     if (!isCurrentAbbreviationBinding(binding, true)) return;
+    if (abbreviationTranslationPending && isCurrentAbbreviationBinding(abbreviationTranslationPending)) return;
+    if (!hasUsableLlm()) { abbreviationFeedback(llmUnavailableMessage('缩写释义与翻译'), 'error'); return; }
     const eligible = new Map();
     const entries = (currentArticleAbbreviationSnapshot.entries || []).filter(item => {
         if (entry && abbreviationPairKey(item) !== abbreviationPairKey(entry)) return false;
@@ -7369,20 +7438,37 @@ async function enrichArticleAbbreviations({ entry = null, fields = ['meaningZh']
         eligible.set(abbreviationPairKey(item), missing);
         return true;
     });
-    if (!entries.length) {
-        showStatus('所选内容已填写；AI 仅补齐空白格。', 'success'); return;
-    }
+    if (!entries.length) { abbreviationFeedback('所选词条的字段已填写。', 'success'); return; }
     const progress = document.getElementById('translateArticleAbbreviations');
-    abbreviationTranslationPending = true; progress.disabled = true; progress.setAttribute('aria-busy','true');
-    showStatus('正在补齐 ' + entries.length + ' 项空白内容…', 'info');
+    abbreviationTranslationPending = binding;
+    progress.disabled = true;
+    progress.setAttribute('aria-busy','true');
+    const failedBatches = [];
+    let filled = 0, requested = [...eligible.values()].reduce((n, item) => n + Object.keys(item).length, 0);
     try {
-        const response = await sendLlmMessage({
+      for (let offset = 0; offset < entries.length; offset += 8) {
+        if (!isCurrentAbbreviationBinding(binding)) return;
+        const batch = entries.slice(offset, offset + 8);
+        abbreviationFeedback('正在补全第 ' + (offset + 1) + '–' + (offset + batch.length) + ' 项，共 ' + entries.length + ' 项。', 'progress');
+        let response;
+        try {
+          response = await sendLlmMessage({
             type: 'LLM_TRANSLATE_ABBREVIATIONS', fields,
-            entries: entries.map(item => ({ abbreviation: item.abbreviation, fullName: item.fullName }))
-        });
-        if (!isCurrentAbbreviationBinding(binding, true)) return;
-        await loadArticleAbbreviationSnapshot();
-        if (!isCurrentAbbreviationBinding(binding, true)) return;
+            entries: batch.map(({abbreviation,fullName,paragraphId}) => {
+                const paragraph = paragraphId && currentWorkspaceSnapshot?.paragraphs?.find(p => p.paragraphId === paragraphId || p.id === paragraphId);
+                const text = String(paragraph?.text || '');
+                const index = text.toLowerCase().indexOf(String(fullName).toLowerCase());
+                return {abbreviation,fullName,context:text.slice(Math.max(0,index-120),Math.max(0,index-120)+480)};
+            })
+          });
+        } catch (error) {
+            if (!isCurrentAbbreviationBinding(binding)) return;
+            if (!['INVALID_RESPONSE','OUTPUT_TRUNCATED','NETWORK_ERROR','PROVIDER_UNAVAILABLE',
+                'REQUEST_TIMEOUT','AI_TASK_INTERRUPTED','AI_REPLY_UNCONFIRMED'].includes(error?.code)) throw error;
+            failedBatches.push((offset + 1) + '–' + (offset + batch.length) + ' 项');
+            continue;
+        }
+        if (!isCurrentAbbreviationBinding(binding)) return;
         const live = new Map(currentArticleAbbreviationSnapshot.entries.map(item => [abbreviationPairKey(item), item]));
         const patches = [];
         for (const translated of response.translations || []) {
@@ -7397,19 +7483,28 @@ async function enrichArticleAbbreviations({ entry = null, fields = ['meaningZh']
             }
             if (fields.some(field => Object.hasOwn(patch, field))) patches.push(patch);
         }
-        let next = currentArticleAbbreviationSnapshot;
-        if (patches.length) next = await persistArticleAbbreviationTranslations(patches, { binding, onlyEmpty: true });
-        if (!isCurrentAbbreviationBinding(binding, true)) return;
-        renderArticleAbbreviationTable(next);
-        showStatus(patches.length ? '已补齐 ' + patches.length + ' 项空白内容；保留已有内容和正在编辑的内容。'
-            : '没有新增内容：已有内容与编辑已保留，无法确定的释义保持空白。', 'success', response.notificationUsage);
-    } catch (error) {
-        if (isCurrentAbbreviationBinding(binding, true)) {
-                showStatus('AI 补全失败：' + error.message, 'error');
+        if (patches.length) {
+            const next = await persistArticleAbbreviationTranslations(patches, { binding, onlyEmpty: true });
+            const stored = new Map(next.entries.map(item => [abbreviationPairKey(item), item]));
+            for (const patch of patches) for (const field of fields) {
+                if (patch[field] && stored.get(abbreviationPairKey(patch))?.[field]) filled++;
+            }
+            if (document.getElementById('articleAbbreviationDialog')?.open) renderArticleAbbreviationTable(next);
         }
+      }
+      const remaining = Math.max(0, requested - filled);
+      const detail = failedBatches.length
+          ? '第 ' + failedBatches.join('、') + ' 未收到有效结果。再次补全只会处理空白字段。'
+          : (remaining ? '仍有 ' + remaining + ' 个字段未补写，已保留现有内容。' : '');
+      abbreviationFeedback('已补齐 ' + filled + ' 个字段。' + detail, remaining ? 'warning' : 'success');
+    } catch (error) {
+        if (isCurrentAbbreviationBinding(binding)) abbreviationFeedback('已补齐 ' + filled + ' 个字段。后续补全失败：' + error.message, 'error');
     } finally {
-        abbreviationTranslationPending = false;
-        progress.disabled = false; progress.removeAttribute('aria-busy');
+        if (abbreviationTranslationPending === binding) {
+            abbreviationTranslationPending = null;
+            progress.disabled = false;
+            progress.removeAttribute('aria-busy');
+        }
     }
 }
 
@@ -7488,7 +7583,8 @@ function setupAbbreviationDialogs() {
         abbreviationDialogSession++;
         abbreviationDialogRequestSequence++;
         abbreviationGestureDisposers.splice(0).forEach(dispose => dispose());
-        for (const id of ['abbreviationDetailDialog', 'abbreviationLookupDialog']) {
+        abbreviationDetailTarget = null;
+        for (const id of ['addAbbreviationDialog', 'abbreviationDetailDialog', 'abbreviationLookupDialog']) {
             const dialog = document.getElementById(id); if (dialog.open) dialog.close();
         }
     };
@@ -7527,32 +7623,78 @@ function setupAbbreviationDialogs() {
     });
     const addDialog = document.getElementById('addAbbreviationDialog');
     const form = document.getElementById('addAbbreviationForm');
-    let addBinding;
+    const submit = form.querySelector('[type="submit"]');
+    const dismiss = form.querySelector('[data-dismiss]');
+    const detail = document.getElementById('abbreviationDetailDialog');
+    const status = form.querySelector('[role="status"]');
+    let editor;
+    const openEditor = (entry = null, binding = abbreviationBinding()) => {
+        if (addDialog.open || !isCurrentAbbreviationBinding(binding, true)) return;
+        const original = entry && Object.fromEntries(['abbreviation','fullName','meaningZh','definitionZh']
+            .map(key => [key, String(entry[key] || '')]));
+        editor = { binding, original };
+        form.reset();
+        status.textContent = '';
+        document.getElementById('addAbbreviationHeading').textContent = t(entry ? '编辑词条' : '新增词条');
+        submit.textContent = t(entry ? '保存修改' : '添加');
+        dismiss.disabled = submit.disabled = false;
+        form.elements.abbreviation.required = Boolean(entry?.abbreviation);
+        document.getElementById('abbreviationInputLabel').textContent =
+            t(entry?.abbreviation ? '英文缩写' : '缩写（可选）');
+        if (entry) {
+            form.elements.abbreviation.value = entry.abbreviation;
+            form.elements.fullName.value = entry.displayFullName || entry.fullName;
+            for (const field of ['meaningZh', 'definitionZh']) {
+                form.elements[field].value = abbreviationDraft(entry, field).value;
+            }
+        }
+        addDialog.showModal();
+        form.elements.fullName.focus();
+    };
     document.getElementById('removeArticleAbbreviationEntry').addEventListener('click', removeSelectedAbbreviation);
-    document.getElementById('addArticleAbbreviationEntry').addEventListener('click', () => {
-        addBinding = abbreviationBinding(); form.reset(); form.querySelector('[role="status"]').textContent = '';
-        addDialog.showModal(); form.elements.fullName.focus();
+    document.getElementById('addArticleAbbreviationEntry').addEventListener('click', () => openEditor());
+    document.getElementById('editArticleAbbreviationEntry').addEventListener('click', () => {
+        const selected = currentArticleAbbreviationSnapshot.entries.find(row => abbreviationPairKey(row) === abbreviationSelectedPair);
+        if (selected) openEditor(selected);
     });
-    form.querySelector('[data-dismiss]').onclick = () => addDialog.close();
+    document.getElementById('editAbbreviationDetail').addEventListener('click', () => {
+        if (abbreviationDetailTarget) openEditor(abbreviationDetailTarget.entry, abbreviationDetailTarget.binding);
+    });
+    dismiss.onclick = () => addDialog.close();
+    addDialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
     form.addEventListener('submit', async event => {
         event.preventDefault();
-        const binding = addBinding;
+        if (submit.disabled || !editor) return;
+        const { binding, original } = editor;
         if (!isCurrentAbbreviationBinding(binding, true)) { addDialog.close(); return; }
-        const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
+        dismiss.disabled = submit.disabled = true;
+        status.textContent = '';
         try {
             const entry = Object.fromEntries(new FormData(form));
-            const result = await sendTabMessage(binding.context.tabId, { action: 'addArticleAbbreviation', entry,
+            const result = await sendTabMessage(binding.context.tabId, {
+                action: original ? 'editArticleAbbreviation' : 'addArticleAbbreviation', original, entry,
+                expectedDocumentHash: binding.documentHash,
                 expectedDocumentIdentity: binding.documentIdentity,
                 expectedNavigationIdentity: SciLLM.normalizeTabDocumentUrl(binding.context.url)
             }, abbreviationMessageOptions(binding));
+            if (editor.binding !== binding) return;
             if (!isCurrentAbbreviationBinding(binding, true)) { addDialog.close(); return; }
-            if (!result?.success) throw Error(result?.error || '添加失败');
-            abbreviationSelectedPair = abbreviationPairKey(entry);
-            const latest = await loadArticleAbbreviationSnapshot();
-            if (!isCurrentAbbreviationBinding(binding, true)) { addDialog.close(); return; }
-            renderArticleAbbreviationTable(latest); addDialog.close(); showStatus('已添加词条','success');
-        } catch (error) { form.querySelector('[role="status"]').textContent=error.message; }
-        finally { submit.disabled=false; }
+            if (!result?.success || !result.abbreviations) throw Error(result?.error || '缩写内容保存失败');
+            const latest = currentArticleAbbreviationSnapshot = { ...result.abbreviations,
+                documentKey: binding.documentKey, documentIdentity: binding.documentIdentity, tabId: binding.context.tabId };
+            const key = SciLLM.articleTermKey(entry.abbreviation.trim(), entry.fullName);
+            const saved = latest.entries.find(row => SciLLM.articleTermKey(row.abbreviation, row.fullName) === key);
+            if (original) for (const field of ['meaningZh', 'definitionZh']) {
+                abbreviationDrafts.delete(abbreviationPairKey(original) + ':' + field);
+            }
+            abbreviationSelectedPair = saved ? abbreviationPairKey(saved) : null;
+            renderArticleAbbreviationTable(latest);
+            addDialog.close();
+            document.querySelector('#articleAbbreviationTableBody [data-selected="true"]')?.scrollIntoView({block:'nearest'});
+            if (detail.open && saved) showAbbreviationDetails(saved, binding, true);
+            showStatus(t(original ? '已保存词条修改' : '已添加词条'), 'success');
+        } catch (error) { if (editor.binding === binding) status.textContent = t(error.message); }
+        finally { if (editor.binding === binding) dismiss.disabled = submit.disabled = false; }
     });
 }
 
@@ -7956,6 +8098,25 @@ async function pollSidebarRuntimeTasks() {
     }
 }
 
+async function stopCurrentSidebarBatch(module, context, intent, existing) {
+    // Both stop controls must use the task receipt. A bare operation cancel
+    // only reaches the parent, leaving parallel Figure requests alive.
+    if (!isCurrentPanelContext(context)) return;
+    const key = sidebarBatchKey(module, context);
+    if (sidebarBatchIntents.get(key) !== intent) return;
+    if (!intent) {
+        if (!existing?.busy) return;
+        intent = { module, context, operationId: existing.operationId, task: existing, busy: false, adopted: true };
+        sidebarBatchIntents.set(key, intent);
+    }
+    intent.stopRequested = true;
+    renderSidebarBatchActions();
+    await stopSidebarBatchIntent(intent);
+    if (!isCurrentPanelContext(context)) return;
+    void pollSidebarRuntimeTasks();
+    renderSidebarBatchActions();
+}
+
 async function performSidebarModuleBatch(
     module, trustedUserGesture = false, { noteFieldIds = null } = {}
 ) {
@@ -7986,12 +8147,7 @@ async function performSidebarModuleBatch(
     const retryNote = pendingNote && !obsoleteNote && !intent?.busy && !intent?.stopRequested && !existing?.cancelRequested &&
         isCurrentPanelContext(pendingNote.panelContext) && isCurrentLiteratureNoteContext(pendingNote.noteContext);
     if (!obsoleteNote && !retryNote && (intent?.busy || existing?.busy || (intent?.stopRequested && !intent.task?.terminal))) {
-        intent ||= { module, context, operationId: existing.operationId, task: existing, busy: false, adopted: true };
-        sidebarBatchIntents.set(key, intent);
-        intent.stopRequested = true;
-        await stopSidebarBatchIntent(intent);
-        void pollSidebarRuntimeTasks();
-        renderSidebarBatchActions();
+        await stopCurrentSidebarBatch(module, context, intent, existing);
         return;
     }
     const prefix = { navigation: 'navigation', highlights: analysisMode !== 'llm' ? 'regex' : 'highlight', figures: 'figure', note: 'literature-note' }[module];
@@ -8054,7 +8210,8 @@ async function performSidebarModuleBatch(
         }
         const startup = module === 'navigation' ? runReviewOutlineAnalysis({ operationId: intent.operationId, scopeSnapshot, scopeSectionIds, scopeSelectionProvided: true })
             : module === 'highlights' ? handleWorkspaceHighlightAnalysis({ operationId: intent.operationId })
-                : module === 'figures' ? runFigureAnalysis({ allFigures: figureSelectedIds.size === 0, operationId: intent.operationId, trustedUserGesture })
+                : module === 'figures' ? runFigureAnalysis({ allFigures: figureSelectedIds.size === 0,
+                    operationId: intent.operationId, trustedUserGesture })
                     : autofillLiteratureNoteWithLLM({
                         operationId: intent.operationId,
                         ...(retryNote ? { fieldId: pendingNote.fieldId }
@@ -8079,7 +8236,13 @@ async function performSidebarModuleBatch(
 let analysisMenuOwner = null;
 let closeAnalysisMenu = () => {};
 function showAnalysisMenu(event, button) {
-    if (!button.dataset.analysisAction) return;
+    if (!button.dataset.analysisAction) {
+        if (button.dataset.batchShortcut === 'figures') {
+            event.preventDefault();
+            void performSidebarModuleBatch('figures', event.isTrusted === true);
+        }
+        return;
+    }
     event.preventDefault();
     closeAnalysisMenu();
     const context=capturePanelContext(), figure=button.dataset.batchShortcut==='figures';
@@ -8208,6 +8371,9 @@ function setupWorkspaceNavigation() {
     });
     document.getElementById('collapseAllFigureLevels')?.addEventListener('click', () => {
         setAllFigureLevelsExpanded(false);
+    });
+    document.getElementById('clearFigureResults')?.addEventListener('click', () => {
+        void requestFigureResultDeletion();
     });
     document.getElementById('refreshFigureInventory')?.addEventListener('click', event => {
         void runWorkspaceRefreshButton(event.currentTarget);
@@ -8451,19 +8617,22 @@ function outlineSourceDocumentIdentity(snapshot, navigation = null) {
         navigation?.documentGeneration || 0]);
 }
 
-function currentOutlineExpansionOwner(details, documentIdentity = null) {
+function currentOutlineExpansionOwner(details, documentIdentity = null, sources = null) {
     const owner = outlineExpansionOwners.get(details);
     if (!owner || !details.isConnected || owner.generation !== outlineRenderGeneration ||
         !isCurrentPanelContext(owner.context)) return null;
     // A controlled redraw may retain a user's synchronous DOM choice across a
     // source revision, but it must still belong to the same source document.
-    if (documentIdentity !== null ? owner.documentIdentity !== documentIdentity : !owner.sourceIsCurrent()) return null;
+    if (documentIdentity !== null) return owner.documentIdentity === documentIdentity ? owner : null;
+    if (sources && !sources.has(owner.sourceIsCurrent)) sources.set(owner.sourceIsCurrent, owner.sourceIsCurrent());
+    if (!(sources ? sources.get(owner.sourceIsCurrent) : owner.sourceIsCurrent())) return null;
     return owner;
 }
 
-function recordOutlineExpansionChoice(details, { explicit = false, documentIdentity = null } = {}) {
-    const owner = currentOutlineExpansionOwner(details, documentIdentity);
-    if (!owner || (!explicit && details.open === owner.renderedOpen)) return false;
+function recordOutlineExpansionChoice(details, { explicit = false, documentIdentity = null, sources = null } = {}) {
+    if (!explicit && outlineExpansionOwners.get(details)?.renderedOpen === details.open) return false;
+    const owner = currentOutlineExpansionOwner(details, documentIdentity, sources);
+    if (!owner) return false;
     owner.renderedOpen = details.open;
     outlineExpansionState.set(outlineExpansionKey(
         details.dataset.outlineSourceKind, details.dataset.nodeKey
@@ -8527,22 +8696,31 @@ function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSna
     const navigation = normalizePopupPdfSemanticNavigation(currentPdfSemanticNavigation, snapshot);
     const sourceKind = navigation ? 'pdf' : 'html';
     const targets = [], seen = new Set();
-    const visit = (node, depth = 1, parentTitle = '', inResults = false) => {
+    const visit = (node, depth = 1, parentTitle = '', inheritedSection = '') => {
         const id = String(node?.sectionId || ''), title = String(node?.title || '');
+        // An unheaded chat answer supplies a local excerpt, never a translation request.
         const realHeading = sourceKind === 'pdf' ? ['outline', 'embedded-outline'].includes(node?.source)
-            : !['paragraph', 'paragraph-wrapper'].includes(node?.kind || node?.type);
+            : node?.conversationPart !== 'excerpt' && !['paragraph', 'paragraph-wrapper'].includes(node?.kind || node?.type);
         const sectionTitle = title.normalize('NFKC').trim()
-            .replace(/^(?:\d+(?:\.\d+)*|[ivxlcdm]+)[.)]?\s+/iu, '').replace(/[:.]$/u, '').trim();
-        const resultsHeading = /^(?:results?(?:\s*(?:and|&)\s*discussion)?|discussion\s*(?:and|&)\s*results?|结果(?:与讨论|和讨论)?)$/iu.test(sectionTitle);
-        const resultsSection = realHeading && (resultsHeading || node?.sectionKind === 'results');
+            .replace(/^(?:\d+(?:\.\d+)*|[ivxlcdm]+)[.)]?\s+/iu, '').replace(/[:.。]$/u, '')
+            .replace(/[★⋆]/gu, ' ').replace(/&/gu, ' and ').replace(/\s+/gu, ' ').trim();
+        let prioritySection = inheritedSection;
+        if (realHeading) {
+            if (/^(?:results?(?: and discussion)?|discussion and results?|findings|(?:研究|实验)?结果(?:与讨论|和讨论)?)$/iu.test(sectionTitle)) {
+                prioritySection = 'results';
+            } else if (/^(?:(?:(?:materials?|patients|subjects) and |star |online |experimental )?methods?|methods? and materials?|methodology|experimental procedures|methods? details|(?:实验|研究)?(?:材料[与和])?方法(?:学)?)$/iu.test(sectionTitle)) {
+                prioritySection = 'methods';
+            } else if (node?.sectionKind === 'results' || node?.sectionKind === 'methods') {
+                prioritySection = node.sectionKind;
+            }
+        }
         if (id && title.trim() && realHeading && !seen.has(id)) {
             seen.add(id);
-            targets.push({ sourceKind, sectionId: id, sourceTitle: title, depth, parentTitle,
-                resultsPriority: !resultsHeading && (inResults || resultsSection) });
+            targets.push({ sourceKind, sectionId: id, sourceTitle: title, depth, parentTitle, prioritySection });
         }
         (Array.isArray(node?.children) ? node.children : []).forEach(child =>
             visit(child, depth + Number(realHeading), realHeading ? title : parentTitle,
-                inResults || resultsSection));
+                prioritySection));
     };
     (navigation ? (navigation.outlineSections?.length ? navigation.outlineSections : navigation.sections)
         : (snapshot?.readingTranslationSourceNodes || snapshot?.nodes || [])).forEach(node => visit(node));
@@ -8563,21 +8741,24 @@ function updateNavigationTitleTranslationButton(message = '') {
         button.disabled = outlineTitleTranslatorAvailability === 'checking';
         button.setAttribute('aria-busy', String(running));
         button.setAttribute('data-translation-state', running ? 'running' : outlineTitleTranslatorAvailability === 'checking' ? 'checking' : 'idle');
+        renderTranslationProgress(button, outlineTitleTranslationRun);
         const mode = outlineTitleTranslator?.getState?.().mode;
         const label = mode === 'local' ? '本地翻译导航标题' : mode === 'profile'
             ? '使用指定模型翻译导航标题' : mode === 'global' ? '使用全局模型翻译导航标题' : '导航标题翻译';
         button.setAttribute('aria-label', running ? '取消导航标题翻译' : label);
-        button.title = running ? '取消导航标题翻译' : label;
+        button.title = outlineTitleTranslationRun?.finishing ? '标题已处理，正在确认保存'
+            : running ? `已处理 ${outlineTitleTranslationRun.completed}/${outlineTitleTranslationRun.total} 个标题，点击取消` : label;
     }
     const status = document.getElementById('navigationTitleTranslationAnnouncement');
-    if (status && message) status.textContent = message;
+    if (status && (message || message === null)) status.textContent = message || '';
 }
 
 function cancelNavigationTitleTranslation() {
     outlineTitleTranslationSequence += 1;
+    if (outlineTitleTranslationRun?.saveTimer != null) clearTimeout(outlineTitleTranslationRun.saveTimer);
     outlineTitleTranslationRun?.controller.abort();
     outlineTitleTranslationRun = null;
-    updateNavigationTitleTranslationButton();
+    updateNavigationTitleTranslationButton(null);
 }
 
 function ensureNavigationTitleTranslator() {
@@ -8589,7 +8770,10 @@ function ensureNavigationTitleTranslator() {
                 updateNavigationTitleTranslationButton(`正在准备本地标题翻译：${Math.round((state.progress || 0) * 100)}%`);
             }
         };
-        const localProvider = globalThis.BrevessLocalTranslator.createProvider({ onState });
+        const localProvider = globalThis.BrevessLocalTranslator.createProvider({
+            onState, nativeTimeoutMs: 8000, queueTimeoutMs: 10000,
+            articleTerms: () => outlineTitleGlossary?.article
+        });
         const bridge = globalThis.BrevessLocalTranslator.createRuntimeBridge({ runtime: {
             sendMessage: message => {
                 const identity = message.documentBinding;
@@ -8645,7 +8829,10 @@ function resetNavigationTitleTranslator() {
 }
 
 function primeNavigationTitleTranslator({ force = false } = {}) {
-    if (force || (outlineTitleTranslatorContext &&
+    const termsChanged = !outlineTitleTranslationRun && outlineTitleTranslator?.getState?.().mode === 'local' &&
+        outlineTitleGlossary && currentWorkspaceSnapshot?.abbreviations?.termRevision &&
+        currentWorkspaceSnapshot.abbreviations.termRevision !== outlineTitleGlossary.article?.termRevision;
+    if (force || termsChanged || (outlineTitleTranslatorContext &&
         !isCurrentNavigationTitleTranslationIdentity(outlineTitleTranslatorContext))) {
         resetNavigationTitleTranslator();
     }
@@ -8660,27 +8847,31 @@ function primeNavigationTitleTranslator({ force = false } = {}) {
     const isCurrent = () => sequence === outlineTitleTranslatorPrimeSequence &&
         provider === outlineTitleTranslator && isCurrentNavigationTitleTranslationIdentity(identity);
     const glossary = globalThis.BrevessTranslationGlossary;
-    const loadGlossary = glossary ? Promise.resolve(glossary.read()).then(async index => {
-        const signature = await glossary.signature(index);
-        if (isCurrent()) outlineTitleGlossary = {index,signature};
-    }) : Promise.resolve();
+    const loadGlossary = glossary?.read(false, undefined, force);
     return Promise.resolve().then(async () => {
-        await loadGlossary;
         if (!isCurrent()) return;
-        if (!provider) throw Object.assign(new Error('翻译任务服务不可用。'), { code: 'TRANSLATION_BRIDGE_UNAVAILABLE' });
-        return provider.availability();
-    }).then(async value => {
-        // Recover only saved navigation translations; a passive read cannot
-        // promote a transient page or load unrelated workspace state.
-        if (isCurrent() && !outlineTitleTranslations.size) {
-            const saved = await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_READ', identity).catch(() => null);
-            if (isCurrent() && saved?.uiState) {
-                restoreNavigationUiState(saved.uiState);
-                renderArticleNavigationTree();
-            }
+        const availability = provider ? provider.availability() : Promise.reject(
+            Object.assign(new Error('翻译任务服务不可用。'), { code: 'TRANSLATION_BRIDGE_UNAVAILABLE' }));
+        // Recover saved rows in parallel. A passive read cannot promote a
+        // transient page or load unrelated workspace data.
+        const restore = !outlineTitleTranslations.size
+            ? persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_READ', identity).catch(() => null) : null;
+        const [value, baseIndex, saved] = await Promise.all([availability, loadGlossary, restore]);
+        if (!isCurrent()) return;
+        if (baseIndex) {
+            const local = provider?.getState?.().mode === 'local';
+            const article = local ? currentWorkspaceSnapshot.abbreviations : null;
+            const index = local ? glossary.localIndex(baseIndex, article) : baseIndex;
+            const signature = await glossary.signature(index);
+            if (!isCurrent()) return;
+            outlineTitleGlossary = {index, signature, article};
+        }
+        if (!outlineTitleTranslations.size && saved?.uiState) {
+            restoreNavigationUiState(saved.uiState);
+            renderArticleNavigationTree();
         }
         if (isCurrent()) outlineTitleTranslatorAvailability = value || 'unavailable';
-    }, error => {
+    }).catch(error => {
         if (!isCurrent()) return;
         outlineTitleTranslatorError = error;
         outlineTitleTranslatorAvailability = 'unavailable';
@@ -8714,6 +8905,11 @@ function setupNavigationTitleTranslation() {
 }
 
 function navigationTitleTranslationErrorMessage(error) {
+    if (error?.code === 'TRANSLATION_TIMEOUT') return '浏览器本地翻译超时。已保留完成的译文，可以重试剩余标题。';
+    if (error?.code === 'INITIALIZATION_TIMEOUT') return '浏览器的翻译语言包尚未就绪。请检查下载进度，或选择其他翻译方式。';
+    if (['INVALID_RESPONSE', 'INVALID_TRANSLATION', 'OUTPUT_TRUNCATED'].includes(error?.code)) {
+        return '部分译文未通过校验，再点翻译可补齐未完成的标题。';
+    }
     if (error?.code === 'USER_ACTIVATION_REQUIRED') return '浏览器需要点击授权，请再次点击标题翻译按钮。';
     if (['API_UNAVAILABLE', 'LANGUAGE_UNAVAILABLE'].includes(error?.code)) {
         return '浏览器本地英中翻译暂不可用。可在下方使用默认模型翻译，或打开翻译设置。';
@@ -8754,9 +8950,10 @@ async function useGlobalModelForNavigationTranslation() {
 async function persistNavigationTitleWorkspaceRequest(type, identity, uiState) {
     if (!isCurrentNavigationTitleTranslationIdentity(identity)) throw Object.assign(new Error('TRANSLATION_CONTEXT_STALE'), { code: 'TRANSLATION_CONTEXT_STALE' });
     if (uiState) {
-        const targets = collectNavigationTitleTranslationTargets();
+        const targets = new Map(collectNavigationTitleTranslationTargets().map(target =>
+            [outlineExpansionKey(target.sourceKind, target.sectionId), target.sourceTitle]));
         uiState = { ...uiState, outlineTitleTranslations: uiState.outlineTitleTranslations.filter(row =>
-            targets.some(target => target.sourceKind === row[0] && target.sectionId === row[1] && target.sourceTitle === row[2])) };
+            targets.get(outlineExpansionKey(row[0], row[1])) === row[2]) };
     }
     const response = await SciLLM.sendTabMessageWithRecovery(chrome, identity.tabId, {
         action: 'forwardNavigationTranslationRequest', request: {
@@ -8772,7 +8969,12 @@ async function persistNavigationTitleWorkspaceRequest(type, identity, uiState) {
 }
 
 async function runNavigationTitleTranslation() {
+    const startedAt = Date.now();
     if (outlineTitleTranslationRun) {
+        if (outlineTitleTranslationRun.unsaved && isCurrentNavigationTitleTranslationIdentity(outlineTitleTranslationRun.context)) {
+            flushActiveWorkspaceUiStateSave();
+            renderArticleNavigationTree();
+        }
         cancelNavigationTitleTranslation();
         updateNavigationTitleTranslationButton('已取消标题翻译；完成的译文已保留。');
         return;
@@ -8790,6 +8992,8 @@ async function runNavigationTitleTranslation() {
         return;
     }
     const engineSignature = provider?.getState()?.engineSignature || '';
+    const local = provider?.getState()?.mode === 'local';
+    const headingSignature = local && outlineTitleGlossary?.signature || engineSignature;
     const known = new Map();
     for (const target of targets) {
         const fixed = globalThis.BrevessTranslationGlossary?.academicHeading(target.sourceTitle);
@@ -8804,18 +9008,27 @@ async function runNavigationTitleTranslation() {
         if (known.has(target)) return false;
         const saved = outlineTitleTranslations.get(outlineExpansionKey(target.sourceKind, target.sectionId));
         const savedEngine = saved?.[4] || 'browser-translator:en:zh:validated-prefix-v2';
-        return saved?.[2] !== target.sourceTitle || savedEngine !== engineSignature;
+        return saved?.[2] !== target.sourceTitle || savedEngine !== headingSignature ||
+            typeof saved?.[3] !== 'string' || !saved[3].trim();
     });
+    // Bypass even workspace admission only after this provider received a
+    // successful receipt for exactly these rows. A failed save must be retried.
+    const snapshotKey = () => JSON.stringify([...outlineTitleTranslations.values()]);
+    if (!pending.length && outlineTitleGlossary?.confirmed === snapshotKey()) {
+        updateNavigationTitleTranslationButton('导航标题译文已就绪。');
+        showStatus('导航标题译文已就绪。', 'success');
+        return;
+    }
     const run = { controller: new AbortController(), context: captureNavigationTitleTranslationIdentity(),
-        sequence: ++outlineTitleTranslationSequence, sourceSignature: navigationTitleSourceSignature() };
+        completed: targets.length - pending.length, total: targets.length,
+        sequence: ++outlineTitleTranslationSequence };
     outlineTitleTranslationRun = run;
-    updateNavigationTitleTranslationButton(`正在翻译导航标题：0/${pending.length}`);
-    showStatus('正在翻译导航标题；再次点击可取消。', 'info');
+    updateNavigationTitleTranslationButton(`正在翻译导航标题 ${run.completed}/${run.total}`);
+    showStatus('正在翻译导航标题，再次点击可取消。', 'info');
     const isCurrent = () => outlineTitleTranslationRun === run &&
         run.sequence === outlineTitleTranslationSequence && !run.controller.signal.aborted &&
         isCurrentNavigationTitleTranslationIdentity(run.context) &&
-        provider === outlineTitleTranslator && (provider?.getState()?.engineSignature || '') === engineSignature &&
-        run.sourceSignature === navigationTitleSourceSignature();
+        provider === outlineTitleTranslator && (provider?.getState()?.engineSignature || '') === engineSignature;
     let completed = 0, failed = 0, firstError = null;
     try {
         // Keep this before the first await; it owns a popup-only provider.
@@ -8824,11 +9037,6 @@ async function runNavigationTitleTranslation() {
         const initialization = pending.length && available
             ? provider.initialize({signal:run.controller.signal}).then(() => null, error => error) : Promise.resolve(null);
         if (!isCurrent()) return;
-        await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_ADMIT', run.context);
-        if (!isCurrent()) return;
-        // Capture the translation owner only after its first durable admission.
-        // Native initialize() above still runs synchronously in the user click.
-        run.context = captureNavigationTitleTranslationIdentity();
         if (known.size) {
             for (const [target, [zh,signature]] of known) {
                 outlineTitleTranslations.set(outlineExpansionKey(target.sourceKind, target.sectionId),
@@ -8836,8 +9044,29 @@ async function runNavigationTitleTranslation() {
             }
             renderArticleNavigationTree();
         }
-        if (known.size && pending.length) await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_SAVE', run.context, currentActiveWorkspaceUiState());
+        // Local work never leaves the browser. It can run during workspace
+        // admission, but no write or paid inference may precede that receipt.
+        const admission = persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_ADMIT', run.context)
+            .then(() => {
+                if (isCurrent()) run.context = captureNavigationTitleTranslationIdentity();
+                return null;
+            }, error => error);
+        const save = async () => {
+            const error = await admission;
+            if (error) throw error;
+            if (!isCurrent()) return;
+            const key = snapshotKey(), through = completed;
+            await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_SAVE', run.context, currentActiveWorkspaceUiState());
+            if (isCurrent() && outlineTitleGlossary) outlineTitleGlossary.confirmed = key;
+            return through;
+        };
+        if (!local) {
+            const error = await admission;
+            if (error) throw error;
+        }
         const initError = await initialization;
+        if (!isCurrent()) return;
+        if (known.size && pending.length && (!local || initError || !available)) await save();
         if (!isCurrent()) return;
         if (initError) throw initError;
         if (pending.length && !available) {
@@ -8846,77 +9075,123 @@ async function runNavigationTitleTranslation() {
             return;
         }
         if (!pending.length) {
-            await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_SAVE', run.context, currentActiveWorkspaceUiState());
+            await save();
             if (!isCurrent()) return;
             renderArticleNavigationTree();
             updateNavigationTitleTranslationButton('导航标题译文已就绪。');
             showStatus('导航标题译文已就绪。', 'success');
             return;
         }
-        const grouped = globalThis.BrevessLocalTranslator.createNavigationTitleBatches(pending);
+        const translator = globalThis.BrevessLocalTranslator;
+        const grouped = translator.createNavigationTitleBatches(targets.filter(item => !known.has(item)),
+            { local, missing: new Set(pending) });
+        let stopped = false, saveError = null, savedCount = local && known.size ? -1 : 0, timeouts = 0;
+        let lastPaint = 0, paintedCount = 0, saveTail = Promise.resolve();
+        const paint = () => {
+            if (paintedCount === completed) return;
+            renderArticleNavigationTree();
+            lastPaint = Date.now();
+            paintedCount = completed;
+        };
+        const publish = () => {
+            clearTimeout(run.saveTimer);
+            run.saveTimer = null;
+            saveTail = saveTail.then(async () => {
+                if (!isCurrent() || saveError || savedCount === completed) return;
+                savedCount = await save();
+                run.unsaved = savedCount !== completed;
+            }).catch(error => { saveError = error; stopped = true; });
+            return saveTail;
+        };
+        // One bounded periodic checkpoint. Never queue another while saving.
+        // The final flush below also covers changes during an in-flight save.
+        const scheduleSave = () => {
+            if (run.saveTimer != null || run.saving) return;
+            run.saveTimer = setTimeout(async () => {
+                run.saving = true;
+                await publish();
+                run.saving = false;
+                if (isCurrent() && run.unsaved && !stopped && !run.finishing) scheduleSave();
+            }, 500);
+        };
+        if (local && known.size) { run.unsaved = true; scheduleSave(); }
         const processBatch = async batch => {
-            if (!isCurrent()) return;
             try {
                 const target = batch[0];
-                const single = batch.length === 1 && (target.sourceTitle.length > 1800 ||
-                    (target.parentTitle || '').length > 1800 ||
-                    JSON.stringify(globalThis.BrevessLocalTranslator.navigationTitleBatchItems(batch)).length > 6000 ||
-                    provider.getState().mode === 'local');
-                const rows = single ? [{ sourceKey: outlineExpansionKey(target.sourceKind, target.sectionId),
+                const items = translator.navigationTitleBatchItems(batch);
+                const single = local || (batch.length === 1 && (target.sourceTitle.length > 1800 ||
+                    (target.parentTitle || '').length > 1800 || JSON.stringify(items).length > 6000));
+                const rows = single ? [{ sourceKey: items[0].sourceKey,
                     translatedText: await provider.translate(target.sourceTitle, { signal: run.controller.signal,
-                        sourceKey: outlineExpansionKey(target.sourceKind, target.sectionId) }) }]
+                        sourceKey: items[0].sourceKey, foreground: local }) }]
                     : await provider.translateTitles(batch, { signal: run.controller.signal });
                 if (!isCurrent()) return;
-                const validated = globalThis.BrevessLocalTranslator.validateNavigationTitleTranslations(
-                    globalThis.BrevessLocalTranslator.navigationTitleBatchItems(batch), { translations: rows });
-                for (let index = 0; index < batch.length; index++) {
-                    const item = batch[index];
+                const validated = translator.validateNavigationTitleTranslations(items, { translations: rows });
+                for (const [index, item] of batch.entries()) {
                     outlineTitleTranslations.set(outlineExpansionKey(item.sourceKind, item.sectionId),
-                        [item.sourceKind, item.sectionId, item.sourceTitle, validated[index].translatedText, engineSignature]);
+                        [item.sourceKind, item.sectionId, item.sourceTitle, validated[index].translatedText, headingSignature]);
                 }
-                await persistNavigationTitleWorkspaceRequest('NAVIGATION_TRANSLATION_SAVE', run.context, currentActiveWorkspaceUiState());
-                if (!isCurrent()) return;
                 completed += batch.length;
-                // Existing navigation rendering preserves expansion, viewport and focus.
-                renderArticleNavigationTree();
+                timeouts = 0;
+                run.unsaved = true;
+                if (!local || !lastPaint || Date.now() - lastPaint >= 95) paint();
+                if (local) scheduleSave();
+                else await publish();
             } catch (error) {
                 if (!isCurrent()) return;
                 failed += batch.length;
                 firstError ||= error;
-                if (['TRANSLATION_OUTCOME_UNKNOWN', 'NO_USABLE_PROFILE', 'TRANSLATION_ROUTE_INVALID',
-                    'TRANSLATION_BRIDGE_UNAVAILABLE'].includes(error?.code)) return true;
-            }
-            updateNavigationTitleTranslationButton(`正在翻译导航标题：${completed + failed}/${pending.length}`);
-            return false;
-        };
-        for (const group of grouped) {
-            if (!isCurrent()) return;
-            if (provider.getState().mode !== 'local') {
-                if (await processBatch(group)) break;
-                continue;
-            }
-            // Keep the existing two local workers; never start a later layer early.
-            let cursor = 0, stopped = false;
-            const worker = async () => {
-                while (!stopped && cursor < group.length && isCurrent()) {
-                    if (await processBatch([group[cursor++]])) stopped = true;
+                if ((local && error?.code === 'TRANSLATION_TIMEOUT' && ++timeouts >= 2) ||
+                    ['TRANSLATION_OUTCOME_UNKNOWN', 'NO_USABLE_PROFILE', 'TRANSLATION_ROUTE_INVALID',
+                        'TRANSLATION_BRIDGE_UNAVAILABLE', 'TRANSLATION_CONTEXT_STALE', 'TRANSLATION_CONFIGURATION_CHANGED',
+                        'TRANSLATION_LEDGER_UNAVAILABLE', 'TRANSLATION_LEDGER_CAPACITY', 'TRANSLATION_RECOVERY_EXHAUSTED',
+                        'TRANSLATION_ROUTE_CHANGED', 'TRANSLATION_RESPONSE_IDENTITY_MISMATCH', 'LLM_NOT_READY',
+                        'AUTH_INVALID', 'QUOTA_EXHAUSTED', 'RATE_LIMITED', 'CAPABILITY_MISMATCH'].includes(error?.code)) {
+                    stopped = true;
+                    firstError = error;
                 }
+            }
+            if (!isCurrent()) return;
+            run.completed = targets.length - pending.length + completed + failed;
+            updateNavigationTitleTranslationButton(`正在翻译导航标题 ${run.completed}/${run.total}`);
+        };
+        const work = async batches => {
+            let cursor = 0;
+            const worker = async () => {
+                while (!stopped && cursor < batches.length && isCurrent()) await processBatch(batches[cursor++]);
             };
-            await Promise.all(Array.from({ length: Math.min(2, group.length) }, worker));
-            if (stopped) break;
-        }
+            await Promise.all(Array.from({ length: Math.min(2, batches.length) }, worker));
+        };
+        // Original parent titles travel with each batch, so neither section
+        // needs to wait for a parent translation or for the other section.
+        await work(grouped);
         if (!isCurrent()) return;
-        renderArticleNavigationTree();
-        const message = failed ? `已翻译 ${completed} 个标题，${failed} 个失败。${navigationTitleTranslationErrorMessage(firstError)}`
-            : `已完成 ${completed} 个导航标题翻译。`;
+        run.finishing = true;
+        paint();
+        const renderedAt = Date.now();
+        if (run.unsaved) updateNavigationTitleTranslationButton('标题已处理，正在确认保存');
+        await publish();
+        if (!isCurrent()) return;
+        if (saveError) {
+            renderArticleNavigationTree();
+            showStatus('本地保存未确认。请保留当前页面，再点翻译以保存已有译文。', 'warning');
+            return;
+        }
+        if (local && stopped) showNavigationTranslationRecovery();
+        const remaining = pending.length - completed - failed;
+        const ready = targets.length - remaining - failed;
+        const message = failed ? `已翻译 ${ready}/${targets.length} 个标题，${failed} 个失败${remaining ? `，${remaining} 个待翻译` : ''}。${navigationTitleTranslationErrorMessage(firstError)}`
+            : local ? `已完成 ${ready} 个导航标题翻译。本机翻译用时 ${Math.max(0, renderedAt - startedAt)} 毫秒，等待保存确认 ${Math.max(0, Date.now() - renderedAt)} 毫秒。`
+            : `已完成 ${ready} 个导航标题翻译。`;
         updateNavigationTitleTranslationButton(message);
         showStatus(message, failed ? 'warning' : 'success');
     } catch (error) {
         if (isCurrent()) {
             showStatus(navigationTitleTranslationErrorMessage(error), 'error');
-            if (['API_UNAVAILABLE', 'LANGUAGE_UNAVAILABLE'].includes(error?.code)) showNavigationTranslationRecovery();
+            if (['API_UNAVAILABLE', 'LANGUAGE_UNAVAILABLE', 'INITIALIZATION_TIMEOUT'].includes(error?.code)) showNavigationTranslationRecovery();
         }
     } finally {
+        clearTimeout(run.saveTimer);
         if (outlineTitleTranslationRun === run) {
             outlineTitleTranslationRun = null;
             updateNavigationTitleTranslationButton();
@@ -8941,6 +9216,11 @@ function renderWorkspaceBilingualTitle(button, node = {}) {
         lines = [lines[0].slice(primary.length).trim()].filter(Boolean);
     }
     const translations = lines.filter(line => key(line) !== key(source));
+    button.classList.toggle('conversation-question', node.conversationQuestion === true);
+    if (node.conversationPart) {
+        button.dataset.conversationPart = node.conversationPart;
+        if (node.conversationTurn) button.dataset.turn = String(node.conversationTurn).padStart(2, '0');
+    }
     const primaryLine = createWorkspaceElement('span', 'workspace-tree-title-primary', source);
     button.replaceChildren(primaryLine);
     translations.forEach(translation => {
@@ -9209,7 +9489,8 @@ function updatePopupPdfSemanticNavigation(value, snapshot = currentWorkspaceSnap
         }
     }
     currentPdfSemanticNavigation = next;
-    if (changed) refreshLiteratureNoteSourceBindings();
+    if (next) refreshLiteratureNoteForSnapshot();
+    else if (changed) refreshLiteratureNoteSourceBindings();
     return next;
 }
 
@@ -9255,7 +9536,24 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
         sourceIsCurrent: () => !currentPdfSemanticNavigation ||
             sourceSignature === JSON.stringify(currentPdfSemanticNavigation)
     };
+    function firstDescendantParagraph(section) {
+        for (const child of section.children) {
+            const target = child.paragraphTargets.find(item =>
+                !item.outlineRole && isTrustedPopupPdfParagraphTarget(item, navigation)) ||
+                firstDescendantParagraph(child);
+            if (target) return target;
+        }
+        return null;
+    }
     function appendSection(section, parent, depth = 0) {
+        // Keep native IDs and notes reachable. Display numbering belongs to
+        // prose only, so an intervening figure cannot shift the next P number.
+        const prose = [], media = [];
+        for (const target of section.paragraphTargets) {
+            (['caption', 'media-label', 'footnote'].includes(target.outlineRole) ? media : prose).push(target);
+        }
+        const notes = media.filter(target => target.outlineRole === 'footnote').length;
+        const mediaTitle = !notes ? t('图注与图表文字') : notes === media.length ? t('脚注') : t('图表与脚注');
         const details = createWorkspaceElement(
             'details', 'workspace-tree-node workspace-pdf-semantic-node'
         );
@@ -9337,7 +9635,9 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
         details.addEventListener('toggle', updateToggle);
         updateToggle();
         const firstTarget = isTrustedPopupPdfOutlineHeaderTarget(section.headerTarget, navigation, section)
-            ? section.headerTarget : section.paragraphTargets[0] || null;
+            ? section.headerTarget : prose[0] ||
+                (section.source === 'inferred' && firstDescendantParagraph(section)) ||
+                media.find(target => target.outlineRole === 'caption') || media[0] || null;
         const jump = createWorkspaceElement(
             'button', 'workspace-tree-jump workspace-pdf-semantic-section-jump',
             section.title || '未命名章节'
@@ -9363,16 +9663,16 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
             void runPopupPdfSemanticFocus(jump, firstTarget, navigation);
         });
         const count = createWorkspaceElement(
-            'span', 'workspace-tree-count', `${section.paragraphTargets.length}`
+            'span', 'workspace-tree-count', prose.length || !media.length ? String(prose.length) : 'T' + media.length
         );
-        count.setAttribute('aria-label', `${section.paragraphTargets.length} 段正文`);
-        count.title = `${section.paragraphTargets.length} 段正文`;
+        count.title = `${prose.length} 段正文` + (media.length ? ` · ${mediaTitle} ${media.length}` : '');
+        count.setAttribute('aria-label', count.title);
         summary.append(analysisToggle, toggle, jump, count);
         details.appendChild(summary);
         const body = createWorkspaceElement('div', 'workspace-pdf-semantic-children');
         body.setAttribute('role', 'group');
         let paragraphContainer = body;
-        if (section.children.length && section.paragraphTargets.length) {
+        if (section.children.length && prose.length) {
             paragraphContainer = createWorkspaceElement(
                 'details', 'workspace-tree-node workspace-pdf-semantic-paragraphs'
             );
@@ -9387,15 +9687,17 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
             const paragraphSummary = createWorkspaceElement('summary', 'workspace-pdf-semantic-paragraph-summary');
             paragraphSummary.append(
                 createWorkspaceElement('span', '', t('本节段落')),
-                createWorkspaceElement('span', 'workspace-tree-count', `${section.paragraphTargets.length}`)
+                createWorkspaceElement('span', 'workspace-tree-count', String(prose.length))
             );
             paragraphContainer.appendChild(paragraphSummary);
             body.appendChild(paragraphContainer);
         }
         const paragraphOwner = paragraphContainer === body ? details : paragraphContainer;
-        const appendParagraphRows = () => section.paragraphTargets.forEach((target, index) => {
+        const appendRows = (targets, container, isMedia) => targets.forEach((target, index) => {
+            const rowLabel = isMedia ? `${mediaTitle} ${index + 1}` : `第 ${index + 1} 段`;
             const label = String(target.expectedNormalizedQuote || '')
                 .replace(/\s+/gu, ' ').trim();
+            const preview = label.replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1');
             const savedNote = paragraphNoteFor(currentWorkspaceSnapshot, target.paragraphId)?.note;
             const button = createWorkspaceElement(
                 'div', 'workspace-pdf-semantic-paragraph workspace-paragraph-jump'
@@ -9410,7 +9712,7 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
             if (task.error) button.classList.add('is-error');
             button.setAttribute('aria-busy', String(task.loading === true));
             button.title = `${task.error ? task.error + '\n' : ''}单击编辑笔记。\n${label}`;
-            button.setAttribute('aria-label', `第 ${index + 1} 段，单击编辑笔记`);
+            button.setAttribute('aria-label', `${rowLabel}，单击编辑笔记`);
             const paragraphTarget = { paragraphId: target.paragraphId,
                 sourceKey: target.paragraphId, navigationRevision: navigation.revision,
                 text: label, semanticTarget: target };
@@ -9421,26 +9723,39 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
             };
             bindParagraphNoteGestures(button, paragraphTarget, currentWorkspaceSnapshot, gestureOptions);
             const marker = createWorkspaceElement(
-                'button', 'workspace-paragraph-marker', `P${index + 1}`
+                'button', 'workspace-paragraph-marker', (isMedia ? 'T' : 'P') + (index + 1)
             );
             marker.type = 'button';
             marker.dataset.paragraphId = target.paragraphId;
             marker.disabled = !leased;
             marker.title = '单击跳转到本段；双击生成 AI 概述';
-            marker.setAttribute('aria-label', `第 ${index + 1} 段：单击跳转，双击生成 AI 概述`);
+            marker.setAttribute('aria-label', `${rowLabel}：单击跳转，双击生成 AI 概述`);
             if (task.loading) marker.classList.add('is-loading');
             if (task.error) marker.classList.add('is-error');
             bindParagraphMarkerGestures(marker, paragraphTarget, currentWorkspaceSnapshot, gestureOptions);
             const text = createWorkspaceElement('span', 'workspace-paragraph-text',
-                String(savedNote || summaryIndex.paragraphs.get(target.paragraphId)?.summary || label).slice(0, 180));
+                String(savedNote || summaryIndex.paragraphs.get(target.paragraphId)?.summary || preview).slice(0, 180));
             button.append(marker, text);
             const row = createWorkspaceElement('div', 'workspace-paragraph-row workspace-pdf-paragraph-row');
             row.append(button);
-            paragraphContainer.appendChild(row);
+            container.appendChild(row);
         });
-        bindLazyNavigationParagraphRows(paragraphOwner, appendParagraphRows,
+        bindLazyNavigationParagraphRows(paragraphOwner, () => appendRows(prose, paragraphContainer, false),
             () => !currentPdfSemanticNavigation || navigation === currentPdfSemanticNavigation ||
             JSON.stringify(navigation) === JSON.stringify(currentPdfSemanticNavigation));
+        if (media.length) {
+            const group = createWorkspaceElement('details', 'workspace-tree-node workspace-pdf-semantic-paragraphs workspace-outline-media');
+            group.dataset.nodeKey = section.sectionId + ':media';
+            group.dataset.leaf = 'true';
+            group.open = outlineExpansionState.get(outlineExpansionKey('pdf', group.dataset.nodeKey)) === true;
+            bindOutlineExpansionState(group, 'pdf', expansionBinding);
+            const label = createWorkspaceElement('summary', 'workspace-pdf-semantic-paragraph-summary');
+            label.append(createWorkspaceElement('span', '', mediaTitle),
+                createWorkspaceElement('span', 'workspace-tree-count', String(media.length)));
+            group.appendChild(label);
+            body.appendChild(group);
+            bindLazyNavigationParagraphRows(group, () => appendRows(media, group, true), expansionBinding.sourceIsCurrent);
+        }
         section.children.forEach(child => appendSection(child, body, depth + 1));
         details.appendChild(body);
         parent.appendChild(details);
@@ -9846,9 +10161,12 @@ function openParagraphNoteEditor(paragraph, snapshot = currentWorkspaceSnapshot)
     const remove = document.getElementById('deleteParagraphNote');
     if (save) save.disabled = false;
     if (remove) remove.disabled = false;
-    if (quote) quote.textContent = String(
-        paragraph?.displayText || paragraph?.text || existing?.quote || ''
-    ).slice(0, 480);
+    if (quote) {
+        // The stored note excerpt is only a fallback. Use the complete current
+        // paragraph, preserving the publisher's own paragraph boundaries.
+        quote.replaceChildren();
+        appendScientificInlineText(quote, paragraph?.displayText || paragraph?.text || existing?.quote || '');
+    }
     if (input) input.value = String(existing?.note || '');
     if (status) status.textContent = existing?.updatedAt
         ? `上次保存：${new Date(existing.updatedAt).toLocaleString()}` : '';
@@ -9856,6 +10174,10 @@ function openParagraphNoteEditor(paragraph, snapshot = currentWorkspaceSnapshot)
     const dialog = document.getElementById('paragraphNoteDialog');
     if (!dialog) return;
     if (!dialog.open) dialog.showModal();
+    // Chromium ignores scrollTop on a closed dialog without a layout box.
+    if (quote) quote.scrollTop = 0;
+    const body = dialog.querySelector('.paragraph-note-dialog-body');
+    if (body) body.scrollTop = 0;
     requestAnimationFrame(() => input?.focus());
 }
 
@@ -9930,6 +10252,13 @@ async function saveParagraphNoteValue(note) {
 }
 
 function navigationTreeSourceSignature(snapshot, semanticNavigation = null) {
+    // Live conversations have their own document and jump IDs. Streaming prose
+    // also changes the article snapshot, but only its outline belongs in this tree.
+    if (snapshot?.liveConversationToken && !semanticNavigation) {
+        return JSON.stringify([snapshot.liveConversationToken, snapshot.url, snapshot.nodes], function(key, value) {
+            return key === 'title' && this.conversationPart === 'excerpt' ? undefined : value;
+        });
+    }
     return JSON.stringify([snapshot?.documentId || '', snapshot?.documentHash || '',
         snapshot?.revision || 0, snapshot?.localWorkspace?.workspaceGeneration || 0,
         snapshot?.publisherFamily || '', snapshot?.pdfNativeMode === true,
@@ -9939,6 +10268,9 @@ function navigationTreeSourceSignature(snapshot, semanticNavigation = null) {
 }
 
 function navigationTreeUiSignature(snapshot, semanticNavigation) {
+    if (snapshot?.liveConversationToken && !semanticNavigation) {
+        return JSON.stringify([navigationTreeSourceSignature(snapshot), [...outlineTitleTranslations.values()]]);
+    }
     return JSON.stringify([navigationTreeSourceSignature(snapshot, semanticNavigation),
         [...outlineExpansionState.entries()], [...outlineTitleTranslations.values()],
         [...workspaceParagraphSummaryState.entries()], reviewOutlineState.running === true]);
@@ -10056,11 +10388,13 @@ function appendUnifiedOutlineSource(details, node, nodeKey, expansionBinding) {
 function renderSearchOutlineMetadata(jump, node) {
     const size = Number(node.searchTitleFontSize);
     if (Number.isFinite(size) && size > 0 && size < 200) jump.style.fontSize = `${size}px`;
-    if (typeof node.searchPublication === 'string' && node.searchPublication.trim()) {
+    if (node.searchCitation || (typeof node.searchPublication === 'string' && node.searchPublication.trim())) {
         const publication = document.createElement('strong');
         publication.className = 'search-outline-publication';
-        publication.textContent = ' ' + node.searchPublication.slice(0, 600);
+        publication.textContent = ' ' + String(node.searchPublication || '').slice(0, 600);
         jump.append(publication);
+        globalThis.BrevessJournalMetrics?.attach(publication, { journal:node.searchJournal, issns:node.searchIssns });
+        if (node.searchCitation) globalThis.BrevessCitations?.attach(publication, node.searchCitation);
     }
 }
 
@@ -10071,9 +10405,11 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
     navigationRenderPending = false;
     const isReadingPreview = Boolean(snapshot && snapshot === readingNavigationPreview);
     if (snapshot === currentWorkspaceSnapshot) primeNavigationTitleTranslator();
-    snapshot=globalThis.BrevessUnifiedReading?.projectOutline(snapshot)||snapshot;
-    if (outlineTitleTranslationRun && outlineTitleTranslationRun.sourceSignature !==
+    // Compare the same source used at admission, before projecting display rows.
+    // A paint of the first glossary matches must not cancel the pending batches.
+    if (outlineTitleTranslationRun && outlineTitleTranslationRun.context.sourceSignature !==
         navigationTitleSourceSignature(snapshot)) cancelNavigationTitleTranslation();
+    snapshot=globalThis.BrevessUnifiedReading?.projectOutline(snapshot)||snapshot;
     const container = document.getElementById('articleNavigationTree');
     if (!container) return;
     const semanticNavigation = normalizePopupPdfSemanticNavigation(
@@ -10083,7 +10419,17 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
     if (customPdfNodes) snapshot = { ...snapshot, nodes: customPdfNodes };
     absorbOutlineExpansionFromTree(container, snapshot, semanticNavigation);
     const renderSignature = (isReadingPreview ? 'preview:' : '') + navigationTreeUiSignature(snapshot, semanticNavigation) + (customPdfNodes ? JSON.stringify(customPdfNodes.map(function title(n){return [n.sectionId,n.title,n.children.map(title)];})) : '');
-    if (container.childElementCount && navigationTreeRenderState.get(container) === renderSignature) return;
+    if (container.childElementCount && navigationTreeRenderState.get(container) === renderSignature) {
+        if (!snapshot?.liveConversationToken) return;
+        // Explicit level changes already updated the DOM. A restored session can
+        // still supply new expansion choices, even for a structurally identical tree.
+        const rows = container.querySelectorAll('details.workspace-tree-node');
+        const needsRestore = Array.from(rows).some(el => {
+            const saved = outlineExpansionState.get(outlineExpansionKey('html', el.dataset.nodeKey));
+            return saved !== undefined && el.open !== saved;
+        });
+        if (!needsRestore) return;
+    }
     outlineRenderGeneration += 1;
     const restoreViewport = preserveNavigationViewport(container, snapshot, outlineRenderGeneration);
     navigationTreeRenderState.set(container, renderSignature);
@@ -10093,6 +10439,7 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
             .map(details => details.dataset.nodeKey).filter(Boolean)
     );
     container.replaceChildren();
+    globalThis.BrevessJournalMetrics?.outlineResults(container, []);
     delete container.dataset.pdfSemanticNavigation;
     container.removeAttribute('role');
     if (semanticNavigation && !customPdfNodes) {
@@ -10140,6 +10487,7 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         sourceIsCurrent: () => !currentWorkspaceSnapshot ||
             sourceSignature === navigationTreeSourceSignature(globalThis.BrevessUnifiedReading?.projectOutline(currentWorkspaceSnapshot)||currentWorkspaceSnapshot)
     };
+    const journalRows = [];
     function appendNode(node, parent, depth = 0) {
         // Reading-layout headings scroll within the layout but use the matched
         // original section for its paragraphs and analysis selection.
@@ -10231,8 +10579,13 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         );
         jump.dataset.readingSectionId = node.sectionId;
         jump.dataset.outlineLevel = String(Math.min(6, Math.max(1, depth + 1)));
-        renderWorkspaceBilingualTitle(jump, navigationTitleDisplayNode(node, 'html'));
+        renderWorkspaceBilingualTitle(jump, node.conversationPart === 'excerpt'
+            ? node : navigationTitleDisplayNode(node, 'html'));
         renderSearchOutlineMetadata(jump, node);
+        if (node.searchCitation || typeof node.searchJournal === 'string') journalRows.push({
+            ...node.searchCitation,
+            element:details, tabId:node.unifiedFilterReference?.tabId, journal:node.searchJournal, issns:node.searchIssns
+        });
         jump.type = 'button';
         if (snapshot.pdfBookmarkPreview) jump.disabled = !node.pageNumber;
         jump.addEventListener('click', event => {
@@ -10246,6 +10599,11 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
             if (node.pdfOutlineTarget) {
                 if (semanticNavigation && !node.pdfOutlineUsesWorkspaceSource) void runPopupPdfSemanticFocus(jump, node.pdfOutlineTarget, semanticNavigation);
                 else void focusWorkspaceSource(node.pdfOutlineTarget);
+                return;
+            }
+            if(node.publisherHeading){
+                void sendTabMessage(capturePanelContext().tabId,{action:'locateAdaptedPublisherHeading',heading:node.publisherHeading})
+                    .then(r=>{if(!r?.success)showStatus('该标题已经变化，请刷新大纲。','warning');}).catch(e=>showStatus(e.message,'error'));
                 return;
             }
             if(node.unifiedFilterReference){void globalThis.BrevessUnifiedReading?.locateFilter(node.unifiedFilterReference,node.sectionId);return;}
@@ -10351,6 +10709,7 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         parent.appendChild(details);
     }
     nodes.forEach(node => appendNode(node, container, 0));
+    if (journalRows.length) globalThis.BrevessJournalMetrics?.outlineResults(container, journalRows);
     restoreViewport();
 }
 
@@ -10398,7 +10757,10 @@ function renderHighlightDistributionSnapshot(snapshot = currentWorkspaceSnapshot
     highlightRenderPending = false;
     const container = document.getElementById('highlightDistribution');
     if (!container) return;
-    container.replaceChildren(createWorkspaceElement('h3', '', '高亮分布'));
+    const heading = createWorkspaceElement('h3', '', '高亮分布');
+    const apply = document.getElementById('applyHighlight');
+    if (apply) heading.appendChild(apply);
+    container.replaceChildren(heading);
     if (snapshot?.pdfNativeMode === true) {
         const baseline = createWorkspaceElement(
             'section', 'workspace-pdf-native-baseline'
@@ -10743,33 +11105,70 @@ async function openFigureWorkspaceInlineEditor(target, descriptor, value, label,
     editor.setSelectionRange(editor.value.length, editor.value.length);
 }
 
-function bindFigureWorkspaceNameEditor(target, descriptor, value, label) {
+// Only editable text needs to wait for a double click. The rest of the
+// summary keeps native disclosure, and the number buttons own their gestures.
+function bindFigureSummaryEditor(target, edit) {
+    let timer, activated;
+    const cancel = () => clearTimeout(timer);
+    target.addEventListener('pointerdown', event => event.stopPropagation());
+    // Click count is available at mousedown, before a held second press ends.
+    target.addEventListener('mousedown', event => {
+        if (event.detail > 1) cancel();
+    });
+    target.addEventListener('dragstart', event => {
+        if (target.querySelector('textarea')) return;
+        event.preventDefault();
+        event.stopPropagation();
+    });
+    target.addEventListener('click', event => {
+        event.stopPropagation();
+        if (target.querySelector('textarea') || event.defaultPrevented) return;
+        event.preventDefault();
+        cancel();
+        if (event.detail > 1) return;
+        const details = target.closest('summary')?.parentElement;
+        if (!details?.matches('details')) return;
+        const wasOpen = details.open;
+        activated = null;
+        const toggle = () => {
+            if (!target.isConnected || details.open !== wasOpen ||
+                target.querySelector('textarea') || !target.getClientRects().length) return;
+            activated = { details, wasOpen };
+            details.open = !wasOpen;
+        };
+        if (!event.detail) toggle();
+        else timer = setTimeout(toggle, 260);
+    });
+    target.addEventListener('dblclick', event => {
+        cancel();
+        event.stopPropagation();
+        if (target.querySelector('textarea')) return;
+        event.preventDefault();
+        // The OS double-click interval can exceed the single-click delay.
+        if (activated) activated.details.open = activated.wasOpen;
+        activated = null;
+        edit();
+    });
+    target.addEventListener('keydown', event => {
+        event.stopPropagation();
+        if (event.target !== target || !['Enter', ' '].includes(event.key)) return;
+        cancel();
+        event.preventDefault();
+        if (!event.repeat) edit();
+    });
+}
 
+function bindFigureWorkspaceNameEditor(target, descriptor, value, label) {
     target.dataset.figureEditPath = figureWorkspaceEditDescriptorKey(descriptor);
     target.dataset.figureName = descriptor.scope;
     target.id = `figure-name-${encodeURIComponent(target.dataset.figureEditPath)}`;
     target.classList.add('workspace-figure-name-editable');
     target.setAttribute('role', 'button');
-    target.setAttribute('aria-label', `${label}：${target.textContent}；双击或按 Enter 编辑`);
+    target.setAttribute('aria-label', `${label}：${target.textContent}`);
+    target.setAttribute('aria-description', t('单击展开或收起，双击或按 Enter、空格编辑'));
+    target.setAttribute('aria-keyshortcuts', 'Enter Space');
     target.tabIndex = 0;
-    const inEditor = event => event.target !== target &&
-        Boolean(event.target?.closest?.('textarea'));
-    target.addEventListener('pointerdown', event => event.stopPropagation());
-    target.addEventListener('dragstart', event => { event.preventDefault(); event.stopPropagation(); });
-    target.addEventListener('click', event => {
-        event.stopPropagation();
-        if (!inEditor(event)) event.preventDefault();
-    });
-    target.addEventListener('dblclick', event => {
-        event.stopPropagation();
-        if (inEditor(event)) return;
-        event.preventDefault();
-        void openFigureWorkspaceInlineEditor(target, descriptor, value, label, false);
-    });
-    target.addEventListener('keydown', event => {
-        event.stopPropagation();
-        if (event.target !== target || !['Enter', ' '].includes(event.key)) return;
-        event.preventDefault();
+    bindFigureSummaryEditor(target, () => {
         void openFigureWorkspaceInlineEditor(target, descriptor, value, label, false);
     });
 }
@@ -10830,43 +11229,34 @@ function appendPanelNoteSharingControl(row, descriptor, text) {
     row.appendChild(control); void refresh();
 }
 
-function appendPanelCommentControl(row, descriptor) {
-    const context = captureFigureWorkspaceEditContext();
-    let request;
-    try { request = buildPanelNoteSharingRequest(context, descriptor, ''); } catch (_) { return; }
-    const reader = createWorkspaceElement('button', 'workspace-panel-reader-notes', '评论');
-    reader.type = 'button'; reader.setAttribute('aria-label', `查看 Panel ${descriptor.panelId} 评论`);
-    reader.addEventListener('click', async event => {
-        if (!event.isTrusted) return;
-        event.preventDefault(); event.stopPropagation();
-        if (!isCurrentFigureWorkspaceEditContext(context)) return showStatus('当前文献已变化，请重新打开 Panel。', 'error');
-        if (!globalThis.BrevessSharing?.openReader) return showStatus('读者笔记模块尚未就绪，请重新打开侧栏。', 'error');
-        reader.disabled = true;
-        try {
-            const query = { kind: 'panel_note', source: { documentHash: request.source.documentHash,
-                figureId: request.source.figureId, panelId: request.source.panelId } };
-            const result = await globalThis.BrevessSharing.discover(query);
-            if (!isCurrentFigureWorkspaceEditContext(context)) return;
-            reader.textContent = `评论 ${result.resources?.length || 0}`;
-            await globalThis.BrevessSharing.openReader({ ...query, allowStart: true, titleIsInterface: true,
-                onValidateSource: source => isCurrentFigureWorkspaceEditContext(context) &&
-                    source.documentHash === request.source.documentHash && source.figureId === descriptor.figureId && source.panelId === descriptor.panelId,
-                title: `${descriptor.figureId} · Panel ${descriptor.panelId} 评论` });
-        } catch (error) { showStatus(error.message || '读者笔记暂不可用。', 'error'); }
-        finally { reader.disabled = false; }
-    });
-    row.appendChild(reader);
+function showExtractedField(extraction, field) {
+    return !Array.isArray(extraction?.selected) || field.humanReviewed === true ||
+        field.key === 'note' || extraction.selected.includes(field.key);
+}
+
+function customExtractionFields(extraction) {
+    return Array.isArray(extraction?.custom) ? extraction.custom.slice(0, 6).filter(item =>
+        typeof item?.label === 'string' && item.label.trim() && item.label.length <= 32) : [];
+}
+
+function appendCustomExtractionValue(parent, field) {
+    const value = typeof field.value === 'string' ? field.value.trim().slice(0, 600) : '';
+    const span = createWorkspaceElement('span', 'workspace-custom-extraction-value', value || '未提取到');
+    if (!value) span.title = '当前材料没有可用依据，或模型未返回此项。其他字段已保留。';
+    span.classList.toggle('is-unavailable', !value);
+    parent.appendChild(span);
 }
 
 function appendFigureWorkspaceViewField(parent, field, identity = {}) {
+    const inSummary = parent.tagName === 'SUMMARY';
     const row = createWorkspaceElement(
-        'section',
+        inSummary ? 'span' : 'section',
         `workspace-figure-view-field${field?.key === 'note' ? ' workspace-panel-note' : ''}`
     );
     row.dataset.field = String(field?.key || '');
     if (identity.figureId) row.dataset.figureId = identity.figureId;
     if (identity.panelId) row.dataset.panelId = identity.panelId;
-    row.appendChild(createWorkspaceElement(
+    if (!inSummary) row.appendChild(createWorkspaceElement(
         'strong', 'workspace-figure-view-field-label', `${field?.label || ''}：`
     ));
     const values = Array.isArray(field?.value)
@@ -10883,7 +11273,7 @@ function appendFigureWorkspaceViewField(parent, field, identity = {}) {
             field: String(field?.key || '')
         };
     const path = figureWorkspaceEditDescriptorKey(descriptor);
-    const target = createWorkspaceElement('div', 'workspace-figure-edit-target');
+    const target = createWorkspaceElement(inSummary ? 'span' : 'div', 'workspace-figure-edit-target');
     target.id = `figure-edit-${Math.random().toString(36).slice(2)}`;
     target.dataset.figureEditPath = path;
     target.tabIndex = 0;
@@ -10918,14 +11308,21 @@ function appendFigureWorkspaceViewField(parent, field, identity = {}) {
         String(field?.label || '字段'),
         Array.isArray(editValue)
     );
-    target.addEventListener('dblclick', edit);
-    target.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            edit();
-        }
-    });
-    row.appendChild(target);
+    if (inSummary) {
+        target.setAttribute('aria-label', `${field.label}：${target.textContent}`);
+        target.setAttribute('aria-description', t('单击展开或收起，双击或按 Enter、空格编辑'));
+        bindFigureSummaryEditor(target, edit);
+        row.append('（', target, '）');
+    } else {
+        target.addEventListener('dblclick', edit);
+        target.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                edit();
+            }
+        });
+        row.appendChild(target);
+    }
     if (field?.key === 'note' && identity.panelId) appendPanelNoteSharingControl(row, descriptor, editValue);
     parent.appendChild(row);
 }
@@ -10985,7 +11382,7 @@ function restoreFigureOverviewExpansionState(entries) {
 }
 
 function appendFigureWorkspaceOverview(parent, view, snapshot = currentWorkspaceSnapshot,
-    figure = snapshot?.figures?.figures?.find(item => item.figureId === view.figureId)) {
+    figure = snapshot?.figures?.figures?.find(item => item.figureId === view.figureId), extraction = null) {
     const overview = createWorkspaceElement('details', 'workspace-figure-overview');
     const key = figureOverviewExpansionKey(snapshot, view.figureId);
     overview.dataset.figureOverviewKey = key;
@@ -11005,11 +11402,34 @@ function appendFigureWorkspaceOverview(parent, view, snapshot = currentWorkspace
             if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
         });
         summary.appendChild(manualEvidence);
+        if (hasDeletableFigureResult(figure, snapshot)) {
+            const remove = createWorkspaceElement('button', 'side-panel-tool-button is-danger');
+            remove.type = 'button';
+            remove.dataset.clearFigureResult = figure.figureId;
+            remove.title = '删除 ' + (figure.figureLabel || figure.figureId) + ' 的解图结果';
+            remove.setAttribute('aria-label', remove.title);
+            remove.setAttribute('aria-haspopup', 'dialog');
+            remove.appendChild(createWorkspaceElement('i', 'ph ph-trash'));
+            remove.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                void requestFigureResultDeletion(figure.figureId);
+            });
+            summary.appendChild(remove);
+        }
     }
     overview.appendChild(summary);
     const body = createWorkspaceElement('div', 'workspace-figure-overview-body');
     (Array.isArray(view?.overview) ? view.overview : []).forEach(field => {
-        appendFigureWorkspaceViewField(body, projectFigureOverviewField(field), { figureId: view.figureId });
+        if (showExtractedField(extraction, field)) {
+            appendFigureWorkspaceViewField(body, projectFigureOverviewField(field), { figureId: view.figureId });
+        }
+    });
+    customExtractionFields(extraction).forEach(field => {
+        const row = createWorkspaceElement('section', 'workspace-figure-view-field');
+        row.appendChild(createWorkspaceElement('strong', 'workspace-figure-view-field-label', field.label + '：'));
+        appendCustomExtractionValue(row, field);
+        body.appendChild(row);
     });
     overview.appendChild(body);
     const rememberExpansion = () => {
@@ -11425,15 +11845,16 @@ function formatFigurePanelHeaderDetails(viewPanel, preferences) {
     const selected = preferences || {};
     const localizeDisplay = typeof localizeFigureWorkspaceDisplayValue === 'function'
         ? localizeFigureWorkspaceDisplayValue : value => value;
-    const order = [
-        'evidenceType', 'purpose', 'experimentalMethods',
-        'statisticalMethods', 'comparison', 'directObservation'
-    ];
-    const details = [];
-    let detailCodePoints = 0;
-    for (const key of order) {
+    const segments = [];
+    const custom = new Map((viewPanel?.extraction ? customExtractionFields(viewPanel.extraction) : [])
+        .map(field => ['custom:' + field.label, field.value]));
+    for (const key of [...Object.keys(DEFAULT_FIGURE_PANEL_HEADER_FIELDS), ...custom.keys()]) {
         if (selected[key] !== true) continue;
-        const value = viewPanel?.[key];
+        const field = viewPanel?.fields?.find(item => item.key === key);
+        if (viewPanel?.extraction && !custom.has(key) && !['inputBasis','methodSource','observationSource'].includes(key)
+            && !showExtractedField(viewPanel.extraction, field || { key })) continue;
+        const value = key === 'inputBasis' ? formatFigurePanelInputBasis(viewPanel?.inputBasis)
+            : custom.get(key) ?? field?.value ?? viewPanel?.[key];
         let segment = '';
         if (Array.isArray(value)) {
             const items = [];
@@ -11454,18 +11875,19 @@ function formatFigurePanelHeaderDetails(viewPanel, preferences) {
                 FIGURE_PANEL_HEADER_MAX_SEGMENT_CODE_POINTS
             );
         }
-        if (!segment) continue;
-        const separatorLength = details.length ? 3 : 0;
-        const available = FIGURE_PANEL_HEADER_MAX_DETAILS_CODE_POINTS -
-            detailCodePoints - separatorLength;
-        if (available <= 0) break;
-        const bounded = truncateFigurePanelHeaderText(segment, available);
-        if (!bounded) break;
-        details.push(bounded);
-        detailCodePoints += separatorLength + Array.from(bounded).length;
-        if (bounded !== segment) break;
+        if (segment) segments.push(segment);
     }
-    return details;
+    // Reserve space for every checked, non-empty field, even when the first
+    // fields are long. Redistribute unused space from short fields.
+    let remaining = FIGURE_PANEL_HEADER_MAX_DETAILS_CODE_POINTS - 3 * Math.max(0, segments.length - 1);
+    const limits = segments.map((text, index) => ({ index, length: Array.from(text).length }))
+        .sort((a, b) => a.length - b.length);
+    limits.forEach(({ index, length }, i) => {
+        const limit = Math.min(length, Math.floor(remaining / (limits.length - i)));
+        segments[index] = truncateFigurePanelHeaderText(segments[index], limit);
+        remaining -= limit;
+    });
+    return segments;
 }
 
 function formatFigurePanelHeader(viewPanel, preferences = figurePanelHeaderFieldsState) {
@@ -11506,7 +11928,7 @@ function appendFigurePanelSummary(summary, viewPanel, {
             !String(field.value || '').trim()));
         const fallbackKeys = ['purpose', 'directObservation', 'phenotypeName',
             'design', 'comparison', 'contribution'];
-        const fallback = reviewedEmpty ? '' : fallbackKeys.map(key => {
+        const fallback = reviewedEmpty || viewPanel?.extraction || selectedKeys.some(key => key.startsWith('custom:')) ? '' : fallbackKeys.map(key => {
             const saved = fields.find(field => field.key === key);
             return String(saved ? saved.value || '' : viewPanel?.[key] || '').trim();
         }).find(Boolean);
@@ -12141,7 +12563,7 @@ function localizeFigureWorkspacePanelField(field) {
     };
 }
 
-function appendFigureWorkspaceViewPanelFields(parent, viewPanel) {
+function appendFigureWorkspaceViewPanelFields(parent, viewPanel, extraction = null) {
     const fields = Array.isArray(viewPanel?.fields) ? viewPanel.fields : [];
     const projected = Array.isArray(viewPanel?.eightFields) ? viewPanel.eightFields
         : (SciLLM.createPanelEightFieldView?.(viewPanel) || []);
@@ -12149,6 +12571,7 @@ function appendFigureWorkspaceViewPanelFields(parent, viewPanel) {
     const table = createWorkspaceElement('table', 'workspace-panel-fields-table');
     table.setAttribute('aria-label', `${viewPanel.displayId || viewPanel.panelId || 'Panel'} 解读字段`);
     const appendRow = (group, field) => {
+        if (!showExtractedField(extraction, field)) return null;
         const row = document.createElement('tr');
         const label = createWorkspaceElement('th', '', field.label || '字段');
         label.scope = 'row';
@@ -12162,12 +12585,6 @@ function appendFigureWorkspaceViewPanelFields(parent, viewPanel) {
         const row = createWorkspaceElement('tbody', 'workspace-panel-contract-field');
         row.dataset.panelField = item.key;
         if (item.key === 'groupDesign') {
-            const headingRow = document.createElement('tr');
-            const heading = createWorkspaceElement('th', 'workspace-panel-contract-heading', '分组设计');
-            heading.colSpan = 2;
-            heading.scope = 'rowgroup';
-            headingRow.appendChild(heading);
-            row.appendChild(headingRow);
             (item.components || []).forEach(component => {
                 const original = fields.find(field => field.key === component.key) || component;
                 appendRow(row, { ...original, label: component.label });
@@ -12177,11 +12594,22 @@ function appendFigureWorkspaceViewPanelFields(parent, viewPanel) {
             const value = appendRow(row, {
                 ...original, label: item.label, emptyLabel: item.emptyLabel
             });
-            if (item.key === 'directObservation' && item.sourceLabel) value.appendChild(
+            if (value && item.key === 'directObservation' && item.sourceLabel) value.appendChild(
                 createWorkspaceElement('small', 'workspace-panel-observation-source', item.sourceLabel)
             );
         }
-        table.appendChild(row);
+        if (row.children.length) table.appendChild(row);
+    });
+    customExtractionFields(extraction).forEach(field => {
+        const group = document.createElement('tbody');
+        const row = document.createElement('tr');
+        const label = createWorkspaceElement('th', '', field.label);
+        label.scope = 'row';
+        const cell = document.createElement('td');
+        appendCustomExtractionValue(cell, field);
+        row.append(label, cell);
+        group.appendChild(row);
+        table.appendChild(group);
     });
     const note = fields.find(field => field.key === 'note');
     if (note) {
@@ -12250,7 +12678,10 @@ function figureBadgeNumber(figure) {
 function compactFigureEvidencePanels(figure, values) {
     const number = compactFigureDisplayNumber(figure);
     const ids = [...new Set(values.map(value => {
-        const id = String(value || '').trim();
+        let id = String(value || '').trim();
+        if (number && id.toUpperCase().startsWith(number) && /^[a-z]$/i.test(id.slice(number.length))) {
+            id = id.slice(number.length);
+        }
         return /^[a-z][a-z0-9.+-]*$/i.test(id) ? id.toUpperCase() : id;
     }).filter(Boolean))];
     if (ids.every(id => /^[A-Z]$/.test(id))) ids.sort();
@@ -12472,6 +12903,16 @@ function createFigureEvidencePanelsDetails(figureId, block, panelCount) {
     return body;
 }
 
+function figureEvidenceContext(figure, block) {
+    const context = createWorkspaceElement('span', 'workspace-evidence-context');
+    const bridge = block?.sourceType === 'bridge';
+    const panels = !bridge && Array.isArray(block?.panelIds)
+        ? compactFigureEvidencePanels(figure, block.panelIds) : '';
+    context.appendChild(createWorkspaceElement('span', 'workspace-evidence-block-panels',
+        panels || (bridge ? t('组间连接') : t('证据块'))));
+    return context;
+}
+
 function createFigureEvidenceBlockDetails(figureId, block, index, {
     figure = { figureId },
     previousBlock = null,
@@ -12502,16 +12943,7 @@ function createFigureEvidenceBlockDetails(figureId, block, index, {
     const panelIds = block?.sourceType !== 'bridge' && Array.isArray(block?.panelIds)
         ? [...new Set(block.panelIds.map(panelId => String(panelId || '').trim()).filter(Boolean))]
         : [];
-    if (panelIds.length) {
-        const panels = createWorkspaceElement('span', 'workspace-evidence-block-panels');
-        panels.textContent = compactFigureEvidencePanels(figure, panelIds);
-        summary.appendChild(panels);
-    } else {
-        summary.appendChild(createWorkspaceElement(
-            'span', 'workspace-evidence-block-panels', `证据块${index + 1}`
-        ));
-    }
-    summary.appendChild(createWorkspaceElement('span', 'workspace-evidence-block-separator', '：'));
+    summary.appendChild(figureEvidenceContext(figure, block));
     const description = createWorkspaceElement('span', 'workspace-evidence-block-description', label);
     description.title = label;
     const manualName = block?.displayName?.humanReviewed === true || block?.displayName?.editedAt > 0;
@@ -12525,15 +12957,17 @@ function createFigureEvidenceBlockDetails(figureId, block, index, {
     }, editName, '证据块名称');
     summary.appendChild(description);
     if (panelIds.length && blockId) {
-        ensureMechanismDrawingPanel().bindEvidenceBlock(summary, figureId, blockId);
+        ensureMechanismDrawingPanel().bindMaterialDrag(summary, figureId, 'block', blockId);
     }
     details.appendChild(summary);
     const body = createWorkspaceElement('div', 'workspace-evidence-block-body');
     // Manual and generated blocks share the same canonical fields and renderer.
     const core = createWorkspaceElement('details', 'workspace-evidence-core');
-    core.appendChild(createWorkspaceElement('summary', '', '模块小结'));
+    const coreHeading = createWorkspaceElement('summary', '', '模块小结');
+    appendFigureEvidenceEditableField(coreHeading, '证据类型', figureId, block, 'evidenceLevel');
+    core.appendChild(coreHeading);
     const upstreamContext = resolveFigureEvidenceUpstreamContext(block, { previousBlock, incomingTransitions, paperQuestion });
-    appendFigureEvidenceEditableField(core, '承上', figureId, block, 'upstreamContext', 'evidence-block', upstreamContext.value);
+    appendFigureEvidenceEditableField(core, '承接上文', figureId, block, 'upstreamContext', 'evidence-block', upstreamContext.value);
     const summaryState = block?.fieldStates?.groupConclusion;
     const summaryValue = summaryState?.humanReviewed === true ? summaryState.value : block?.groupConclusion || block?.conclusion || '';
     appendFigureEvidenceEditableField(core, '模块小结', figureId, block, 'groupConclusion', 'evidence-block', summaryValue);
@@ -12542,7 +12976,6 @@ function createFigureEvidenceBlockDetails(figureId, block, index, {
         appendFigureEvidenceEditableField(core, '直接证据', figureId, block, 'established');
     }
     body.appendChild(core);
-    appendFigureEvidenceEditableField(body, '证据类型', figureId, block, 'evidenceLevel', 'evidence-block');
     if (panelCount > 0) {
         body.appendChild(createFigureEvidencePanelsDetails(figureId, block, panelCount));
     }
@@ -12563,33 +12996,55 @@ function canonicalFigurePanelOrder(viewPanels, _evidenceLayout = []) {
     );
 }
 
-function appendWholeFigureTools(parent, figure, view) {
-    const context = captureFigureWorkspaceEditContext();
-    const actions = createWorkspaceElement('div', 'workspace-whole-figure-actions');
-    const ask = createWorkspaceElement('button', 'btn btn-secondary', 'AI 提问');
-    ask.type = 'button';
-    ask.title = '携带本图图注进入全文问答';
-    ask.addEventListener('click', event => {
-        event.preventDefault(); event.stopPropagation();
-        if (!isCurrentFigureWorkspaceEditContext(context)) return;
-        const input = document.getElementById('articleChatQuestion');
-        if (!input) return;
-        const label = figure.figureLabel || figure.figureId;
-        const caption = String(figureSourceCaption(figure) || '').slice(0, 8000);
-        const seed = `关于 ${label}（整图）：\n${caption}\n\n请结合本文证据回答，并区分示意或综述总结与直接实验证据；不要虚构 Panel 编号。\n我的问题：`;
-        input.value = [input.value.trim(), seed].filter(Boolean).join('\n\n');
-        switchWorkspaceView('chat');
-        input.focus();
-    });
+function appendWholeFigureNote(parent, figure, view) {
     const noteArea = createWorkspaceElement('div', 'workspace-whole-figure-note');
     const value = String(view?.note?.value || '');
     appendFigureWorkspaceViewField(noteArea, { key: 'note', label: '整图笔记', value,
         emptyLabel: '记录对这张图的理解或疑问' }, { figureId: figure.figureId });
-    actions.append(ask);
-    parent.append(actions, noteArea);
+    parent.append(noteArea);
+}
+
+function panelReadingSource(figure, result, panel) {
+    // Per-panel receipts survive even if a restored whole-figure projection
+    // only contains the eight scientific fields and no transport metadata.
+    const basis = figure?.panelAnalyses?.[panel?.panel]?.inputBasis || panel?.inputBasis;
+    if (basis?.pixelsSupplied === true) return basis.inputMode === 'panel_crop' ? 'crop' : 'image';
+    if (basis?.inputMode === 'caption_context' || panel?.basis === 'caption_context') return 'text';
+    if (panel?.basis === 'vision_text') return 'image';
+    return result?.basis === 'caption_context' ? 'text' : '';
+}
+
+function panelImageAction(displayId, completed) {
+    const icon = createWorkspaceElement(completed ? 'span' : 'button', 'workspace-panel-image-action');
+    if (!completed) icon.type = 'button';
+    else icon.setAttribute('role', 'img');
+    const text = completed ? displayId + ' 已用分图图像解读'
+        : '用 ' + displayId + ' 的分图图像重新解读';
+    icon.setAttribute('aria-label', text);
+    icon.title = completed ? text : text + '，只更新此分图，保留人工修订';
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M12 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6' +
+        ' M4 17l4.5-4.5 3 3 3-3 6 6 M9.5 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0' +
+        (completed ? ' M15 6l2.4 2.4L22 3.5' : ' M18.5 2l1.1 3.4L23 6.5l-3.4 1.1-1.1 3.4-1.1-3.4L14 6.5l3.4-1.1Z'));
+    svg.appendChild(path);
+    icon.appendChild(svg);
+    return icon;
 }
 
 function appendFigurePanelCatalog(parent, figure, result, view) {
+    const review = SciLLM.auditFigureEvidence?.(result, figure) || [];
+    if (review.length) {
+        const box = createWorkspaceElement('details', 'workspace-figure-coverage is-incomplete');
+        box.appendChild(createWorkspaceElement('summary', '', '模型原解读有 ' + review.length + ' 处建议核对'));
+        for (const entry of review) {
+            box.appendChild(createWorkspaceElement('p', '', 'Panel ' + entry.panel + ' · ' + entry.reason));
+        }
+        parent.appendChild(box);
+    }
     const viewPanels = Array.isArray(view?.panels) ? view.panels : [];
     const mergeHistory = SciLLM.createManualEvidenceArchiveDetails?.(document, view?.manualEvidenceArchive, {
         blocks: view?.evidenceBlocks || [],
@@ -12601,7 +13056,7 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
             'p', 'workspace-figure-panel-empty',
             '按整图研读：可双击 Fig 色块解图，或按 Shift+Enter。'
         ));
-        appendWholeFigureTools(parent, figure, view);
+        appendWholeFigureNote(parent, figure, view);
         return;
     }
     const resultPanels = Array.isArray(result?.panels) ? result.panels : [];
@@ -12696,10 +13151,11 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
     };
     orderedPanels.forEach(viewPanel => {
         const panelId = viewPanel.panelId;
-        const panel = resultPanels.find(item =>
-            String(item?.panel || '').toUpperCase() === panelId) ||
-            figure?.panelAnalyses?.[panelId] || { panel: panelId };
-        const analyzed = Boolean(panel?.purpose || panel?.directObservation || panel?.contribution);
+        const individual = figure?.panelAnalyses?.[panelId];
+        const panel = result?.basis === 'caption_context' && individual?.inputBasis?.pixelsSupplied
+            ? individual : resultPanels.find(item => String(item?.panel || '').toUpperCase() === panelId) ||
+              individual || { panel: panelId };
+        const analyzed = Boolean(panel?.purpose || panel?.directObservation || panel?.contribution || panel?.extraction);
         const loading = figure?.panelAnalysisLoading?.[panelId] === true;
         const evidenceBlock = blockByPanel.get(String(panelId || '').trim().toUpperCase());
         const evidenceGroup = evidenceBlock ? {
@@ -12739,7 +13195,13 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
         });
         panelDetails.appendChild(appendFigurePanelSummary(
             createWorkspaceElement('summary'),
-            viewPanel,
+            {
+                ...viewPanel,
+                extraction: panel.extraction,
+                methodSource: panel.methodSource,
+                observationSource: panel.observationSource || viewPanel.observationSource,
+                inputBasis: panel.inputBasis || individual?.inputBasis
+            },
             {
                 displayId: formatFigurePanelHeader(panel, viewPanel.displayId),
                 analyzed,
@@ -12749,12 +13211,48 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
                 evidenceGroupLabel: evidenceGroup?.label || ''
             }
         ));
+        // Keep the real parent in view when reading a long Panel. An
+        // inferred grouping or an unassigned Panel must not invent a block.
+        if (evidenceBlock) {
+            const trail = createWorkspaceElement('div', 'workspace-panel-trail');
+            trail.setAttribute('aria-hidden', 'true');
+            const context = figureEvidenceContext(figure, evidenceBlock);
+            context.appendChild(createWorkspaceElement('span', 'workspace-evidence-index',
+                `Panel ${viewPanel.displayId || panelId}`));
+            trail.appendChild(context);
+            panelDetails.appendChild(trail);
+        }
         const badge = panelDetails.querySelector('.workspace-panel-id');
+        ensureMechanismDrawingPanel().bindMaterialDrag(badge, figure.figureId, 'panel', panelId);
         badge.title = loading ? '正在解读此 Panel…' : '单击展开/收起 · 双击解读此 Panel · Shift+Enter 解读';
         badge.setAttribute('aria-label', `${viewPanel.displayId || panelId}：${badge.title}`);
         badge.setAttribute('aria-busy', String(loading));
         const context = captureFigureWorkspaceEditContext();
         let panelRequestRunning = loading;
+        const source = panelReadingSource(figure, result, panel);
+        if (analyzed && (source === 'text' || (source === 'crop' && result?.basis === 'caption_context'))) {
+            const icon = panelImageAction(viewPanel.displayId || panelId, source === 'crop');
+            const summary = panelDetails.querySelector('summary');
+            summary.classList.add('has-panel-image-action');
+            summary.appendChild(icon);
+            if (source === 'text') {
+                icon.disabled = loading;
+                icon.addEventListener('dblclick', event => { event.preventDefault(); event.stopPropagation(); });
+                icon.addEventListener('click', async event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (panelRequestRunning || !icon.isConnected || !isCurrentFigureWorkspaceEditContext(context)) return;
+                    panelRequestRunning = icon.disabled = true;
+                    icon.setAttribute('aria-busy', 'true');
+                    try {
+                        await runSingleFigurePanelAnalysis(figure.figureId, panelId, {requirePanelCrop:true});
+                    } finally {
+                        panelRequestRunning = icon.disabled = false;
+                        icon.removeAttribute('aria-busy');
+                    }
+                });
+            }
+        }
         const dispose = SciLLM.SidebarUI.bindFigureGesture(badge, {
             isCurrent: () => badge.isConnected && isCurrentFigureWorkspaceEditContext(context),
             onLocate: () => { panelDetails.open = !panelDetails.open; },
@@ -12771,22 +13269,11 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
             }
         });
         supplementalPlacementBindingCleanups.add(dispose);
-        const actions = createWorkspaceElement('div', 'workspace-panel-actions');
-        const ask = createWorkspaceElement(
-            'button', 'btn btn-secondary workspace-panel-ask', '提问此 Panel'
-        );
-        ask.type = 'button';
-        ask.disabled = false;
-        ask.title = hasUsableLlm()
-            ? '围绕此 Panel 继续追问'
-            : llmUnavailableMessage('Panel 追问');
-        actions.append(ask);
-        appendPanelCommentControl(actions, { scope: 'panel', field: 'note', figureId: figure.figureId, panelId });
-        appendFigureWorkspaceViewPanelFields(panelDetails, viewPanel);
+        appendFigureWorkspaceViewPanelFields(panelDetails, viewPanel, panel.extraction);
         const extra = createWorkspaceElement('details', 'workspace-panel-compatibility');
         extra.appendChild(createWorkspaceElement('summary', '', '解读依据与补充信息'));
         const contribution = viewPanel?.fields?.find(field => field.key === 'contribution');
-        if (contribution) appendFigureWorkspaceViewField(extra, contribution, { figureId: figure.figureId, panelId });
+        if (contribution && showExtractedField(panel.extraction, contribution)) appendFigureWorkspaceViewField(extra, contribution, { figureId: figure.figureId, panelId });
         if (analyzed) {
             [
                 ['方法来源', panel.methodSource],
@@ -12808,25 +13295,13 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
         if (error) panelDetails.appendChild(createWorkspaceElement(
             'p', 'workspace-figure-error', error
         ));
-        const followup = createPanelFollowupControl(figure, panel, viewPanel.displayId);
-        const followupDraft = getPanelFollowupDraft(figure.figureId, panelId);
-        const followupToggle = followup.querySelector('.workspace-panel-followup-toggle');
-        const followupChooser = followup.querySelector('.workspace-panel-followup-chooser');
-        if (followupToggle) followupToggle.hidden = true;
-        if (followupChooser) followupChooser.hidden = false;
-        followup.hidden = followupDraft.open !== true;
-        ask.textContent = followup.hidden ? '提问此 Panel' : '收起提问';
-        ask.addEventListener('click', () => {
-            followup.hidden = !followup.hidden;
-            followupDraft.open = !followup.hidden;
-            ask.textContent = followup.hidden ? '提问此 Panel' : '收起提问';
-            if (!followup.hidden) {
-                panelDetails.open = true;
-                figurePanelExpansionState.set(panelKey, true);
-                followup.querySelector('textarea')?.focus();
-            }
-        });
-        panelDetails.append(actions, followup);
+        // Keep older answers readable. The image preview owns the only ask action.
+        if (figure.panelFollowupHistories?.[panelId]?.length) {
+            appendPanelFollowupHistory(panelDetails, figure, panelId, viewPanel.displayId);
+        } else if (figure.panelFollowups?.[panelId]?.answer) {
+            panelDetails.appendChild(createWorkspaceElement('section', 'workspace-panel-followup-answer',
+                figure.panelFollowups[panelId].answer));
+        }
         (panelHost || parent).appendChild(panelDetails);
     });
 }
@@ -13276,6 +13751,7 @@ function formatFigureProgress(progress = {}, now = Date.now()) {
         queued: '等待前面的 Figure 完成',
         paused: '已暂停，当前请求结束后不再发送新请求',
         preparing: '正在准备图片与正文上下文',
+        figure_image_retrying: '原图加载未完成，正在自动重试',
         caption_text_only: '仅使用图注与正文证据',
         figure_requesting: '正在发送 Figure 请求',
         figure_inventory: '正在读取原图中的 Panel 标签',
@@ -15144,7 +15620,7 @@ function integrateMechanismChainDraft(draft, context) {
 
 function persistMechanismChainMutation(
     rawMutation,
-    context = captureFigureWorkspaceEditContext()
+    context = captureFigureWorkspaceEditContext(), guard
 ) {
     const mutation = rawMutation && typeof rawMutation === 'object'
         ? { ...rawMutation } : {};
@@ -15159,7 +15635,10 @@ function persistMechanismChainMutation(
         if (!isCurrentFigureWorkspaceEditContext(context)) {
             return { success: false, stale: true, code: 'FIGURE_WORKSPACE_EDIT_CONTEXT_CHANGED' };
         }
+        guard?.assertCurrent?.();
         const expectedRevision = Number(mechanismWorkspaceDraft()?.revision ?? 0);
+        if (guard && mutation.expectedRevision !== undefined && mutation.expectedRevision !== expectedRevision)
+            throw Object.assign(Error('文献图表已更新，请重新读取。'), {code:'DOCUMENT_REVISION_CONFLICT'});
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
             throw new Error('FIGURE_WORKSPACE_REVISION_INVALID');
         }
@@ -15205,8 +15684,8 @@ const mechanismActionCoordinator = createMechanismActionCoordinator({
     flushEditor(reason) {
         return figureWorkspaceInlineEditController.flush(reason);
     },
-    persist(mutation, context) {
-        return persistMechanismChainMutation(mutation, context);
+    persist(mutation, context, guard) {
+        return persistMechanismChainMutation(mutation, context, guard);
     },
     status: setMechanismChainSaveStatus
 });
@@ -15688,6 +16167,7 @@ function setupDocumentAgentConnection() {
 function ensureMechanismDrawingPanel() {
     if (!mechanismDrawingPanel) mechanismDrawingPanel = SciLLM.createMechanismDrawingPanel({
         getDraft: () => mechanismWorkspaceDraft(),
+        getTitle: () => currentWorkspaceSnapshot?.title || currentWorkspaceSnapshot?.article?.title || preparedDocumentState?.title || "当前文献",
         // The persisted catalog is authoritative for block identity and source validation.
         getFigures: () => undefined,
         getContext: captureFigureWorkspaceEditContext,
@@ -18075,6 +18555,24 @@ function renderResearchLogicMapSnapshot(container, snapshot) {
         onAnalyze: () => {
             if (requested || crossFigureLogicRunning) return;
             if (hasResult && !confirm(t('已有图表梳理内容。是否重新用 AI 生成？原有内容会保留，生成结果需审核后应用。'))) return;
+            // Use the same evidence-aware draft as the article chat. Older
+            // figure summaries without evidence blocks retain their existing path.
+            if (draft && SciLLM.mechanismPlan?.catalog(draft).rows.length) {
+                const input = document.getElementById('articleChatQuestion');
+                if (!input || !selectMechanismChatAgent()) return;
+                switchWorkspaceView('chat');
+                if (input.value.trim() || currentWorkspaceSnapshot?.chat?.loading) {
+                    showStatus('已有问答草稿或正在生成。完成后可发送「@@@解图 绘制机制图」。', 'info');
+                    input.focus();
+                    return;
+                }
+                input.value = '@@@解图 请重新绘制本文机制图，主线清楚，逐条核对主图与补图证据，明确未证实的环节。';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                requested = true;
+                void submitArticleChat().catch(error => showStatus(error.message, 'error'))
+                    .finally(() => { requested = false; });
+                return;
+            }
             requested = true;
             button.disabled = true;
             button.setAttribute('aria-busy', 'true');
@@ -19009,12 +19507,101 @@ function supplementalDropOrder(figureId, orderedFigures, cards, clientY) {
     return { ordered: remaining, insertion, cards: visibleCards };
 }
 
+function hasDeletableFigureResult(figure, snapshot = currentWorkspaceSnapshot) {
+    const draft = snapshot?.figures?.draft || snapshot?.figureWorkspaceDraft;
+    return Boolean(figure.standard || figure.modelStandard || figure.deep || figure.modelDeep ||
+        figure.pendingStandard || figure.pendingDeep || Object.keys(figure.panelAnalyses || {}).length ||
+        SciLLM.figureDraftHasModelResults?.(draft?.figures?.[figure.figureId]));
+}
+
+function figureResultsToDelete(singleId = '') {
+    return (currentWorkspaceSnapshot?.figures?.figures || []).filter(figure =>
+        (singleId ? figure.figureId === singleId :
+            !figureSelectedIds.size || figureSelectedIds.has(figure.figureId)) &&
+        hasDeletableFigureResult(figure));
+}
+
+let deletingFigureResults = false;
+function syncFigureResultDeleteButton() {
+    const button = document.getElementById('clearFigureResults');
+    if (!button) return;
+    const figures = figureResultsToDelete();
+    button.hidden = !figures.length;
+    button.disabled = deletingFigureResults;
+    button.title = figureSelectedIds.size
+        ? `删除所选 ${figures.length} 张图的解图结果`
+        : '删除全部解图结果（可先用 Ctrl / ⌘ 或 Shift 选择部分图）';
+    const label = button.querySelector('span');
+    if (label) label.textContent = figureSelectedIds.size
+        ? `删除所选 ${figures.length} 张图的解图结果…` : t('删除全部解图结果') + '…';
+    button.setAttribute('aria-label', button.title);
+}
+
+async function requestFigureResultDeletion(singleId = '') {
+    const dialog = document.getElementById('clearFigureResultsDialog');
+    const rows = figureResultsToDelete(singleId);
+    if (!rows.length || !dialog || dialog.open || deletingFigureResults) return;
+    if (hasRunningFigureProgress(figureAnalysisState) || crossFigureLogicRunning ||
+        figureWorkspaceRenderCoordinator.getState().editing) {
+        showStatus('请先结束当前解图任务或完成编辑。', 'warning');
+        return;
+    }
+    const context = captureFigureWorkspaceEditContext();
+    const panelContext = capturePanelContext();
+    const labels = rows.map(row => {
+        const number = figureBadgeNumber(row);
+        return number ? 'Fig ' + number : row.figureLabel || row.figureId;
+    });
+    const title = singleId ? `删除 ${labels[0]} 的解图结果？` : figureSelectedIds.size
+        ? `删除所选 ${rows.length} 张图的解图结果？` : `删除全部解图结果（${rows.length} 张）？`;
+    document.getElementById('clearFigureResultsTitle').textContent = title;
+    const list = document.getElementById('clearFigureResultsList');
+    list.textContent = singleId ? '' : labels.join('、');
+    list.hidden = !!singleId;
+    dialog.returnValue = '';
+    const confirmed = new Promise(resolve => dialog.addEventListener('close',
+        () => resolve(dialog.returnValue === 'confirm'), { once: true }));
+    dialog.showModal();
+    if (!await confirmed || !isCurrentPanelContext(panelContext)) return;
+    deletingFigureResults = true;
+    syncFigureResultDeleteButton();
+    try {
+        if (!isCurrentFigureWorkspaceEditContext(context)) throw Error('图表已变化，请重新选择。');
+        const response = await sendTabMessage(panelContext.tabId, {
+            action: 'clearFigureAnalysisResults',
+            workspaceTarget: buildFigureWorkspaceEditTarget(context),
+            workspaceLifecycle: context.workspaceLifecycle,
+            expectedRevision: context.draftRevision,
+            targets: rows.map(row => ({
+                figureId: row.figureId,
+                clearedAt: row.analysisClearedAt || 0,
+                operations: [row.modelStandard || row.standard, row.modelDeep || row.deep,
+                    row.pendingStandard, row.pendingDeep].map(item => item?.operationId || '')
+            }))
+        });
+        if (!isCurrentPanelContext(panelContext)) return;
+        if (!response?.success) throw Error(response?.error?.message || response?.error || '未收到保存确认，请刷新后核对。');
+        figureAnalysisState = {running: false, paused: false, phase: 'idle', failures: []};
+        if (!singleId) figureSelectedIds.clear();
+        for (const row of rows) figureExpansionState.set(row.figureId, false);
+        await refreshArticleWorkspace({ panelContext, preserveUiState: true, throwOnError: true });
+        if (!isCurrentPanelContext(panelContext)) return;
+        showStatus(`已删除 ${rows.length} 张图的解图结果，原图和人工编辑已保留`, 'success');
+    } catch (error) {
+        if (isCurrentPanelContext(panelContext)) showStatus('删除解图结果未完成，' + error.message, 'error');
+    } finally {
+        deletingFigureResults = false;
+        syncFigureResultDeleteButton();
+    }
+}
+
 function syncFigureSelectionUi() {
+    syncFigureResultDeleteButton();
     document.querySelectorAll('.workspace-figure-card[data-figure-id]').forEach(card => {
         const selected = figureSelectedIds.has(card.dataset.figureId);
         card.classList.toggle('is-selected', selected);
         const summary = card.querySelector(':scope > summary');
-        if (summary) summary.title = `${selected ? '已选中；' : ''}Ctrl 点击多选，Shift 点击选择连续范围；直接点击展开或收起`;
+        if (summary) summary.title = `${selected ? '已选中；' : ''}⌘ / Ctrl 点击多选，Shift 点击选择连续范围，直接点击展开或收起`;
     });
     updateFigureButton();
     renderSidebarBatchActions();
@@ -19377,6 +19964,107 @@ function createPdfFigureArtworkPageControl(figure) {
     return container;
 }
 
+const peerFigureSources = new Map();
+async function findPeerFigureImage(articleUrl, figure) {
+    const source = SciLLM.paperPreviewUrl(articleUrl);
+    if (!source || !/(^|\.)(cell\.com|sciencedirect\.com|nature\.com|plos\.org|elifesciences\.org|science\.org|biomedcentral\.com|springer\.com|wiley\.com|ncbi\.nlm\.nih\.gov|nejm\.org|bmj\.com|oup\.com)$/i.test(new URL(source).hostname)) return null;
+    if (!peerFigureSources.has(source)) {
+        if (peerFigureSources.size>=8) peerFigureSources.delete(peerFigureSources.keys().next().value);
+        const lookup = (async()=>{
+            const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
+            if (!response.ok || !/html/i.test(response.headers.get('content-type')||'')) return [];
+            const html=await response.text();
+            if (html.length>10000000) return [];
+            const template=document.createElement('template');
+            template.innerHTML=html;
+            return [...template.content.querySelectorAll('figure,.fig,div.fig-group')].flatMap(el=>{
+                const caption=el.querySelector('figcaption,.fig-caption,.caption');
+                const label=(caption?.querySelector('.figure__label,.label,.fig-label')?.textContent || caption?.textContent || '').trim();
+                const img=el.querySelector('img');
+                const url=SciLLM.paperPreviewUrl(img?.getAttribute('data-viewer-src') || img?.getAttribute('data-src') || img?.getAttribute('src'),response.url);
+                const parsed=SciLLM.parseFigureLabel?.(label);
+                return url && parsed ? [{parsed,url,anchor:el.id}] : [];
+            });
+        })().catch(()=>[]);
+        peerFigureSources.set(source,lookup);
+    }
+    const rows=await peerFigureSources.get(source);
+    if (!rows.length) peerFigureSources.delete(source);
+    const wanted=SciLLM.parseFigureLabel?.(figure.figureLabel);
+    if (!wanted) return null;
+    const matches=rows.filter(row=>row.parsed.figureId===wanted.figureId);
+    return matches.length===1 ? matches[0] : null;
+}
+
+function appendPaperEditionFigures(container, peers) {
+    for (const peer of peers || []) {
+        const f=peer.figure, card=createWorkspaceElement('details','workspace-figure-card');
+        card.classList.toggle('is-supplemental',!!f.isSupplemental);
+        const header=createWorkspaceElement('summary','workspace-figure-summary');
+        const label=SciLLM.parseFigureLabel?.(f.figureLabel);
+        const badge=label?.figureNumber ? 'Fig '+(label.isSupplemental?'S':'')+label.figureNumber : String(f.figureLabel || '').replace(/^(?:Supplementary |Extended Data )?(?:Figure|Fig\.?)\s*/i,'Fig ');
+        const view=SciLLM.createFigureWorkspaceView({figure:f,modelResult:f.deep||f.standard,draft:peer.draft});
+        const tag = createWorkspaceElement('span', 'workspace-figure-summary-heading', badge);
+        const source = SciLLM.paperPreviewUrl(peer.sourceUrl);
+        const sourcePage = source ? new URL(source) : null;
+        const cellPii = sourcePage && /(^|\.)cell\.com$/i.test(sourcePage.hostname) &&
+            sourcePage.pathname.match(/\/fulltext\/(S\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dX])\/?$/i)?.[1];
+        const imageId = label?.figureSeries === 'supplemental' ? 'figs' + label.figureNumber : '';
+        const publisherImage = cellPii && imageId
+            ? 'https://ars.els-cdn.com/content/image/1-s2.0-' + cellPii.replace(/[()-]/g,'') + '-' + imageId + '_lrg.jpg' : '';
+        const direct = SciLLM.paperPreviewUrl(f.previewImageUrl);
+        const previewSource = () => direct ? {url:direct, anchor:f.sourceAnchor}
+            : publisherImage ? {url:publisherImage, anchor:imageId} : findPeerFigureImage(source,f);
+        if (source || direct) {
+            globalThis.BrevessNotePanels?.registerEditionPreview(tag, peer.format + '-' + f.figureId, async () => {
+                const image = await previewSource();
+                return image?.url ? {url:image.url, name:badge, caption:f.caption || f.figureTitle || ''} : null;
+            });
+        }
+        header.append(tag,
+            createWorkspaceElement('span','workspace-figure-summary-conclusion',figureSummaryPresentation(f.deep||f.standard,f,view).text || f.figureTitle || ''),
+            createWorkspaceElement('small','workspace-figure-edition',peer.format==='pdf'?'PDF 来源':'网页来源'));
+        card.appendChild(header);
+        let loading=false,loaded=false;
+        card.addEventListener('toggle',async()=>{
+            if (!card.open || loading || loaded) return;
+            loading=true;
+            card.querySelector('.workspace-peer-figure-body')?.remove();
+            const body=createWorkspaceElement('div','workspace-peer-figure-body');
+            card.appendChild(body);
+            const preview = await previewSource();
+            if (!card.isConnected) return;
+            if (preview?.url) {
+                const image=document.createElement('img');
+                image.className='workspace-peer-figure-image'; image.referrerPolicy='no-referrer';
+                image.alt=f.figureLabel || 'Figure'; image.src=preview.url;
+                image.onerror=()=>{if (publisherImage && image.src!==publisherImage) {image.src=publisherImage;return;} loaded=false;image.replaceWith(createWorkspaceElement('p','workspace-figure-caption','原图暂时无法载入，可在来源页查看。'));};
+                body.appendChild(image);
+            } else body.appendChild(createWorkspaceElement('p','workspace-figure-caption',source?'可在来源页查看这张图。':'当前记录仅含图注和已保存的解读。'));
+            if (f.caption) body.appendChild(createWorkspaceElement('p','workspace-figure-caption',f.caption));
+            if (source) {
+                const a=document.createElement('a'), target=new URL(source);
+                if (preview?.anchor || f.sourceAnchor) target.hash=preview?.anchor || f.sourceAnchor;
+                else target.hash=':~:text='+encodeURIComponent(f.figureLabel||'');
+                a.href=target.href;a.target='_blank';a.rel='noopener noreferrer';
+                a.textContent='打开来源页';body.appendChild(a);
+            }
+            if (f.deep || f.standard || peer.draft?.figures?.[f.figureId]) {
+                for (const field of view.overview || []) if (field.value) appendFigureWorkspaceField(body,field.label||field.key,field.value);
+                for (const panel of view.panels || []) {
+                    const row=createWorkspaceElement('details','workspace-historical-record');
+                    row.appendChild(createWorkspaceElement('summary','',panel.panelRef||panel.panelId));
+                    for (const field of panel.fields||[]) if (field.value) appendFigureWorkspaceField(row,field.label||field.key,field.value);
+                    if (row.children.length>1) body.appendChild(row);
+                }
+                if (view.evidenceBlocks?.length) appendHistoricalFigureRecords(body,{evidenceBlocks:view.evidenceBlocks});
+            }
+            loaded=Boolean(preview?.url || !source);loading=false;
+        });
+        container.appendChild(card);
+    }
+}
+
 function appendHistoricalFigureRecords(parent, { figures = [], panels = [], evidenceBlocks = [], draft } = {}) {
     if (!figures.length && !panels.length && !evidenceBlocks.length) return;
     const section = createWorkspaceElement('details', 'workspace-historical-records');
@@ -19571,16 +20259,11 @@ function renderFigureWorkspaceSnapshot(
     }
     // 论文级提取已移至文献笔记；解图页只保留 Figure、Panel 与机制内容。
     renderResearchLogicMapSnapshot(container, snapshot);
-    for (const other of snapshot?.figures?.paperUnmatched || []) {
-        const group=createWorkspaceElement('div','workspace-paper-figure');
-        appendHistoricalFigureRecords(group,{figures:[other.figure],draft:other.draft});
-        const summary=group.querySelector('summary');
-        if (summary) summary.textContent=(other.format==='pdf'?'PDF':'网页')+' · '+other.figure.figureLabel;
-        container.appendChild(group);
-    }
+    const peerFigures = snapshot?.figures?.paperUnmatched || [];
     appendHistoricalFigureRecords(container, { figures: snapshot?.figures?.historicalFigures || [], draft: figureWorkspaceDraft });
     if (!figures.length) {
-        container.appendChild(createWorkspaceElement(
+        appendPaperEditionFigures(container,peerFigures);
+        if (!peerFigures.length) container.appendChild(createWorkspaceElement(
             'div', 'workspace-empty', loadingInventory ? '正在读取论文中的图号和图注…'
                 : stopped ? '图目录未能载入，可用大纲刷新重试。' : '当前正文暂未识别到图。'
         ));
@@ -19645,6 +20328,24 @@ function renderFigureWorkspaceSnapshot(
             figure, progress, result, partialResult, progressDisplay, summaryPresentation
         });
         const summary = createWorkspaceElement('summary', 'workspace-figure-summary');
+        // The inline name editor and the jump badge consume clicks. Handle
+        // modified clicks first so a missed selection cannot turn into “all”.
+        const selecting = event => (event.ctrlKey || event.metaKey || event.shiftKey) &&
+            !event.target.closest('textarea,input,[contenteditable="true"]');
+        summary.addEventListener('pointerdown', event => {
+            if (selecting(event)) event.stopPropagation();
+        }, true);
+        summary.addEventListener('click', event => {
+            if (!selecting(event)) return;
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            updateFigureSelection(figure.figureId, event, displayFigures);
+        }, true);
+        summary.addEventListener('dblclick', event => {
+            if (!selecting(event)) return;
+            event.stopImmediatePropagation();
+            event.preventDefault();
+        }, true);
         summary.addEventListener('click', event => {
             if (event.defaultPrevented) return;
             if (updateFigureSelection(figure.figureId, event, displayFigures)) event.preventDefault();
@@ -19656,6 +20357,7 @@ function renderFigureWorkspaceSnapshot(
         );
         summaryHeading.type = 'button';
         summaryHeading.dataset.figureBadge = figure.figureId;
+        ensureMechanismDrawingPanel().bindMaterialDrag(summaryHeading, figure.figureId, 'figure');
         const localPdf = figure.sourceKind === 'pdf-page-caption';
         if (!localPdf) summaryHeading.title = `${figure.figureLabel || figure.figureId}：单击定位 · 双击解图 · 长按 0.5 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter`;
         summaryHeading.setAttribute('aria-label', localPdf ? figure.figureLabel || figure.figureId : summaryHeading.title);
@@ -19699,8 +20401,24 @@ function renderFigureWorkspaceSnapshot(
         summary.appendChild(conclusion);
         if (status && (loading || partialResult || figure.error || !completedResult)) {
             summary.appendChild(createWorkspaceElement('span', 'workspace-figure-summary-state', status));
+        } else if (result?.basis === 'caption_context') {
+            const supplemented = result.panels?.filter(p => ['crop','image'].includes(panelReadingSource(figure,result,p))).length || 0;
+            const basis = createWorkspaceElement('span', 'workspace-figure-summary-state',
+                supplemented ? '已补图 ' + supplemented + '/' + result.panels.length : '仅文字');
+            basis.title = '整图解读依据图注与可用正文。可点分图标题旁的图片图标，单独用分图图像重解。';
+            summary.appendChild(basis);
         }
         details.appendChild(summary);
+        // Figure titles wrap as the side panel resizes. Reserve their real height
+        // for the Panel breadcrumb and keyboard/jump targets below the title.
+        if (typeof ResizeObserver === 'function') {
+            const titleSize = new ResizeObserver(([entry]) => {
+                const height = entry.borderBoxSize?.[0]?.blockSize ?? summary.offsetHeight;
+                if (height) details.style.setProperty('--figure-heading-height', Math.ceil(height) + 'px');
+            });
+            titleSize.observe(summary);
+            supplementalPlacementBindingCleanups.add(() => titleSize.disconnect());
+        }
         if (figure.sourceKind === 'pdf-page-caption') {
             const visualPages = result?.pdfEvidenceBinding?.visualEvidenceSet?.requiredArtworkPageNumbers ||
                 result?.pdfEvidenceBinding?.assetProof?.pageNumbers || figure.artworkPageNumbers || [figure.sourcePage];
@@ -19770,7 +20488,7 @@ function renderFigureWorkspaceSnapshot(
         // hidden Panel editors. Keep each body bound to this verified snapshot.
         bindFigureWorkspaceCardBody(details, () => {
             renderFigureProgress(details, progress, result, figure, view);
-            const overviewBody = appendFigureWorkspaceOverview(details, view, snapshot, figure);
+            const overviewBody = appendFigureWorkspaceOverview(details, view, snapshot, figure, result?.extraction);
             // Original captions remain in the figure source; omit only this redundant UI.
             appendFigurePanelCatalog(details, figure, result, view);
             appendHistoricalFigureRecords(details, { panels: view.historicalPanels || [], evidenceBlocks: view.historicalEvidenceBlocks || [] });
@@ -19896,6 +20614,7 @@ function renderFigureWorkspaceSnapshot(
         });
         container.appendChild(details);
     });
+    appendPaperEditionFigures(container,peerFigures);
     renderFigureQuickNav(displayFigures);
     syncFigureSelectionUi();
 }
@@ -20014,15 +20733,7 @@ function renderArticleWorkspaceSnapshot(snapshot) {
     renderArticleChatSnapshot(snapshot);
     renderSidebarBatchActions();
     if (sidebarRuntimeTimer === null) void pollSidebarRuntimeTasks();
-    if (activeWorkspaceView === 'notes' && literatureNoteDocumentState &&
-        literatureNoteLoadedContextId === captureLiteratureNoteContext().id) {
-        // The saved field can render before the publisher's current paragraph index arrives.
-        // Rebind the inline chips as soon as this paper's locators become available.
-        const template = researcherNoteChoice(literatureNoteTemplates());
-        if (template && template.id !== literatureNoteDocumentState.templateId &&
-            !literatureNoteDirtyFields.size && !literatureNoteTemplateSelection) renderLiteratureNoteDrawer();
-        else refreshLiteratureNoteSourceBindings();
-    }
+    refreshLiteratureNoteForSnapshot();
     renderOfflineArticleReadOnlyState(snapshot);
     return snapshot;
 }
@@ -20090,11 +20801,11 @@ function resolveConfiguredTaskProfile(settings, taskId, usableProfiles = []) {
 
 function selectMechanismChatAgent() {
     const profiles = getArticleChatProfiles();
-    const agents = profiles.filter(([, profile]) => ['codex-local', 'deepseek-harness'].includes(profile.providerId));
+    const agents = profiles.filter(([, profile]) => ['codex-local', 'deepseek-harness'].includes(profile.providerId) || profile.config?.hasApiKey);
     const selected = agents.find(([id]) => id === articleChatSelectedProfileId) ||
         resolveConfiguredTaskProfile(llmSettingsState?.settings, 'article_chat', agents) || agents[0];
     if (!selected) {
-        showStatus('图表梳理可在问答中使用 Agent；请先在设置中接入 Codex 或 DeepSeek Harness。', 'info');
+        showStatus('在设置中接入文本 API 或本地 Agent 后，可在问答中输入「@@@解图 绘制机制图」。', 'info');
         return false;
     }
     articleChatSelectedProfileId = selected[0];
@@ -20569,10 +21280,15 @@ function updateArticleChatCommandMenu() {
     const refreshTabs = display && trigger.symbol === '@@' && articleChatCommandTrigger?.symbol !== '@@';
     const source = display
         ? (trigger.symbol === '/' ? displayQuickPrompts() : workflow.targetCommands(input.form, trigger.symbol))
-        : (trigger.symbol === '@' ? articleChatOutlineScopes() : articleChatQuickPrompts());
+        : (trigger.symbol === '@' ? articleChatOutlineScopes() : [
+            ...(trigger.symbol === '/' ? displayQuickPrompts().filter(item => item.id === 'publisher_clean')
+                .map(item => ({ ...item, promptGroup: 'displayQuickPrompts' })) : []),
+            ...articleChatQuickPrompts()
+        ]);
     const filteredItems = source.filter(item => {
         if (!trigger.query) return true;
-        return `${item.name} ${item.detail}`.normalize('NFKC').toLowerCase()
+        const aliases = item.id === 'publisher_clean' ? ' 优化阅读滤镜 阅读滤镜 纯净阅读 clean reading filter' : '';
+        return `${item.name} ${item.detail}${aliases}`.normalize('NFKC').toLowerCase()
             .includes(trigger.query);
     });
     const items = filteredItems;
@@ -20600,7 +21316,7 @@ function updateArticleChatCommandMenu() {
         if (display || trigger.symbol === '/') button.append(name, detail);
         else button.append(name, meta, detail);
         if (trigger.symbol === '/') {
-            const key = display ? 'displayQuickPrompts' : 'articleChatQuickPrompts';
+            const key = item.promptGroup || (display ? 'displayQuickPrompts' : 'articleChatQuickPrompts');
             const original = rawQuickPromptRows(key).find(row => row.id === item.id);
             const row = createWorkspaceElement('div', 'quick-prompt-menu-row');
             row.append(button,
@@ -20661,6 +21377,8 @@ function selectArticleChatCommand(index = articleChatCommandActiveIndex, useRefe
         input.setRangeText('', trigger.start, trigger.end, 'end');
         renderArticleChatContextScopes();
     } else {
+        if (item.promptGroup === 'displayQuickPrompts') input.dataset.readingFilterPreset = 'true';
+        else delete input.dataset.readingFilterPreset;
         if (item.id === SciLLM.articlePresentation?.preset) input.dataset.presentationPreset = item.prompt;
         else delete input.dataset.presentationPreset;
         const replacement = `${item.prompt} `;
@@ -21151,6 +21869,10 @@ function appendArticleChatEvidence(parent, message, snapshot, inlineCitationInde
 }
 
 const ARTICLE_CHAT_FAILURE_MESSAGES = Object.freeze({
+        AI_REPLY_UNCONFIRMED: '连接已中断，未能确认回答。请检查本轮记录后再重试。',
+        AI_TASK_INTERRUPTED: '本次问答意外中断，已保留收到的内容。',
+        CHAT_SOURCE_TIMEOUT: '读取指定图片超时。请检查图片是否已加载后重试。',
+        CHAT_PREFLIGHT_TIMEOUT: '等待工作区或发送权限确认超时，本次未调用模型。',
     NETWORK_ERROR: '模型服务连接未完成。问题仍保留在本轮；可点击“重新生成”手动重试。',
     PROVIDER_UNAVAILABLE: '当前模型服务暂时不可用。请稍后点击“重新生成”重试本轮问题。',
     PROVIDER_COMPLETION_UNKNOWN: '模型请求是否完整结束尚未确认。请核对本轮已显示内容后再手动重试。',
@@ -21231,11 +21953,17 @@ function articleChatStatusText(turn = {}) {
         return '正在理解检索意图并核对可回定位的原文证据…';
     }
     if (turn.status === 'queued') return '已排队，等待上一轮完成';
-    if (turn.status === 'generating') return turn.answerBlocks?.length
-        ? '正在继续生成…' : '正在检索全文并组织回答…';
+    if (turn.status === 'generating') {
+        if (turn.chatStage === 'finishing') return '正在保存回答…';
+        if (turn.answerBlocks?.length) return '正在继续生成…';
+        if (turn.chatStage === 'saving') return '正在保存问题…';
+        if (turn.chatStage === 'context') return '正在准备原文和相关图表…';
+        if (turn.chatStage === 'waiting') return '已发送，等待模型回答…';
+        return '正在检索全文并组织回答…';
+    }
     if (turn.status === 'truncated') return '已保留已完成的回答片段；模型续写后仍达到实际输出上限';
     if (turn.status === 'incomplete') return '已保留通过校验的回答片段；模型续写后仍未形成完整回答';
-    if (turn.status === 'cancelled') return '已取消；已完成的回答块已保留';
+    if (turn.status === 'cancelled') return turn.answerBlocks?.length ? '已停止，已保留完成的内容' : '已停止回答';
     if (turn.status === 'interrupted') return '已中断；已完成的回答块已保留，可手动重新生成';
     if (turn.status === 'error') return articleChatFailureText(turn);
     if (turn.status === 'unanswered') return '回答已删除，可以重新生成';
@@ -21531,11 +22259,29 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
     if(follow)log.scrollTop=log.scrollHeight;
     return !panel.hidden;
 }
-function renderArticleChatDraft(element,turn,text){
+function updateConnectedChatElapsed(turnId,operationId,startedAt){
+    const panel=articleChatTurnElements.get(turnId)?.querySelector('.article-chat-process');
+    if(!panel || panel.dataset.operationId!==operationId || panel.dataset.wasActive!=='true')return;
+    const seconds=Math.floor((Date.now()-startedAt)/1000);
+    if(seconds<3)return;
+    let time=panel.querySelector('.article-chat-elapsed');
+    if(!time){
+        time=createWorkspaceElement('span','article-chat-elapsed');
+        panel.querySelector('summary').append(time);
+    }
+    const label=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    if(time.textContent!==label)time.textContent=label;
+}
+function renderArticleChatDraft(element,turn,text,review=false){
     let node=element.querySelector('.article-chat-draft');
     if(!text||!['queued','generating'].includes(turn.status)){node?.remove();return;}
     if(!node){node=createWorkspaceElement('div','article-chat-draft');node.append(createWorkspaceElement('small','','正在生成 · 待核验'),createWorkspaceElement('div','article-chat-draft-text'));element.querySelector('.article-chat-answer-blocks').after(node);}
-    node.dataset.operationId=String(turn.operationId||'');node.querySelector('.article-chat-draft-text').textContent=text;
+    node.dataset.operationId=String(turn.operationId||'');
+    const body=node.querySelector('.article-chat-draft-text');
+    if(review){
+        node.querySelector('small').textContent='分批核对中 · 停止后保留已完成的内容';
+        body.replaceChildren(renderArticleChatMarkdown(text,{evidence:[],snapshot:currentWorkspaceSnapshot}));
+    }else body.textContent=text;
 }
 
 function articleChatResponseModelLabel(turn = {}) {
@@ -21706,7 +22452,8 @@ function r17ChatTurnMetadata(turn = {}) {
             details.type = 'button';
             details.addEventListener('click', () => {
                 const message = (turn.selectedProfileId === 'profile_connected_agent' && turn.error) || articleChatFailureText(turn);
-                if (!sidePanelNotificationHistory.some(item => item.message === message)) showStatus(message, 'error');
+                const noticeText = sidePanelNoticeText(message);
+                if (!sidePanelNotificationHistory.some(item => item.type === 'error' && item.message === noticeText)) showStatus(message, 'error');
                 document.getElementById('sidePanelNotificationSummary')?.click();
             });
             status.append(details);
@@ -22072,7 +22819,7 @@ function applyArticleChatStateEvent(event = {}) {
         const turn=turns.find(item=>item.turnId===event.turnId);
         if(!turn||!['queued','generating'].includes(turn.status)||event.operationId!==turn.operationId)return;
         const element=renderArticleChatTurn(turn,currentWorkspaceSnapshot);
-        if(element)renderArticleChatDraft(element,turn,String(event.text||'').slice(0,32768));
+        if(element)renderArticleChatDraft(element,turn,String(event.text||'').slice(0,event.review?262144:32768),event.review);
         if(typeof articleChatFollowLatest!=='undefined'&&articleChatFollowLatest)requestAnimationFrame(()=>scrollArticleChatToLatest());
         return;
     }
@@ -22180,13 +22927,22 @@ function renderPanelReadingQuote() {
     host.replaceChildren(line,actions);
 }
 
-async function refreshPanelReadingQuote() {
+async function refreshPanelReadingQuote(includeHistory = false) {
     const context=capturePanelContext(), request=++readingQuoteRequest;
     if (!activeReadingQuote()) renderPanelReadingQuote();
     if (!activePanelTabContext.activated) return;
     try {
-        const reply=await sendTabMessage(context.tabId,{action:'getArticleChatReadingQuote'});
+        const view = currentWorkspaceSnapshot;
+        const readHistory = includeHistory && view?.localWorkspace?.workspaceId && view.documentId &&
+            !view.chat?.turns?.length && !view.chat?.loading
+            ? {documentId:view.documentId,documentHash:view.documentHash,workspaceId:view.localWorkspace.workspaceId} : null;
+        const reply=await sendTabMessage(context.tabId,{action:'getArticleChatReadingQuote',readHistory});
         if (request!==readingQuoteRequest || !isCurrentPanelContext(context)) return;
+        if (readHistory && reply?.success && reply.chat?.turns?.length && view === currentWorkspaceSnapshot &&
+            !view.chat?.turns?.length && !view.chat?.loading && !articleChatSubmitPending) {
+            currentWorkspaceSnapshot = {...view,chat:reply.chat};
+            renderArticleChatSnapshot(currentWorkspaceSnapshot);
+        }
         panelReadingQuoteContext=context;
         panelReadingQuote=reply?.success ? reply.quote : null;
         renderPanelReadingQuote();
@@ -22224,7 +22980,7 @@ async function submitArticleChat(event, shortcut = null) {
     const question = shortcut ? shortcut.action.prompt.replace(/\{\{\s*text\s*\}\}/gi,'').trim() : String(input?.value || '').trim();
     const external=globalThis.BrevessPresentationUI?.externalId(document.getElementById('articleChatProfile')?.value);
     let agentChoice;
-    try { agentChoice = await globalThis.BrevessChatAgentControls?.choice(); }
+    try { agentChoice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.publisherSkillIntent?.(question)||SciLLM.mechanismPlan?.intent(question))}); }
     catch(error) { showStatus(error.message,'error'); return; }
     if (!isCurrentPanelContext(panelContext) || activeReadingQuote()?.id!==quote?.id) return;
     const mentioned=SciLLM.articleChatMentionedModules(question);
@@ -22426,8 +23182,8 @@ async function mutateArticleChatTurn(action, turnId, trustedUserGesture = false)
     const panelContext = capturePanelContext();
     const message = { action, turnId };
     if (action === 'regenerateArticleChatTurn') {
-        const choice = await globalThis.BrevessChatAgentControls?.choice();
         const old=currentWorkspaceSnapshot?.chat?.turns?.find(t=>t.turnId===turnId);
+        const choice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.publisherSkillIntent?.(old?.question)||SciLLM.mechanismPlan?.intent(old?.question))});
         if (choice && old?.selectedProfileId==='profile_connected_agent' && !old.summary &&
             !old.answerBlocks?.length && ['interrupted','error','cancelled'].includes(old.status) &&
             !old.attachments?.length && !old.readingQuote && !old.contextScope?.scopes?.length) {
@@ -22435,6 +23191,13 @@ async function mutateArticleChatTurn(action, turnId, trustedUserGesture = false)
             return BrevessChatAgentControls.submitConnected(document.getElementById('articleChatQuestion'),choice,{
                 question:old.question,resumeTurnId:turnId,preserveInput:true,trustedFigureRequest:trustedUserGesture,
                 moduleMode:BrevessArticleReadingTools.modeFor(old.question,modules,false)});
+        }
+        if (choice && old?.question && SciLLM.mechanismPlan?.intent(old.question) &&
+            !old.attachments?.length && !old.readingQuote && !old.contextScope?.scopes?.length) {
+            const modules=SciLLM.articleChatMentionedModules(old.question);
+            const mode=BrevessArticleReadingTools.modeFor(old.question,modules,false);
+            if (mode) return BrevessChatAgentControls.submitConnected(document.getElementById('articleChatQuestion'),choice,{
+                question:old.question,preserveInput:true,trustedFigureRequest:trustedUserGesture,moduleMode:mode});
         }
         if (choice && !choice.profileId) throw Error('此客户端请在输入框重新发送问题。');
         message.profileId = choice?.profileId || document.getElementById('articleChatProfile')?.value || '';
@@ -23884,46 +24647,44 @@ function currentLocalArticleWorkspace() {
     return currentWorkspaceSnapshot?.localWorkspace || null;
 }
 
+let pendingDirectoryPermission = null;
 function beginArticleWorkspaceDirectoryPermissionRequest() {
-    const handle = articleWorkspaceDirectoryHandle;
-    if (!handle || typeof handle.requestPermission !== 'function') {
-        // The settings tab may have selected a directory after this side panel
-        // was opened. Reloading the handle is enough when that new permission
-        // is already granted; if it is "prompt", the next click can invoke
-        // requestPermission synchronously with the refreshed handle.
-        const promise = refreshArticleWorkspaceDirectoryHandle().then(async refreshed => {
-            if (!refreshed) return 'unconfigured';
-            try {
-                return await refreshed.queryPermission({ mode: 'readwrite' });
-            } catch (_) {
-                return 'unknown';
+    // Start during the gesture, before article preparation. Never request from
+    // a stale handle after a switch in quick setup or a second settings tab.
+    if (pendingDirectoryPermission) return pendingDirectoryPermission;
+    const ticket = {};
+    pendingDirectoryPermission = ticket;
+    const check = async () => {
+        const handle = await SciLLM.loadDirectoryHandle(indexedDB);
+        return SciLLM.directoryHandlePermission(handle, () => {
+            if (pendingDirectoryPermission !== ticket || navigator.userActivation?.isActive === false) {
+                return 'prompt';
             }
+            return handle.requestPermission({ mode: 'readwrite' });
         });
-        return { started: false, promise };
-    }
-    try {
-        // This call must happen synchronously inside the click handler. Sending
-        // it through the service worker or awaiting article preparation first
-        // loses the browser user activation and leaves permission at "prompt".
-        const promise = Promise.resolve(
-            handle.requestPermission({ mode: 'readwrite' })
-        ).catch(() => 'unknown');
-        return { started: true, promise };
-    } catch (_) {
-        return { started: true, promise: Promise.resolve('unknown') };
-    }
+    };
+    let timer;
+    ticket.promise = Promise.race([
+        check().catch(() => 'unknown'),
+        new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), 6500); })
+    ]).finally(() => {
+        clearTimeout(timer);
+        if (pendingDirectoryPermission === ticket) pendingDirectoryPermission = null;
+    });
+    return ticket;
 }
 
 async function resolveArticleWorkspaceDirectoryPermission(ticket) {
-    const directPermission = await ticket?.promise;
-    if (directPermission === 'granted') return 'granted';
-    await articleWorkspaceDirectoryHandleReady;
-    const handle = articleWorkspaceDirectoryHandle;
-    if (!handle) return 'unconfigured';
-    try {
-        return await handle.queryPermission({ mode: 'readwrite' });
-    } catch (_) {
-        return 'unknown';
+    return ticket?.promise || 'unconfigured';
+}
+
+function folderAccessMessage(permission) {
+    switch (permission) {
+        case 'unconfigured': return '尚未设置本地保存文件夹，请先到设置页面选择文件夹';
+        case 'prompt': return '本地文件夹需要确认读写权限，请重试并允许访问。';
+        case 'denied': return '浏览器已拒绝文件夹访问，请在设置中检查本地保存位置。';
+        case 'timeout': return '等待文件夹响应超时，请稍后重试同步。';
+        default: return '暂时无法确认文件夹状态，请稍后重试。';
     }
 }
 
@@ -23931,9 +24692,7 @@ function directorySyncFailureMessage(result = {}) {
     if (result.requiresReselection === true) {
         return '原文件夹句柄已失效或目录被移动，请在设置页重新选择同一个基础目录';
     }
-    if (result.requiresReauthorization === true || result.permission !== 'granted') {
-        return '本地文件夹权限已失效；请再次点击保存，并在浏览器提示中允许访问';
-    }
+    if (result.permission !== 'granted') return folderAccessMessage(result.permission);
     const code = String(result.errorCode || result.lastErrorCode || '').trim();
     const type = String(result.errorName || result.lastErrorName || '').trim();
     const path = String(result.failedPath || result.lastErrorPath || '').trim();
@@ -23947,7 +24706,9 @@ function directorySyncFailureMessage(result = {}) {
 async function saveCurrentArticleWorkspace() {
     const choiceContext=capturePanelContext();
     if(articleWorkspaceSaveGuard.isPending())return;
+    let permissionTicket;
     const storageChoice = await globalThis.BrevessWorkspaceChoices.choose('save',{
+        onConfirm(){ if (isCurrentPanelContext(choiceContext)) permissionTicket = beginArticleWorkspaceDirectoryPermissionRequest(); },
         pdf:choiceContext.pdfMode,title:currentWorkspaceSnapshot?.title,
         legacyOptions:async()=> (await sendLlmMessage({type:'LOCAL_READING_LIBRARY_QUERY',kind:'articles',scope:'all',page:1,pageSize:1})).availableTags||[],
         async aliases(){
@@ -23960,7 +24721,6 @@ async function saveCurrentArticleWorkspace() {
     if (articleWorkspaceSaveGuard.isPending()) {
         return articleWorkspaceSaveGuard.run(() => undefined);
     }
-    const permissionTicket = beginArticleWorkspaceDirectoryPermissionRequest();
     const operationId = `workspace-save-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     renderArticleWorkspaceSaveProgress({
         operationId,
@@ -23999,27 +24759,16 @@ async function saveCurrentArticleWorkspace() {
             const directPermission = await resolveArticleWorkspaceDirectoryPermission(
                 permissionTicket
             );
-            const initialDirectoryStatus = directPermission === 'granted'
-                ? await sendLlmMessage({ type: 'USER_DATA_SYNC_STATUS' }) : {};
-            const ensured = await sendTabMessage(panelContext.tabId, {
-                action: 'ensureArticleWorkspace', forceRefresh: true, persist: true
-            }, sourceTab);
-            if (!ensured?.success || !ensured.workspace) {
-                throw new Error(ensured?.error || '无法识别当前论文的本地工作区');
-            }
-            const permission = directPermission === 'granted' ? await sendLlmMessage({
-                type: 'ARTICLE_WORKSPACE_SCAN_RESTORE',
-                identity: ensured.workspace,
-                requestPermission: false,
-                permissionOnly: true
-            }) : { permission: directPermission };
-            const browserOnly = permission.permission !== 'granted';
+            const permission = {permission: directPermission};
+            const browserOnly = directPermission !== 'granted';
             renderArticleWorkspaceSaveProgress({
                 operationId,
                 stage: 'permission', status: 'done', browserOnly
             });
             if (!sourceTab.isCurrent()) return;
             activeStage = 'content';
+            renderArticleWorkspaceSaveProgress({operationId, stage:'content', status:'active'});
+            const initialDirectoryStatus = browserOnly ? {} : await sendLlmMessage({type:'USER_DATA_SYNC_STATUS', conflictsOnly:true});
             saved = await sendTabMessage(panelContext.tabId, {
                 action: 'saveArticleWorkspaceNow',
                 includePage: storageChoice.page,
@@ -24031,7 +24780,7 @@ async function saveCurrentArticleWorkspace() {
             }
             if(storageChoice.classification){
                 try{
-                    const actual=saved.workspace?.workspaceId||ensured.workspace.workspaceId;
+                    const actual=saved.workspace?.workspaceId;
                     if(!actual||!storageChoice.classification.aliases.includes(actual))throw Error('来源身份已更新');
                     await BrevessClassification.apply(storageChoice.classification);
                 }catch(error){classificationError=error.message;}
@@ -24044,7 +24793,7 @@ async function saveCurrentArticleWorkspace() {
                     const offline = saved.offlineSnapshot;
                     const detail = offline?.error ? '离线网页保存失败：' + offline.error
                         : offline?.warning ? '部分版式或网页资源未保留。' : '';
-                    const folder = permission.permission === 'unconfigured' ? '' : '本地文件夹需要重新授权。';
+                    const folder = permission.permission === 'unconfigured' ? '' : folderAccessMessage(permission.permission);
                     showStatus('已保存到本机文献总库。' + detail + folder,
                         incomplete || folder ? 'warning' : 'success');
                     return;
@@ -24055,7 +24804,7 @@ async function saveCurrentArticleWorkspace() {
                 const folderDenied = permission.permission !== 'unconfigured';
                 if (!attached) showStatus('阅读记录已保存。PDF 附件保存失败，请重试。', 'error');
                 else if (saved.warnings?.length) showStatus('PDF 原件已存入文献附件。部分阅读记录有较新的修改。', 'warning');
-                else showStatus(folderDenied ? 'PDF 原件已存入文献附件。本地文件夹需要重新授权。'
+                else showStatus(folderDenied ? 'PDF 原件已存入文献附件。' + folderAccessMessage(permission.permission)
                     : 'PDF 原件已存入文献附件，可在文献库离线打开。', folderDenied ? 'warning' : 'success');
                 return;
             }
@@ -24092,7 +24841,7 @@ async function saveCurrentArticleWorkspace() {
             const offline = saved.offlineSnapshot;
             const conflictWarningCount = Array.isArray(saved.warnings)
                 ? saved.warnings.length : 0;
-            const finalDirectoryStatus = await sendLlmMessage({ type: 'USER_DATA_SYNC_STATUS' });
+            const finalDirectoryStatus = await sendLlmMessage({ type: 'USER_DATA_SYNC_STATUS', conflictsOnly:true });
             if (!sourceTab.isCurrent()) return;
             const directoryConflicts = Math.max(Number(syncResult.conflicts) || 0,
                 (Number(finalDirectoryStatus.conflictCount) || 0) - (Number(initialDirectoryStatus.conflictCount) || 0));
@@ -24106,7 +24855,7 @@ async function saveCurrentArticleWorkspace() {
                 : offline?.disabled === true
                     ? (offline?.userChoice ? '；本次未保存网页正文' : '；设置中已关闭离线正文保存')
                     : offline?.error
-                        ? (panelContext.pdfMode ? '；PDF 附件保存失败，请重试' : '；工作区已保存，但离线正文快照失败，请重试')
+                        ? (panelContext.pdfMode ? '；PDF 附件' : '；离线正文快照') + '保存失败。' + offline.error
                         : '';
             showStatus(directoryConflicts
                 ? '文件写入已结束。检测到版本冲突，目录原文件保持不变；浏览器版本已另存到 conflicts 文件夹。请核对后再合并。'
@@ -24143,6 +24892,10 @@ async function saveCurrentArticleWorkspace() {
                 showStatus(`保存到本地文件夹失败：${error.message}`, 'error');
             }
         } finally {
+            if (!sourceTab.isCurrent() && activeArticleWorkspaceSaveOperationId === operationId) {
+                activeArticleWorkspaceSaveOperationId = '';
+                ensureArticleWorkspaceSaveProgress().hidden = true;
+            }
             if(classificationError&&sourceTab.isCurrent())showStatus('资料已保存，分类未写入：'+classificationError+'。可在文献总库中补充。','warning');
             if (button) {
                 button.disabled = false;
@@ -24419,9 +25172,7 @@ async function restoreCurrentArticleWorkspaceFromDirectory({
         const permission = await resolveArticleWorkspaceDirectoryPermission(permissionTicket);
         if (permission !== 'granted') {
             if (allowMissing) return null;
-            throw new Error(permission === 'unconfigured'
-                ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-                : '未获得本地文件夹读取权限；请再次点击并允许访问');
+            throw new Error(folderAccessMessage(permission));
         }
     }
     if (!isCurrent()) return null;
@@ -24446,9 +25197,7 @@ async function restoreCurrentArticleWorkspaceFromDirectory({
     if (!isCurrent()) return null;
     if (scanned.permission !== 'granted') {
         if (allowMissing) return null;
-        throw new Error(scanned.permission === 'unconfigured'
-            ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-            : '未获得本地文件夹读取权限，请再次点击并允许访问');
+        throw new Error(folderAccessMessage(scanned.permission));
     }
     if (!scanned.restore) {
         if (allowMissing) return null;
@@ -24587,9 +25336,7 @@ async function scanArticleWorkspaceForContext({ panelContext, permissionTicket }
             permissionTicket
         );
         if (directPermission !== 'granted') {
-            throw new Error(directPermission === 'unconfigured'
-                ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-                : '未获得本地文件夹读取权限；请再次点击扫描并允许访问');
+            throw new Error(folderAccessMessage(directPermission));
         }
         if (!isCurrentPanelContext(panelContext)) return;
         const ensured = await sendTabMessage(panelContext.tabId, {
@@ -24611,9 +25358,7 @@ async function scanArticleWorkspaceForContext({ panelContext, permissionTicket }
         });
         if (!isCurrentPanelContext(panelContext)) return;
         if (scanned.permission !== 'granted') {
-            throw new Error(scanned.permission === 'unconfigured'
-                ? '尚未设置本地保存文件夹，请先到设置页面选择文件夹'
-                : '未获得本地文件夹读取权限，请再次点击并允许访问');
+            throw new Error(folderAccessMessage(scanned.permission));
         }
         if ((!scanned.restore && scanned.matches?.[0]?.match === 'legacy-imported') ||
             isPristineFigureOnlyWorkspaceRestore(scanned.restore, ensured)) {
@@ -24685,15 +25430,64 @@ async function scanArticleWorkspaceForContext({ panelContext, permissionTicket }
 }
 
 async function clearCurrentArticleWorkspace() {
-      const workspace=currentLocalArticleWorkspace(),panelContext=capturePanelContext();
-      if(!workspace?.workspaceId||!isCurrentPanelContext(panelContext)){showStatus('当前网页尚未建立本地工作区','error');return;}
-      const choice=await globalThis.BrevessWorkspaceChoices.choose('delete');if(!choice)return;if(!choice.page&&!choice.user){showStatus('请至少勾选一项删除内容','warning');return;}
-      const permissionTicket=beginArticleWorkspaceDirectoryPermissionRequest(),button=document.getElementById('clearArticleWorkspace');if(button)button.disabled=true;
-      try{const permission=await resolveArticleWorkspaceDirectoryPermission(permissionTicket);if(permission!=='granted')throw Error('请先在设置中授权本地文件夹；尚未删除任何资料');
-        const windowId=(await chrome.windows.getCurrent()).id,result=await chrome.runtime.sendMessage({type:'BREVESS_WEB_READING',command:'PAPER_DELETE',windowId,tabId:panelContext.tabId,workspaceId:workspace.workspaceId,workspaceGeneration:Number(workspace.workspaceGeneration)||1,deletePage:choice.page,deleteUserData:choice.user});
-        if(!result?.success)throw Error(result?.error||'删除未完成');await refreshArticleWorkspace({panelContext});showStatus(result.data?.needsReload?'已删除所选内容；部分标签页需刷新以清除旧显示':'已删除所选内容，未勾选部分已保留',result.data?.needsReload?'warning':'success');
-      }catch(e){showStatus('删除未完成：'+e.message,'error');}finally{if(button)button.disabled=false;}
+    const workspace = currentLocalArticleWorkspace(), panelContext = capturePanelContext();
+    if (!workspace?.workspaceId || !isCurrentPanelContext(panelContext)) {
+        showStatus('当前网页尚未建立本地工作区', 'error');
+        return;
     }
+    const choice = await globalThis.BrevessWorkspaceChoices.choose('delete');
+    if (!choice || (!choice.page && !choice.modules.length) || !isCurrentPanelContext(panelContext)) return;
+    const permissionTicket = beginArticleWorkspaceDirectoryPermissionRequest();
+    const button = document.getElementById('clearArticleWorkspace');
+    if (button) button.disabled = true;
+    try {
+        const permission = await resolveArticleWorkspaceDirectoryPermission(permissionTicket);
+        if (permission !== 'granted') throw Error(folderAccessMessage(permission) + ' 尚未删除任何资料。');
+        if (!isCurrentPanelContext(panelContext)) return;
+        if (literatureNoteDirtyRevisions.size || literatureNoteTemplateSelection) {
+            clearTimeout(literatureNoteSaveTimer);
+            await persistLiteratureNoteDocumentState();
+        }
+        if (hasArticleWorkspaceRestorePanelDrafts() || literatureNoteAutofillPromise ||
+            literatureNotePendingSaveConfirmation || (choice.modules.includes('reading') && outlineTitleTranslationRun) ||
+            ['navigation','highlights','figures','note'].some(key => sidebarBatchIntents.get(sidebarBatchKey(key, panelContext))?.busy)) {
+            throw Error('当前仍在编辑、生成或保存内容，请完成后再删除。');
+        }
+        const windowId = (await chrome.windows.getCurrent()).id;
+        if (!isCurrentPanelContext(panelContext)) return;
+        const result = await chrome.runtime.sendMessage({
+            type: 'BREVESS_WEB_READING', command: 'PAPER_DELETE', windowId, tabId: panelContext.tabId,
+            workspaceId: workspace.workspaceId, workspaceGeneration: Number(workspace.workspaceGeneration) || 1,
+            deletePage: choice.page, deleteModules: choice.modules
+        });
+        if (!result?.success) throw Error(result?.error || '删除未完成');
+        if (!isCurrentPanelContext(panelContext)) return;
+        if (choice.modules.includes('reading')) {
+            clearTimeout(workspaceUiSaveTimer);
+            workspaceUiSaveTimer = null;
+            outlineTitleTranslations.clear();
+            navigationTreeRenderState.delete(document.getElementById('articleNavigationTree'));
+        }
+        if (choice.modules.includes('notes')) {
+            literatureNoteLoadGuard.invalidate();
+            literatureNoteTemplateChangeSequence++;
+            literatureNoteDocumentState = null;
+            literatureNoteLoadedContextId = '';
+            literatureNoteRenderedFormKey = '';
+            literatureNoteTemplateSelectionConflict = false;
+            document.getElementById('literatureNoteFields')?.replaceChildren();
+        }
+        await refreshArticleWorkspace({ panelContext });
+        if (choice.modules.includes('notes') && activeWorkspaceView === 'notes' &&
+            isCurrentPanelContext(panelContext)) await openLiteratureNoteDrawer({ activate: false });
+        showStatus(result.data?.needsReload ? '已删除所选内容，部分标签页需刷新以清除旧显示' :
+            '已删除所选内容，未勾选部分已保留', result.data?.needsReload ? 'warning' : 'success');
+    } catch (error) {
+        showStatus('删除未完成：' + error.message, 'error');
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
 
 function setupArticleArchiveControls() {
     document.getElementById('loadArticleArchive')
@@ -25005,9 +25799,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
-window.addEventListener('focus', () => {
-    void refreshArticleWorkspaceDirectoryHandle();
-});
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
         void figureWorkspaceEditorLifecycle.visibilityChanged(true);
@@ -25067,7 +25858,7 @@ function reconcileRegexSelection() {
 async function sendLlmMessage(message) {
     const owner = activePanelTabContext;
     const sequence = tabContextSequence;
-    const response = await chrome.runtime.sendMessage(message);
+    const response = await SciLLM.sendAiWithReceipt(payload => chrome.runtime.sendMessage(payload), message);
     const task = response?.data?.notificationTask || response?.error?.notificationTask;
     if (task && owner === activePanelTabContext && sequence === tabContextSequence) recordSidePanelNotification(SciLLM.formatTaskTelemetry(task),
         task.status === 'failed' ? 'error' : task.status === 'success' ? 'success' : 'info');
@@ -25096,7 +25887,7 @@ async function loadLlmSettings() {
             articleChatWebSearchMode = articleChatWebSearchEnabled ? 'on' : 'off';
             syncArticleChatWebSearchToggle();
         }
-        figurePanelHeaderFieldsState = normalizePopupFigurePanelHeaderFields(
+        figurePanelHeaderFieldsState = SciLLM.normalizeFigurePanelHeaderFields(
             llmSettingsState.settings.figurePanelHeaderFields
         );
         renderFigurePanelHeaderFieldsControl();
@@ -25388,59 +26179,87 @@ async function loadResearcherNoteView() {
         researcherManualView = {key, templateId: String(stored[key] || '')};
     }
 }
-function researcherNoteChoice(templates) {
-    const settings = llmSettingsState?.settings;
-    const identity = settings?.readerPrompt;
-    const manual = researcherManualView.key === researcherViewKey() && researcherManualView.templateId;
-    const saved = literatureNoteDocumentState?.templateId;
-    const legacy = !identity?.followIdentity && (!identity?.mode || identity.mode === 'general') &&
-        literatureNoteDocumentState?.updatedAt > 0 && saved;
-    const snapshot = currentWorkspaceSnapshot || {};
-    const sections = snapshot.sections?.length ? snapshot.sections : currentPdfSemanticNavigation?.sections || [];
-    const headings = sections.map(section => String(section.title || section.heading || section.label || ''));
-    const suggested = SciLLM.suggestedResearcherTemplate(identity, snapshot.title || snapshot.article?.title || '', headings, templates);
-    return [manual, legacy, suggested, SciLLM.readerIdentity(identity?.mode).templateId, 'general_paper']
-        .map(id => templates.find(template => template.id === id)).find(Boolean) || templates[0];
+function researcherNoteChoice(templates, { reset = false } = {}) {
+    if (!templates.length) return;
+    const identity = llmSettingsState?.settings?.readerPrompt;
+    const byId = id => templates.find(template => template.id === id);
+    if (!reset) {
+        const state = literatureNoteDocumentState;
+        const current = byId(state?.templateId);
+        if (current && (literatureNoteTemplateSelection || literatureNoteDirtyRevisions.size ||
+            literatureNoteDirtyFields.size || literatureNoteAutofillPromise || literatureNotePendingSaveConfirmation ||
+            document.activeElement?.closest?.('#literatureNoteFields'))) return current;
+        const manual = researcherManualView.key === researcherViewKey() && byId(researcherManualView.templateId);
+        if (manual) return manual;
+        if (current?.fields?.some(field => !literatureNoteFieldIsSelected(current.id, field.id))) return current;
+        // A late PDF index may refine an empty suggestion. Never hide existing
+        // writing or discard a legacy per-paper selection on that account.
+        const written = Object.entries(state?.valuesByTemplate || {}).filter(([, fields]) =>
+            Object.values(fields || {}).some(value => String(value || '').trim()));
+        if (current && written.some(([id]) => id === current.id)) return current;
+        if (current && state.updatedAt > 0 && !identity?.followIdentity &&
+            (!identity?.mode || identity.mode === 'general')) return current;
+        if (!current && written.length === 1 && byId(written[0][0])) return byId(written[0][0]);
+    }
+    const suggested = SciLLM.detectLiteratureNoteTemplate({
+        identity, templates, snapshot: currentWorkspaceSnapshot || { url: activePanelTabContext?.url },
+        navigation: currentPdfSemanticNavigation
+    });
+    return byId(suggested) || templates[0];
 }
 
-const expandedResearcherOptions = {notes:'', highlights:''};
+function refreshLiteratureNoteForSnapshot() {
+    if (activeWorkspaceView !== 'notes' || !literatureNoteDocumentState ||
+        literatureNoteLoadedContextId !== captureLiteratureNoteContext().id) return;
+    const choice = researcherNoteChoice(literatureNoteTemplates());
+    if (choice && choice.id !== literatureNoteDocumentState.templateId) renderLiteratureNoteDrawer();
+    else refreshLiteratureNoteSourceBindings();
+}
+
 function fillResearcherOptions(select, kind, rows, selected) {
     const identity = llmSettingsState?.settings?.readerPrompt;
-    const key = SciLLM.researcherSelectionKey(identity);
-    const expanded = expandedResearcherOptions[kind] === key;
-    const relevant = kind === 'notes' ? SciLLM.researcherNoteIds(identity) : SciLLM.researcherHighlightIds(identity);
+    const relevant = kind === 'notes' ? SciLLM.researcherNoteIds(identity) : new Set(['quick_story']);
     const others = document.createElement('optgroup');
     others.label = t('其他');
     for (const row of rows) {
-        const option = document.createElement('option');
-        option.value = row.id; option.textContent = row.name;
+        const option = new Option(row.name, row.id);
         if (row.description) option.title = row.description;
         if (row.untranslated) option.setAttribute('translate','no');
         (relevant.has(row.id) || row.id === selected ? select : others).appendChild(option);
     }
-    if (others.children.length) {
-        if (expanded) select.appendChild(others);
-        select.add(new Option(t(expanded ? '收起其他模板' : '其他模板…'), '__toggle_other_templates__'));
-    }
-    return expanded;
-}
-function toggleResearcherOptions(kind) {
-    const key = SciLLM.researcherSelectionKey(llmSettingsState?.settings?.readerPrompt);
-    expandedResearcherOptions[kind] = expandedResearcherOptions[kind] === key ? '' : key;
+    if (others.children.length) select.appendChild(others);
 }
 function fillNoteTemplateOptions(select, templates, activeId) {
-    select.replaceChildren(new Option(t('跟随研究者身份自动选择'), '__researcher_auto__'));
+    select.replaceChildren(new Option(t('按本文类型自动选择'), '__researcher_auto__'));
     const rows = templates.map(item => {
         const builtin = SciLLM.DEFAULT_LITERATURE_NOTE_TEMPLATES?.find(entry => entry.id === item.id);
         return {...item, untranslated: !builtin || builtin.name !== item.name};
     });
-    const expanded = fillResearcherOptions(select, 'notes', rows, activeId);
-    if (expanded && !templates.some(item => item.id === 'general_web')) {
+    fillResearcherOptions(select, 'notes', rows, activeId);
+    if (!templates.some(item => item.id === 'general_web')) {
         const option = new Option(t('添加通用网页模板'), '__add_general_web__');
         option.disabled = templates.length >= SciLLM.MAX_NOTE_TEMPLATES;
         select.add(option);
     }
     select.value = activeId;
+    globalThis.BrevessResearcherPicker?.mount(select, 'notes', t, () => ({
+        recommended: researcherNoteChoice(literatureNoteTemplates(), { reset: true })?.id,
+        recent: llmSettingsState?.settings?.recentNoteTemplateIds || [],
+        last: llmSettingsState?.settings?.lastLiteratureNoteTemplateId,
+        pinned: llmSettingsState?.settings?.pinnedNoteTemplateIds || [],
+        async setPinned(id, pinned) {
+            try {
+                const next = await sendLlmMessage({ type: 'LLM_UPDATE_PREFERENCES', noteTemplatePin:{id,pinned} });
+                const ids = next?.settings?.pinnedNoteTemplateIds;
+                if (!Array.isArray(ids) || ids.includes(id) !== pinned) throw new Error(t('保存失败'));
+                if (llmSettingsState?.settings) llmSettingsState.settings.pinnedNoteTemplateIds = ids;
+                return ids;
+            } catch (error) {
+                showStatus(t('保存失败') + ' · ' + error.message, 'error');
+                return null;
+            }
+        }
+    }));
 }
 
 function literatureNoteFieldSelectionScope(templateId) {
@@ -25510,7 +26329,9 @@ async function loadLiteratureNoteDocumentState() {
     const loadContext = captureLiteratureNoteContext();
     const loadIntent = literatureNoteLoadGuard.begin(loadContext);
     const key = loadContext.documentKey;
-    const stored = await chrome.storage.local.get(LITERATURE_NOTE_STORAGE_KEY);
+    const [stored] = await Promise.all([
+        chrome.storage.local.get(LITERATURE_NOTE_STORAGE_KEY), loadResearcherNoteView()
+    ]);
     const entries = stored?.[LITERATURE_NOTE_STORAGE_KEY]?.entries || {};
     const legacyKey = String(preparedDocumentState?.documentHash || '').trim();
     const localState = normalizeLiteratureNoteDocumentState(
@@ -25564,6 +26385,12 @@ async function loadLiteratureNoteDocumentState() {
     }
     literatureNoteDocumentState = resolvedState;
     literatureNoteLoadedContextId = loadContext.id;
+    // Initialize even when generation is started without opening the drawer.
+    // This view-only choice must not advance the persisted selection clock.
+    if (!retry) {
+        const choice = researcherNoteChoice(literatureNoteTemplates());
+        if (choice) literatureNoteDocumentState.templateId = choice.id;
+    }
     if (retry) {
         if (!literatureNoteTemplateSelectionConflict) scheduleLiteratureNoteSave();
         const status = document.getElementById('literatureNoteStatus');
@@ -25732,13 +26559,7 @@ async function persistLiteratureNoteDocumentState(
 
 async function handleLiteratureNoteTemplateChange(event) {
     let selectedTemplateId = String(event.currentTarget.value || '');
-    if (selectedTemplateId === '__toggle_other_templates__') {
-        const templates = literatureNoteTemplates();
-        toggleResearcherOptions('notes');
-        fillNoteTemplateOptions(event.currentTarget, templates, researcherNoteChoice(templates).id);
-        return;
-    }
-    const followIdentity = selectedTemplateId === '__researcher_auto__';
+    const reset = selectedTemplateId === '__researcher_auto__';
     const selectionContext = captureLiteratureNoteContext();
     const selectionSequence = ++literatureNoteTemplateChangeSequence;
     const isCurrentSelection = () =>
@@ -25771,8 +26592,8 @@ async function handleLiteratureNoteTemplateChange(event) {
         }
         const viewKey = researcherViewKey();
         researcherViewRead += 1;
-        researcherManualView = {key: viewKey, templateId: followIdentity ? '' : selectedTemplateId};
-        if (followIdentity) selectedTemplateId = researcherNoteChoice(literatureNoteTemplates()).id;
+        researcherManualView = {key: viewKey, templateId: reset ? '' : selectedTemplateId};
+        if (reset) selectedTemplateId = researcherNoteChoice(literatureNoteTemplates(), { reset: true }).id;
         if (literatureNoteDocumentState.templateId !== selectedTemplateId ||
             literatureNoteTemplateSelection ||
             literatureNoteTemplateSelectionBase.templateId !== selectedTemplateId) {
@@ -25795,6 +26616,7 @@ async function handleLiteratureNoteTemplateChange(event) {
         const persistence = persistLiteratureNoteDocumentState(selectionContext);
         void sendLlmMessage({
             type: 'LLM_UPDATE_PREFERENCES',
+            rememberNoteChoice: !reset,
             preferences: { lastLiteratureNoteTemplateId: selectedTemplateId }
         }).then(state => {
             if (isCurrentSelection()) llmSettingsState = state;
@@ -25803,11 +26625,49 @@ async function handleLiteratureNoteTemplateChange(event) {
                 showStatus(`笔记模板选择保存失败：${error.message}`, 'error');
             }
         });
-        await Promise.all([persistence, followIdentity ? chrome.storage.local.remove(viewKey) : chrome.storage.local.set({[viewKey]: selectedTemplateId})]);
+        await Promise.all([persistence, reset ? chrome.storage.local.remove(viewKey) : chrome.storage.local.set({[viewKey]: selectedTemplateId})]);
     } catch (error) {
         if (!isCurrentSelection()) return;
         const status = document.getElementById('literatureNoteStatus');
         if (status) status.textContent = `${t('保存失败')}：${t(error.message)}`;
+        if (automatic) throw error;
+    }
+}
+
+async function saveActiveLiteratureNoteField(textarea) {
+    const editor = literatureNoteEditors.get(textarea);
+    const button = editor?.element.querySelector('[data-note-format-action="save"]');
+    const templateId = literatureNoteDocumentState?.templateId;
+    if (!button || !textarea.isConnected || !templateId || button.disabled ||
+        textarea.disabled || textarea.readOnly || editor.composing) return;
+    if (editor.rich && !editor.commit()) return;
+    const context = captureLiteratureNoteContext();
+    const key = templateId + '\u0000' + textarea.dataset.literatureNoteField;
+    const revision = literatureNoteFieldEditVersions.get(key);
+    const current = () => textarea.isConnected && literatureNoteEditors.get(textarea) === editor &&
+        isCurrentLiteratureNoteContext(context) && literatureNoteDocumentState?.templateId === templateId &&
+        literatureNoteFieldEditVersions.get(key) === revision;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    clearTimeout(literatureNoteSaveTimer);
+    literatureNoteSaveTimer = null;
+    try {
+        // Reuse the autosave queue and its revision checks, including any
+        // earlier field already waiting for the same document's write.
+        const result = await persistLiteratureNoteDocumentState(context);
+        if (!current() || result.stale || editor.composing || literatureNoteDirtyRevisions.has(key)) return;
+        const focused = document.activeElement;
+        if (editor.element.contains(focused) || focused === textarea) focused.blur();
+        editor.element.dataset.active = 'false';
+    } catch (error) {
+        if (current()) {
+            const message = t('保存失败') + '：' + t(error.message);
+            document.getElementById('literatureNoteStatus').textContent = message;
+            showStatus(message, 'error');
+        }
+    } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
     }
 }
 
@@ -25903,9 +26763,6 @@ function renderLiteratureNoteViewToggle() {
     button.setAttribute('aria-label', label);
     button.setAttribute('title', label);
     button.setAttribute('aria-pressed', String(literatureNotePreviewing));
-    button.querySelector('path')?.setAttribute('d', literatureNotePreviewing
-        ? 'M8 5l-6 7 6 7M16 5l6 7-6 7M14 3l-4 18'
-        : 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0');
 }
 
 function literatureNoteViewKey(templateId = literatureNoteDocumentState?.templateId || '') {
@@ -26115,6 +26972,7 @@ function resolveLiteratureNoteSourceFocus(textarea, id, noteContext, localOnly =
         sectionTitle: paragraph.sectionTitle || '正文', target: {
         kind: paragraph.recordType === 'figure-caption' ? 'literature-note-caption' : 'paragraph',
         paragraphId: id, sourceKey: paragraph.sourceKey,
+        ...(paragraph.recordType !== 'figure-caption' ? { quote: paragraphJumpTarget(paragraph).quote } : {}),
         ...(paragraph.recordType === 'figure-caption' ? {
             documentHash: currentWorkspaceSnapshot?.documentHash, textHash: paragraph.textHash
         } : {}),
@@ -26139,6 +26997,7 @@ function renderLiteratureNoteSourceList(textarea, projection) {
         if (!ids.has(id)) ids.set(id, reference.sourceNumbers[index]);
     }));
     const noteContext = captureLiteratureNoteContext();
+    literatureNoteSourceContexts.set(textarea, noteContext);
     const findTarget = id => resolveLiteratureNoteSourceFocus(textarea, id, noteContext);
     const createSourceButton = (number, id, inline = false, existing = null) => {
         const paragraph = findTarget(id);
@@ -26146,7 +27005,7 @@ function renderLiteratureNoteSourceList(textarea, projection) {
         button.type = 'button';
         button.className = 'literature-note-html-source literature-note-source-square';
         button.dataset.noteSourceId = id;
-        button.disabled = !paragraph;
+        button.dataset.noteSourceLocated = String(Boolean(paragraph));
         if (button.textContent !== String(number)) button.textContent = String(number);
         const label = '来源 '+number+' · '+(paragraph
             ? String(paragraph.sectionTitle || '正文').slice(0,120) + (paragraph.verified ? ' · 精确引文' :
@@ -26154,23 +27013,6 @@ function renderLiteratureNoteSourceList(textarea, projection) {
             : '位置待核验');
         button.title = label;
         button.setAttribute('aria-label', label);
-        button.onclick = async () => {
-            const current = findTarget(id);
-            if (!current) {
-                button.disabled = true;
-                showStatus('来源已变化，请重新核对当前论文。', 'warning');
-                return;
-            }
-            button.disabled = true;
-            const panelContext = capturePanelContext();
-            try {
-                await focusLiteratureNoteSourceDetailed(current.target, noteContext, panelContext);
-            } catch (_) {
-                if (isCurrentLiteratureNoteContext(noteContext)) showStatus('来源定位失败，笔记内容已保留。', 'error');
-            } finally {
-                if (button.isConnected) button.disabled = !findTarget(id);
-            }
-        };
         if (!inline) return button;
         button.dataset.noteCitationChip = '';
         button.contentEditable = 'false';
@@ -26288,6 +27130,37 @@ function renderLiteratureNoteReviewNotice() {
     status.setAttribute('aria-description', notice.text);
 }
 
+// Folding is local to this rendered form. Keep editor hosts, citation
+// projections and selection controls mounted across incremental PDF updates.
+function syncNoteSectionControl(fields) {
+    const all = document.getElementById('collapseAllNoteLevels');
+    if (!all) return;
+    const expanded = !!fields.querySelector('.note-section-toggle[aria-expanded="true"]');
+    all.disabled = !fields.querySelector('.note-section-toggle');
+    all.setAttribute('aria-expanded', String(expanded));
+    all.title = t(expanded ? '收起全部笔记段落' : '展开全部笔记段落');
+    all.setAttribute('aria-label', all.title);
+}
+
+function setNoteSectionExpanded(button, expanded) {
+    const field = button.closest('.literature-note-field');
+    field.toggleAttribute('data-collapsed', !expanded);
+    button.setAttribute('aria-expanded', String(expanded));
+    button.title = t(expanded ? '收起本段' : '展开本段');
+}
+
+function toggleNoteSections(section) {
+    const fields = document.getElementById('literatureNoteFields');
+    if (!fields) return;
+    const buttons = section ? [section] : [...fields.querySelectorAll('.note-section-toggle')];
+    const expand = !buttons.some(button => button.getAttribute('aria-expanded') === 'true');
+    for (const button of buttons) setNoteSectionExpanded(button, expand);
+    syncNoteSectionControl(fields);
+    if (expand && !literatureNotePreviewing) {
+        resizeLiteratureNoteTextareas(section ? section.closest('.literature-note-field') : fields);
+    }
+}
+
 function renderLiteratureNoteDrawer() {
     const autofillButton = document.getElementById('autofillLiteratureNote');
     if (autofillButton) autofillButton.hidden = true;
@@ -26319,6 +27192,7 @@ function renderLiteratureNoteDrawer() {
         template, templates.map(item => [item.id, item.name]), [...SciLLM.researcherNoteIds(llmSettingsState?.settings?.readerPrompt)], SciLLM.getInterfaceLanguage?.()]);
     const inputs = fields.querySelectorAll('[data-literature-note-field]');
     if (literatureNoteRenderedFormKey === formKey && inputs.length === template.fields.length && inputs.length) {
+        select.value = template.id;
         // The PDF reader publishes incremental snapshots while a field is being edited.
         // Keep the same editing host so Chromium retains its child ranges and undo stack.
         updateLiteratureNoteRenderedFields({
@@ -26352,7 +27226,7 @@ function renderLiteratureNoteDrawer() {
         literatureNoteSourceEditors.delete(textarea);
     });
     fields.replaceChildren();
-    template.fields.forEach(field => {
+    template.fields.forEach((field, index) => {
         const label = document.createElement('div');
         label.className = 'literature-note-field';
         const heading = document.createElement('div');
@@ -26374,7 +27248,14 @@ function renderLiteratureNoteDrawer() {
         title.textContent = field.label;
         const builtinField = SciLLM.DEFAULT_LITERATURE_NOTE_TEMPLATES?.find(entry => entry.id === template.id)?.fields?.find(entry => entry.id === field.id);
         if (!builtinField || builtinField.label !== field.label) title.setAttribute('translate', 'no');
-        heading.append(selector, title);
+        title.id = `note-section-title-${index}`;
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'note-section-toggle';
+        toggle.setAttribute('aria-labelledby', title.id);
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.title = t('收起本段');
+        heading.append(selector, toggle, title);
         const textarea = document.createElement('textarea');
         textarea.dataset.literatureNoteField = field.id;
         textarea.setAttribute('aria-label', field.label);
@@ -26426,7 +27307,8 @@ function renderLiteratureNoteDrawer() {
             const editor = SciLLM.attachLiteratureNoteEditor({ textarea, translate: t,
                 initialPreview: literatureNotePreviewing, showToggle: false,
                 sourceEditor: literatureNoteSourceEditors.get(textarea),
-                fieldAction: action => BrevessNoteInserts.action(textarea,action),
+                fieldAction: action => action === 'save'
+                    ? saveActiveLiteratureNoteField(textarea) : BrevessNoteInserts.action(textarea,action),
                 renderMedia: preview => {
                     void globalThis.BrevessNoteInserts?.hydrate(preview);
                     renderLiteratureNoteSourceList(textarea, literatureNoteSourceEditors.get(textarea)?.projection);
@@ -26462,6 +27344,7 @@ function renderLiteratureNoteDrawer() {
     });
     renderLiteratureNoteViewToggle();
     renderLiteratureNoteReviewNotice();
+    syncNoteSectionControl(fields);
 }
 
 function refreshLiteratureNoteSourceNumbers() {
@@ -26557,6 +27440,50 @@ function updateLiteratureNoteOperationProgress(progress = {}) {
     });
 }
 
+// A first write promotes the provisional reader workspace. Finish that transition
+// before binding a paid operation to a document hash or authorizing a resume.
+async function prepareWebAnalysisWorkspace(context, original, signal) {
+    if (context.pdfMode || context.offlineMode || !original?.documentId ||
+        !/^https?:\/\//i.test(original.url)) return original;
+    const assertPage = () => {
+        if (signal?.aborted || !isCurrentPanelContext(context) ||
+            context.browserDocumentId && context.browserDocumentId !== activePanelTabContext.browserDocumentId) {
+            throw Object.assign(new Error('准备期间已切换论文，已停止本次操作。'), {code:'CANCELLED'});
+        }
+    };
+    assertPage();
+    const initialization = articleInitializationState;
+    if (initialization?.promise && !initialization.ready && !initialization.paused && !initialization.error &&
+        isCurrentPanelContext(initialization.context)) await initialization.promise;
+    assertPage();
+    const options = context.browserDocumentId ? { expectedDocumentId: context.browserDocumentId } : {};
+    let admitted = false;
+    for (let attempt = 0; ; attempt++) {
+        assertPage();
+        try {
+            if (!admitted) {
+                const receipt = await sendTabMessage(context.tabId, { action: 'ensureArticleWorkspace', persist: true }, options);
+                assertPage();
+                if (!receipt?.success) {
+                    throw Object.assign(new Error(receipt?.error?.message || receipt?.error || '无法准备论文工作区。'),
+                        { code: receipt?.code || 'ARTICLE_WORKSPACE_SAVE_FAILED' });
+                }
+                admitted = true;
+            }
+            const live = await refreshArticleWorkspace({ panelContext: context, preserveUiState: true, throwOnError: true, signal });
+            assertPage();
+            if (!live?.documentHash || live.documentId !== original.documentId || live.url !== original.url ||
+                original.title && live.title !== original.title) {
+                throw Object.assign(new Error('准备期间论文身份已变化，请检查当前论文。'), {code:'ANALYSIS_DOCUMENT_CHANGED'});
+            }
+            return live;
+        } catch (error) {
+            if (attempt >= 3 || !['ARTICLE_PAGE_LOADING', 'ARTICLE_WORKSPACE_LIFECYCLE_CHANGED'].includes(error?.code)) throw error;
+            await awaitArticlePreparationOperation(new Promise(resolve => setTimeout(resolve, 180 * (attempt + 1))), signal);
+        }
+    }
+}
+
 async function autofillLiteratureNoteWithLLM({
     fieldId = '', fieldIds = null,
     operationId = `literature-note-${crypto.randomUUID()}`
@@ -26585,11 +27512,17 @@ async function autofillLiteratureNoteWithLLM({
         await loadLiteratureNoteDocumentState();
     }
     if (!isCurrentPanelContext(panelContext)) return { notStarted: true, stale: true };
+    const startingTemplate = literatureNoteDocumentState?.templateId;
+    const startingSelection = literatureNoteTemplateChangeSequence;
+    if (hasUsableLlm() && !panelContext.pdfMode && !panelContext.offlineMode && currentWorkspaceSnapshot?.documentId) {
+        await prepareWebAnalysisWorkspace(panelContext,currentWorkspaceSnapshot);
+        if (!isCurrentPanelContext(panelContext) || startingSelection !== literatureNoteTemplateChangeSequence ||
+            startingTemplate !== literatureNoteDocumentState?.templateId) return {notStarted:true,stale:true};
+        if (literatureNoteAutofillPromise) return literatureNoteAutofillPromise;
+    }
     const templates = literatureNoteTemplates();
-    const templateId = String(
-        literatureNoteDocumentState?.templateId ||
-        document.getElementById('literatureNoteTemplateSelect')?.value || ''
-    );
+    const templateId = String(literatureNoteDocumentState?.templateId ||
+        document.getElementById('literatureNoteTemplateSelect')?.value || templates[0]?.id || '');
     const template = templates.find(item => item.id === templateId) || templates[0];
     if (!template?.fields?.length) throw new Error('当前笔记模板没有可填写字段');
     const requestedFieldId = String(fieldId || '');
@@ -27094,8 +28027,7 @@ async function openLiteratureNoteDrawer({ activate = true } = {}) {
         !literatureNoteDirtyFields.size && !literatureNoteDirtyRevisions.size && !literatureNoteTemplateSelection;
     if (!literatureNoteDocumentState || unloadedPlaceholder || reloadPaper || differentDocument) {
         await loadLiteratureNoteDocumentState();
-    }
-    await loadResearcherNoteView();
+    } else await loadResearcherNoteView();
     if (!isCurrentOpen()) return;
     renderLiteratureNoteDrawer();
     renderOfflineArticleReadOnlyState();
@@ -27263,6 +28195,7 @@ function updateReadingViewControl() {
     select.value = selected || '';
     select.disabled = !select.options.length;
     container.replaceChildren(select);
+    globalThis.BrevessResearcherPicker?.mount(select, 'highlights', t);
 }
 
 function highlightButtonProgressLabel(state = {}) {
@@ -27369,8 +28302,10 @@ function updateApplyButton() {
 
 async function controlActiveAnalysis(scope, command) {
     const context=capturePanelContext();
+    const figureIntent = scope === 'figure' ? sidebarBatchIntents.get(sidebarBatchKey('figures', context)) : null;
     const tab = await queryPanelTargetTab();
     if (!tab?.id || !isCurrentPanelContext(context) || tab.id !== context.tabId) throw new Error('论文已切换');
+    if (scope === 'figure' && sidebarBatchIntents.get(sidebarBatchKey('figures', context)) !== figureIntent) return;
     const pending = scope==='highlight' && sidebarBatchIntents.get(sidebarBatchKey('highlights',context));
     if (pending?.busy && pending.analysisDispatched === false) {
         pending.sourcePaused=command==='pause';
@@ -27380,8 +28315,7 @@ async function controlActiveAnalysis(scope, command) {
         updateHighlightTaskControls();
         return {success:true,active:command!=='cancel'};
     }
-    const sourceIntent = scope === 'figure'
-        ? sidebarBatchIntents.get(sidebarBatchKey('figures', capturePanelContext())) : null;
+    const sourceIntent = figureIntent;
     if (sourceIntent && (sourceIntent.sourcePreparing || sourceIntent.sourcePhasePending || sourceIntent.busy && !sourceIntent.analysisDispatched)) {
         if (command === 'cancel') {
             await stopSidebarBatchIntent(sourceIntent);
@@ -27398,6 +28332,13 @@ async function controlActiveAnalysis(scope, command) {
             : command === 'pause' ? '已暂停 Figure 解读；当前来源读取完成后等待继续，不会发起新的模型请求。'
                 : '继续准备来源并解读未完成的 Figure。', 'success');
         return { success: true, active: command !== 'cancel', sourcePreparation: true };
+    }
+    if (scope === 'figure' && command === 'cancel') {
+        const existing = sidebarRuntimeTasks.get(sidebarTaskDocumentId(), 'figures');
+        if (figureIntent?.busy || existing?.busy || figureIntent?.task?.busy) {
+            await stopCurrentSidebarBatch('figures', context, figureIntent, existing);
+            return { success: true, pending: true };
+        }
     }
     if (scope === 'highlight') {
         highlightTaskState = {
@@ -27493,7 +28434,8 @@ function analysisShortcutAction(module, batchActive = false, task = null) {
 function renderAnalysisShortcut(button, action) {
     const figure = button.dataset.batchShortcut === 'figures';
     const label = action ? (action === 'pause' ? '暂停' : '继续') + (figure ? '图解' : '全文高亮')
-        : figure ? 'AI 解读全部图表' : 'AI 全文高亮';
+        : figure ? (figureSelectedIds.size ? '解读所选图表' : '一键全解') +
+            ' · 点击选择使用 Figure 图像或仅用图注与正文' : 'AI 全文高亮';
     if (!figure) button.disabled = !action && (regexApplyPending || preferenceMutationCoordinator.isPending());
     button.dataset.analysisAction = action;
     button.setAttribute('aria-busy', String(Boolean(action)));
@@ -27501,7 +28443,8 @@ function renderAnalysisShortcut(button, action) {
     button.title = action ? t(label) + ' · ' + t('右键可取消任务') : t(label);
     if (action) button.setAttribute('aria-haspopup','menu');
     else {
-        button.removeAttribute('aria-haspopup');
+        if (figure) button.setAttribute('aria-haspopup', 'dialog');
+        else button.removeAttribute('aria-haspopup');
         if (analysisMenuOwner === button) closeAnalysisMenu();
     }
     globalThis.BrevessAnalysisIcon?.(button, action);
@@ -29898,7 +30841,7 @@ function resetSupplementalFigureImportForm({ editingFigure = null } = {}) {
     if (labelInput) {
         labelInput.value = editingFigure?.figureLabel || '';
         labelInput.placeholder = kindInput?.value === 'main'
-            ? '例如 Figure 3' : '例如 Figure S2（留空则自动编号）';
+            ? '例如 Figure 3' : '留空自动编号';
     }
     if (pageInput) pageInput.value = Number(editingFigure?.sourcePage) > 0
         ? String(Math.floor(Number(editingFigure.sourcePage))) : '';
@@ -29917,10 +30860,10 @@ function resetSupplementalFigureImportForm({ editingFigure = null } = {}) {
     const description = document.getElementById('supplementalFigureImportDescription');
     const submit = document.getElementById('submitSupplementalFigureImport');
     if (title) title.textContent = editingFigure
-        ? `编辑 ${editingFigure.figureLabel || '手动 Figure'}` : '手动补全 Figure';
+        ? `编辑 ${editingFigure.figureLabel || '手动 Figure'}` : '添加 Figure';
     if (description) description.textContent = editingFigure
         ? '可修改图注，或上传、粘贴新图片替换当前图片。保存后需要重新解图。'
-        : '可上传主图或补充图原图、图注，并标注它在原 PDF 中的页码。';
+        : '添加主图、补充图，或从补充 PDF 批量导入。';
     if (submit) submit.textContent = editingFigure ? '保存修改' : '继续';
     supplementalFigureImportTools.syncSourceMode(
         form,
@@ -30084,7 +31027,9 @@ async function submitSupplementalFigureImport(event) {
         const directoryMessage = mode === 'pdf' ? ''
             : importResult?.directoryPersisted === true
                 ? '；图片和图注已写入所选文件夹'
-                : '；已保存在浏览器，但所选文件夹尚未完成写入，请重新授权文件夹后点击“保存全部”';
+                : '；已保存在浏览器。' + (importResult?.directoryPermission === 'granted'
+                    ? '文件夹写入尚未完成，请稍后点击“保存全部”。'
+                    : importResult?.directoryPermission === 'unconfigured' ? '' : folderAccessMessage(importResult?.directoryPermission));
         const persistedMessage = `${importedMessage}${directoryMessage}`;
         setSupplementalFigureImportStatus(
             mode === 'pdf' ? '已在新标签页打开 PDF 工作区' : persistedMessage
@@ -30132,7 +31077,7 @@ function setupSupplementalFigureImport() {
         } else if (event.target?.id === 'supplementalFigureKind') {
             const label = document.getElementById('supplementalFigureLabel');
             if (label) label.placeholder = event.target.value === 'main'
-                ? '例如 Figure 3' : '例如 Figure S2（留空则自动编号）';
+                ? '例如 Figure 3' : '留空自动编号';
         }
     });
     document.getElementById('supplementalFigurePasteTarget')?.addEventListener(
@@ -30160,10 +31105,11 @@ async function sendTabMessage(tabId, message, options = {}) {
         error.code = 'PANEL_TAB_NOT_ACTIVATED';
         throw error;
     }
-    if (activePanelTabContext.offlineMode === true) {
-        return chrome.tabs.sendMessage(tabId, message);
-    }
-    return SciLLM.sendTabMessageWithRecovery(chrome, tabId, message, options);
+    const offline = activePanelTabContext.offlineMode === true;
+    const send = payload => offline ? chrome.tabs.sendMessage(tabId, payload)
+        : SciLLM.sendTabMessageWithRecovery(chrome, tabId, payload, options);
+    return typeof SciLLM.sendAiWithReceipt === 'function'
+        ? SciLLM.sendAiWithReceipt(send, message) : send(message);
 }
 
 async function resolveSupplementalReaderTab(figure = {}) {
@@ -30609,13 +31555,12 @@ async function figureBulkReadNativeSource(material, target, dependencies) {
     }
     for (const entry of SciLLM.supplementalPdfLogicalEntries(manifest)) {
         const key = SciLLM.supplementalFigureKey(entry.figureLabel || entry.label || entry.name || entry.figureId);
-        const matches = (asset.figures || []).filter(figure =>
-            SciLLM.supplementalFigureKey(figure.figureLabel || figure.originalFigureId || figure.figureId) === key);
-        if (!key || keys.has(key) || matches.length !== 1 || typeof matches[0].caption !== 'string' || !matches[0].caption.trim()) {
+        const source = SciLLM.matchSupplementalPdfInventoryEntry(asset, entry);
+        if (!key || keys.has(key) || typeof source?.caption !== 'string' || !source.caption.trim()) {
             throw figureBulkSourceError('补充图注与图像未能逐项对应。');
         }
         keys.add(key);
-        const normalized = SciLLM.normalizeSupplementalFigure(matches[0], asset);
+        const normalized = SciLLM.normalizeSupplementalFigure(source, asset);
         if (!normalized?.figureId) throw figureBulkSourceError('补充 Figure 身份未确认。');
         figureIds.push(normalized.figureId);
     }
@@ -30671,7 +31616,7 @@ async function prepareFigureBulkSourcePreflight(context, options = {}) {
     const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
     const wait = promise => figureBulkAwaitRead(promise, signal, { timeoutMs: 120000 });
     check();
-    let snapshot = await wait(readSnapshot()); check();
+    let snapshot = context.initialSnapshot || await wait(readSnapshot()); check();
     const initialMaterials = figureBulkDeclaredPdfMaterials(snapshot?.figures?.supplemental?.materials || [], { allowDocx: true });
     const materialsKey = values => JSON.stringify(values.map(m => [m.materialId, m.url]));
     if (options.expectedDeclaredSources && materialsKey(initialMaterials) !== materialsKey(options.expectedDeclaredSources))
@@ -30933,11 +31878,13 @@ async function prepareFigureAnalysisDeclaredSources({ operationId, submittedCont
         documentHash: String(snapshot?.documentHash || ''),
         workspaceLifecycle: snapshot?.figures?.workspaceLifecycle ?? null,
         documentGeneration: snapshot?.documentGeneration ?? snapshot?.abbreviations?.documentGeneration ?? null });
-    const originalSource = sourceIdentity(currentWorkspaceSnapshot);
+    const originalSnapshot = currentWorkspaceSnapshot;
+    const originalSource = sourceIdentity(originalSnapshot);
     let originalTarget = null;
     const navigationIdentity = SciLLM.normalizeTabDocumentUrl(submittedContext.url);
     let originalWorld = null;
     let sourceReadRetries = 0;
+    let recoveringLifecycle = false;
     const probeSourceWorld = async ({ validate = true } = {}) => {
         assertCurrent();
         const probe = await figureBulkAwaitRead(sendTabMessage(tab.id, { action: 'getContentScriptRevision' }), controller.signal);
@@ -30955,8 +31902,18 @@ async function prepareFigureAnalysisDeclaredSources({ operationId, submittedCont
         const actual = sourceIdentity(snapshot);
         const sidebar = sourceIdentity(currentWorkspaceSnapshot);
         const currentTarget = supplementalFigureImportTools.buildTarget(snapshot, tab.id);
-        const changedFields = Object.keys(originalSource).filter(key => actual[key] !== originalSource[key]);
-        for (const key of Object.keys(originalSource)) if (sidebar[key] !== originalSource[key]) changedFields.push('sidebar.' + key);
+        const sameSource = (value, identity) => recoveringLifecycle &&
+            Number.isSafeInteger(identity.workspaceLifecycle) &&
+            identity.workspaceLifecycle >= originalSource.workspaceLifecycle &&
+            SciLLM.sameWebFigureSource(originalSnapshot, value);
+        const changedFields = Object.keys(originalSource).filter(key => actual[key] !== originalSource[key] &&
+            !(key === 'workspaceLifecycle' && sameSource(snapshot, actual)));
+        for (const key of Object.keys(originalSource)) {
+            if (sidebar[key] !== originalSource[key] &&
+                !(key === 'workspaceLifecycle' && sameSource(currentWorkspaceSnapshot, sidebar))) changedFields.push('sidebar.' + key);
+        }
+        if (recoveringLifecycle && (!sameSource(snapshot, actual) || !sameSource(currentWorkspaceSnapshot, sidebar) ||
+            actual.workspaceLifecycle !== sidebar.workspaceLifecycle)) changedFields.push('figureSource');
         for (const key of ['workspaceId', 'workspaceGeneration', 'canonicalUrl', 'documentHash', 'targetArticleTabId']) {
             if (currentTarget[key] !== originalTarget[key]) changedFields.push('target.' + key);
         }
@@ -30970,22 +31927,40 @@ async function prepareFigureAnalysisDeclaredSources({ operationId, submittedCont
         for (;;) {
             try {
                 assertCurrent();
+                let sourceChanged = false;
                 const snapshot = await figureBulkAwaitRead(refreshArticleWorkspace({ panelContext: submittedContext,
-                    forceRefresh: true, throwOnError: true }), controller.signal);
+                    signal: controller.signal, forceRefresh: true, preserveUiState: true, throwOnError: true,
+                    isCurrentOwner: candidate => {
+                        if (recoveringLifecycle && candidate && !SciLLM.sameWebFigureSource(originalSnapshot, candidate)) {
+                            sourceChanged = true;
+                            return false;
+                        }
+                        return true;
+                    } }), controller.signal);
                 assertCurrent();
+                if (sourceChanged) failSource('SOURCE_RETRY_BINDING_CHANGED', '重新核验时发现正文、图注或图源已经改变');
                 if (!snapshot) throw Object.assign(new Error('来源快照未返回，请重新提取当前文献'), {
                     code: 'ARTICLE_WORKSPACE_READ_FAILED', reasonCode: 'SOURCE_SNAPSHOT_UNAVAILABLE', retryable: true });
                 if (sourceReadRetries) await assertRetrySource(snapshot);
                 return snapshot;
             } catch (error) {
-                const canRetry = !sourceFailure && !controller.signal.aborted && sourceReadRetries === 0 &&
+                const lifecycleRead = error?.reasonCode === 'ARTICLE_SOURCE_CONTEXT_CHANGED' &&
+                    !expectedTarget && !recoveryMaterialIds && !submittedContext.pdfMode && !submittedContext.offlineMode &&
+                    !intent?.analysisDispatched && !sourceWrites.size && !pendingSourceWork.size;
+                const canRetry = !sourceFailure && !controller.signal.aborted && sourceReadRetries < (lifecycleRead ? 2 : 1) &&
                     error?.code === 'ARTICLE_PAGE_LOADING' && error.retryable === true &&
-                    ['ARTICLE_BROWSER_LOADING', 'ARTICLE_BODY_UNSTABLE', 'ARTICLE_SOURCE_CHANGED_DURING_READ'].includes(error.reasonCode);
+                    (lifecycleRead || ['ARTICLE_BROWSER_LOADING', 'ARTICLE_BODY_UNSTABLE', 'ARTICLE_SOURCE_CHANGED_DURING_READ'].includes(error.reasonCode));
                 if (!canRetry) throw error;
-                // A transient read may be retried once, only against the original
-                // world, hash and lifecycle. Never adopt the returned new identity.
+                // Only repeat a read, never the import, authorization or model
+                // dispatch. Probe the original browser document on both sides.
+                recoveringLifecycle ||= lifecycleRead;
                 await assertRetrySource(currentWorkspaceSnapshot);
                 sourceReadRetries++;
+                if (lifecycleRead) {
+                    showStatus('论文工作区刚完成更新，正在重新核验当前图源…', 'info');
+                    await figureBulkAwaitRead(new Promise(resolve => setTimeout(resolve, 180 * sourceReadRetries)), controller.signal);
+                    await assertRetrySource(currentWorkspaceSnapshot);
+                }
             }
         }
     };
@@ -30996,12 +31971,11 @@ async function prepareFigureAnalysisDeclaredSources({ operationId, submittedCont
     try {
         assertCurrent();
         originalTarget = expectedTarget || supplementalFigureImportTools.buildTarget(currentWorkspaceSnapshot, tab.id);
+        target = originalTarget;
         originalWorld = await probeSourceWorld({ validate: false });
         const initial = await readSourceSnapshot();
         assertCurrent();
-        target = expectedTarget || supplementalFigureImportTools.buildTarget(initial, tab.id);
-        assertCurrent();
-        return await prepareFigureBulkSourcePreflight({ target, assertCurrent, signal: controller.signal,
+        return await prepareFigureBulkSourcePreflight({ target, initialSnapshot: initial, assertCurrent, signal: controller.signal,
             hasPendingSourceWork: () => pendingSourceWork.size > 0,
             sendMessage: message => {
                 assertCurrent();
@@ -31047,6 +32021,9 @@ async function prepareFigureAnalysisDeclaredSources({ operationId, submittedCont
             failure.stage = 'figure_source_preparation';
             failure.reasonCode ||= 'SOURCE_PREPARATION_READ_FAILED';
             failure.retryable = failure.retryable === true;
+            if (failure.reasonCode === 'ARTICLE_SOURCE_CONTEXT_CHANGED') {
+                failure.message = '核验图源期间，文献工作区版本已改变。本轮核验尚未发送新的模型请求。请在当前论文加载完成后重试，已保存的解读会保留。';
+            }
             failure.bindingDiagnostics ||= { expected: { ...originalSource, target: originalTarget,
                 documentIdentity: originalWorld?.documentIdentity }, sourceReadRetries };
             if (!/重新|重试/.test(failure.message || '')) failure.message += '；请等待页面稳定后重新提取文献，再重试图解，已保存结果保留。';
@@ -31287,8 +32264,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
     const startedAt = Date.now();
     let selectedFigureIds = allFigures ? [] : [...figureSelectedIds];
     let selectedDocumentHash = String(currentWorkspaceSnapshot?.documentHash || '');
-    const initialSelectionHash = selectedDocumentHash;
-    const initialSelection = selectedFigureIds.length ? SciLLM.selectedWebFigureIdentity?.(currentWorkspaceSnapshot, selectedFigureIds) : '';
+    const clickedSnapshot = currentWorkspaceSnapshot;
     const submittedContext = capturePanelContext();
     const outerIntent = sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext));
     let figureUiOwnerBinding = null;
@@ -31373,6 +32349,16 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             allFigures = false;
         }
         if (!selectedFigureInputMode) return { cancelled: true, notStarted: true };
+        if (!submittedContext.pdfMode && !submittedContext.offlineMode && /^https?:\/\//i.test(clickedSnapshot?.url || '')) {
+            const initial = SciLLM.selectedWebFigureIdentity(clickedSnapshot, selectedFigureIds);
+            const live = await prepareWebAnalysisWorkspace(submittedContext,clickedSnapshot,outerIntent?.sourceController?.signal);
+            if (selectedFigureIds.length && selectedDocumentHash !== live.documentHash) {
+                if (!initial || initial !== SciLLM.selectedWebFigureIdentity(live,selectedFigureIds)) {
+                    throw Object.assign(new Error('所选图的来源或图注已改变，请重新确认。'), {code:'FIGURE_SELECTION_STALE'});
+                }
+                selectedDocumentHash = live.documentHash;
+            }
+        }
         figureAnalysisState = {
             running: true,
             paused: false,
@@ -31469,15 +32455,6 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
                     throw Object.assign(new Error('本次继续范围已失效'), { code: 'CANCELLED' });
                 if (admittedBinding && ['documentIdentity', 'documentHash', 'workspaceLifecycle'].some(key => binding[key] !== admittedBinding[key]))
                     throw Object.assign(new Error('本次继续的论文身份已变化'), { code: 'FIGURE_SELECTION_STALE' });
-                // Late publisher text can revise the hash between selection and
-                // dispatch. Rebind only the original, unchanged explicit scope.
-                if (!admittedBinding && initialSelection && !submittedContext.pdfMode &&
-                    selectedDocumentHash === initialSelectionHash && selectedDocumentHash !== binding.documentHash &&
-                    submittedContext.browserDocumentId && submittedContext.browserDocumentId === activePanelTabContext.browserDocumentId &&
-                    currentWorkspaceSnapshot?.documentHash === binding.documentHash &&
-                    initialSelection === SciLLM.selectedWebFigureIdentity(currentWorkspaceSnapshot, selectedFigureIds)) {
-                    selectedDocumentHash = binding.documentHash;
-                }
                 admittedBinding = binding;
                 figureUserResumeBinding = { tabId: tab.id, documentIdentity: binding.documentIdentity,
                     navigationIdentity: SciLLM.normalizeTabDocumentUrl(submittedContext.url),
@@ -31510,7 +32487,15 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             acceptSidebarRuntimeTask(response?.runtimeTask, submittedContext, 'figures');
             if (response?.cancelled || response?.code === 'CANCELLED')
                 throw Object.assign(new Error('图解已取消，已完成结果会保留'), { code: 'CANCELLED' });
-            if (!response?.success) throw Object.assign(new Error(response?.error || '逐图解读失败'), { code: response?.code });
+            if (!response?.success && response?.code === 'FIGURE_BATCH_FAILED' && allFigures &&
+                response.failures?.length === figureIds.length &&
+                figureIds.every(id => response.failures.some(f => f.figureId === id))) {
+                // All independent targets in this phase failed. Keep the
+                // failure list while allowing later source phases to run.
+                response = { ...response, partial:true, analyzedCount:0, failedCount:figureIds.length };
+            } else if (!response?.success) {
+                throw Object.assign(new Error(response?.error || '逐图解读失败'), { code: response?.code });
+            }
             figureIds.forEach(id => attemptedIds.add(id));
             phaseResponses.push({ ...response, phaseFigureIds: figureIds });
             if (outerIntent) outerIntent.hasCompletedFigurePhase = true;
@@ -31528,10 +32513,11 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             error.sourcePlan = figureSourcePreflight; throw error;
         }
         const sum = key => phaseResponses.reduce((total, phase) => total + (Number(phase[key]) || 0), 0);
-        response = { ...response, analyzedCount: sum('analyzedCount'), failedCount: sum('failedCount'),
+        response = { ...response, success:sum('analyzedCount') > 0 || response?.success === true,
+            analyzedCount: sum('analyzedCount'), failedCount: sum('failedCount'),
             totalCount: figureExecutionWindow !== undefined ? response.totalCount
                 : allFigures ? Math.max(attemptedIds.size, figureSourcePreflight.inventoryFigureIds.length) : response.totalCount,
-            cacheHits: sum('cacheHits'), visionFallbacks: sum('visionFallbacks'),
+            cacheHits: sum('cacheHits'), skippedCount: sum('skippedCount'), visionFallbacks: sum('visionFallbacks'),
             sourcePlan: figureSourcePreflight,
             sourceIncomplete: (figureSourcePreflight?.figureScopeComplete ?? figureSourcePreflight?.complete) === false,
             attachmentCatalogIncomplete: figureSourcePreflight?.complete === false,
@@ -31557,6 +32543,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
         const details = [];
         if (response.executionWindowSummary) details.push('本次窗口；全计划 ' + response.executionWindowSummary.totalPlanFigures + ' 张');
         if (sourceSummary) details.push('来源未完成：' + sourceSummary);
+        if (response.skippedCount) details.push('已跳过 ' + response.skippedCount + ' 张已完成的图');
         if (response.cacheHits) details.push(response.cacheHits + ' 张来自缓存');
         if (response.visionFallbacks) {
             details.push(response.visionFallbacks + ' 张仅使用图注与正文');
@@ -31967,6 +32954,15 @@ async function runSingleFigureAnalysis(figureId, { trustedUserGesture = false, f
         if (!tab?.id) throw new Error('ACTIVE_TAB_NOT_FOUND');
         if (!isCurrentFigureTask(taskToken, tab.id) || !isCurrentPanelContext(panelContext) ||
             isSidebarOperationStopping(intent.operationId)) return;
+        if (!panelContext.pdfMode && !panelContext.offlineMode && /^https?:\/\//i.test(record?.url || '')) {
+            const ids = [figureId], initial = SciLLM.selectedWebFigureIdentity(record,ids);
+            const live = await prepareWebAnalysisWorkspace(panelContext,record,signal);
+            assertCurrent();
+            if (live.documentHash !== intent.documentHash && (!initial || initial !== SciLLM.selectedWebFigureIdentity(live,ids))) {
+                throw Object.assign(new Error('所选图的来源或图注已改变，请重新确认。'), {code:'FIGURE_SELECTION_STALE'});
+            }
+            intent.documentHash = live.documentHash;
+        }
         let figureUserResumeIntent = '', figureUserResumeBinding = null;
         let resumeIncomplete = false;
         if (trustedUserGesture) {
@@ -32177,7 +33173,7 @@ async function runMissingFigurePanelRetry(figure, panelIds) {
     }
 }
 
-async function runSingleFigurePanelAnalysis(figureId, panelId) {
+async function runSingleFigurePanelAnalysis(figureId, panelId, {requirePanelCrop = false} = {}) {
     if (!requireUsableLlm('Panel 解读')) return;
     const panelText = figurePanelUiText(figureId, panelId);
     const taskToken = figureTaskGeneration;
@@ -32189,11 +33185,12 @@ async function runSingleFigurePanelAnalysis(figureId, panelId) {
         figureExpansionState.set(figureId, true);
         figurePanelExpansionState.set(panelWorkspaceKey(figureId, panelId), true);
         startFigureProgressPolling(tab.id, { waitForSnapshot: true });
-        showStatus(panelText.analysisRunning, 'success');
+        showStatus(requirePanelCrop ? '正在读取分图图像并重新解读…' : panelText.analysisRunning, 'success');
         const response = await sendTabMessage(tab.id, {
             action: 'analyzeSingleFigurePanelWithLLM',
             figureId,
             panelId,
+            ...(requirePanelCrop ? { requirePanelCrop:true } : {}),
             forceRefresh: true
         });
         if (!isCurrentFigureTask(taskToken, tab.id)) return;
@@ -32203,7 +33200,7 @@ async function runSingleFigurePanelAnalysis(figureId, panelId) {
             throw error;
         }
         showStatus(formatEffectiveRoute(
-            panelText.analysisComplete, response.route
+            requirePanelCrop ? panelText.analysisComplete + ' · 已使用分图图像' : panelText.analysisComplete, response.route
         ), 'success', response.usage);
     } catch (error) {
         if (!isCurrentFigureTask(taskToken, tab?.id)) return;
@@ -32843,17 +33840,32 @@ async function confirmManualAnnotationClear(event) {
     }
 }
 
-function normalizePopupFigurePanelHeaderFields(value) {
-    const source = value && typeof value === 'object' && !Array.isArray(value)
-        ? value : {};
-    return Object.fromEntries(Object.entries(DEFAULT_FIGURE_PANEL_HEADER_FIELDS)
-        .map(([key, fallback]) => [
-            key,
-            typeof source[key] === 'boolean' ? source[key] : fallback
-        ]));
-}
-
 function renderFigurePanelHeaderFieldsControl() {
+    const menu = document.getElementById('figurePanelHeaderFieldsMenu');
+    if (menu) {
+        const names = new Set();
+        const add = source => customExtractionFields(source).forEach(field => names.add(field.label));
+        add(llmSettingsState?.settings?.figureExtraction?.panel);
+        for (const figure of currentWorkspaceSnapshot?.figures?.figures || []) {
+            for (const result of [figure.standard, figure.deep, figure.pendingStandard, figure.pendingDeep]) {
+                result?.panels?.forEach(panel => add(panel?.extraction));
+            }
+            Object.values(figure.panelAnalyses || {}).forEach(panel => add(panel?.extraction));
+        }
+        const labels = [...menu.querySelectorAll('[data-custom-field]')];
+        if (JSON.stringify(labels.map(label => label.dataset.customField)) !== JSON.stringify([...names])) {
+            labels.forEach(label => label.remove());
+            names.forEach(name => {
+                const label = document.createElement('label');
+                label.dataset.customField = name;
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.dataset.figurePanelHeaderField = 'custom:' + name;
+                label.append(input, createWorkspaceElement('span', '', name));
+                menu.appendChild(label);
+            });
+        }
+    }
     document.querySelectorAll('[data-figure-panel-header-field]').forEach(checkbox => {
         const key = checkbox.dataset.figurePanelHeaderField;
         checkbox.checked = figurePanelHeaderFieldsState[key] === true;
@@ -32887,13 +33899,13 @@ function setupFigurePanelHeaderFieldsMenu() {
         const open = menu.hidden;
         menu.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
-        if (open) positionMenu();
+        if (open) { renderFigurePanelHeaderFieldsControl(); positionMenu(); }
     });
     menu.addEventListener('change', event => {
         const checkbox = event.target.closest('[data-figure-panel-header-field]');
         if (!checkbox) return;
         const key = checkbox.dataset.figurePanelHeaderField;
-        if (!Object.hasOwn(DEFAULT_FIGURE_PANEL_HEADER_FIELDS, key)) return;
+        if (!Object.hasOwn(DEFAULT_FIGURE_PANEL_HEADER_FIELDS, key) && !key.startsWith('custom:')) return;
         const previous = { ...figurePanelHeaderFieldsState };
         const next = { ...previous, [key]: checkbox.checked === true };
         const boundedError = error => String(error?.message || '未知错误')
@@ -32905,7 +33917,7 @@ function setupFigurePanelHeaderFieldsMenu() {
             persist: value => updateLlmPreferencesCore({
                 figurePanelHeaderFields: value
             }).then(saved => saved?.settings?.figurePanelHeaderFields),
-            normalizeSaved: value => normalizePopupFigurePanelHeaderFields(value),
+            normalizeSaved: value => SciLLM.normalizeFigurePanelHeaderFields(value),
             setState: value => {
                 figurePanelHeaderFieldsState = { ...value };
             },
@@ -33087,6 +34099,7 @@ function setupEventListeners() {
         ?.addEventListener('click', closeLiteratureNoteDrawer);
     document.getElementById('literatureNoteTemplateSelect')
         ?.addEventListener('change', handleLiteratureNoteTemplateChange);
+    document.getElementById('collapseAllNoteLevels')?.addEventListener('click', () => toggleNoteSections());
     document.getElementById('copyLiteratureNote')?.addEventListener('click', () => {
         void copyLiteratureNote().catch(error => showStatus(`复制失败：${error.message}`, 'error'));
     });
@@ -33101,10 +34114,34 @@ function setupEventListeners() {
         void autofillLiteratureNoteWithLLM().catch(() => undefined);
     });
     document.getElementById('literatureNoteFields')?.addEventListener('click', event => {
+        const section = event.target.closest('.note-section-toggle');
+        if (section) return toggleNoteSections(section);
         if (event.target.closest('.literature-note-editor-toggle')) {
             const textarea = event.target.closest('.literature-note-field')
                 ?.querySelector('[data-literature-note-field]');
             resizeLiteratureNoteTextarea(textarea);
+            return;
+        }
+        const chip = event.target.closest('button[data-note-source-id]');
+        if (chip) {
+            event.preventDefault();
+            const field = chip.closest('.literature-note-field')?.querySelector('[data-literature-note-field]');
+            const id = chip.dataset.noteSourceId;
+            if (!field || !literatureNoteSourceEditors.get(field)?.projection?.references?.some(ref => ref.sourceIds.includes(id))) return;
+            const context = literatureNoteSourceContexts.get(field);
+            if (!isCurrentLiteratureNoteContext(context)) {
+                showStatus('当前论文已切换，请在当前论文的笔记中选择引文。', 'warning');
+                return;
+            }
+            const source = resolveLiteratureNoteSourceFocus(field, id, context);
+            if (!source) {
+                showStatus('当前版本的正文无法唯一匹配这条引文。请核对笔记所属的论文版本。', 'warning');
+                return;
+            }
+            if (chip.getAttribute('aria-busy') === 'true') return;
+            chip.setAttribute('aria-busy', 'true');
+            void focusLiteratureNoteSourceDetailed(source.target, context, capturePanelContext())
+                .finally(() => chip.removeAttribute('aria-busy'));
             return;
         }
         const sourceButton = event.target.closest(
@@ -33221,6 +34258,12 @@ function setupEventListeners() {
         const files = Array.from(event.dataTransfer?.files || []);
         if (files.length) { event.preventDefault(); void addArticleChatAttachmentFiles(files); }
     });
+    // The stop action must also work when a draft fails form validation.
+    document.getElementById('sendArticleChat')?.addEventListener('click', event => {
+        if (event.currentTarget.dataset.mode !== 'cancel') return;
+        event.preventDefault();
+        void cancelArticleChat().catch(error => showStatus('无法取消全文问答：' + error.message, 'error'));
+    });
     document.getElementById('articleChatForm')?.addEventListener('submit', event => {
         const send = document.getElementById('sendArticleChat');
         if (send?.dataset.mode === 'cancel') {
@@ -33258,7 +34301,13 @@ function setupEventListeners() {
         }
         scrollArticleChatToLatest({ smooth: true });
     });
+    document.getElementById('articleChatQuestion')?.addEventListener('beforeinput', event => {
+        const input = event.target;
+        if (input.dataset.readingFilterPreset && input.selectionStart === 0 && input.selectionEnd === input.value.length)
+            delete input.dataset.readingFilterPreset;
+    });
     document.getElementById('articleChatQuestion')?.addEventListener('input', event => {
+        if (!event.target.value.trim()) delete event.target.dataset.readingFilterPreset;
         const send = document.getElementById('sendArticleChat');
         if (send?.dataset.mode === 'send') {
             send.disabled = !articleChatSelectedProfileId && !globalThis.BrevessPresentationUI?.isRequest(event.currentTarget);
@@ -33362,11 +34411,6 @@ function setupEventListeners() {
 
     document.getElementById('readingViewControl')?.addEventListener('change', async event => {
         if (!event.target.matches('select[name="readingView"]')) return;
-        if (event.target.value === '__toggle_other_templates__') {
-            toggleResearcherOptions('highlights'); updateReadingViewControl();
-            document.querySelector('#readingViewOptions select')?.focus();
-            return;
-        }
         try {
             await queueReadingViewMutation(event.target.value);
         } catch (error) {

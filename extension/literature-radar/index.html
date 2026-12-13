@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="../workbench/focus.css">
 <link rel="stylesheet" href="../ui-focus.css">
 <link rel="stylesheet" href="../ui-theme.css">
+<link rel="stylesheet" href="../core/journal-metrics.css">
 <script src="../ui-focus.js" defer></script>
 </head>
 <body>
@@ -46,7 +47,7 @@
           <p id="score-status" role="status"></p><p id="score-model" class="hint"></p><label for="score-history">已保存的评分任务</label><select id="score-history"><option value="">选择已保存的评分任务</option></select>
         </details>
         <div class="feed-meta"><span id="feed-description"></span><label><input type="checkbox" id="unread-only"> 仅未读</label></div>
-        <div class="enrichment-controls"><button id="backfill-abstracts" type="button">补齐摘要</button><label for="paper-sort">排序</label><select id="paper-sort"><option value="time">时间从新到旧</option><option value="relevance">相关性从高到低</option></select></div>
+        <div class="enrichment-controls"><button id="backfill-abstracts" type="button">补齐摘要</button><label for="paper-sort">排序</label><select id="paper-sort"><option value="time">时间从新到旧</option><option value="relevance">相关性从高到低</option></select><span class="hint">指向标题或摘要，按 Alt / Option 查看中文对照</span></div>
         <div id="paper-list" class="waterfall"></div>
         <button id="load-more" class="load-more" type="button" hidden>加载更多</button>
       </section>
@@ -100,7 +101,7 @@
 <script src="../core/i18n-system.js"></script>
 <script src="../core/i18n-tools.js"></script>
 <script src="../core/i18n-workbench.js"></script>
-<script src="../core/i18n-reader-patterns.js"></script><script src="../core/literature-radar-model.js"></script><script src="../core/literature-radar-store.js"></script><script src="../core/literature-radar-pubmed.js"></script><script src="../core/literature-radar-asta.js"></script><script src="../core/literature-radar-sources.js"></script><script src="../core/literature-radar-service.js"></script><script src="../core/literature-radar-agent-tools.js"></script><script src="../core/literature-radar-ai.js"></script><script src="../core/translation-checkpoint.js"></script><script src="../core/translation-glossary.js"></script><script src="../core/local-translator.js"></script><script src="enrichment.js"></script><script src="../core/literature-radar-trend.js"></script><script src="trend.js"></script><script src="source-queries.js"></script><script src="app.js"></script>
+<script src="../core/i18n-reader-patterns.js"></script><script src="../core/literature-radar-model.js"></script><script src="../core/literature-radar-store.js"></script><script src="../core/literature-radar-pubmed.js"></script><script src="../core/literature-radar-asta.js"></script><script src="../core/literature-radar-sources.js"></script><script src="../core/literature-radar-service.js"></script><script src="../core/literature-radar-agent-tools.js"></script><script src="../core/literature-radar-ai.js"></script><script src="../core/translation-checkpoint.js"></script><script src="../core/translation-glossary.js"></script><script src="../core/local-translator.js"></script><script src="../core/translation-source.js"></script><script src="enrichment.js"></script><script src="../core/literature-radar-trend.js"></script><script src="trend.js"></script><script src="source-queries.js"></script><script src="../core/citation-counts.js"></script><script src="../core/citation-counts-ui.js"></script><script src="../core/journal-metrics-ui.js"></script><script src="../core/journal-metrics-filter.js"></script><script src="app.js"></script>
 
 <script src="../core/input-tools.js"></script>
 </body>

@@ -24,6 +24,26 @@ try {
   // The first red run intentionally exercises the missing recovery module.
 }
 
+test('reader updates recover existing RC75+ documents without reloading and bind once before reads', async () => {
+  const release = Number(require('../extension/manifest.json').version_name.match(/RC(\d+)$/)[1]);
+  assert.equal(PREINDEX_CONTENT_REVISION, '1.0.3-reading-tools-r' + release);
+  for (let previous = 75; previous < release; previous++) {
+    const tabId = 10000 + previous, expectedUrl = 'https://www.nature.com/articles/example';
+    const harness = createTabMessengerNavigationHarness({tabId,url:expectedUrl,revision:PREINDEX_CONTENT_REVISION,receiver:false});
+    harness.current().dataset.sciLlmContentRevision = '1.0.3-reading-tools-r' + previous;
+    const initial = harness.current().documentIdentity;
+    harness.onAfterFiles(() => { harness.current().dataset.sciLlmContentRevision = PREINDEX_CONTENT_REVISION; });
+    await messenger.ensureContentScriptForActivation(harness.chromeApi, tabId, {expectedUrl});
+    const answer = await messenger.sendTabMessageWithRecovery(harness.chromeApi, tabId,
+      {action:'getArticleWorkspaceSnapshot'}, {expectedUrl});
+    assert.equal(answer.success, true);
+    assert.equal(harness.current().documentIdentity, initial);
+    assert.equal(harness.calls.some(c=>c.type === 'reload'), false);
+    assert.equal(harness.calls.filter(c=>c.type === 'files').length, 1);
+    assert.equal(harness.calls.find(c=>c.message?.action === 'getArticleWorkspaceSnapshot').message.expectedDocumentIdentity, initial);
+  }
+});
+
 test('activating an upgraded tab replaces the r20 reader in an empty world without navigating', async () => {
   const tabId = 2420, expectedUrl = 'https://example.test/reading-tools-upgrade';
   const harness = createTabMessengerNavigationHarness({

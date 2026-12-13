@@ -62,6 +62,14 @@ test('fit width preserves exact geometry rather than rounding into side gutters'
  for(const width of [416,973,1417]){assert.ok(Math.abs(state.fitWidth({pageWidth:595.28,containerWidth:width,padding:0})*595.28-width)<0.00001);assert.equal(state.isFitWidth(),true);}
  state.setScale(1.25);assert.equal(state.isFitWidth(),false);
 });
+test('fit calculates a separate scale for wide and rotated pages even below the manual zoom floor', () => {
+ const {createPdfNativeReaderState} = require('../extension/core/pdf-native-reader-state.js');
+ const state = createPdfNativeReaderState();
+ state.fitWidth({ pageWidth: 590, containerWidth: 446, padding: 0 });
+ for (const width of [590, 842, 1400]) assert.equal(Math.round(width * state.scaleForPage(width)), 446);
+ state.setScale(1.25);
+ assert.equal(state.scaleForPage(1400), 1.25);
+});
 test('citation preview keeps verified verbatim context and never accepts invented quotes',()=>{
  const R=require('../extension/web-filters-general/research.js');
  const sources=[{id:'s1',title:'网页 1 · Paper',url:own+'pdf-reader.html',tabId:1}];

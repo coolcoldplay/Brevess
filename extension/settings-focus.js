@@ -30,7 +30,7 @@ API 连接	API connections
 本机连接器已登记	Local connector registered
 添加连接	Add connection
 编辑连接	Edit connection
-保存正文发送许可	Save content-sharing permission
+保存正文发送许可	Save article data permission
 正文发送许可已保存	Content-sharing permission saved
 设置尚未保存	Settings have not been saved
 模型使用	Model preferences
@@ -81,12 +81,102 @@ PDF 解析与增强识别	PDF parsing & enhanced recognition
 PDF 解析	PDF parsing
 Panel 追问	Panel follow-ups
 保存目录与备份	Storage folder & backup
+常用	Essentials
+阅读工具	Reading tools
+应用设置	App settings
+更多设置	More settings
+设置概览	Settings overview
+翻译与朗读	Translation & speech
+图表与 PDF	Figures & PDF
+图解提取	Figure extraction
+保存提取设置	Save extraction settings
+选择下一次解图要提取的内容。每组可新增 6 个字段。已保存的结果和手写笔记保持原样。	Choose what to extract next time. Add up to six fields per group. Saved interpretations and notes stay unchanged.
+本图问题、核心结论和图像观察用于证据核验，取消勾选后仍在后台生成。自定义字段及要求会随解图请求发给所选模型。没有依据或模型漏填的自定义项会标为“未提取到”。	The figure question, core conclusion and image observations are still generated for evidence checks when hidden. Custom fields and instructions are sent to the selected model with the figure request. Unsupported or omitted values will be marked “Not extracted”.
+每个 Panel	Each panel
+恢复默认字段	Restore default fields
+新增字段	Add field
+字段名称	Field name
+提取要求（选填）	Extraction instructions (optional)
+删除字段	Remove field
+选择整图和 Panel 字段，或添加自定义字段。	Select figure and panel fields or add your own.
+请输入不重复的字段名称。	Enter a unique field name.
+语言与快捷键	Language & shortcuts
+默认模型与功能分配	Default model & task assignments
+选择默认连接，按需为问答、笔记、解图等功能单独设置。	Choose the default connection and assign models to individual tasks.
+管理正文发送许可与资料外发范围。	Manage permission to send article content and outbound data limits.
+待确认风险知情	Review required
+翻译来源	Translation source
+正文翻译	Article translation
+大纲标题翻译	Outline translation
+浏览器本机翻译	On-device browser translation
+保存问答提示词	Save Q&A prompts
+保存显示指令	Save display commands
+保存选区动作	Save selection actions
+保存 Panel 追问	Save panel follow-ups
+保存高亮设置	Save highlighting
+高亮规则	Highlighting rules
+连接已保存。	Connection saved.
+外发范围与用量上限	Outbound data & usage limits
+网站阅读模块	Website reading modules
+单篇论文适配	Per-article adjustments
+在论文问答中通过 @@@大纲 或 @@@解图 保存的网页规则。	Page rules saved from article Q&A using @@@大纲 or @@@解图.
+暂无单篇论文适配。	No per-article adjustments yet.
+规则数量	Rules
+移除适配	Remove adjustments
+移除这篇论文的网页适配？重新打开原文后生效。	Remove adjustments for this article? Changes take effect when it is reopened.
+本页适配已变化，请重新检查。	These adjustments changed. Review them again.
+浏览器数据备份与恢复	Browser backup & restore
+设置	Settings
+调整显示快捷指令	Page display commands
+设置导航	Settings navigation
+离线内容与高清原图	Offline content & original images
+此前保存的滤镜	Previously saved filters
+正文高亮引擎	Article highlighting engine
+功能设置已保存。	Task preferences saved.
+语言与快捷操作。	Interface language and keyboard shortcuts.
+设置全局默认模型，按需单独指定文本、解图、翻译与语义查找。	Choose a default model and optionally assign models by capability.
+连接默认模型	Default model for this connection
+文献雷达使用全局默认连接。	Literature radar uses the global default connection.
+文本阅读与写作	Text reading & writing
+问答、笔记、大纲、释义、高亮与跨图总结。	Q&A, notes, outlines, definitions, highlighting and cross-figure synthesis.
+看图与解图	Visual figure analysis
+整图解读、Panel 解读与看图追问。	Whole figures, panels and visual follow-ups.
+正文与大纲翻译	Article & outline translation
+支持浏览器本机翻译，也可选用模型。	Use on-device browser translation or a model connection.
+选择本机翻译或模型连接。	Choose on-device translation or a model connection.
+匹配候选原文，需要支持此类判定的连接。	Find matching source passages using a compatible decision model.
+跟随默认	Use default
+逐项调整	Customize individual tasks
+已按功能分别设置	Individual assignments
+已保留逐项配置。选择组连接会统一本组的连接和模型。	Individual assignments are preserved. Choosing a group connection replaces the connections and models in this group.
+自动匹配	Automatic match
+原连接已不可用	Original connection unavailable
+连接默认	Connection default
+未填写密钥	No API key
+连接	Connection
+待配置	Not configured
+已允许发送	Sending allowed
+未允许发送	Sending not allowed
+管理	Manage
+模型 ID	Model ID
+全局默认连接	Global default connection
+快速配置	Quick setup
 没有找到相关设置	No matching settings
+待配置项目	Pending setup
+配置连接	Configure connection
+查看许可	Review permissions
+暂无兼容连接	No compatible connection
+默认连接已在其他页面更改，请重新载入设置。	The default connection was changed in another tab. Reload settings to see it.
+此项模型分配已在其他页面更改，请重新载入设置。	This assignment was changed in another tab. Reload settings to see it.
+保存分配	Save assignments
+取消	Cancel
 `.trim().split('\n').map(line => line.split('\t'))));
   const $ = id => document.getElementById(id);
   const icons = {
+    extract: '<path d="M4 5h16M4 12h16M4 19h16"/><circle cx="9" cy="5" r="2" fill="var(--bv-surface,white)"/><circle cx="15" cy="12" r="2" fill="var(--bv-surface,white)"/><circle cx="8" cy="19" r="2" fill="var(--bv-surface,white)"/>',
     model: '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
     book: '<path d="M12 5v16M3 4h5a4 4 0 0 1 4 2 4 4 0 0 1 4-2h5v15h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3z"/>',
+    figure: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>',
     voice: '<path d="M4 10v4m4-8v12m4-16v20m4-16v12m4-8v4"/>',
     note: '<path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8m-8 4h6"/>',
     filter: '<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
@@ -124,27 +214,26 @@ Panel 追问	Panel follow-ups
   function move(id, parent) { const node = $(id); if (node) parent.append(node); return node; }
   let api, mounted = false, connectionDialog, routingDialog, observer, activePage;
   const dialogs = new Map();
-  const navigation = [
-    ['models', '模型与连接', 'model'], ['reading', '阅读与高亮', 'book'],
-    ['voice', '语音朗读', 'voice'], ['notes', '问答与笔记', 'note'],
-    ['reading-preferences', '网页滤镜', 'filter'], ['data', '数据与备份', 'folder'],
-    ['privacy', '隐私与权限', 'shield'], ['shortcuts', '通用', 'gear']
+  // The rail, mobile selector, search and page headings share these destinations.
+  const sections = [
+    { id: 'overview', label: '设置概览', icon: 'grid', group: '常用' },
+    { id: 'models', label: '模型与连接', icon: 'model', group: '常用', keywords: 'API Key 密钥 服务商 DeepSeek Codex MCP' },
+    { id: 'reading', label: '阅读与高亮', icon: 'book', group: '阅读工具' },
+    { id: 'voice', label: '翻译与朗读', icon: 'voice', group: '阅读工具', keywords: 'translation TTS 语音' },
+    { id: 'notes', label: '问答与笔记', icon: 'note', group: '阅读工具' },
+    { id: 'figures', label: '图表与 PDF', icon: 'figure', group: '阅读工具', keywords: 'figure panel 解图 OCR MinerU' },
+    { id: 'extraction', label: '图解提取', icon: 'extract', group: '阅读工具', keywords: '提取 自定义 整图概览 Panel 字段 解读 figure extraction' },
+    { id: 'reading-preferences', label: '网页滤镜', icon: 'filter', group: '阅读工具' },
+    { id: 'data', label: '数据与备份', icon: 'folder', group: '应用设置' },
+    { id: 'privacy', label: '隐私与权限', icon: 'shield', group: '应用设置' },
+    { id: 'shortcuts', label: '语言与快捷键', icon: 'gear', group: '应用设置', keywords: '通用 keyboard shortcuts language English' },
+    { id: 'about', label: '关于 BREVESS', icon: 'info', group: '应用设置', keywords: '反馈 许可 开源 license version' },
+    { id: 'quick-setup', label: '快速配置', parent: 'overview', keywords: '入门 引导 onboarding' },
+    { id: 'modes', label: '阅读场景', parent: 'reading', keywords: '阅读模式 证据类别' },
+    { id: 'categories', label: '高亮类别', parent: 'reading', keywords: '正则 rules 颜色 高亮规则' },
+    { id: 'workbench', label: '课题工作台', keywords: 'workbench' }
   ];
-  const pageCopy = {
-    'quick-setup': ['快速配置'],
-    models: ['模型与连接'],
-    reading: ['阅读与高亮'],
-    voice: ['语音朗读'],
-    notes: ['问答与笔记'],
-    'reading-preferences': ['网页滤镜'],
-    data: ['数据与备份'],
-    privacy: ['隐私与权限'],
-    shortcuts: ['通用'],
-    about: ['关于 BREVESS'],
-    modes: ['阅读场景', '选择本次阅读需要关注的证据。'],
-    categories: ['高亮类别', '管理 AI 提示词与离线正则规则。'],
-    overview: ['设置检查']
-  };
+  const sectionById = new Map(sections.map(section => [section.id, section]));
   function page(id) {
     const node = element('section', 'focus-page settings-panel'); node.id = 'focus-' + id;
     node.dataset.settingsPage = id; node.hidden = true; document.querySelector('.settings-shell').append(node); return node;
@@ -182,46 +271,46 @@ Panel 追问	Panel follow-ups
   }
   function reveal(node) {
     if (!node) return;
+    if (node.tagName === 'DETAILS') node.open = true;
     const d = node.closest('dialog'); if (d) open(d);
     for (let p = node.parentElement; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true;
   }
-  function openSection(node) { reveal(node); node?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+  function openSection(node) { reveal(node); node?.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
   function mount(callbacks) {
     if (mounted) return; mounted = true; api = callbacks;
     document.body.classList.add('settings-focus');
     const app = element('div', 'focus-app'); const header = document.querySelector('.topbar'); header.before(app);
     app.append(header, document.querySelector('.settings-frame'));
-    const brand = header.querySelector('.brand'); brand.href = '#page=models'; brand.setAttribute('aria-label', 'BREVESS 设置'); brand.querySelector('strong').textContent = 'BREVESS';
+    const brand = header.querySelector('.brand'); brand.href = '#page=overview'; brand.setAttribute('aria-label', 'BREVESS 设置'); brand.querySelector('strong').textContent = 'BREVESS';
     const headerTitle = header.querySelector('.settings-center-title'); headerTitle.textContent = '设置';
     const oldRail = document.querySelector('.settings-sidebar');
-    const helpers = element('div'); helpers.hidden = true;
-    ['settingsNavStorageState', 'settingsNavModelState'].forEach(id => move(id, helpers));
-    oldRail.replaceChildren(helpers);
     const searchBox = element('div', 'focus-search'); searchBox.innerHTML = icon('search');
     const input = element('input'); input.id = 'focus-search'; input.type = 'search'; input.placeholder = '搜索设置'; input.setAttribute('aria-label', '搜索设置');
     input.setAttribute('aria-controls', 'focus-search-results'); searchBox.append(input); oldRail.append(searchBox);
     const results = element('div', 'focus-search-results'); results.id = 'focus-search-results'; results.hidden = true; oldRail.append(results);
     const nav = element('nav', 'focus-nav'); nav.setAttribute('aria-label', '设置分类');
-    const quickSetup = button('', () => {});
-    quickSetup.dataset.settingsNav = 'quick-setup';
-    page('quick-setup');
-    quickSetup.innerHTML = icon('quick'); quickSetup.append(element('span', '', '快速配置'));
-    quickSetup.id = 'openQuickSetup'; nav.append(quickSetup);
-    for (const [id, label, name] of navigation) {
-      const b = button('', () => {}); b.dataset.settingsNav = id; b.innerHTML = icon(name);
-      b.append(element('span', 'settings-nav-title', label)); if (id === 'data') b.classList.add('focus-nav-divider'); nav.append(b);
+    const select = $('settingsMobilePage');
+    let lastGroup, options;
+    for (const section of sections.filter(section => section.group)) {
+      if (section.group !== lastGroup) {
+        nav.append(element('p', 'focus-nav-group-title', section.group));
+        options = element('optgroup'); options.label = section.group; select.append(options);
+        lastGroup = section.group;
+      }
+      const b = button('', () => {}); b.dataset.settingsNav = section.id;
+      b.innerHTML = icon(section.icon); b.append(element('span', '', section.label)); nav.append(b);
+      options.append(new Option(section.label, section.id));
     }
-    oldRail.append(nav);
+    const other = element('optgroup'); other.label = '更多设置'; select.append(other);
+    for (const section of sections.filter(section => !section.group)) other.append(new Option(section.label, section.id));
+    oldRail.append(select.closest('label'), nav);
     const foot = element('div', 'focus-nav-footer'); const wb = element('a', 'focus-nav-link'); wb.href = 'workbench/index.html#library'; wb.target = '_blank'; wb.rel = 'noopener';
-    wb.innerHTML = icon('grid'); wb.append(element('span', '', '课题工作台')); const arrow = element('span'); arrow.innerHTML = icon('external'); wb.append(arrow); foot.append(wb);
-    for (const [id, label, name] of [['about', '关于 BREVESS', 'info'], ['overview', '设置检查', 'shield']]) {
-      const b = button('', () => {}); b.dataset.settingsNav = id; b.innerHTML = icon(name); b.append(element('span', '', label)); foot.append(b);
-    }
-    oldRail.append(foot);
-    // Keep legacy deep links and all original control IDs, while exposing one clear navigation.
-    const select = $('settingsMobilePage'); select.add(new Option('快速配置', 'quick-setup'), 0); for (const [id, label] of navigation) if (![...select.options].some(o => o.value === id)) select.add(new Option(label, id));
+    wb.innerHTML = icon('grid'); wb.append(element('span', '', '课题工作台')); const arrow = element('span'); arrow.innerHTML = icon('external'); wb.append(arrow); foot.append(wb); oldRail.append(foot);
+    page('quick-setup');
+    $('reopenOnboarding').textContent = '快速配置';
     const title = document.querySelector('.page-header'); title.classList.add('focus-page-heading');
     const content = document.querySelector('.settings-content'); content.prepend(title);
+    title.append($('reopenOnboarding')); $('settingsOverview').setAttribute('aria-label', '设置概览');
     const language = element('section', 'focus-language-row'); language.append(element('strong', '', '界面语言'), header.querySelector('.language-switcher'));
     $('keyboardShortcutSettings')?.prepend(language);
     if (!language.isConnected) $('keyboardShortcuts')?.prepend(language);
@@ -237,49 +326,70 @@ Panel 追问	Panel follow-ups
     $('apiProfileList').closest('.api-profile-rail').hidden = true;
     const consent = document.querySelector('.connection-consent');
     const privacy = page('privacy'); move('aiPrivacyModelWarning', privacy); if (consent) privacy.append(consent);
-    const privacyActions = element('div', 'settings-actions'); const privacyStatus = element('p', 'status'); privacyStatus.id = 'focus-privacy-status'; privacyStatus.setAttribute('role', 'status');
-    privacyActions.append(button('保存正文发送许可', async () => {
-      try { const saved = await api.savePreferences(); if (!saved) throw new Error($('status')?.textContent || '设置尚未保存'); privacyStatus.textContent = '正文发送许可已保存'; privacyStatus.dataset.state = 'success'; }
-      catch (error) { privacyStatus.textContent = '保存失败：' + error.message; privacyStatus.dataset.state = 'error'; }
-    }, 'button primary')); privacy.append(privacyActions, privacyStatus);
-    routingDialog = modal('按功能分配模型', $('taskRoutingSettings'), 'focus-routing-dialog'); routingDialog.classList.add('focus-dialog-wide');
+    addSave(consent, 'consentGranted', '保存正文发送许可');
+    const outbound = move('outboundPolicy', privacy);
+    disclosure(outbound, '外发范围与用量上限');
+    routingDialog = modal('按功能分配模型', $('taskRoutingSettings'), 'focus-routing-dialog');
+    routingDialog.classList.add('focus-dialog-wide');
+    routingDialog.append($('taskRoutingActions'));
+    $('discardTaskRouting').addEventListener('click', () => routingDialog.close());
+    routingDialog.addEventListener('close', () => {
+      if (!routingDialog.open) api.discardRouting();
+    });
     const usage = group('模型使用', summary);
-    const defaults = row('默认连接与模型', '', () => open(routingDialog)); defaults.id = 'focus-default-model'; usage.append(defaults);
-    usage.append(row('按功能分配模型', '', () => open(routingDialog), '模型与 Token'));
-    move('readerPromptSettings', usage);
-    const permission = group('连接与权限', summary);
+    const defaults = row('默认模型与功能分配', '设置全局默认模型，按需单独指定文本、解图、翻译与语义查找。', () => open(routingDialog));
+    defaults.id = 'focus-default-model'; usage.append(defaults);
     const agent = document.querySelector('.external-agent-settings');
     agent.hidden = true; summary.append(agent);
     const agentGroup = group('Agent', summary);
     const agents = element('div','focus-connections'); agents.id='focus-agent-connections'; agentGroup.append(agents);
     const agentEntry = row('连接你的 Agent', '选择本机客户端，在这里完成配置和问答测试。', () => {delete $('externalAgentManage').dataset.client;$('externalAgentManage').click();});
-    agentEntry.id = 'focus-agent-entry'; agentGroup.append(agentEntry);
+    agentEntry.querySelector('.focus-row-value').textContent = '管理'; agentEntry.id = 'focus-agent-entry'; agentGroup.append(agentEntry);
     usage.before(agentGroup);
-    const consentRow = row('正文发送许可', '决定模型能否读取论文正文、图注与图片。', () => api.navigate('privacy')); consentRow.id = 'focus-consent-row'; permission.append(consentRow);
-    const riskLink = button('查看隐私与权限', () => api.navigate('privacy'), 'focus-text-button'); riskLink.id = 'focus-risk-link'; summary.append(riskLink);
-    const warning = element('p', 'focus-risk-status'); warning.setAttribute('role', 'status'); warning.id = 'focus-risk-status'; summary.append(warning);
-    // Voice and prompts no longer share a very long PDF settings page.
-    const voice = page('voice'); move('ttsSettings', voice);
+    const riskLink = row('隐私与权限', '管理正文发送许可与资料外发范围。', () => api.navigate('privacy'));
+    riskLink.id = 'focus-risk-link'; usage.append(riskLink);
+    const reviewPermission = button('查看隐私与权限', () => {
+      connectionDialog.close(); api.navigate('privacy'); openSection($('aiPrivacyAcknowledged'));
+    }, 'button quiet');
+    reviewPermission.id = 'focus-review-permission';
+    connectionDialog.querySelector('.focus-dialog-body').prepend(reviewPermission);
+    const voice = page('voice');
+    const translation = group('翻译来源', voice);
+    const translationRoute = row('正文与大纲翻译', '选择本机翻译或模型连接。', () => api.openGroup('translation'));
+    translationRoute.id = 'translation-source'; translation.append(translationRoute);
+    const tts = move('ttsSettings', voice); disclosure(tts, '语音朗读');
     const notes = page('notes');
-    for (const [id, label] of [['articleChatPromptSettings', '问答快捷提示词'], ['displayPromptSettings', '调整显示快捷指令'], ['literatureNoteTemplateSettings', '文献笔记模板'], ['selectionLlmActionSettings', '选区动作'], ['panelFollowupSettings', 'Panel 追问提示词']]) {
-      const section = move(id, notes); disclosure(section, label, id === 'literatureNoteTemplateSettings');
-    }
-    const noteActions = element('div', 'focus-sticky-actions'); move('saveReadingSettings', noteActions); move('readingSettingsStatus', noteActions); notes.append(noteActions);
-    $('saveReadingSettings').textContent = '保存问答与笔记设置';
-    const reading = $('readingSettingsBody'); const readingLinks = element('section', 'focus-group'); reading.prepend(readingLinks);
+    const chat = move('articleChatPromptSettings', notes); disclosure(chat, '问答快捷提示词');
+    addSave(chat, 'articleChatQuickPromptList', '保存问答提示词');
+    const templates = move('literatureNoteTemplateSettings', notes); disclosure(templates, '文献笔记模板', true);
+    const filters = $('readingPreferences');
+    const display = move('displayPromptSettings', filters); disclosure(display, '调整显示快捷指令');
+    addSave(display, 'displayQuickPromptList', '保存显示指令');
+    const websites = move('literatureUrlSettings', filters); disclosure(websites, '论文网址白名单');
+    const figures = page('figures');
+    figures.append(row('图解提取', '选择整图和 Panel 字段，或添加自定义字段。', () => api.navigate('extraction')));
+    const extraction = move('figureExtractionSettings', page('extraction'));
+    addSave(extraction, 'figureExtraction', '保存提取设置');
+    const pdf = move('pdfMineruSettings', figures); disclosure(pdf, 'PDF 解析与增强识别', true);
+    const followup = move('panelFollowupSettings', figures); disclosure(followup, 'Panel 追问提示词');
+    addSave(followup, 'panelFollowupPresetList', '保存 Panel 追问');
+    const reading = $('readingSettingsBody'); const readingLinks = group('高亮规则', reading); reading.prepend(readingLinks);
     readingLinks.append(row('阅读场景', '选择需要关注的证据类别。', () => api.navigate('modes')), row('高亮类别', '编辑 AI 提示词、正则与类别颜色。', () => api.navigate('categories')));
+    disclosure($('readerPromptSettings'), '研究者身份');
+    disclosure($('journalMetricsSettings'), '期刊指标');
+    const selection = move('selectionLlmActionSettings', reading);
+    disclosure(selection, '选区动作'); addSave(selection, 'selectionLlmActionList', '保存选区动作');
     move('modelBehaviorAdvanced', reading);
-    const readingSave = button('保存阅读偏好', async () => {
-      try { const saved = await api.savePreferences(); if (!saved) throw new Error($('status')?.textContent || '设置尚未保存'); readingSave.textContent = '已保存'; }
-      catch (error) { readingSave.textContent = '保存失败，请重试'; readingSave.title = error.message; }
-    }, 'button primary'); $('analysisBehaviorSettings').append(readingSave);
-    disclosure($('literatureUrlSettings'), '论文网址白名单'); disclosure($('pdfMineruSettings'), 'PDF 解析与增强识别');
+    addSave($('analysisBehaviorSettings'), 'analysis', '保存高亮设置');
+    move('directorySyncSettings', $('storageSettingsBody'));
+    move('figureOriginalSettings', $('storageSettingsBody'));
     // Consolidate directory controls and data maintenance without changing their persistence.
     const storage = $('localStorageSettings'); if (storage) storage.dataset.settingsPage = 'data';
     disclosure($('directorySyncSettings'), '保存目录与加密备份');
-    for (const [id, label] of [['articleWorkspaceOverview', '论文工作区与占用'], ['migrationSettings', '旧版数据迁移'], ['corpusSettings', '反馈语料与离线规则']]) disclosure($(id), label);
+    disclosure($('articleWorkspaceOverview'), '论文工作区与占用');
     disclosure(document.querySelector('.migration-section'), '旧版数据迁移');
     disclosure($('corpusHeading')?.closest('section'), '反馈语料与离线规则');
+    root.BrevessPageRuleSettings.mount($('publisherPageSettings'));
     setupSearch(input, results);
     window.addEventListener('brevess-settings-pagechange', updateChrome);
     document.addEventListener('keydown', event => {
@@ -291,6 +401,7 @@ Panel 追问	Panel follow-ups
       const label = d.querySelector('input[type="text"]'); if (label && d.firstElementChild.textContent !== (label.value || '未命名')) d.firstElementChild.textContent = label.value || '未命名';
     });
     $('aiPrivacyAcknowledged')?.addEventListener('change', updatePrivacyHint);
+    new MutationObserver(updatePrivacyHint).observe($('aiPrivacyAcknowledgementStatus'), {childList: true});
     observer = new MutationObserver(compactEditors);
     for (const id of ['articleChatQuickPromptList', 'displayQuickPromptList', 'literatureNoteTemplateList', 'selectionLlmActionList', 'panelFollowupPresetList']) if ($(id)) observer.observe($(id), { childList: true, subtree: true });
     compactEditors(); updateChrome();
@@ -306,11 +417,16 @@ Panel 追问	Panel follow-ups
     });
   }
   function updateChrome() {
-    const current = document.body.dataset.activeSettingsPage || 'models'; const copy = pageCopy[current];
-    if (copy) { $('settingsPageTitle').textContent = copy[0]; $('settingsPageSubtitle').textContent = copy[1] || ''; }
+    const current = document.body.dataset.activeSettingsPage || 'overview';
+    const section = sectionById.get(current);
+    if (section) $('settingsPageTitle').textContent = section.label;
     document.querySelector('.focus-add-connection')?.toggleAttribute('hidden', current !== 'models');
-    const active = ['modes', 'categories'].includes(current) ? 'reading' : current;
-    document.querySelectorAll('.focus-nav [data-settings-nav]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.settingsNav === active)));
+    $('reopenOnboarding')?.toggleAttribute('hidden', current !== 'overview');
+    const active = section?.parent || current;
+    document.querySelectorAll('.focus-nav [data-settings-nav]').forEach(b => {
+      if (b.dataset.settingsNav === active) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
     if (activePage !== current) {
       activePage = current;
       const main = document.querySelector('.settings-content'); if (main) main.scrollTop = 0;
@@ -318,8 +434,17 @@ Panel 追问	Panel follow-ups
     }
   }
   function updatePrivacyHint() {
-    const risk = $('focus-risk-status');
-    if (risk) risk.textContent = $('aiPrivacyAcknowledged')?.checked ? '' : '配置模型前，请先在隐私与权限中确认数据隐私风险。';
+    const acknowledged = $('aiPrivacyAcknowledged')?.checked;
+    $('focus-review-permission')?.toggleAttribute('hidden', Boolean(acknowledged));
+    const link = $('focus-risk-link');
+    if (link) link.querySelector('.focus-row-value').textContent = acknowledged ? '' : '待确认风险知情';
+  }
+  function addSave(section, key, label) {
+    const actions = element('div', 'settings-actions');
+    const status = element('span', 'focus-save-status'); status.setAttribute('role', 'status');
+    const save = button(label, () => api.savePreference(key, save, status), 'button primary');
+    save.dataset.savePreference = key;
+    actions.append(save, status); section.append(actions);
   }
   const lastTestPrefix = 'brevessAgentLastTest.';
   async function showLastAgentTests() {
@@ -364,18 +489,28 @@ Panel 追问	Panel follow-ups
       const glyph = providerGlyph(profile); const text = element('span', 'focus-row-copy');
       const provider = root.SciLLM?.getProviderBrand?.(profile)?.label || data.providers?.[profile.providerId]?.label || profile.providerId;
       const name = element('strong', '', profile.name || provider); name.dataset.i18nIgnore = '';
-      text.append(name, element('small', '', provider + (profile.config?.hasApiKey ? ' · 密钥已设置' : '')));
-      const state = element('span', 'focus-connection-state', profile.config?.hasApiKey ? '已配置' : '编辑');
+      text.append(name);
+      if (profile.name && profile.name !== provider) text.append(element('small', '', provider));
+      else if (!['codex-local','deepseek-harness'].includes(profile.providerId)) text.append(element('small', '', profile.config?.hasApiKey ? '密钥已设置' : '未填写密钥'));
+      const state = element('span', 'focus-connection-state', profile.config?.hasApiKey || ['codex-local','deepseek-harness'].includes(profile.providerId) ? '已配置' : '待配置');
       const linked = root.SciLLM?.getAgentSetupClients?.().find(client => client.modelAdapter === profile.providerId);
       if (linked) b.dataset.testedClient = linked.id;
-      const pencil = element('span'); pencil.innerHTML = icon('edit'); b.append(glyph, text, state, pencil); (['codex-local','deepseek-harness'].includes(profile.providerId)?agents:list).append(b);
+      const pencil = element('span', 'focus-row-arrow'); pencil.innerHTML = icon('arrow'); b.append(glyph, text, state, pencil); (['codex-local','deepseek-harness'].includes(profile.providerId)?agents:list).append(b);
     }
     const stamp=String(++agentDiscovery);agents.dataset.discovery=stamp;
     void chrome.runtime.sendMessage({type:'BREVESS_ARTICLE_PRESENTATION',op:'clients'}).then(r=>{if(agents.dataset.discovery!==stamp||!r?.success)return;for(const id of r.data||[]){const client=root.SciLLM?.getAgentSetupClients?.().find(c=>c.id===id);if(!client||client.modelAdapter&&order.some(key=>settings.profiles[key]?.providerId===client.modelAdapter))continue;agents.append(agentRow(client));}void showLastAgentTests().catch(()=>{});}).catch(()=>{});
     if (!list.childNodes.length) list.append(element('p', 'focus-empty', '尚未配置 API。'));
     const profile = settings.profiles?.[settings.globalProfileId];
     $('focus-default-model').querySelector('.focus-row-value').textContent = profile ? (profile.config?.model || profile.name) : '未配置';
-    $('focus-consent-row').querySelector('.focus-row-value').textContent = settings.consentGranted ? '已允许' : '未允许';
+    const sourceLabel = task => {
+      const policy = settings.taskPolicies?.[task];
+      if (!['global','profile'].includes(policy?.mode)) return '浏览器本机翻译';
+      const id = policy.mode === 'profile' ? policy.profileId : settings.globalProfileId;
+      const connection = settings.profiles?.[id];
+      return root.SciLLM.taskModelForProfile(policy, connection, id) || connection?.config?.model || connection?.name || '未配置';
+    };
+    const values = ['full_text_translation','navigation_title_translation'].map(sourceLabel);
+    $('translation-source').querySelector('.focus-row-value').textContent = values[0] === values[1] ? values[0] : '已按功能分别设置';
     updatePrivacyHint();
     updateProviderIdentity();
     compactEditors();
@@ -387,36 +522,96 @@ Panel 追问	Panel follow-ups
     agents.append(agentRow(client));
     void showLastAgentTests().catch(()=>{});
   });
-  function setupSearch(input, results) {
-    const entries = [
-      ['快速配置', '保存位置 研究者身份 模型连接', 'quick-setup'],
-      ['模型与连接', 'API Key 密钥 DeepSeek 服务商', 'models'],
-      ['功能模型与 Token', '任务 推理 联网 上下文 预算', 'models', 'taskRoutingSettings'],
-      ['语音朗读', 'TTS Kokoro DeepSeek 音色 语速', 'voice', 'ttsSettings'],
-      ['阅读场景', '场景 类别', 'modes'], ['高亮类别', '正则 AI 提示词 颜色', 'categories'],
-      ['PDF 解析', 'MinerU OCR Token 增强识别', 'reading', 'pdfMineruSettings'],
-      ['论文网址白名单', '域名 站点', 'reading', 'literatureUrlSettings'],
-      ['文献笔记模板', '模板 字段 提示词', 'notes', 'literatureNoteTemplateSettings'],
-      ['调整显示快捷指令', '网页滤镜 / 纯净阅读', 'notes', 'displayPromptSettings'],
-      ['问答快捷提示词', '问题', 'notes', 'articleChatPromptSettings'],
-      ['选区动作', '翻译 文段', 'notes', 'selectionLlmActionSettings'],
-      ['Panel 追问', '解图', 'notes', 'panelFollowupSettings'],
-      ['网页滤镜', '规则 显示 跨页 导入 导出', 'reading-preferences'],
-      ['保存目录与备份', '数据 同步 加密 迁移', 'data', 'directorySyncSettings'],
-      ['隐私与权限', '正文发送 同意 风险', 'privacy'],
-      ['外部 Agent', 'MCP 配对', 'models', 'focus-agent-entry'],
-      ['通用', '快捷键 语言', 'shortcuts'], ['关于 BREVESS', '反馈 许可 开源', 'about']
-    ];
-    input.addEventListener('input', () => {
-      const query = input.value.trim().toLowerCase(); results.replaceChildren(); results.hidden = !query; if (!query) return;
-      const matched = entries.filter(entry => [entry[0], entry[1], root.SciLLM?.translateInterfaceText?.(entry[0], 'en')].join(' ').toLowerCase().includes(query));
-      for (const entry of matched) results.append(button(entry[0], () => {
-        api.navigate(entry[2]); results.hidden = true; input.value = '';
-        if (entry[3]) openSection($(entry[3]));
-      }, 'focus-search-result'));
-      if (!matched.length) results.append(element('p', '', '没有找到相关设置'));
-    });
-    input.addEventListener('keydown', event => { if (['ArrowDown', 'Enter'].includes(event.key) && !results.hidden) { event.preventDefault(); const first = results.querySelector('button'); if (event.key === 'Enter') first?.click(); else first?.focus(); } });
+  // A target belongs to exactly one page. Old #focus links follow that owner too.
+  const targets = [
+    ['默认模型与功能分配', 'models', 'taskRoutingSettings', '任务 模型 token context reasoning route 功能设置'],
+    ['外部 Agent', 'models', 'focus-agent-entry', '配对 clients agent MCP'],
+    ['研究者身份', 'reading', 'readerPromptSettings', '研究领域 身份提示词 researcher'],
+    ['期刊指标', 'reading', 'journalMetricsSettings', '影响因子 分区 引用数 被引 期刊 DOAJ APC Europe PMC JCR IF JIF journal impact factor quartile citations'],
+    ['选区动作', 'reading', 'selectionLlmActionSettings', '选中 selection menu'],
+    ['正文高亮引擎', 'reading', 'analysisBehaviorSettings', '离线 正则 自动分析 LLM'],
+    ['正文与大纲翻译', 'voice', 'translation-source', '全文 整页 本机 浏览器 标题 导航 翻译 translation bilingual browser local navigation'],
+    ['语音朗读', 'voice', 'ttsSettings', '语速 音色 kokoro tts speech'],
+    ['问答快捷提示词', 'notes', 'articleChatPromptSettings', 'prompt 问题'],
+    ['文献笔记模板', 'notes', 'literatureNoteTemplateSettings', 'template 字段'],
+    ['PDF 解析与增强识别', 'figures', 'pdfMineruSettings', 'OCR MinerU token 扫描'],
+    ['Panel 追问提示词', 'figures', 'panelFollowupSettings', '子图 figure follow-up'],
+    ['网站阅读模块', 'reading-preferences', 'websiteReadingModules', '阅读排版 正文宽度 导入 网站 规则'],
+    ['单篇论文适配', 'reading-preferences', 'publisherPageSettings', 'agent 网页修复 大纲 解图 出版社 publisher per-paper'],
+    ['调整显示快捷指令', 'reading-preferences', 'displayPromptSettings', '滤镜 显示 页面布局 display prompt'],
+    ['论文网址白名单', 'reading-preferences', 'literatureUrlSettings', '网站 域名 URL allowlist'],
+    ['此前保存的滤镜', 'reading-preferences', 'legacyPageFilters', '旧版 legacy'],
+    ['保存目录与加密备份', 'data', 'directorySyncSettings', '文件夹 授权 同步 folder backup'],
+    ['浏览器数据备份与恢复', 'data', 'openDataTransfer', '导入 导出 浏览器 迁移 跨设备 restore transfer'],
+    ['离线内容与高清原图', 'data', 'figureOriginalSettings', 'offline cache 快照 快照图片 图像缓存'],
+    ['论文工作区与占用', 'data', 'articleWorkspaceOverview', '清理 缩略词 存储 管理'],
+    ['正文发送许可', 'privacy', 'consentGranted', '同意 隐私 policy consent'],
+    ['外发范围与用量上限', 'privacy', 'outboundPolicy', '每日 请求 token 限额 站点 语音 budget limit'],
+    ['界面语言', 'shortcuts', 'globalLanguage', 'English 中文 language'],
+    ['快捷键', 'shortcuts', 'keyboardShortcutGrid', '键盘 快捷操作 keyboard shortcut']
+  ];
+  function visit(page, target) {
+    api.navigate(page);
+    if (target) openSection($(target));
   }
-  root.BrevessSettingsUI = { mount, sync, reveal, updateChrome };
+  function openRequestedSection() {
+    const requested = location.hash === '#pdf-mineru' ? 'pdfMineruSettings' :
+      new URLSearchParams(location.hash.slice(1)).get('focus');
+    if (!requested) return;
+    const item = targets.find(([, , id]) => id === requested);
+    if (item) {
+      api.navigate(item[1], {updateHash: false, animate: false});
+      openSection($(requested));
+    }
+  }
+  function setupSearch(input, results) {
+    const entries = [...sections.filter(x => x.id !== 'workbench').map(s => [s.label, s.id, null, s.keywords || '']), ...targets];
+    const close = () => { results.hidden = true; input.setAttribute('aria-expanded', 'false'); };
+    input.setAttribute('aria-expanded', 'false');
+    input.addEventListener('input', () => {
+      const query = input.value.trim().toLocaleLowerCase(); results.replaceChildren();
+      if (!query) { close(); return; }
+      const matches = entries.map(entry => {
+        const [label, , , words] = entry, en = root.SciLLM?.translateInterfaceText?.(label, 'en') || '';
+        const names = [label, en.toLocaleLowerCase()];
+        const text = [...names, words.toLocaleLowerCase()].join(' ');
+        const score = names.includes(query) ? 3 : names.some(name => name.includes(query)) ? 2 :
+          query.split(/\s+/).every(term => text.includes(term)) ? 1 : 0;
+        return {entry, score};
+      }).filter(x => x.score).sort((a,b) => b.score - a.score);
+      for (const {entry: [label, pageId, target]} of matches) {
+        const result = button('', () => {
+          input.value = ''; close(); visit(pageId, target);
+          const node = target ? $(target) : $('settingsPageTitle');
+          const focus = node?.matches('details') ? node.querySelector('summary') : node;
+          if (focus && !focus.closest('dialog')) {
+            if (focus.tabIndex < 0) focus.tabIndex = -1;
+            focus.focus({preventScroll: true});
+          }
+        }, 'focus-search-result');
+        result.append(element('strong', '', label));
+        if (target) result.append(element('small', '', sectionById.get(pageId).label));
+        results.append(result);
+      }
+      if (!matches.length) results.append(element('p', '', '没有找到相关设置'));
+      results.hidden = false; input.setAttribute('aria-expanded', 'true');
+    });
+    function keys(event) {
+      if (results.hidden || event.isComposing) return;
+      const buttons = [...results.querySelectorAll('button')];
+      const index = buttons.indexOf(document.activeElement);
+      if (event.key === 'Escape') { event.preventDefault(); close(); input.focus(); }
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const position = index < 0 && event.key === 'ArrowUp' ? buttons.length - 1 :
+          (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[position]?.focus();
+      } else if (event.key === 'Enter' && event.target === input) { event.preventDefault(); buttons[0]?.click(); }
+    }
+    input.addEventListener('keydown', keys); results.addEventListener('keydown', keys);
+    const inside = target => target === input || results.contains(target);
+    document.addEventListener('focusin', e => { if (!inside(e.target)) close(); });
+    document.addEventListener('pointerdown', e => { if (!inside(e.target)) close(); });
+  }
+  root.BrevessSettingsUI = { sections, mount, sync, reveal, updateChrome, openRequestedSection };
 })(globalThis);

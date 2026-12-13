@@ -1,0 +1,233 @@
+/* One sheet under the native template editor. The margin holds the existing
+   field selectors and their progress rings, never a second set of controls. */
+#sidePanelApp #literatureNoteDrawer {
+  --paper: #fcfaf3;
+  --paper-ink: #26241f;
+  --paper-faint: #716c60;
+  --paper-rule: #dce1df;
+  --paper-edge: #dbaaa2;
+  --paper-focus: #a55343;
+  --paper-wash: #4943320c;
+  --paper-margin: clamp(32px, 8vw, 40px);
+  --paper-indent: clamp(10px, 3vw, 16px);
+  padding: 0;
+  color: var(--paper-ink);
+  background: linear-gradient(90deg, #4f42270c, transparent 8px),
+    linear-gradient(var(--paper-edge), var(--paper-edge)) var(--paper-margin) 0 / 1px 100% no-repeat,
+    var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  #sidePanelApp #literatureNoteDrawer {
+    --paper: #282725;
+    --paper-ink: #f1ede2;
+    --paper-faint: #bdb9ae;
+    --paper-rule: #484844;
+    --paper-edge: #80514a;
+    --paper-focus: #dea08e;
+    --paper-wash: #eee6ca0e;
+  }
+}
+#sidePanelApp #literatureNoteFields {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 17px;
+  padding: 16px var(--br-pad) 30px calc(var(--paper-margin) + var(--paper-indent));
+}
+#sidePanelApp #literatureNoteFields .literature-note-field {
+  container-type: inline-size;
+  min-width: 0;
+  gap: 4px;
+  color: var(--paper-ink);
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-heading {
+  grid-area: 1 / 1 / 2 / -1;
+  position: relative;
+  min-height: 26px;
+  padding: 0;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-title {
+  font: 700 17px/1.45 Charter, Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+  letter-spacing: .02em;
+  color: var(--paper-ink);
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-selector {
+  position: absolute;
+  left: calc(-1 * var(--paper-indent) - var(--paper-margin) / 2 - 8px);
+  top: 5px;
+  border: 1.25px solid var(--paper-faint);
+  color: var(--paper-ink);
+  background: transparent;
+  border-radius: 50%;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-selector::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-selector.is-selected {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+}
+/* The existing spinner uses ::after while the selector is disabled. */
+#sidePanelApp #literatureNoteFields .literature-note-field-selector.is-selected.is-running::before,
+#sidePanelApp #literatureNoteFields .literature-note-field-selector.is-selected:not(.is-running)::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -6px;
+  background: var(--paper);
+  clip-path: polygon(30% 50%, 34% 46%, 45% 56%, 66% 34%, 70% 38%, 45% 65%);
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-selector.is-running:not(.is-selected) {
+  box-shadow: inset 0 0 0 4px var(--paper-ink);
+}
+#sidePanelApp #literatureNoteFields .literature-note-field-selector:hover:not(:disabled) {
+  box-shadow: 0 0 0 4px var(--paper-wash);
+}
+/* Rule blank space only. Lists, images, citations and tables are laid out
+   freely, without overprinting their variable line heights. */
+#sidePanelApp #literatureNoteFields :is(.literature-note-editor-preview, textarea) {
+  color: var(--paper-ink);
+  caret-color: var(--paper-focus);
+  font: 400 15px/27px Charter, Georgia, "PingFang SC", system-ui, sans-serif;
+  border-radius: 0;
+  border: 0;
+  min-height: 60px;
+  min-width: 0;
+  padding: 1px 0 5px;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+#sidePanelApp #literatureNoteFields .literature-note-rich:empty {
+  background: repeating-linear-gradient(transparent 0 26px, var(--paper-rule) 26px 27px);
+}
+#sidePanelApp #literatureNoteFields .literature-note-rich:empty::before,
+#sidePanelApp #literatureNoteFields textarea::placeholder {
+  color: var(--paper-faint);
+  font: 400 13px/27px -apple-system, "PingFang SC", system-ui, sans-serif;
+}
+#sidePanelApp #literatureNoteFields .literature-note-rich :is(p,ul,ol):last-child { margin-bottom: 0; }
+#sidePanelApp #literatureNoteFields textarea[data-literature-note-field] {
+  background: var(--paper-wash);
+  padding: 6px 8px;
+  border-radius: 5px;
+  font: 400 13px/1.75 ui-monospace, Menlo, Consolas, monospace;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field:has(:is(.literature-note-rich,textarea):focus) {
+  position: relative;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field:has(:is(.literature-note-rich,textarea):focus)::before {
+  position: absolute;
+  content: "";
+  left: calc(-1 * var(--paper-indent));
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--paper-focus);
+  pointer-events: none;
+}
+#sidePanelApp #literatureNoteFields .literature-note-editor-toolbar {
+  /* Share the title row. The bar never adds a row or moves the text caret. */
+  grid-area: 1 / 1 / 2 / -1;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  align-self: end;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 0;
+  min-width: 0;
+  margin: -3px 0;
+  padding: 2px 3px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: 7px;
+  gap: 4px;
+  background: linear-gradient(var(--paper-wash),var(--paper-wash)),var(--paper);
+  box-shadow: 0 1px 5px #0001;
+}
+#sidePanelApp #literatureNoteFields .literature-note-format-group {
+  flex: none;
+  gap: 1px;
+}
+#sidePanelApp #literatureNoteFields .literature-note-format-group > button,
+#sidePanelApp #literatureNoteFields .literature-note-editor-color-label {
+  color: var(--paper-ink);
+  width: clamp(21px, (100cqi - 27px) / 11, 30px);
+  min-width: 0;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 3px;
+}
+#sidePanelApp #literatureNoteFields .literature-note-format-group > button:hover,
+#sidePanelApp #literatureNoteFields .literature-note-editor-color-label:hover {
+  background: var(--paper-wash);
+}
+#sidePanelApp #literatureNoteFields [data-note-format-action="save"] {
+  color: var(--bv-blue, #245a78);
+  margin-inline-start: auto;
+}
+#sidePanelApp #literatureNoteFields [data-note-format-action="save"][aria-busy] { cursor: progress; }
+#sidePanelApp #literatureNoteFields .literature-note-format-group > [data-note-format-action="clear"]:hover {
+  color: var(--bv-red);
+}
+@container (width < 264px) {
+  #sidePanelApp #literatureNoteFields .literature-note-format-group { gap: 0; }
+  #sidePanelApp #literatureNoteFields .literature-note-editor-toolbar { gap: 1px; padding-inline: 0; }
+}
+#sidePanelApp #literatureNoteFields .literature-note-source-list > small {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  color: var(--paper-faint);
+  font: 400 12px/1.5 -apple-system, "PingFang SC", system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+#sidePanelApp #literatureNoteFields .literature-note-source-list > small::before {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--paper-rule);
+}
+@media (max-width: 360px) {
+  #sidePanelApp #literatureNoteFields .literature-note-editor-toolbar { gap: 3px; }
+  #sidePanelApp #literatureNoteFields .literature-note-format-group { gap: 1px; }
+}
+@media (forced-colors: active) {
+  #sidePanelApp #literatureNoteDrawer {
+    --paper: Canvas;
+    --paper-ink: CanvasText;
+    --paper-focus: Highlight;
+    --paper-faint: CanvasText;
+  }
+  #sidePanelApp #literatureNoteFields .literature-note-field-selector.is-selected {
+    forced-color-adjust: none;
+  }
+}
+
+/* Keep the margin selector and the separate citation capture bar accessible. */
+#sidePanelApp #literatureNoteFields .note-section-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 28px;
+  margin: -1px 0 -1px -3px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--paper-faint);
+  cursor: pointer;
+}
+#sidePanelApp #literatureNoteFields .note-section-toggle:is(:hover,:focus-visible) {
+  color: var(--paper-ink);
+  background: var(--paper-wash);
+}
+#sidePanelApp #literatureNoteFields .note-section-toggle:focus-visible {
+  outline: 2px solid var(--paper-focus);
+  outline-offset: 1px;
+}
+#sidePanelApp #literatureNoteFields .literature-note-field[data-collapsed] > .literature-note-field-heading ~ * {
+  display: none !important;
+}
+

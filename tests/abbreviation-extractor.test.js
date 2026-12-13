@@ -10,6 +10,7 @@ const {
   parseGlobalAbbreviationMemoryImport,
   normalizeArticleAbbreviationState,
   upsertArticleManualAbbreviation,
+  editArticleAbbreviation,
   excludeArticleAbbreviation,
   updateArticleAbbreviationTranslations,
   inferSelectedAbbreviationDraft,
@@ -17,6 +18,60 @@ const {
   compileAbbreviationTranslationPrompt,
   validateAbbreviationTranslationResult
 } = require('../extension/core/abbreviation-extractor.js');
+
+test('a fully aligned hyphenated compound does not absorb the preceding clause', () => {
+  const [row] = extractArticleAbbreviations([{
+    text: 'We compared accessible regions and predicted boundaries using the activity-by-contact (ABC) model.'
+  }]);
+  assert.equal(row.fullName, 'activity-by-contact');
+  assert.equal(row.abbreviation, 'ABC');
+  assert.equal(expansionScore('XYZ','activity-by-contact'), -1);
+});
+
+test('edits replace both English fields, preserve Chinese drafts and survive another extraction', () => {
+  const paragraphs = [{ text:'Alternative index number (AIN) was followed by AIN2.' }];
+  const read = articleState => composeArticleAbbreviations({ paragraphs, articleState }).entries;
+  const [first] = read({});
+  const state = updateArticleAbbreviationTranslations({}, [
+    { ...first, meaningZh: '原名称', definitionZh: '用户备注' }
+  ]);
+  const [original] = read(state);
+  const corrected = editArticleAbbreviation(state, original, {abbreviation:'AIN', fullName:'A better name'}, read(state));
+  assert.deepEqual(corrected.excludedKeys, []);
+  assert.equal(read(corrected).length, 1);
+  const [next] = read(corrected);
+  assert.equal(next.fullName, 'A better name');
+  assert.equal(next.meaningZh, '原名称');
+  assert.equal(next.definitionZh, '用户备注');
+  const renamed = editArticleAbbreviation(corrected, next, {
+    abbreviation:'AIN2', fullName:'An improved name 2', meaningZh:'调整名称'
+  }, read(corrected));
+  const reopened = read(JSON.parse(JSON.stringify(renamed)));
+  assert.deepEqual(reopened.map(e => [e.abbreviation, e.fullName, e.meaningZh, e.definitionZh, e.sourceIndex]),
+    [['AIN2', 'An improved name 2', '调整名称', '用户备注', 0]]);
+  assert.deepEqual(renamed.excludedKeys, ['ain']);
+  assert.equal(read({})[0].abbreviation, 'AIN', 'the original is still available in another paper');
+  const late = updateArticleAbbreviationTranslations(renamed, [{...original, meaningZh:'旧回答'}],
+    {onlyEmpty:true, currentEntries:reopened});
+  assert.deepEqual(late, renamed);
+});
+
+test('an edit rejects collisions, invalid values and stale rows without mutating the previous state', () => {
+  const rows = [{abbreviation:'ABC', fullName:'A previous expansion'}, {abbreviation:'DNA',fullName:'Deoxyribonucleic acid'}];
+  const state = normalizeArticleAbbreviationState({});
+  const replace = (patch, previous=rows[0]) =>
+    editArticleAbbreviation(state, previous, {...rows[0], ...patch}, rows);
+  assert.throws(() => replace({abbreviation:'d-n-a'}), /同名/);
+  assert.throws(() => replace({fullName:'   '}), /英文全称/);
+  assert.throws(() => replace({abbreviation:''}), /英文缩写/);
+  assert.throws(() => replace({meaningZh:'invalid'}), /中文全称/);
+  assert.throws(() => replace({}, {...rows[0],definitionZh:'earlier'}), /变更/);
+  assert.deepEqual(state, normalizeArticleAbbreviationState({}));
+  const edited = replace({abbreviation:'aBC',fullName:'A Previous Expansion'});
+  assert.equal(edited.manualEntries[0].abbreviation,'aBC');
+  assert.equal(edited.manualEntries[0].fullName,'A Previous Expansion');
+  assert.deepEqual(edited.excludedKeys, []);
+});
 
 test('extracts explicit article abbreviation definitions locally and sorts them alphabetically', () => {
   const entries = extractArticleAbbreviations([

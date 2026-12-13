@@ -1,10 +1,10 @@
-# BREVESS 1.0.2 r27 · 安装与首次配置
+# BREVESS 1.0.3 RC88 · 安装与首次配置
 
 ## 安装扩展
 
 GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子目录；如果下载的是 Release 浏览器 ZIP，按下面步骤直接加载解压目录。现有已安装扩展不需要因为源码整理而重新安装。
 
-1. 解压发布包。
+1. [下载 Chrome / Edge 公开预览包](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc88/Brevess-v1.0.3.88-rc88-Chrome-Edge.zip)，解压到长期保留的文件夹。
 2. 在 Edge 打开 `edge://extensions/`，或在 Chrome 打开 `chrome://extensions/`。
 3. 开启右上角“开发人员模式”。
 4. 点击“加载解压缩的扩展程序”。
@@ -13,6 +13,8 @@ GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子
 7. 更新时将新包解压到原安装目录，在扩展详情页点击「重新加载」，然后刷新论文页。
 
 ## 本机 Codex（2.4.15）
+
+浏览器 ZIP 仅含扩展。接入本机 Agent 请先参阅[快速接入指南](AGENT_QUICK_CONNECT.md)。以下步骤适用于单独安装的 Windows 本机组件。
 
 如需在全文问答中使用本机 Codex，先在扩展管理页复制 Brevess 当前显示的扩展 ID，再
 进入构建目录的 `native-host` 文件夹，以 PowerShell 运行

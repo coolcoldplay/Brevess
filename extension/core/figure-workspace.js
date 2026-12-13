@@ -4710,7 +4710,7 @@ function r16FigureMapContextForProof(context, supplied) {
     });
   }
 
-  function mergeModelIntoFigureWorkspaceDraft(value, rawFigure, rawModelResult) {
+  function mergeModelIntoFigureWorkspaceDraft(value, rawFigure, rawModelResult, panelOnly = false) {
     const current = normalizeFigureWorkspaceDraft(value);
       const figureSource = ownRecord(rawFigure, FIGURE_KEYS);
       const modelSource = ownRecord(rawModelResult, FIGURE_KEYS);
@@ -4766,12 +4766,12 @@ function r16FigureMapContextForProof(context, supplied) {
         panels: normalizeModelPanels(
           modelSource.panels, targetFigure.figureLabel, targetFigure.isSupplemental
         ),
-        evidenceBlocks: normalizeEvidenceBlocks(
+        evidenceBlocks: panelOnly ? [] : normalizeEvidenceBlocks(
           buildEvidenceBlocks(rawModelResult), false
         )
       }));
       const modelOverview = generated.overview;
-      for (const field of OVERVIEW_KEYS) {
+      for (const field of panelOnly ? [] : OVERVIEW_KEYS) {
         const existing = targetFigure.overview[field];
         const generated = modelOverview[field];
         if (generated && existing.humanReviewed === false && existing.editedAt === 0) {
@@ -4807,16 +4807,98 @@ function r16FigureMapContextForProof(context, supplied) {
           }
         }
       }
-      const generatedEvidenceBlocks = mergeEvidenceBlockCollections(
-        targetFigure.evidenceBlocks, generated.evidenceBlocks, true, targetFigure.evidenceBlockTombstones
-      );
-      tracker.tryReplace(targetFigure, 'evidenceBlocks', generatedEvidenceBlocks);
+      // An individual readout cannot revise the parent Figure's grouping.
+      if (!panelOnly) {
+        const generatedEvidenceBlocks = mergeEvidenceBlockCollections(
+          targetFigure.evidenceBlocks, generated.evidenceBlocks, true, targetFigure.evidenceBlockTombstones
+        );
+        tracker.tryReplace(targetFigure, 'evidenceBlocks', generatedEvidenceBlocks);
+      }
       if (semanticDraftFingerprint(next) === semanticDraftFingerprint(current)) return current;
       if (current.revision >= MAX_REVISION) {
         throw workspaceError('FIGURE_WORKSPACE_REVISION_LIMIT');
       }
       next.revision = current.revision + 1;
       return next;
+  }
+
+  // Use the same ownership rules for the sidebar's delete affordance and the
+  // actual edit. Only a fresh normalized draft is passed in for mutation.
+  function visitFigureModelResults(figure, draft = null) {
+    if (!figure) return false;
+    let found = false;
+    const generated = item => item?.humanReviewed === false && item.editedAt === 0;
+    const clearField = (record, field) => {
+      if (!generated(record?.[field]) || !record[field].value) return false;
+      found = true;
+      if (draft) record[field] = editableValue();
+      return true;
+    };
+    for (const field of OVERVIEW_KEYS) clearField(figure.overview, field);
+    for (const panel of Object.values(figure.panels || {})) {
+      if (panel.provenance === 'manual') continue;
+      const invalidateAudit = field => {
+        if (draft?.mechanismGeneration && generatedAuditReferencesPanelField(
+          draft.mechanismGeneration, figure.figureId, panel.panelId, field
+        )) delete draft.mechanismGeneration;
+      };
+      for (const field of PANEL_SCALAR_FIELDS) {
+        if (field !== 'note' && clearField(panel, field)) invalidateAudit(field);
+      }
+      if (generated(panel.directObservation) && panel.observationSource !== undefined) {
+        found = true;
+        if (draft) delete panel.observationSource;
+        invalidateAudit('observationSource');
+      }
+      for (const field of PANEL_LIST_FIELDS) {
+        if (!panel[field]?.some(generated)) continue;
+        found = true;
+        if (draft) panel[field] = panel[field].filter(item => !generated(item));
+        invalidateAudit(field);
+      }
+    }
+    // Retain the endpoints of an edited bridge, even if no one changed their
+    // model descriptions. Manual groups and archived revisions remain intact.
+    const blocks = figure.evidenceBlocks || [];
+    const retained = new Set();
+    const manual = block => block.provenance === 'manual' || block.sourceType === 'manual';
+    for (const block of blocks) {
+      if (manual(block) || evidenceBlockHasHumanReview(block) ||
+          [...EVIDENCE_SCALAR_FIELDS].some(field => block[field]?.editedAt > 0)) {
+        retained.add(block.id);
+        retained.add(block.fromBlockId);
+        retained.add(block.toBlockId);
+      }
+    }
+    for (const block of blocks) {
+      if (!retained.has(block.id)) found = true;
+      else if (!manual(block)) for (const field of EVIDENCE_SCALAR_FIELDS) clearField(block, field);
+    }
+    if (draft) figure.evidenceBlocks = blocks.filter(block => retained.has(block.id));
+    return found;
+  }
+
+  function figureDraftHasModelResults(figure) {
+    return visitFigureModelResults(figure);
+  }
+
+  function clearFigureWorkspaceModelResults(value, figureIds) {
+    // Inventory may contain more figures than were seeded into the draft.
+    const ids = strictGeneratedArray(figureIds, 300);
+    if (!ids?.length || ids.some(id => !id || strictDescriptorFigureId(id) !== id)) {
+      throw workspaceError('FIGURE_WORKSPACE_ID_INVALID');
+    }
+    const next = normalizeFigureWorkspaceDraft(value);
+    let changed = false;
+    for (const id of new Set(ids)) {
+      if (Object.hasOwn(next.figures, id) && visitFigureModelResults(next.figures[id], next)) changed = true;
+    }
+    if (!changed) return next;
+    if (next.revision >= MAX_REVISION) throw workspaceError('FIGURE_WORKSPACE_REVISION_LIMIT');
+    next.revision++;
+    // Persist a missing-source marker on existing drawing bindings. A later
+    // generation may reuse the same block ordinal for a different experiment.
+    return next.mechanismChain.drawing ? normalizeFigureWorkspaceDraft(next) : next;
   }
 
   function mergeFigureWorkspaceValue(manualValue, modelValue) {
@@ -7661,6 +7743,28 @@ function r16FigureMapContextForProof(context, supplied) {
       return normalizeFigureWorkspaceDraft(next);
     }
 
+    async function commitModelChange(next, lifecycle, settings, cleared = false) {
+      const changed = next.revision !== draft.revision;
+      const preCommit = isPlainObject(settings) && typeof settings.preCommit === 'function'
+        ? settings.preCommit : null;
+      // Guarded operations still need an owner check and durable confirmation
+      // when an earlier checkpoint already contains the requested state.
+      if (!changed && !dirty && !preCommit) {
+        return { success: true, unchanged: true, draft: publicFigureWorkspaceDraft(draft) };
+      }
+      const persisted = await persistNext(next, lifecycle, false, preCommit);
+      draft = next;
+      dirty = false;
+      if (changed && !persisted.stale) try {
+        notify({
+          kind: cleared ? 'figure_workspace_draft_model_cleared' : 'figure_workspace_draft_model_merged',
+          mutationType: cleared ? 'clear_model_results' : 'merge_model_result',
+          revision: draft.revision
+        });
+      } catch (_) {}
+      return { success: true, stale: persisted.stale, draft: publicFigureWorkspaceDraft(draft) };
+    }
+
     return {
       getDraft() { return publicFigureWorkspaceDraft(draft); },
       getBinding() { return draft.binding ? { ...draft.binding } : null; },
@@ -7734,32 +7838,21 @@ function r16FigureMapContextForProof(context, supplied) {
         });
       },
       mergeModel(figure, modelResult, mergeOptions = {}) {
-        return enqueue(async lifecycle => {
-          const next = mergeModelIntoFigureWorkspaceDraft(draft, figure, modelResult);
-          const changed = next.revision !== draft.revision;
-          const preCommit = isPlainObject(mergeOptions) &&
-            typeof mergeOptions.preCommit === 'function'
-            ? mergeOptions.preCommit : null;
-          // A guarded final merge still needs its owner check and durable confirmation,
-          // even when an earlier partial checkpoint already contains the same model.
-          if (!changed && !dirty && !preCommit) {
-            return { success: true, unchanged: true, draft: publicFigureWorkspaceDraft(draft) };
+        return enqueue(lifecycle => commitModelChange(
+          mergeModelIntoFigureWorkspaceDraft(draft, figure, modelResult, mergeOptions?.panelOnly === true),
+          lifecycle, mergeOptions));
+      },
+      clearModelResults(figureIds, clearOptions = {}) {
+        const ids = strictGeneratedArray(figureIds, 300);
+        const { expectedRevision, preCommit } = ownRecord(clearOptions, ['expectedRevision', 'preCommit']);
+        return enqueue(lifecycle => {
+          // A merge already waiting in this queue can change the result after
+          // the sidebar has confirmed its selection and before this callback.
+          if (expectedRevision !== undefined && expectedRevision !== draft.revision) {
+            throw workspaceError('FIGURE_WORKSPACE_REVISION_CONFLICT');
           }
-          const persisted = await persistNext(next, lifecycle, false, preCommit);
-          draft = next;
-          dirty = false;
-          if (changed && !persisted.stale) try {
-            notify({
-              kind: 'figure_workspace_draft_model_merged',
-              mutationType: 'merge_model_result',
-              revision: draft.revision
-            });
-          } catch (_) {}
-          return {
-            success: true,
-            stale: persisted.stale,
-            draft: publicFigureWorkspaceDraft(draft)
-          };
+          return commitModelChange(clearFigureWorkspaceModelResults(draft, ids),
+            lifecycle, { preCommit }, true);
         });
       },
       flush() {
@@ -7801,6 +7894,8 @@ function r16FigureMapContextForProof(context, supplied) {
     normalizeFigureWorkspaceDraft,
     createFigureWorkspaceDraft,
     mergeModelIntoFigureWorkspaceDraft,
+    clearFigureWorkspaceModelResults,
+    figureDraftHasModelResults,
     prepareFigureWorkspaceViewContext,
     figureWorkspaceViewInputFingerprint,
     createFigureWorkspaceView,

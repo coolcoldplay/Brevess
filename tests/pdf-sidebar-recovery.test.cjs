@@ -11,6 +11,9 @@ function sidebar() {
     let nextTimer = 1, synchronizations = 0;
     const context = vm.createContext({
         pdfContextRecovery: null,
+        currentWorkspaceSnapshot: null, currentPdfRuntimeBinding: null,
+        capturePanelContext: () => ({tabId: 4}),
+        refreshArticleWorkspace: async options => { context.inPlaceRefresh = options; },
         activePanelTabContext: { activated: true, key: 'reader', tabId: 4 },
         setTimeout(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
         clearTimeout(id) { timers.delete(id); },
@@ -20,7 +23,7 @@ function sidebar() {
         document: {getElementById: () => null}, renderArticleConnectionStage() {},
         recordSidePanelNotification(message) { notices.push(message); }
     });
-    for (const name of ['clearPdfContextRecovery', 'schedulePdfContextRecovery']) {
+    for (const name of ['clearPdfContextRecovery', 'refreshIndexedPdfInPlace', 'schedulePdfContextRecovery']) {
         vm.runInContext(functionSource(source, name), context);
     }
     const update = fields => {
@@ -50,6 +53,20 @@ test('slow PDF loading uses no index-save retries, and succeeds with a single si
     assert.deepEqual(qa.writes, [{id: 4, action: 'retryPdfWorkspaceIndex', documentHash: 'pdf', readerGeneration: 5}]);
     assert.equal(qa.syncs(), 1);
     assert.equal(qa.timers.size, 0);
+});
+
+test('a late PDF index refresh keeps the active export only for the same file and reader generation', async () => {
+    for (const [hash, generation, expected] of [['pdf', 5, true], ['another-pdf', 5, false], ['pdf', 6, false]]) {
+        const qa = sidebar();
+        qa.context.activePanelTabContext.pdfMode = true;
+        qa.context.currentWorkspaceSnapshot = { documentHash: 'pdf', documentGeneration: 5 };
+        qa.update({ nativePhase: 'indexing' });
+        qa.context.reader = { ready: true, runtimeBinding: { documentHash: hash, readerGeneration: generation } };
+        await qa.tick();
+        assert.equal(qa.context.inPlaceRefresh?.forceRefresh === true, expected);
+        assert.equal(qa.syncs(), expected ? 0 : 1);
+        assert.equal(qa.context.currentPdfRuntimeBinding?.documentHash === 'pdf', expected);
+    }
 });
 
 test('PDF recovery stops after three failed saves and never crosses a document switch or hash mismatch', async () => {

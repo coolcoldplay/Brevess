@@ -1,4 +1,4 @@
-// Keep researcher-authored text inside an extension-origin frame or window.
+// Keep researcher-authored text inside the embedded extension-origin editor.
 (() => {
   const clientName = 'brevess-private-text-client', viewName = 'brevess-private-text-view';
   const editorUrl = chrome.runtime.getURL('core/private-editor.html');
@@ -24,16 +24,12 @@
         } else {
           const pending = sessions.get(key);
           if (!pending) { port.disconnect(); return; }
-          if (sender.frameId === 0) {
-            if (sender.url !== editorUrl + '#' + key || !pending.popupRequested) return;
-          } else {
-            if (pending.tabId !== sender.tab.id) return;
-            // A web-accessible extension iframe may be omitted from webNavigation.
-            // Chrome authenticates the view URL and tab. The content script sends
-            // its one-time capability directly to that iframe's extension origin.
-            const owner = await chrome.webNavigation.getFrame({tabId:pending.tabId, frameId:pending.frameId}).catch(() => null);
-            if (owner?.documentId !== pending.documentId) return;
-          }
+          if (!sender.frameId || pending.tabId !== sender.tab.id) return;
+          // A web-accessible extension iframe may be omitted from webNavigation.
+          // Chrome authenticates the view URL and tab. The content script sends
+          // its one-time capability directly to that iframe's extension origin.
+          const owner = await chrome.webNavigation.getFrame({tabId:pending.tabId, frameId:pending.frameId}).catch(() => null);
+          if (owner?.documentId !== pending.documentId) return;
           if (sessions.get(key) !== pending) return;
           session = pending; session.views.add(port); post(session.client, { type:'load' });
         }
@@ -41,11 +37,7 @@
       }
       if (!session || sessions.get(key) !== session) return;
       if (isClient) {
-        if (message.type === 'window' && !session.popupRequested) {
-          session.popupRequested = true;
-          try { await chrome.windows.create({url:editorUrl+'#'+key,type:'popup',width:480,height:260,focused:true}); }
-          catch { session.popupRequested = false; post(port,{type:'unavailable'}); }
-        } else if (message.type === 'read') {
+        if (message.type === 'read') {
           const view = session.lastWriter || session.views.values().next().value;
           if (view) post(view,message);
           else post(port,{type:'value',id:message.id});
@@ -70,7 +62,6 @@
       } else {
         session.views.delete(port);
         if (session.lastWriter === port) session.lastWriter = null;
-        if (sender.frameId === 0) session.popupRequested = false;
         if (!session.views.size) post(session.client,{type:'viewClosed'});
       }
     });

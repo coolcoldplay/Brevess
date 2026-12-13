@@ -30,6 +30,10 @@ description: Read or edit BREVESS literature, hypotheses, Figure/Panel plans and
 
 调用 `mechanism.list_evidence(target)` 读取已有证据块的完整 Panel 集合、来源和内容指纹。需要写入时调用 `brevess.request_document_write_scope`，operations 仅申请需要的 edit/layout，默认不申请 delete；在该文献界面等待真人同意。PENDING_HUMAN_ACTION 不是批准；同意后重新申请同一范围获取回执，不把私密 token 写入聊天。删除默认未勾选，每次还须具体对象清单确认。
 
+完整绘图与重画使用内置流程。先按 `mechanism.read_context` 的 workflow 核对论点与科学边界。调用 `mechanism.list_evidence` 并设置 compact 为 true，按 planFormat 用目录 ref 起草主线和分支。必要时用完整目录和原文复核强结论。区分直接观察、示踪、候选、干预、对照和局限。证据按重要性放在联系上。主图和补图各自对账，无适合命题的逐项记录原因。不能用时序推因果，也不能从中介位置推出损伤作用。
+
+调用 `mechanism.preview_plan` 传 target、expectedRevision、catalogId 和 plan，审阅逐线证据、断点、覆盖与遮挡。可选 rows 为同向主线所在行及分支行的节点 ID 矩阵，空位写 null。预览不改变画布。只在用户要求完整绘制时按返回的 operations 申请文献授权，已有图重画还须经过具体删除清单确认。提交唯一命令 `{"type":"commit_plan","previewId":"预览返回的值"}`。预览到期或文献、来源、草稿变更时重新读取并预览。不要把预览称为已保存，不要求用户提供私密凭据。若实际工具目录缺少预览可用普通命令逐项绘制。
+
 使用 `mechanism.apply_commands` 一次最多32条、总量128KiB，携带精确 target、expectedRevision 和稳定 idempotencyKey。支持节点/联系、既有证据绑定、布局；绑定和修改证据类型须传 list_evidence 返回的精确指纹，不编造或省略 Panel。全批预检后一次CAS，禁止通用快照替换。冲突重新读取；超时先调用 `mechanism.read_receipt`。UNKNOWN_REQUIRES_READ 时检查当前图再决定，不能盲目重复创建。结束前读回，切换文献/关闭/到期/撤回立即停止旧写入。
 
 ## 在 BREVESS 问答里与读者协作
@@ -64,3 +68,7 @@ description: Read or edit BREVESS literature, hypotheses, Figure/Panel plans and
 ## 本机 Codex 排障
 
 插件专用 Codex 登录与桌面会话分开。401/会话过期需插件重新登录；429 可能是临时限流，不等于额度耗尽。CODEX_JSON_PROTOCOL_UNAVAILABLE 表示 Windows 本机桥不支持当前结构化协议，须更新配套组件，单独更新扩展无效。模型检查会真实调用模型，按用户当前授权范围执行；不以本地受控响应冒充真实模型成功。
+
+## 问答中的期刊网页适配
+
+在论文问答中检查出版社网页时，可读取内置的[期刊网页适配指南](../core/skills/adapt-publisher-page/SKILL.md)。问答工具能检查本页正文候选、图录、原图和 Panel。读者在提问中指定 `@@@大纲` 或 `@@@解图` 并要求修改时，可保存或撤销本篇网页的适配。

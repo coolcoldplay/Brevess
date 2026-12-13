@@ -922,7 +922,7 @@ test('popup analysis mode and status controls expose keyboard and live-region se
   assert.match(html, /<legend[^>]*>阅读情境<\/legend>/);
   assert.doesNotMatch(css, /\.reading-view-control input\s*\{\s*display:\s*none/);
   assert.match(css, /\.reading-view-control input[\s\S]*position:\s*absolute/);
-  assert.match(html, /id="statusMessage"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+  assert.match(html, /id="sidePanelNotificationSummary"/);
 });
 
 test('LLM controls disable analysis for an empty category selection and update outline state', () => {
@@ -1262,7 +1262,7 @@ test('popup presents paragraph summaries as optional enrichment after the local 
   assert.match(script, /概述/);
 });
 
-test('merged excerpts keep one full-text action in top tools above highlighter settings', () => {
+test('excerpts keep the four requested top tools and a separate rule action beside the distribution', () => {
   const html = read('popup.html');
   const icons = read('vendor/phosphor/icons.css');
   const analysis = html.slice(
@@ -1272,13 +1272,16 @@ test('merged excerpts keep one full-text action in top tools above highlighter s
   assert.equal((html.match(/id="applyHighlight"/g) || []).length, 1);
   assert.match(html, /id="highlightsModuleTools"/);
   assert.match(html, /data-workspace-tools="highlights"/);
-  assert.ok(html.indexOf('id="applyHighlight"') < html.indexOf('id="highlightControls"'));
+  const tools = html.slice(html.indexOf('id="highlightsModuleTools"'), html.indexOf('id="figuresModuleTools"'));
+  assert.deepEqual(Array.from(tools.matchAll(/<(?:button|fieldset) id="([^"]+)"/g), match => match[1]),
+    ['batchHighlights','toggleAnalysisEngine','openHighlightSettings','readingViewControl']);
+  assert.match(html, /id="highlightDistribution"[^>]*>\s*<h3>高亮分布<button id="applyHighlight"/);
   assert.doesNotMatch(analysis, /id="applyHighlight"/);
   const applyButton = html.match(/<button\b[^>]*id="applyHighlight"[^>]*>[\s\S]*?<\/button>/)?.[0] || '';
-  assert.match(applyButton, /\bdata-module-action\b/);
-  assert.match(applyButton, /aria-label="应用高亮"/);
-  assert.match(applyButton, /title="应用高亮"/);
-  assert.match(applyButton, />高亮<\/button>/);
+  assert.match(applyButton, /type="button" hidden>应用高亮<\/button>/);
+  const popup = read('popup.js');
+  assert.match(popup, /applyButton\.hidden = analysisMode === 'llm'/);
+  assert.match(popup, /if \(apply\) heading\.appendChild\(apply\)/);
   assert.match(analysis, /<summary>[\s\S]*ph-list-magnifying-glass/);
   assert.match(icons, /ph\.ph-list-magnifying-glass::before/);
 });
@@ -1433,13 +1436,8 @@ test('reading assistant exposes a global local-workspace toolbar without the rem
     'scanArticleWorkspace', 'saveCurrentArticleWorkspace', 'clearArticleWorkspace',
     'exportCurrentArticleArchive', 'importCurrentArticleArchiveButton'
   ]) assert.match(statusMarkup, new RegExp(`id="${id}"`));
-  const feedbackIndex = html.indexOf('id="statusMessage"');
-  const workspaceMainIndex = html.indexOf('<main class="workspace-main">');
-  assert.ok(feedbackIndex > statusStart && feedbackIndex < workspaceMainIndex);
-  assert.match(statusMarkup, /id="statusMessage"[^>]*side-panel-global-status/);
-  assert.match(css, /\.side-panel-global-status\s*\{/);
-  assert.match(script, /if \(statusMessageTimer !== null\) clearTimeout\(statusMessageTimer\)/);
-  assert.match(script, /statusMessageTimer = null;[\s\S]*function showStatus/);
+  assert.doesNotMatch(html, /id="(?:statusMessage|articleChatSendFeedback)"/);
+  assert.match(script, /recordSidePanelNotification\(announcedMessage, type\)/);
   const highlightsStart = html.indexOf('data-workspace-view="highlights"');
   const highlightsEnd = html.indexOf('data-workspace-view="figures"', highlightsStart);
   assert.doesNotMatch(html.slice(highlightsStart, highlightsEnd), /article-archive-toolbar/);

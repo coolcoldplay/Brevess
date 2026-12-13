@@ -51,3 +51,70 @@ test('a malformed tool request can be corrected into a combined display plan wit
   assert.equal(result.repairs,1);
   assert.deepEqual(result.plan.operations.map(x=>x.type),['pubmedAbstracts','style']);
 });
+
+const modules = require('../extension/web-filters-general/reading-modules.js');
+const savedName = '补充遗漏的 PubMed 链接蓝色';
+const oldButton = {type:'replaceColor', target:{frame:'top',roots:[],selector:'body'},
+  from:[32,85,138,1], to:[255,192,203,1], properties:['color','background-color']};
+const oldLink = {...oldButton, from:[0,113,188,1]};
+const largerText = {type:'style',target,styles:{'font-size':'19px'}};
+
+function readingEntry(name, id, operations, host = 'pubmed.ncbi.nlm.nih.gov') {
+  return {builtinId:null, enabled:true, module:{schemaVersion:1, id, revision:1, name, description:'', priority:100,
+    match:{hosts:[host],excludeHosts:[],pathPrefixes:[],excludePrefixes:[],pathMode:'any'},
+    rules:modules.baseRules({kind:'display',pageType:'results',outline:[],operations})}};
+}
+
+test('upgrade removes only the retired PubMed preset and its copies, preserving mixed rules and normal site preferences', async () => {
+  const changedColor = {...oldButton, to:[100,100,190,1]};
+  const mixed = readingEntry(savedName + ' · 副本', 'mixed', [oldButton,largerText,oldLink,changedColor]);
+  const sharedScope = readingEntry(savedName, 'two-sites', [oldButton]);
+  sharedScope.module.match.hosts.push('elsewhere.test');
+  let value = {version:1,generation:4,deletedBuiltins:['wikipedia'],entries:[
+    ...modules.builtins().filter(e=>e.builtinId==='pubmed-results'),
+    readingEntry(savedName,'retired',[oldButton,oldLink]), mixed,
+    readingEntry('独立配色','independent',[oldButton]),
+    readingEntry(savedName,'other-site',[oldButton],'elsewhere.test'), sharedScope]};
+  let writes = 0;
+  const repo = modules.repository({readRaw:async()=>value,writeRaw:async s=>{value=structuredClone(s);writes++;}});
+  const [s,again] = await Promise.all([repo.read(),repo.read()]);
+  assert.deepEqual(s,again);
+  assert.equal(writes,1);
+  assert.equal(s.generation,5);
+  assert.deepEqual(s.deletedBuiltins,['wikipedia']);
+  assert.deepEqual(s.entries.map(e=>e.module.id),['reading-builtin-pubmed-results','mixed','independent','other-site','two-sites']);
+  assert.equal(s.entries[0].module.rules.abstracts,true);
+  assert.deepEqual(s.entries[0].module.rules.operations,[]);
+  assert.equal(s.entries[1].module.revision,2);
+  assert.deepEqual(s.entries[1].module.rules.operations,[largerText,changedColor]);
+  assert.deepEqual(s.entries[2].module.rules.operations,[oldButton]);
+  assert.ok(s.entries.every(e=>e.enabled));
+  assert.equal((await repo.read()).generation,5);
+  assert.equal(writes,1);
+});
+
+test('legacy automatic plans migrate through the shared repository, retry a failed write and preserve later edits', async () => {
+  const scope = await schema.scope(url,'pubmed-results');
+  const legacy = (id,name,operations) => ({enabled:true,autoApply:true,plan:{schemaVersion:2,id,revision:1,name,scope,operations}});
+  let value = {version:2,generation:2,entries:[legacy('old',savedName,[oldButton]),
+    legacy('keep',savedName+' · 副本 · 副本',[oldButton,op]),legacy('user','其他配色',[oldButton])]};
+  let failOnce = true, writes = 0;
+  const browser = {storage:{local:{get:async()=>({[schema.KEY]:value}),set:async patch=>{
+    if(failOnce){failOnce=false;throw Error('storage busy');}
+    value=structuredClone(patch[schema.KEY]);writes++;
+  }}}};
+  const repo = schema.browserRepository(browser);
+  assert.equal(repo,schema.browserRepository(browser));
+  await assert.rejects(repo.read(),/storage busy/);
+  assert.equal(value.entries.length,3);
+  const [migrated,alsoRead] = await Promise.all([repo.read(),repo.read()]);
+  assert.deepEqual(migrated,alsoRead);
+  assert.deepEqual(migrated.entries.map(e=>e.plan.id),['keep','user']);
+  assert.deepEqual(migrated.entries[0].plan.operations,[op]);
+  assert.equal(migrated.entries[0].autoApply,true);
+  assert.equal(migrated.entries[0].plan.revision,2);
+  assert.equal(migrated.generation,3);
+  assert.equal(writes,1);
+  await assert.rejects(repo.disable('user',2),/GENERATION_CONFLICT/);
+  assert.equal((await repo.disable('user',3)).entries[1].enabled,false);
+});

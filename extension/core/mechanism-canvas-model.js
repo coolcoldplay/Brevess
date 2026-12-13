@@ -9,7 +9,7 @@
   const MAX_NODES = 64, MAX_EDGES = 64, MAX_BINDINGS = 512, MAX_STAGES = 64;
   const MAX_STORY_BINDINGS = MAX_BINDINGS + MAX_EDGES * 32;
   const DRAWING_KEYS = ['schemaVersion', 'positions', 'viewport', 'matrixHeight',
-    'mode', 'activeStageId', 'bindings', 'edgeContexts', 'story', 'legacyEvidence', 'edgeRoutes'];
+    'mode', 'activeStageId', 'bindings', 'edgeContexts', 'story', 'legacyEvidence', 'edgeRoutes', 'studio'];
   const CONTEXT_KEYS = ['species', 'tissue', 'model', 'time', 'condition',
     'predicate', 'effect', 'summary', 'cellType', 'compartment', 'timepoint', 'dose'];
   function error(code) { const result = new Error(code); result.code = code; return result; }
@@ -230,6 +230,48 @@
     }
     return size;
   }
+  // The editor stores only presentation and references not represented by the original canvas.
+  // Nodes, edges, block bindings, individual panels and their review history stay canonical.
+  function studioDrawing(value, nodes, edges) {
+    const raw=record(value), out={};
+    const select=(value, allowed)=>allowed.includes(value)?value:undefined;
+    const put=(arr, key, fn, max=512)=>{
+      const rows=list(raw[key],max).map(item=>fn(record(item))).filter(Boolean);
+      if(rows.length)arr[key]=rows;
+    };
+    put(out,'nodes', n=>nodes.has(n.id) ? {
+      id:n.id, caption:nodeText(n.caption), sizeMode:n.sizeMode==='auto'?'auto':'manual',
+      locked:n.locked===true,width:finite(n.width,146,32,1600),height:finite(n.height,66,24,1200)
+    }:null, MAX_NODES);
+    put(out,'edges', e=>{
+      if(!edges.has(e.id))return null;
+      const v={id:e.id};
+      for(const [field,choices] of [['endMarker',['arrow','open','bar','dot','diamond','none']],['lineStyle',['solid','dashed']],['evidenceLayout',['row','column','grid']]]){
+        if(select(e[field],choices))v[field]=e[field];
+      }
+      if(Number.isFinite(e.labelFraction))v.labelFraction=finite(e.labelFraction,.5,0,1);
+      if(e.showAllEvidence===true)v.showAllEvidence=true;
+      if(e.evidenceLimit===2)v.evidenceLimit=2;
+      if(e.preserveOffsets===true)v.preserveOffsets=true;
+      if(e.order?.length)v.order=ids(e.order,MAX_STORY_BINDINGS);
+      const notes=list(e.notes,512).map(record).filter(n=>id(n.id,160)&&text(n.note)).map(n=>({id:id(n.id,160),note:text(n.note,1600)}));
+      if(notes.length)v.notes=notes;
+      return v;
+    },MAX_EDGES);
+    put(out,'figureBindings', b=>edges.has(b.edgeId)&&id(b.id,80)&&id(b.sourceId,240)?{id:b.id,edgeId:b.edgeId,sourceId:id(b.sourceId,240),types:types(b.types),...(b.needsReview===true?{needsReview:true}:{})}:null);
+    put(out,'nodeMaterials', m=>nodes.has(m.nodeId)&&id(m.id,80)&&id(m.sourceId,240)?{
+      id:m.id,nodeId:m.nodeId,sourceId:id(m.sourceId,240),docId:'article',
+      role:select(m.role,['origin','definition','framework','example','background'])||'background',note:text(m.note,4000)
+    }:null);
+    put(out,'tiles', t=>id(t.id,80)&&id(t.sourceId,240)&&Number.isFinite(t.x)&&Number.isFinite(t.y)?{
+      id:t.id,sourceId:id(t.sourceId,240),x:finite(t.x),y:finite(t.y),...(select(t.grade,['necessary','sufficient','both','related'])?{grade:t.grade}:{})
+    }:null);
+    if(Array.isArray(raw.spine)&&raw.spine.length>=2&&raw.spine.length<=12&&
+      raw.spine.every(k=>nodes.has(k))&&new Set(raw.spine).size===raw.spine.length)out.spine=raw.spine.slice();
+    if(raw.routeOrder?.length)out.routeOrder=ids(raw.routeOrder,MAX_EDGES).filter(key=>edges.has(key));
+    if(raw.refineRoutes===true)out.refineRoutes=true;
+    return out;
+  }
   function normalizeMechanismDrawing(value, options = {}) {
     if (value === undefined || value === null) return undefined;
     const raw = record(value), chain = record(options.chain);
@@ -312,7 +354,8 @@
       if (!edgeIds.has(edgeId)) continue;
       const clean = drawingEdgeRoute(route); if (Object.keys(clean).length) edgeRoutes[edgeId] = clean;
     }
-    return { schemaVersion: 1, positions, ...(Object.keys(edgeRoutes).length ? { edgeRoutes } : {}),
+    const studio=studioDrawing(raw.studio,nodeIds,edgeIds);
+    return { schemaVersion: 1, ...(Object.keys(studio).length?{studio}:{}), positions, ...(Object.keys(edgeRoutes).length ? { edgeRoutes } : {}),
       viewport: { x: finite(viewport.x), y: finite(viewport.y), zoom: finite(viewport.zoom, 1, .1, 4) },
       matrixHeight: finite(raw.matrixHeight, 198, 80, 800),
       mode: raw.mode === 'all' ? 'all' : 'main', activeStageId: id(raw.activeStageId, 80),
@@ -733,6 +776,7 @@
       const drawing = normalizeMechanismDrawing(value.drawing || {}, { chain: value });
       return { nodes: value.nodes, edges: value.edges, bindings: drawing.bindings,
         legacyEvidence: drawing.legacyEvidence || [],
+        figureBindings:drawing.studio?.figureBindings||[],nodeMaterials:drawing.studio?.nodeMaterials||[],
         edgeContexts: { ...record(options.verifiedContexts), ...drawing.edgeContexts } };
     };
     return same(fields(record(chain)), fields(snapshot));

@@ -84,6 +84,33 @@
           Object.assign(radar, config, { editVersion: radar.editVersion + 1, updatedAt: now() }); return radar;
         });
       },
+      dismissPaper(id, version, paperId) {
+        return transact(state => {
+          const radar = find(state,id), revision = radar.revisions.find(r => r.number === version);
+          if (!revision) throw m.radarError('RADAR_REVISION_NOT_FOUND');
+          const index = revision.articles.findIndex(p => p.id === paperId);
+          if (index < 0) return false;
+          const [paper] = revision.articles.splice(index,1);
+          const records = [paper,...(paper.sourceRecords || [])];
+          // A merged source may carry only one identifier. Propagate the
+          // unambiguous partner, so a different PMID sharing its DOI survives.
+          const pmids = new Set(records.map(r=>m.radarPmid({...r,source:r.source||radar.source})).filter(Boolean));
+          const dois = new Set(records.map(r=>m.radarDoi(r.doi)).filter(Boolean));
+          revision.dismissed ||= [];
+          const aliases = new Set();
+          for (const record of records) {
+            const source = record.source || radar.source;
+            const alias = {source, id:record.id,
+              pmid:m.radarPmid({...record,source}) || (pmids.size===1 ? [...pmids][0] : ''),
+              doi:m.radarDoi(record.doi) || (dois.size===1 ? [...dois][0] : '')};
+            const key = JSON.stringify(alias);
+            if (!aliases.has(key)) revision.dismissed.push(alias);
+            aliases.add(key);
+          }
+          for (const run of revision.aiRuns || []) delete run.results?.[paperId];
+          return true;
+        });
+      },
       markRead(id, version, ids, read) {
         if (!Array.isArray(ids) || ids.length > 5000 || ids.some(id => typeof id !== 'string') || typeof read !== 'boolean') throw m.radarError('RADAR_ARGUMENT');
         return transact(state => {

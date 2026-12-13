@@ -35,7 +35,7 @@
         </section>
         <section class="qs-section" aria-labelledby="qsIdentityTitle">
           <div class="qs-heading"><span class="qs-number" aria-hidden="true">2</span><h2 id="qsIdentityTitle">研究者身份</h2></div>
-          <p class="qs-hint qs-identity-hint">可选择多个研究领域。所选领域决定优先显示的高亮和笔记模板。身份提示词和模板均可编辑。</p>
+          <p class="qs-hint qs-identity-hint">可多选研究领域，用于设置身份提示词和推荐常用笔记模板。高亮类别由阅读情境决定。</p>
           <div id="qsIdentityFields"></div>
         </section>
         <section class="qs-section qs-reading-choice" aria-labelledby="qsChoiceTitle">
@@ -83,8 +83,7 @@
       editTemplate: id => {
         replaceHash('#page=notes&template=' + encodeURIComponent(id));
         openResearcherTemplateEditor(id);
-      },
-      editHighlight: id => openResearcherHighlightEditor(id)
+      }
     });
     const capabilityRows = [
       ['网页与本地 PDF 阅读、原文导航', true],
@@ -120,7 +119,7 @@
     function renderDirectory() {
       $('qsDirectoryName').textContent = directory?.name || '当前浏览器';
       $('qsDirectoryName').title = directory?.name || '';
-      $('qsDirectoryHint').textContent = directoryReady ? '已授权 · 文件保存到此目录的 Brevess 文件夹' : directory ? '需要重新授权此文件夹的读写权限。' : '高亮与笔记先保存在此浏览器。选择文件夹可将资料同步到本地磁盘。';
+      $('qsDirectoryHint').textContent = directoryReady ? '已授权 · 文件保存到此目录的 Brevess 文件夹' : directory ? '文件先保存在浏览器中。需要同步到此目录时，可点「授权文件夹」。' : '高亮与笔记先保存在此浏览器。选择文件夹可将资料同步到本地磁盘。';
       $('qsChooseDirectory').textContent = directoryReady ? '更改' : directory ? '授权文件夹' : '选择文件夹';
       $('qsOtherDirectory').hidden = !directory || directoryReady;
     }
@@ -180,11 +179,31 @@
       $('qsConnect').setAttribute('aria-expanded', 'false');
       $('qsConnect').hidden = false;
     }
-    $('qsConnect').addEventListener('click', () => {
-      if (!ready || busy || privacy.open) return;
+    function openModelPanel() {
+      panelAuthorized = true;
+      if (privacy.open) privacy.close();
+      $('qsProvider').replaceChildren(...choices.map(item => new Option(item.label, item.id)));
+      if (currentChoiceId) $('qsProvider').value = currentChoiceId;
+      renderProvider();
+      $('qsModelConfig').hidden = false;
+      $('qsModelConfig').disabled = false;
+      $('qsConnect').setAttribute('aria-expanded', 'true');
+      $('qsConnect').hidden = true;
+      $('qsProvider').focus();
+    }
+    $('qsConnect').addEventListener('click', async () => {
+      if (!ready || busy || confirming || privacy.open || panelAuthorized) return;
+      confirming = true;
       $('qsPrivacyStatus').textContent = '';
-      privacy.showModal();
-      $('qsPrivacyTitle').focus();
+      // Use the same versioned, revocable acknowledgement as the full settings
+      // page. This only opens the form. It never enables AI or sends a request.
+      try {
+        const acknowledged = await root.BrevessRiskGate.requireAcknowledgement().catch(() => false);
+        if (!host.isConnected || busy) return;
+        if (acknowledged) return openModelPanel();
+        privacy.showModal();
+        $('qsPrivacyTitle').focus();
+      } finally { confirming = false; }
     });
     function dismissPrivacy() {
       if (confirming) return;
@@ -202,16 +221,7 @@
         await saveRisk();
         const risk = await chrome.storage.local.get(riskKey);
         if (!validRisk(risk[riskKey])) throw new Error('consent');
-        panelAuthorized = true;
-        privacy.close();
-        $('qsProvider').replaceChildren(...choices.map(item => new Option(item.label, item.id)));
-        if (currentChoiceId) $('qsProvider').value = currentChoiceId;
-        renderProvider();
-        $('qsModelConfig').hidden = false;
-        $('qsModelConfig').disabled = false;
-        $('qsConnect').setAttribute('aria-expanded', 'true');
-        $('qsConnect').hidden = true;
-        $('qsProvider').focus();
+        openModelPanel();
       } catch (_) {
         $('qsPrivacyStatus').textContent = '未能保存隐私确认。请重试，或返回手动阅读。';
       } finally {
@@ -243,16 +253,34 @@
       try {
         let handle = directory;
         if (handle && !directoryReady && !forcePicker) {
-          if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('未获得读写权限，请重试或选择其他文件夹。');
-        } else handle = await window.showDirectoryPicker({ id: 'sci-highlighter-user-data', mode: 'readwrite', startIn: 'documents' });
-        await root.SciLLM.saveDirectoryHandle(indexedDB, handle);
+          const selected = await root.SciLLM.loadDirectoryHandle(indexedDB);
+          if (!selected || !await selected.isSameEntry(handle)) {
+            directory = selected;
+            directoryReady = await root.SciLLM.directoryHandlePermission(selected) === 'granted';
+            notice('保存位置已更改，请核对当前文件夹。');
+            return;
+          }
+          const permission = await root.SciLLM.directoryHandlePermission(selected,
+            () => selected.requestPermission({ mode: 'readwrite' }));
+          if (permission !== 'granted') throw new Error(permission === 'unknown'
+            ? '暂时无法检查文件夹，请重试。' : '未获得读写权限，请重试或选择其他文件夹。');
+          handle = selected;
+        } else {
+          handle = await window.showDirectoryPicker({ id: 'sci-highlighter-user-data', mode: 'readwrite', startIn: 'documents' });
+          await root.SciLLM.saveDirectoryHandle(indexedDB, handle);
+        }
+        root.dispatchEvent(new Event('brevess-directory-changed'));
         directory = handle;
-        directoryReady = false;
+        directoryReady = await root.SciLLM.directoryHandlePermission(handle) === 'granted';
+        if (!directoryReady) throw new Error('文件夹已选择，尚未确认读写权限。');
         const result = await call({ type: 'USER_DATA_SYNC_NOW', drain: true });
-        directoryReady = result.permission === 'granted' && !result.failed && !result.pendingCount;
-        if (!directoryReady) throw new Error('文件夹已选择，但写入尚未完成。请检查权限后重试。');
+        if (result.permission !== 'granted') {
+          directoryReady = await root.SciLLM.directoryHandlePermission(handle) === 'granted';
+          throw new Error('文件夹同步尚未完成，请稍后重试。');
+        }
         await call({ type: 'ONBOARDING_SET_STEP', step: 'storage', status: 'completed' });
-        notice('文件夹已就绪。', 'success');
+        if (result.failed || result.pendingCount) notice('文件夹已授权，部分文件尚待同步。可继续配置模型。');
+        else notice('文件夹已就绪。', 'success');
       } catch (error) {
         notice(error.name === 'AbortError' ? '已取消选择，原有保存位置未改变。' : error.message, error.name === 'AbortError' ? '' : 'error');
       } finally { renderDirectory(); setBusy(false); }
@@ -275,7 +303,6 @@
     }
     $('qsForm').addEventListener('submit', async event => {
       event.preventDefault(); if (busy || !ready || !panelAuthorized || $('qsModelConfig').disabled) return;
-      if (directory && !directoryReady) { notice('请重新授权之前选择的保存文件夹。', 'error'); $('qsChooseDirectory').focus(); return; }
       if (!identity.validate()) { notice('请填写研究者身份提示词。', 'error'); return; }
       const item = choice();
       const config = { ...(item.config || {}), model: $('qsModel').value.trim(), apiKey: $('qsKey').value.trim() };
@@ -290,7 +317,7 @@
       setBusy(true); notice('正在测试连接… 网络中断时会自动重试一次。');
       try {
         const request = { type: 'LLM_QUICK_SETUP_SAVE', consentGranted: true,
-          readerPrompt: identity.patch(), storageMode: directoryReady ? 'folder' : 'browser',
+          readerPrompt: identity.patch(),
           profile: { id: profileId, name: existing?.name || item.label, providerId: item.providerId, config } };
         const result = await call(request).catch(async error => {
           if (error.code !== 'NETWORK_ERROR' || !panelAuthorized) throw error;
@@ -336,19 +363,19 @@
     $('qsFullSettings').addEventListener('click', () => activateSettingsPage('models'));
     try {
       const [data, handle, state] = await Promise.all([
-        call({ type: 'LLM_GET_SETTINGS' }), root.SciLLM.loadDirectoryHandle(indexedDB), call({ type: 'QUICK_SETUP_OPEN' })
+        call({ type: 'LLM_GET_SETTINGS' }), root.SciLLM.loadDirectoryHandle(indexedDB).catch(() => null), call({ type: 'QUICK_SETUP_OPEN' })
       ]);
       if (!host.isConnected) return;
       settings = data.settings;
       root.SciLLM.setInterfaceLanguage(settings.language);
       directory = handle; sourceTab = state.sourceTab || {};
-      directoryReady = Boolean(handle && await handle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt') === 'granted');
+      directoryReady = await root.SciLLM.directoryHandlePermission(handle) === 'granted';
       if (!host.isConnected) return;
       const hosts = { deepseek: 'https://api.deepseek.com', openai: 'https://api.openai.com', anthropic: 'https://api.anthropic.com', gemini: 'https://generativelanguage.googleapis.com' };
       choices = ['deepseek', 'openai', 'anthropic', 'gemini'].map(id => ({ id, providerId: id, ...data.providers[id], host: hosts[id] }));
       for (const preset of data.compatibleProviderPresets || []) if (preset.id !== 'custom') choices.push({ ...preset, id: `compatible:${preset.id}`, providerId: 'openai-compatible', host: preset.baseUrl, config: { presetId: preset.id, authHeader: preset.authHeader, authPrefix: preset.authPrefix, jsonMode: preset.jsonMode, supportsVision: preset.supportsVision } });
       choices.push({ id: 'custom', label: '自定义兼容接口', providerId: 'openai-compatible', defaultModel: '', custom: true, config: { presetId: 'custom', authHeader: 'Authorization', authPrefix: 'Bearer', jsonMode: true } });
-      identity.load(settings.readerPrompt, settings.literatureNoteTemplates, settings, data.availableCategories);
+      identity.load(settings.readerPrompt, settings.literatureNoteTemplates);
       // Reflect template changes while preserving the current identity draft.
       storageListener = (changes, area) => {
         if (area !== 'local') return;
@@ -358,7 +385,7 @@
           $('qsConnect').focus();
         }
         const saved = changes.sciLlmSettingsV2?.newValue;
-        if (saved?.analysisModes) {identity.setHighlights(saved); identity.setTemplates(saved.literatureNoteTemplates);}
+        if (saved?.literatureNoteTemplates) identity.setTemplates(saved.literatureNoteTemplates);
       };
       chrome.storage.onChanged.addListener(storageListener);
       $('qsExistingConnection').hidden = data.llmReady !== true;

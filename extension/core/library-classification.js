@@ -33,9 +33,24 @@
     actions.append(cancel,confirm);form.append(fields,status,actions);
     let readChanges=()=>null;
     pending=new Promise(resolve=>{
-      let result=null;
-      form.onsubmit=e=>{e.preventDefault();result={page:page?.checked??true,classification:readChanges()};dialog.close();};
-      dialog.addEventListener('close',()=>{dialog.remove();pending=null;resolve(result);},{once:true});
+      let settled=false;
+      const finish=result=>{
+        if(settled)return;
+        settled=true;
+        if(dialog.open)dialog.close();
+        dialog.remove();
+        pending=null;
+        resolve(result);
+      };
+      form.onsubmit=e=>{
+        e.preventDefault();
+        const result={page:page?.checked??true,classification:readChanges()};
+        options.onConfirm?.();
+        finish(result);
+      };
+      cancel.onclick=()=>finish(null);
+      dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);},{once:true});
+      dialog.addEventListener('close',()=>finish(null),{once:true});
     });
     document.body.append(dialog);dialog.showModal();
     (async()=>{

@@ -64,7 +64,7 @@
       workspaceId: workspace?.workspaceId, canonicalUrl: workspace?.canonicalUrl
     });
     if (!value) return empty;
-    return { journal: value.journal.value, publicationDate: value.publicationDate.value,
+    return { ...(value.authors?.length ? { authors:value.authors } : {}), journal: value.journal.value, publicationDate: value.publicationDate.value,
       publicationDatePrecision: value.publicationDate.precision };
   }
 

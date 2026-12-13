@@ -15,7 +15,7 @@
     'article/structure.json', 'annotations/highlights.json', 'annotations/figure-images.json',
     'annotations/paragraph-notes.json', 'annotations/abbreviations.json', 'analysis/full-analysis.json',
     'figures/inventory.json', 'figures/workspace-draft.json', 'mechanism/cleanup-intents.json',
-    'logic-maps/index.json', 'chat/index.json', 'ui/state.json'
+    'logic-maps/index.json', 'chat/index.json', 'ui/state.json', 'translations/body.json'
   ]);
 
   function fail(code) {
@@ -829,6 +829,22 @@
       });
     }
 
+    function assetPrefixRange(id, prefix) {
+      const keyRange = options.keyRange || globalThis.IDBKeyRange;
+      if (typeof keyRange?.bound !== 'function') fail('WORKSPACE_KEY_RANGE_UNAVAILABLE');
+      const lower = assetKey(id, prefix);
+      let index = lower.length - 1;
+      while (lower.charCodeAt(index) === 0xffff) index -= 1;
+      const upper = lower.slice(0, index) + String.fromCharCode(lower.charCodeAt(index) + 1);
+      return keyRange.bound(lower, upper, false, true);
+    }
+
+    // Finalization and retries need one owner's pending changes, never the
+    // library's PDFs and image data. Keep these reads inside the CAS transaction.
+    function readOwnerStages(assets, id) {
+      return request(assets.getAll(assetPrefixRange(id, INTERNAL_FIGURE_RETRY_STAGING_PREFIX)));
+    }
+
     // Read only the requested catalog slice and the retry records required by
     // publicWorkspaceAssets to project unconfirmed candidates back to their base.
     // Both reads share one snapshot; no unrelated image payloads are materialized.
@@ -837,20 +853,11 @@
       const exact = query.relativePath !== undefined;
       const path = exact ? shared.normalizeWorkspaceRelativePath(query.relativePath) : '';
       const prefix = exact ? '' : String(query.prefix || '');
-      const keyRange = options.keyRange || globalThis.IDBKeyRange;
-      if (typeof keyRange?.bound !== 'function') fail('WORKSPACE_KEY_RANGE_UNAVAILABLE');
-      const prefixRange = selectedPrefix => {
-        const lower = assetKey(id, selectedPrefix);
-        let index = lower.length - 1;
-        while (lower.charCodeAt(index) === 0xffff) index -= 1;
-        const upper = lower.slice(0, index) + String.fromCharCode(lower.charCodeAt(index) + 1);
-        return keyRange.bound(lower, upper, false, true);
-      };
       return run(WORKSPACE_ASSET_STORE_NAME, 'readonly', async transaction => {
         const store = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
         const [selected, staged] = await Promise.all([
-          request(exact ? store.get(assetKey(id, path)) : store.getAll(prefixRange(prefix))),
-          request(store.getAll(prefixRange(INTERNAL_FIGURE_RETRY_STAGING_PREFIX)))
+          request(exact ? store.get(assetKey(id, path)) : store.getAll(assetPrefixRange(id, prefix))),
+          readOwnerStages(store, id)
         ]);
         const records = new Map();
         for (const record of [...(exact ? selected ? [selected] : [] : selected), ...staged]) {
@@ -868,24 +875,44 @@
 
     async function deleteSelectedData(value, options) {
       const id=workspaceId(value),paths=new Set(options.paths||[]);
-      if(!paths.size&&!options.deleteUserData&&!options.sourceReplacement)fail('WORKSPACE_DELETE_SELECTION_REQUIRED');
+      const allUserData = options.deleteUserData === true;
+      const deleteAnnotations = allUserData || options.deleteAnnotations === true;
+      const deleteTurns = allUserData || options.deleteTurns === true;
+      const replacements = options.replacements || [];
+      if(!paths.size&&!deleteAnnotations&&!deleteTurns&&!options.sourceReplacement&&!replacements.length)fail('WORKSPACE_DELETE_SELECTION_REQUIRED');
       for(const path of paths)shared.normalizeWorkspaceRelativePath(path);
       return run([WORKSPACE_STORE_NAME,WORKSPACE_ASSET_STORE_NAME,WORKSPACE_TURN_STORE_NAME,DOCUMENT_STORE_NAME],'readwrite',async tx=>{
         const owners=tx.objectStore(WORKSPACE_STORE_NAME),assets=tx.objectStore(WORKSPACE_ASSET_STORE_NAME),turns=tx.objectStore(WORKSPACE_TURN_STORE_NAME),documents=tx.objectStore(DOCUMENT_STORE_NAME);
         const owner=await request(owners.get(id));
         if(!owner||owner.deletionPending||owner.workspaceGeneration!==options.workspaceGeneration||Number(owner.storageRevision||0)!==options.expectedStorageRevision)fail('WORKSPACE_DELETION_CONFLICT');
         const all=await request(assets.getAll()),owned=all.filter(a=>a.workspaceId===id),allTurns=(await request(turns.getAll())).filter(t=>t.workspaceId===id);
-        if(options.deleteUserData&&JSON.stringify(allTurns.map(t=>[t.turnId,t.revision]).sort())!==JSON.stringify(options.turnRevisions))fail('WORKSPACE_DELETION_CONFLICT');
+        if(deleteTurns&&JSON.stringify(allTurns.map(t=>[t.turnId,t.revision]).sort())!==JSON.stringify(options.turnRevisions))fail('WORKSPACE_DELETION_CONFLICT');
         const doc=options.documentId?await request(documents.get(options.documentId)):null;
-        if(options.deleteUserData&&doc&&Number(doc.revision)!==options.documentRevision)fail('WORKSPACE_DELETION_CONFLICT');
+        if(deleteAnnotations&&doc&&Number(doc.revision)!==options.documentRevision)fail('WORKSPACE_DELETION_CONFLICT');
         const contributions={...(owner.assetSummaryByPath||{})};let deleted=0;
         for(const a of owned)if(paths.has(a.relativePath)){await request(assets.delete(a.assetKey));delete contributions[a.relativePath];deleted++;}
-        if(options.replacement){const a=owned.find(a=>a.relativePath==='article/offline-snapshot.html');if(!a||a.revision!==options.replacement.expectedRevision)fail('ASSET_REVISION_CONFLICT');const content=safeValue(options.replacement.content),next={...a,content,contentHash:options.replacement.contentHash,revision:a.revision+1,updatedAt:now(),byteSize:byteSize(content)};await request(assets.put(next));contributions[a.relativePath]=workspaceAssetContribution(a.relativePath,content,next.byteSize);}
-        if(options.sourceReplacement){const a=owned.find(a=>a.relativePath==='article/structure.json');if(!a||a.revision!==options.sourceReplacement.expectedRevision)fail('ASSET_REVISION_CONFLICT');const content=safeValue(options.sourceReplacement.content),next={...a,content,contentHash:options.sourceReplacement.contentHash,revision:a.revision+1,updatedAt:now(),byteSize:byteSize(content)};await request(assets.put(next));contributions[a.relativePath]=workspaceAssetContribution(a.relativePath,content,next.byteSize);}
-        if(options.deleteUserData){for(const t of allTurns)await request(turns.delete(t.turnKey));if(doc)await request(documents.put({...doc,annotations:[],revision:Number(doc.revision||0)+1,updatedAt:now()}));}
-        const summary=summarizeWorkspaceContributions(contributions,{...owner.summary,...(options.deleteUserData?{turnCount:0,turnBytes:0}:{})});
-        await request(owners.put({...owner,storageRevision:Number(owner.storageRevision||0)+1,updatedAt:now(),assetSummaryByPath:contributions,summary,memoryNeedsRebuild:options.deleteUserData||owner.memoryNeedsRebuild}));
-        return{deletedAssets:deleted,deletedTurns:options.deleteUserData?allTurns.length:0};
+        for (const replacement of [
+          ...replacements,
+          ...(options.replacement ? [{ ...options.replacement, path: 'article/offline-snapshot.html' }] : []),
+          ...(options.sourceReplacement ? [{ ...options.sourceReplacement, path: 'article/structure.json' }] : [])
+        ]) {
+          const asset = owned.find(a => a.relativePath === replacement.path);
+          if (!asset || paths.has(asset.relativePath) || asset.revision !== replacement.expectedRevision) {
+            fail('ASSET_REVISION_CONFLICT');
+          }
+          const content = safeValue(replacement.content);
+          const next = { ...asset, content, contentHash: replacement.contentHash,
+            revision: asset.revision + 1, updatedAt: now(), byteSize: byteSize(content) };
+          await request(assets.put(next));
+          contributions[asset.relativePath] = workspaceAssetContribution(asset.relativePath, content, next.byteSize);
+        }
+        if (deleteTurns) for (const turn of allTurns) await request(turns.delete(turn.turnKey));
+        if (deleteAnnotations && doc) await request(documents.put({
+          ...doc, annotations: [], revision: Number(doc.revision || 0) + 1, updatedAt: now()
+        }));
+        const summary=summarizeWorkspaceContributions(contributions,{...owner.summary,...(deleteTurns?{turnCount:0,turnBytes:0}:{})});
+        await request(owners.put({...owner,storageRevision:Number(owner.storageRevision||0)+1,updatedAt:now(),assetSummaryByPath:contributions,summary,memoryNeedsRebuild:deleteTurns||owner.memoryNeedsRebuild}));
+        return{deletedAssets:deleted,deletedTurns:deleteTurns?allTurns.length:0};
       });
     }
 
@@ -920,13 +947,15 @@
               String(current.contentHash || '') !== String(conflict.expectedContentHash)) {
             fail('ASSET_HASH_CONFLICT');
           }
-          let relatedStaging = [];
+          let relatedStaging = [], relatedMain;
           if (deleteRelatedStagingForPath) {
-            const records = await request(assets.getAll());
-            const relatedMain = records.find(record =>
-              record.workspaceId === id &&
-              record.relativePath === deleteRelatedStagingForPath);
-            if (!relatedMain ||
+            let records;
+            [relatedMain, records] = await Promise.all([
+              request(assets.get(assetKey(id, deleteRelatedStagingForPath))),
+              readOwnerStages(assets, id)
+            ]);
+            if (!relatedMain || relatedMain.workspaceId !== id ||
+                relatedMain.relativePath !== deleteRelatedStagingForPath ||
                 Number(relatedMain.revision || 0) !==
                   Number(conflict.relatedAssetExpectedRevision || 0)) {
               fail('ASSET_REVISION_CONFLICT');
@@ -949,7 +978,8 @@
           const assetSummaryByPath = { ...(owner.assetSummaryByPath || {}) };
           delete assetSummaryByPath[path];
           if (refreshSummaryPath) {
-            const refreshAsset = await request(assets.get(assetKey(id, refreshSummaryPath)));
+            const refreshAsset = refreshSummaryPath === deleteRelatedStagingForPath
+              ? relatedMain : await request(assets.get(assetKey(id, refreshSummaryPath)));
             if (!refreshAsset) fail('ASSET_REVISION_CONFLICT');
             assetSummaryByPath[refreshSummaryPath] = workspaceAssetContribution(
               refreshSummaryPath, refreshAsset.content, refreshAsset.byteSize
@@ -1007,10 +1037,10 @@
         async transaction => {
           const workspaceStore = transaction.objectStore(WORKSPACE_STORE_NAME);
           const assets = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
-          const [owner, current, allAssets] = await Promise.all([
+          const [owner, current, stagedAssets] = await Promise.all([
             request(workspaceStore.get(id)),
             request(assets.get(key)),
-            request(assets.getAll())
+            readOwnerStages(assets, id)
           ]);
           if (!owner || owner.deletionPending) fail('WORKSPACE_NOT_FOUND');
           if (Number(current?.revision || 0) !== Number(conflict.expectedRawRevision || 0)) {
@@ -1020,7 +1050,7 @@
               String(conflict.expectedRawContentHash || '')) {
             fail('ASSET_HASH_CONFLICT');
           }
-          const actualStages = allAssets.filter(asset =>
+          const actualStages = stagedAssets.filter(asset =>
             asset?.workspaceId === id &&
             String(asset?.relativePath || '').startsWith(INTERNAL_FIGURE_RETRY_STAGING_PREFIX) &&
             asset?.content?.kind === 'figure_retry_candidate' &&
@@ -1039,7 +1069,7 @@
               expectedKeys.some((receipt, index) => receipt !== actualKeys[index])) {
             fail('ASSET_REVISION_CONFLICT');
           }
-          if (stage && allAssets.some(asset =>
+          if (stage && stagedAssets.some(asset =>
             asset?.workspaceId === id && asset?.relativePath === stage.relativePath &&
             !actualStages.some(receipt => receipt.relativePath === stage.relativePath))) {
             fail('ASSET_REVISION_CONFLICT');
@@ -1124,12 +1154,29 @@
       return run([WORKSPACE_STORE_NAME, WORKSPACE_ASSET_STORE_NAME], 'readwrite',
         async transaction => {
           const assets = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
-          const [workspaces, records] = await Promise.all([
-            request(transaction.objectStore(WORKSPACE_STORE_NAME).getAll()),
-            request(assets.getAll())
+          // A cold service worker runs this sweep on startup. Inspect keys
+          // first and load only pending records and their exact base assets.
+          const keys = await request(assets.getAllKeys());
+          const stageKeys = keys.filter(key => typeof key === 'string' &&
+            key.includes('\u0000' + INTERNAL_FIGURE_RETRY_STAGING_PREFIX));
+          const records = await Promise.all(stageKeys.map(key => request(assets.get(key))));
+          const ownerIds = new Set(), mainKeys = new Set();
+          for (const record of records) {
+            const target = record?.content?.target?.relativePath;
+            if (!target || typeof target !== 'string' || target.startsWith(INTERNAL_FIGURE_RETRY_STAGING_PREFIX) ||
+                Object.prototype.hasOwnProperty.call(record, 'figureRetryPromotion')) continue;
+            try {
+              mainKeys.add(assetKey(record.workspaceId, target));
+              ownerIds.add(record.workspaceId);
+            } catch (_) { /* A malformed receipt remains quarantined. */ }
+          }
+          const owners = transaction.objectStore(WORKSPACE_STORE_NAME);
+          const [ownerRows, mainRows] = await Promise.all([
+            Promise.all([...ownerIds].map(id => request(owners.get(id)))),
+            Promise.all([...mainKeys].map(key => request(assets.get(key))))
           ]);
-          const workspaceById = new Map(workspaces.map(item => [item.workspaceId, item]));
-          const assetByKey = new Map(records.map(item => [item.assetKey, item]));
+          const workspaceById = new Map(ownerRows.filter(Boolean).map(item => [item.workspaceId, item]));
+          const assetByKey = new Map(mainRows.filter(Boolean).map(item => [item.assetKey, item]));
           const candidates = records.filter(record => {
             if (!String(record?.relativePath || '')
               .startsWith(INTERNAL_FIGURE_RETRY_STAGING_PREFIX) ||

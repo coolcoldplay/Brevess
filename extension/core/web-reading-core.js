@@ -4,14 +4,21 @@
   let u; try { u = new URL(value); } catch { return { family: '', conversation: false, saved: false }; }
   const host = u.hostname.toLowerCase(), path = u.pathname;
   let family = '', saved = false;
-  if (['chatgpt.com', 'chat.openai.com'].includes(host)) { family = 'chatgpt'; saved = /\/(?:c)\/[^/]+\/?$/.test(path); }
+  if (['chatgpt.com', 'chat.openai.com'].includes(host)) { family = 'chatgpt'; saved = /\/(?:c|share)\/[^/]+\/?$/.test(path); }
   else if (host === 'chat.deepseek.com') { family = 'deepseek'; saved = /^\/a\/chat\/s\/[^/]+\/?$/.test(path); }
   else if (host === 'yuanbao.tencent.com') { family = 'yuanbao'; saved = /^\/chat\/[A-Za-z0-9_-]{1,80}\/[A-Za-z0-9_-]{6,80}\/?$/.test(path); }
   else if (['www.doubao.com', 'doubao.com'].includes(host)) { family = 'doubao'; saved = /^\/chat\/[^/]+\/?$/.test(path); }
   else if (['www.kimi.com', 'kimi.com', 'kimi.moonshot.cn'].includes(host)) { family = 'kimi'; saved = /^\/chat\/[^/]+\/?$/.test(path); }
-  else if (host === 'gemini.google.com') { family = 'gemini'; saved = /^\/app\/[^/]+\/?$/.test(path); }
+  else if (host === 'gemini.google.com') { family = 'gemini'; saved = /^\/(?:app|share)\/[^/]+\/?$/.test(path); }
   else if (host === 'grok.com') { family = 'grok'; saved = /^\/c\/[^/]+\/?$/.test(path); }
-  else if (host === 'chatglm.cn') { family = 'zhipu'; }
+  else if (['chat.mistral.ai','lechat.mistral.ai'].includes(host)) { family = 'mistral'; saved = /^\/(?:chat|c)\/[\w-]+\/?$/.test(path); }
+  else if (host === 'poe.com') { family = 'poe'; saved = /^\/(?:chat|s)\/[\w-]+\/?$/.test(path); }
+  else if (host === 'claude.ai') { family = 'claude'; saved = /^\/(?:chat|share)\/[\w-]+\/?$/.test(path); }
+  else if (['chat.qwen.ai','qwen.ai','www.qianwen.com','qianwen.com','tongyi.aliyun.com'].includes(host)) { family = 'qwen'; saved = /^\/(?:c|chat|s|share)\/[\w-]+\/?$/.test(path); }
+  else if (['www.perplexity.ai','perplexity.ai'].includes(host)) { family = 'perplexity'; saved = /^\/search\/[\w.-]+\/?$/.test(path); }
+  else if (host === 'copilot.microsoft.com') { family = 'copilot'; saved = /^\/(?:chats|shares)\/[\w-]+\/?$/.test(path); }
+  else if (['yiyan.baidu.com','yiyanapp.baidu.com','chat.baidu.com'].includes(host)) { family = 'ernie'; saved = /^\/(?:chat|conversation)\/[\w-]+\/?$/.test(path); }
+  else if (['chatglm.cn','chat.z.ai'].includes(host)) { family = 'zhipu'; saved = /^\/(?:main\/detail|c|chat)\/[\w-]+\/?$/.test(path); }
   const feed = host === 't.bilibili.com' || (host === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(path));
   return { family: family || (feed ? 'bilibili' : ''), conversation: Boolean(family), saved, feed };
 }
@@ -88,7 +95,10 @@
     }
     if(Object.hasOwn(patch,'turns')){if(!Array.isArray(patch.turns))fail('WEB_TURNS_INVALID');result.turns=clone(patch.turns);}
     if(Object.hasOwn(patch,'deleteMultiSet')){if(typeof patch.deleteMultiSet!=='string'||!/^[a-f0-9]{64}$/.test(patch.deleteMultiSet))fail('MULTI_SET_INVALID');result.turns=(result.turns||[]).filter(t=>!(t.mode==='multi'&&t.sourceSetKey===patch.deleteMultiSet));result.redacted=true;}
-    if(patch.deleteUserData===true){result.notes='';result.annotations=[];result.turns=[];result.legacyTurnsDeleted=true;result.redacted=true;}
+    const erase = module => patch.deleteUserData === true || patch.deleteModules?.includes(module);
+    if (erase('notes')) { result.notes = ''; result.redacted = true; }
+    if (erase('highlights')) { result.annotations = []; result.redacted = true; }
+    if (erase('chat')) { result.turns = []; result.legacyTurnsDeleted = true; result.redacted = true; }
     if(Object.hasOwn(patch,'notes')&&!patch.deleteUserData){if(patch.notes!==null&&typeof patch.notes!=='string')fail('WEB_NOTE_INVALID');result.notes=patch.notes;}
     else if(!old)result.notes='';
     return result;
@@ -155,7 +165,7 @@
       }catch(e){result={state:'pending',error:e.code||e.message};}
       syncStates.set(current.identity.workspaceId,result);return result;
     }
-    async function saveNow(s,patch={},expectedRevision=0){if((patch.deleteUserData===true||Object.hasOwn(patch,'deleteMultiSet'))&&activities.get(sourceUrl(s.sourceUrl))?.size)fail('WEB_OPERATION_ACTIVE');
+    async function saveNow(s,patch={},expectedRevision=0){if((patch.deleteUserData===true||patch.deleteModules?.length||Object.hasOwn(patch,'deleteMultiSet'))&&activities.get(sourceUrl(s.sourceUrl))?.size)fail('WEB_OPERATION_ACTIVE');
       const current=await read(s),revision=Number(current.asset?.revision||0);
       const noteGuard=Object.hasOwn(patch,'expectedNotes')&&Object.hasOwn(patch,'notes')&&!patch.savePage&&!patch.deletePage&&!patch.deleteUserData;
       const anchorGuard=Object.hasOwn(patch,'expectedAnnotations')&&Object.hasOwn(patch,'annotations')&&!patch.savePage&&!patch.deletePage&&!patch.deleteUserData;
@@ -172,7 +182,7 @@
       const content=mergeSaved(current.asset?.content,s,patch);
       const asset=await store.putAsset(current.identity.workspaceId,ASSET_PATH,content,{expectedRevision,expectedContentHash:current.asset?.contentHash||'',expectedWorkspaceGeneration:owner.workspaceGeneration,contentHash:await sha256(JSON.stringify(content))});
       const result={identity:current.identity,owner,asset};
-      if(patch.deleteUserData===true){let page;do{page=await store.pageTurns(current.identity.workspaceId,{limit:1000});for(const turn of page.items)await store.deleteTurn(current.identity.workspaceId,turn.turnId);}while(page.hasMore&&page.items.length);}
+      if(patch.deleteUserData===true||patch.deleteModules?.includes('chat')){let page;do{page=await store.pageTurns(current.identity.workspaceId,{limit:1000});for(const turn of page.items)await store.deleteTurn(current.identity.workspaceId,turn.turnId);}while(page.hasMore&&page.items.length);}
       result.sync=await sync(result,current.asset);return result;
     }
     async function turns(s){const current=await read(s);if(!current.owner)return{items:[],hasMore:false};let legacy=[];if(!current.asset?.content?.legacyTurnsDeleted){let afterSequence=0,page;do{page=await store.pageTurns(current.identity.workspaceId,{limit:1000,afterSequence});legacy.push(...page.items);afterSequence=page.nextSequence;}while(page.hasMore&&page.items.length);}const items=new Map(legacy.map(t=>[t.turnId,t]));for(const t of current.asset?.content?.turns||[])items.set(t.turnId,t);return{items:[...items.values()],hasMore:false};}

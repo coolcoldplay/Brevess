@@ -1,0 +1,497 @@
+/* Both catalogs keep their native details, summary, and independent action
+   targets. All multiline text begins under its first line. */
+#sidePanelApp :is(#articleNavigationTree, #figureWorkspace) {
+  --catalog-font: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  font-family: var(--catalog-font);
+  color: var(--br-ink);
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0;
+}
+#sidePanelApp #workspace-navigation { padding-top: 6px; }
+#sidePanelApp #workspace-figures { padding-top: 0; }
+#sidePanelApp #articleNavigationStatus:not(.is-error) {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--br-secondary);
+  padding: 6px var(--br-pad) 7px;
+}
+#sidePanelApp #articleNavigationFocusStatus:not(:empty) { margin: 3px var(--br-pad) 6px; }
+#sidePanelApp #articleNavigationTree {
+  border: none;
+  padding: 0 calc(var(--br-pad) - 6px) 10px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node:not(.workspace-outline-source) {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node .workspace-tree-node[data-tree-depth] {
+  margin-inline-start: clamp(10px, 3.2vw, 16px);
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary {
+  --title-size: 14px;
+  --title-weight: 450;
+  --title-line: 21px;
+  grid-template-columns: 24px 24px minmax(0, 1fr) auto;
+  gap: 0;
+  border-radius: 8px;
+  padding: 1px 7px 1px 1px;
+  margin-bottom: 1px;
+  align-items: start;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-outline-level="1"]) {
+  --title-size: 16px;
+  --title-weight: 620;
+  --title-line: 23px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-outline-level="2"]) {
+  --title-size: 14.5px;
+  --title-weight: 560;
+  --title-line: 22px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:hover { background: var(--br-hover); }
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [aria-current="location"]:not(.conversation-question)) {
+  position: relative;
+  background: color-mix(in srgb, var(--br-ink) 4%, var(--br-soft));
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [aria-current="location"]:not(.conversation-question))::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(var(--title-line) / 2 - 2px);
+  width: 2.5px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--br-ink);
+  pointer-events: none;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump[data-outline-level]:not(.conversation-question) {
+  margin: 0;
+  padding: 5px 0 5px 3px;
+  font: var(--title-weight) var(--title-size)/var(--title-line) var(--catalog-font);
+  color: var(--br-ink);
+  background: transparent;
+  text-wrap: pretty;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary > .workspace-tree-count {
+  padding: 5px 0 0 8px;
+  font: 450 12px/var(--title-line) var(--catalog-font);
+  color: var(--br-secondary);
+  font-variant-numeric: tabular-nums;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary > :is(.workspace-section-analysis-toggle, .workspace-tree-toggle) {
+  width: 24px;
+  height: 24px;
+  margin: calc((var(--title-line) - 14px) / 2) 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--br-secondary);
+}
+@media (forced-colors: none) {
+  #sidePanelApp #articleNavigationTree input.workspace-section-analysis-toggle {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  #sidePanelApp #articleNavigationTree input.workspace-section-analysis-toggle:disabled { opacity: .45; cursor: default; }
+  #sidePanelApp #articleNavigationTree .workspace-section-analysis-toggle::before {
+    content: "";
+    grid-area: 1 / 1;
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--br-secondary) 68%, transparent);
+    border-radius: 4px;
+  }
+  #sidePanelApp #articleNavigationTree .workspace-section-analysis-toggle:is(:checked,:indeterminate)::before {
+    border: none;
+    background: color-mix(in srgb, var(--br-ink) 84%, transparent);
+  }
+  #sidePanelApp #articleNavigationTree .workspace-section-analysis-toggle:is(:checked,:indeterminate)::after {
+    content: "";
+    grid-area: 1 / 1;
+    box-sizing: content-box;
+    width: 7px;
+    height: 4px;
+    border: solid var(--bv-surface, white);
+    border-width: 0 0 1.5px 1.5px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
+  #sidePanelApp #articleNavigationTree .workspace-section-analysis-toggle:indeterminate::after {
+    height: 0;
+    border-width: 0 0 2px;
+    transform: none;
+  }
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-toggle:hover:not(:disabled) {
+  color: var(--br-ink);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+#sidePanelApp #articleNavigationTree .workspace-pdf-semantic-paragraph-summary {
+  display: grid;
+  grid-template-columns: 24px minmax(0,1fr) auto;
+  align-items: center;
+  margin: 1px 0 2px 25px;
+  padding: 3px 7px 3px 0;
+  gap: 3px;
+  color: var(--br-secondary);
+  font: 450 12.5px/19px var(--catalog-font);
+  border-radius: 6px;
+}
+#sidePanelApp #articleNavigationTree .workspace-pdf-semantic-paragraph-summary::before { justify-self: center; }
+#sidePanelApp #articleNavigationTree .workspace-pdf-semantic-paragraph-summary .workspace-tree-count { color: inherit; padding: 0; }
+#sidePanelApp #articleNavigationTree .workspace-paragraph-list {
+  margin: 1px 2px 7px 24px;
+  padding: 0 0 0 6px;
+  border-inline-start: 1px solid var(--br-rule);
+  gap: 1px;
+}
+#sidePanelApp #articleNavigationTree :is(.workspace-paragraph-jump, .workspace-pdf-semantic-paragraph):not(.is-error) {
+  font: 400 13px/1.5 var(--catalog-font);
+  padding: 4px 6px;
+  color: var(--br-secondary);
+  border-radius: 6px;
+}
+#sidePanelApp #articleNavigationTree .workspace-paragraph-marker {
+  margin-top: 1px;
+  padding: 0 4px;
+  background: var(--br-soft);
+  color: var(--br-ink);
+  border-radius: 4px;
+  font: 550 11px/18px var(--catalog-font);
+}
+#sidePanelApp #articleNavigationTree :is(.workspace-pdf-semantic-paragraph-summary, .workspace-paragraph-jump):hover {
+  color: var(--br-ink);
+  background: var(--br-hover);
+}
+
+/* A separate ink for translated lines keeps both languages at reading size. */
+#sidePanelApp #articleNavigationTree {
+  --outline-translation: #1b507d;
+  --outline-answer: #373c44;
+}
+@media (prefers-color-scheme: dark) {
+  #sidePanelApp #articleNavigationTree {
+    --outline-translation: #aed6ff;
+    --outline-answer: #d5d9e1;
+  }
+}
+@media (forced-colors: active) {
+  #sidePanelApp #articleNavigationTree {
+    --outline-translation: LinkText;
+    --outline-answer: CanvasText;
+  }
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-title-translation {
+  color: var(--outline-translation);
+  font-size: max(14px, .96em);
+  line-height: 1.52;
+  font-weight: 500;
+  margin-top: 2px;
+  text-wrap: pretty;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump:has(.workspace-tree-title-translation) {
+  padding-block-end: 8px;
+}
+
+body[data-ui-surface="sidebar"] .outline-level-menu {
+  width: max-content;
+  max-width: min(220px, 90vw);
+  padding: 4px;
+  border-radius: 11px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 10%);
+}
+body[data-ui-surface="sidebar"] .outline-level-menu button {
+  padding: 7px 12px;
+  border-radius: 7px;
+  font: 450 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+body[data-ui-surface="sidebar"] .outline-level-menu button:last-child {
+  margin-top: 4px;
+  box-shadow: 0 -1px var(--bv-line,#dedee2);
+}
+
+/* Indent answer headings without a vertical line through wrapped questions.
+   Only the disabled analysis inputs on conversation rows yield their space. */
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part]) {
+  --title-size: 14px;
+  --title-line: 21px;
+  --title-weight: 400;
+  grid-template-columns: 24px minmax(0, 1fr);
+  min-height: 30px;
+  padding: 0 6px 0 0;
+  position: relative;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part]) > .workspace-section-analysis-toggle:disabled {
+  display: none;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node:has(> summary > .conversation-question) {
+  padding-block: 6px 9px;
+  margin-inline: 5px;
+  position: relative;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node:has(> summary > .conversation-question) + .workspace-tree-node {
+  border-top: 1px solid var(--br-rule);
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> .conversation-question) {
+  --title-line: 22px;
+  grid-template-columns: 24px minmax(0,1fr);
+  padding-right: 0;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> .conversation-question) .workspace-tree-toggle {
+  grid-area: 1 / 1;
+  margin-top: 5px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump.conversation-question {
+  grid-area: 1 / 2;
+  position: relative;
+  width: 100%;
+  padding: 5px 4px 6px 33px;
+  text-align: left;
+  color: var(--br-ink);
+  background: transparent;
+  border-radius: 7px;
+  box-shadow: none;
+  font: 580 15px/22px var(--catalog-font);
+  text-wrap: pretty;
+  white-space: normal;
+}
+#sidePanelApp #articleNavigationTree .conversation-question .workspace-tree-title-primary { color: inherit; }
+#sidePanelApp #articleNavigationTree .conversation-question::before {
+  content: attr(data-turn);
+  position: absolute;
+  left: 0;
+  top: 5px;
+  min-width: 24px;
+  font: 600 12px/22px var(--catalog-font);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--outline-translation);
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node .workspace-tree-node:has(> summary > [data-conversation-part]) {
+  margin-inline-start: 15px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-node .workspace-tree-node[data-tree-depth="1"]:has(> summary > [data-conversation-part]) {
+  margin-inline-start: 6px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump[data-outline-level][data-conversation-part]:not(.conversation-question) {
+  color: var(--outline-answer);
+  font-size: 14px;
+  line-height: 21px;
+  padding-block: 4px;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part]) > .workspace-tree-toggle:disabled {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: none;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part]) .workspace-tree-toggle:disabled::before {
+  content: "";
+  position: relative;
+  left: 4px;
+  width: 4px;
+  height: 4px;
+  border: none;
+  background: var(--br-secondary);
+  border-radius: 50%;
+  transform: none;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> .conversation-question) .workspace-tree-toggle:disabled { visibility: hidden; }
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part="excerpt"]) .workspace-tree-toggle:disabled::before {
+  width: 8px;
+  height: 6px;
+  left: 3px;
+  border: solid var(--br-secondary);
+  border-width: 0 0 1.5px 1.5px;
+  border-radius: 0 0 0 4px;
+  transform: translateY(-2px);
+  background: transparent;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part][aria-current="location"]) {
+  background: color-mix(in srgb, var(--outline-translation) 9%, transparent);
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-conversation-part][aria-current="location"])::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 0;
+  height: 16px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--outline-translation);
+  pointer-events: none;
+}
+/* A collapsed thread reads as a brief index. Reopening exposes the original question. */
+#sidePanelApp #articleNavigationTree details:not([open])[data-leaf="false"] > summary .conversation-question .workspace-tree-title-primary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> .conversation-question[aria-current="location"])::before {
+  left: -3px;
+}
+
+/* Figure badges retain their drag, inspect, analyze and selection feedback. */
+#sidePanelApp #figureWorkspace {
+  padding: 6px calc(var(--br-pad) - 5px) 8px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card + .workspace-figure-card {
+  border-top: 1px solid var(--br-rule);
+  border-radius: 0;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card.is-selected {
+  box-shadow: none;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card > .workspace-figure-summary,
+#sidePanelApp #figureWorkspace .workspace-figure-panel-card > summary {
+  display: grid;
+  grid-template-columns: 12px auto minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: start;
+  color: var(--br-ink);
+  padding: 9px 5px;
+  border-radius: 8px;
+  margin: 2px 0;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card > .workspace-figure-summary:hover,
+#sidePanelApp #figureWorkspace .workspace-figure-panel-card > summary:hover { background: var(--br-hover); }
+#sidePanelApp #figureWorkspace .workspace-figure-card.is-selected > .workspace-figure-summary {
+  background: color-mix(in srgb, var(--br-ink) 5%, var(--br-soft));
+  outline: 1px solid color-mix(in srgb, var(--br-ink) 45%, transparent);
+  outline-offset: -1px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-summary-heading {
+  font: 600 13px/20px var(--catalog-font);
+  font-variant-numeric: tabular-nums;
+  justify-content: center;
+  min-width: 54px;
+  max-width: 24vw;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 5px 7px;
+  text-align: center;
+  border-radius: 7px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card:not(.is-supplemental) .workspace-figure-summary-heading:is(:not([data-figure-gesture]), [data-figure-gesture="idle"]),
+#sidePanelApp #figureWorkspace .workspace-panel-id:not([data-evidence-group]) {
+  color: var(--br-ink);
+  background: var(--br-soft);
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card:is([open], .is-selected):not(.is-supplemental) > summary .workspace-figure-summary-heading:is(:not([data-figure-gesture]), [data-figure-gesture="idle"]) {
+  background: var(--br-ink);
+  color: var(--bv-surface, white);
+}
+#sidePanelApp #figureWorkspace :is(.workspace-figure-summary-conclusion,.workspace-panel-description) {
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  text-wrap: balance;
+  font: 500 14px/1.55 var(--catalog-font);
+  color: var(--br-ink);
+  overflow-wrap: anywhere;
+}
+#sidePanelApp #figureWorkspace :is(.workspace-figure-summary-state,.workspace-figure-edition) {
+  grid-column: 3;
+  min-width: 0;
+  margin: 0;
+  font: 450 12px/1.5 var(--catalog-font);
+  color: var(--br-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-overview {
+  margin: 0 5px 5px;
+  background: transparent;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-overview-summary {
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 7px 5px 10px;
+  background: var(--br-soft);
+  color: var(--br-ink);
+}
+#sidePanelApp #figureWorkspace .workspace-figure-overview-title {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-manual-action {
+  font-weight: 500;
+  border: 0;
+  color: var(--br-ink);
+  background: var(--bv-surface, white);
+  padding: 4px 9px;
+  min-height: 28px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-overview-body { padding: 6px 2px; gap: 0; }
+#sidePanelApp #figureWorkspace .workspace-figure-overview .workspace-figure-view-field {
+  grid-template-columns: minmax(68px, 19%) minmax(0,1fr);
+  align-items: baseline;
+  gap: 6px;
+  padding-block: 6px;
+  font-size: 13.5px;
+  text-wrap: pretty;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-view-field-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--br-secondary);
+  overflow-wrap: anywhere;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-edit-target {
+  border-radius: 4px;
+  color: var(--br-ink);
+}
+#sidePanelApp #figureWorkspace .workspace-figure-edit-target:hover { background: var(--br-hover); }
+#sidePanelApp #figureWorkspace .workspace-figure-empty-value {
+  padding: 1px 0;
+  color: var(--br-secondary);
+  background: transparent;
+  font-size: 12.5px;
+  border: 0;
+  border-radius: 0;
+  text-decoration: underline dotted var(--br-rule);
+  text-underline-offset: 3px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-panel-card:not([data-evidence-group]) {
+  margin-inline: 5px;
+  padding: 1px 0;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-panel-card > summary {
+  padding-block: 4px;
+  column-gap: 8px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-panel-card > summary.has-panel-image-action { padding-inline-end: 31px; }
+#sidePanelApp #figureWorkspace .workspace-panel-image-action { top: 7px; }
+#sidePanelApp #figureWorkspace .workspace-panel-id {
+  max-width: 25vw;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+#sidePanelApp #figureWorkspace .workspace-panel-fields-table {
+  margin: 4px 0 12px;
+  border: 0;
+}
+#sidePanelApp #figureWorkspace .workspace-panel-fields-table :is(th,td) {
+  border: 0;
+  padding: 7px 6px;
+  background: transparent;
+  border-bottom: 1px solid var(--br-rule);
+}
+#sidePanelApp #figureWorkspace .workspace-panel-fields-table th {
+  color: var(--br-secondary);
+  font-weight: 550;
+}

@@ -419,7 +419,8 @@ test('content script supports safe manual editing, unified overlap feedback, and
   assert.match(manualSection, /range\.intersectsNode/);
   assert.match(manualSection, /isContentEditable/);
   assert.match(manualSection, /sci-manual-unresolved-note/);
-  assert.match(manualSection, /visibleNote\.textContent\s*=.*location\.protocol\) \? annotation\.note : '含私密备注'/);
+  assert.match(manualSection, /visibleNote\.textContent\s*=\s*annotation\.note/);
+  assert.doesNotMatch(script, /含私密备注/);
 });
 
 test('manual preparation reuses a connected document and isolates a fresh SPA extraction', () => {

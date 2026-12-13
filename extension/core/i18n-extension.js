@@ -102,6 +102,12 @@ PubMed 入库	Added to PubMed
 未提供标题	No title provided
 标为未读	Mark unread
 标为已读	Mark read
+已读删除	Mark read and remove
+从当前雷达版本移除，不影响已加入的课题待读或文献总库	Remove from this radar revision only. Project reading lists and library entries are preserved.
+已从当前雷达版本删除。	Removed from this radar revision.
+指向标题或摘要，按 Alt / Option 查看中文对照	Hover over a title or abstract and press Alt / Option to translate
+按 Alt / Option 显示或隐藏中文对照	Press Alt / Option to show or hide the translation
+加入课题待读	Add to a project reading list
 操作失败，请重试。	Action failed. Please retry.
 修改检索式或回溯范围后，会建立新的基线版本；旧文献记录保留在历史版本中。	Changing the query or lookback creates a new baseline version. Earlier paper records remain in the version history.
 追踪任务已保存。	Tracking task saved.

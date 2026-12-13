@@ -9,6 +9,38 @@ const content = fs.readFileSync(require.resolve('../extension/content.js'), 'utf
 const popup = fs.readFileSync(require.resolve('../extension/popup.js'), 'utf8');
 const batch = new vm.Script(functionSource(content, 'analyzeFiguresWithLLM'));
 
+test('single-Figure admission re-reads a changed workspace receipt while retaining the same paper', async () => {
+  const document = {}, roots = [{ownerDocument: document, isConnected: true}];
+  const data = {structureSequence: 2, manualPreparedSequence: 2, workspaceLifecycle: 1,
+    contentDocumentIdentity: 'tab-document', navigationIdentity: 'article-url', documentId: 'paper',
+    documentHash: 'body', workspaceId: 'workspace', workspaceGeneration: 1, workspaceContentHash: 'old',
+    sourceOwnerIdentity: 'publisher'};
+  const env = vm.createContext({
+    document, SciLLM: {}, activeNativePdfStructure: () => false, activeLibraryHtmlDocument: () => false,
+    activeFigureSourceLease: () => null, coherentArticleSourceForFigure: {data, roots},
+    articleStructureChangeSequence: 2, manualPreparedContentSequence: 2, articleWorkspaceLifecycleGeneration: 1,
+    contentDocumentIdentity: 'tab-document', contentNavigationIdentity: () => 'article-url',
+    currentManualDocument: {documentId: 'paper', record: {documentHash: 'body'}},
+    currentArticleWorkspace: {workspaceId: 'workspace', workspaceGeneration: 1, contentHash: 'saved'},
+    captureFigureSourceOwnerIdentity: () => 'publisher'
+  });
+  const reads = [];
+  env.readArticleWorkspaceSnapshot = async options => {
+    reads.push(options.forceRefresh);
+    env.coherentArticleSourceForFigure = {data: {...data, workspaceContentHash: 'saved'}, roots};
+  };
+  vm.runInContext(['isCurrentFigureSourceOwner','prepareFigureSourceAdmission','installFigureSourceLease']
+    .map(name => functionSource(content, name)).join('\n'), env);
+  assert.throws(() => env.installFigureSourceLease({}), {code: 'FIGURE_SOURCE_ADMISSION_UNSTABLE'});
+  await env.prepareFigureSourceAdmission();
+  await env.prepareFigureSourceAdmission();
+  assert.deepEqual(reads, [false]);
+  roots[0].isConnected = false;
+  await env.prepareFigureSourceAdmission();
+  assert.deepEqual(reads, [false, true]);
+  assert.throws(() => env.installFigureSourceLease({}), {code: 'FIGURE_SOURCE_ADMISSION_UNSTABLE'});
+});
+
 function firstRead(changePage) {
   const events = [];
   const stop = new Error('reached the source lease');

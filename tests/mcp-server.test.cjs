@@ -815,3 +815,63 @@ test('extension ID derivation matches Chrome extension ID mapping', () => {
   const key = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+B4vL4I4bJQVURPfrGIV4YjSJ5h0NQBP3NY72ZyN26DX0ffpmTMlRpc1DKaNj21pjN46/Ig1MYu2b3ReoBdQKgzrKMDPACu1GoOOnF37ei79fJXPCovCaMRBXQrEYgsaYCf6RmTlkU98qQQjV6o211akZO0l7Ba4OrNQzUzULFP+AF88rl45cpjRtVFgsM6/duDnnQVWWCaKv1nLtvJvNRfO2AsydO0354f/iI3Ikirpx61xxWP0y/6uElWsqGI6Sm135IG8E+ahF4juNciziGmX+cgRDz2QN+KAdxL2GVewdmTU5AHC2/r9N5kf5JQkvYKb+5Ar0nLQBb31/ChmEQIDAQAB';
   assert.match(extensionIdFromKey(key), /^[a-p]{32}$/u);
 });
+
+test('a legacy browser cannot displace the paper workflow or mislabel its receipts and cancellations',async()=>{
+  const hub=new BridgeHub({token:TOKEN,toolTimeoutMs:1000,pollWaitMs:1200});
+  const modern={...META,clientId:'paper-browser',extensionVersion:'1.0.3.61'};
+  const old={...META,clientId:'other-browser',extensionVersion:'1.0.3.55'};
+  try {
+    const paper=hub.poll(modern),legacy=hub.poll(old);
+    const oldControl=hub.controlPoll(old),newControl=hub.controlPoll(modern);
+    const first=hub.call('mechanism.read_context',{}, {mcpRequestId:'read-doc'});
+    const work=await paper;
+    assert.equal(work.bridge.id,modern.clientId);
+    assert.equal(work.type,'call');
+    assert.equal(hub.cancel('read-doc').sent,true);
+    assert.equal((await newControl).targetRequestId,work.requestId);
+    hub.result(work.requestId,{success:true,result:{revision:1}});
+    await first;
+    const pending=hub.call('mechanism.preview_plan',{}, {mcpRequestId:'review-doc'});
+    assert.equal(hub.status().queued,1);
+    const preview=await hub.poll(modern);
+    assert.equal(preview.bridge.id,modern.clientId);
+    assert.equal(preview.name,'mechanism.preview_plan');
+    hub.result(preview.requestId,{success:true,result:{preview:true}});
+    assert.deepEqual(await pending,{preview:true});
+    const other=hub.call('read_context',{},{mcpRequestId:'other'});
+    const legacyJob=await legacy;
+    assert.equal(legacyJob.bridge.id,old.clientId);
+    hub.cancel('other');
+    assert.equal((await oldControl).targetRequestId,legacyJob.requestId);
+    hub.result(legacyJob.requestId,{success:true,result:{}});
+    await other;
+  } finally {hub.close();}
+});
+
+test('single legacy extensions retain their existing document tools',async()=>{
+  const hub=new BridgeHub({token:TOKEN,toolTimeoutMs:1000});
+  try{
+    const legacy=hub.poll(META);
+    const pending=hub.call('mechanism.read_context',{});
+    const request=await legacy;
+    assert.equal(request.bridge.id,META.clientId);
+    hub.result(request.requestId,{success:true,result:{revision:5}});
+    assert.equal((await pending).revision,5);
+  } finally {hub.close();}
+});
+
+test('a disconnected poll cannot consume a document request after browser reload',async()=>{
+  const hub=new BridgeHub({token:TOKEN,toolTimeoutMs:800});
+  const meta={...META,extensionVersion:'1.0.3.61'}, controller=new AbortController();
+  try{
+    const stale=hub.poll(meta,controller.signal);
+    controller.abort();
+    assert.equal((await stale).type,'closed');
+    const call=hub.call('mechanism.read_context',{});
+    assert.equal(hub.status().activeRequestId,null);
+    assert.equal(hub.status().queued,1);
+    const job=await hub.poll(meta);
+    hub.result(job.requestId,{success:true,result:{revision:6}});
+    assert.equal((await call).revision,6);
+  }finally{hub.close();}
+});

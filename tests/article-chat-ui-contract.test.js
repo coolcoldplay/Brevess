@@ -647,7 +647,7 @@ test('explicit offline saves refresh resource closure even when canonical articl
   assert.match(source, /collectFaithfulSnapshotResources/);
   assert.match(source, /reused:\s*false/);
   assert.match(source, /persistWorkspaceAssetCheckpoint\([\s\S]*OFFLINE_ARTICLE_SNAPSHOT_PATH/);
-  assert.match(source, /requireDirectoryPersistence:\s*true/);
+  assert.match(source, /requireDirectoryPersistence:\s*captured\.requireDirectoryPersistence === true/);
   assert.doesNotMatch(source, /force:\s*true/);
 });
 

@@ -964,3 +964,27 @@ test('creates a bound local-file picker when the publisher exposes no supplement
   assert.equal(binding.materialId, 'manual-supplement');
   assert.equal(binding.sourceUrl, '');
 });
+
+test('Nature figure citations declare only the PDF linked by their local attachment heading', () => {
+  const baseURI = 'https://www.nature.com/articles/example';
+  const link = (href, textContent, action) => ({
+    href, textContent,
+    getAttribute: name => ({href, 'data-track-action': action})[name],
+    previousSibling: {textContent: 'The claim (Supplementary Fig. '},
+    closest: () => null
+  });
+  const pdf = link('https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-020-15119-w/MediaObjects/41467_2020_15119_MOESM1_ESM.pdf',
+    'Supplementary Information (download PDF )');
+  const ref = (href, text) => link(href, text, 'supplementary material anchor');
+  const foreign = ref('https://other.example/article#MOESM1', '6');
+  const table = ref('#MOESM1', '5');
+  table.previousSibling.textContent = 'Supplementary Table ';
+  const anchors = [ref('#MOESM1', '1a, b'), ref(baseURI + '#MOESM1', '2'), table, foreign, pdf];
+  const document = {baseURI, querySelectorAll: selector => selector.startsWith('a[href]') ? anchors : [],
+    getElementById: id => id === 'MOESM1' ? {querySelectorAll: () => [pdf]} : null};
+  const material = discoverSupplementalMaterials(document).find(m => m.url === pdf.href);
+  assert.deepEqual(material.declaredFigureLabels, ['Figure S1', 'Figure S2']);
+  assert.equal(supplementalFigureAssetPath(material.materialId).split('/').pop(), material.materialId + '.json');
+  document.getElementById = () => ({querySelectorAll: () => [pdf, pdf]});
+  assert.deepEqual(discoverSupplementalMaterials(document).find(m => m.url === pdf.href).declaredFigureLabels, []);
+});

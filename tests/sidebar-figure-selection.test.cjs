@@ -5,12 +5,37 @@ const vm = require('node:vm');
 const { functionSource } = require('./helpers/r28-full07-source');
 const source = fs.readFileSync(require.resolve('../extension/popup.js'), 'utf8');
 
+test('lower-left preview resize keeps the top-right corner fixed and rolls back a cancelled drag', () => {
+  const script = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
+  const bind = vm.runInNewContext('(' + functionSource(script.replace(/^ +function /gm, 'function '),
+    'bindPreviewResize') + ')', { clearTimeout });
+  const rect = {right:550, top:40, width:300, height:250};
+  const card = {ownerDocument:{defaultView:{innerHeight:700}}, getBoundingClientRect:() => rect, matches:() => true};
+  const grip = {setPointerCapture() {}, hasPointerCapture:() => false};
+  const original = {x:250, y:40};
+  const surface = {el:selector => selector === 'aside' ? card : grip, position:original, root:{}};
+  const saved = [];
+  bind(surface, () => {}, size => saved.push([size.width, size.height]), () => {});
+  const events = {button:0, isPrimary:true, pointerId:1, clientX:250, clientY:290, preventDefault() {}};
+  grip.onpointerdown(events);
+  grip.onpointermove({...events, clientX:210, clientY:320});
+  assert.deepEqual([surface.position.x, surface.position.y, surface.size.width, surface.size.height], [210,40,340,280]);
+  grip.onpointercancel({...events, type:'pointercancel'});
+  assert.equal(surface.position, original);
+  assert.equal(surface.size, undefined);
+  assert.equal(saved.length, 0);
+  grip.onkeydown({...events, key:'ArrowLeft'});
+  assert.deepEqual(saved, [[316,250]]);
+  assert.equal(surface.position.x + surface.size.width, rect.right);
+});
+
 test('Escape dismisses the foreground figure UI and preserves the pinned translator underneath', () => {
   const script = fs.readFileSync(require.resolve('../extension/content.js'), 'utf8');
   const surface = fs.readFileSync(require.resolve('../extension/core/article-figure-surface.js'), 'utf8');
   let closed = 0;
-  const ctx = vm.createContext({gallery:{open:true}, preview:null,
-    hidePreview() {ctx.preview = null;}, closeManualTransientUi() {closed++;}});
+  const ctx = vm.createContext({gallery:{open:true}, previews:new Map(), preview:null,
+    highlighter:{hideTooltip(){}}, cancelPdfPick(){}, clearReadingQuote(){}, articleChatReadingSelection:null,
+    hidePreview(token) {ctx.previews.delete(token);ctx.preview = null;}, closeManualTransientUi() {closed++;}});
   ctx.BrevessArticleFigures = {handleEscape:vm.runInContext('(' +
     functionSource(surface.replace(/^ +function /gm, 'function '), 'handleEscape') + ')', ctx)};
   const keydown = vm.runInContext('(' + functionSource(script, 'handleManualKeyDown') + ')', ctx);
@@ -20,6 +45,7 @@ test('Escape dismisses the foreground figure UI and preserves the pinned transla
   assert.equal(event.prevented, undefined);
   ctx.gallery.open = false;
   ctx.preview = {};
+  ctx.previews.set('current',ctx.preview);
   keydown(event);
   assert.equal(ctx.preview, null);
   assert.equal(event.prevented, true);
@@ -159,7 +185,8 @@ test('batch request keeps the selected IDs captured before an async input-mode d
   const selection = new Set(['figure-1', 'figure-3']);
   const context = { tabId: 3, key: 'paper', url: 'https://example.org/article' };
   const h = load(['runFigureAnalysis'], {
-    window: new EventTarget(), chrome: { runtime: {} }, figureSelectedIds: selection,
+    window: new EventTarget(), chrome: { runtime: {} }, figureSelectedIds: selection, activePanelTabContext:context,
+    waitForAnalysisPreparationResume: async () => {},
     currentWorkspaceSnapshot: { documentHash: 'paper-hash', figures: { figures: [1, 2, 3, 4].map(n => ({ figureId: 'figure-' + n })) } },
     sidebarBatchIntents: new Map(), sidebarBatchKey: () => 'figures', capturePanelContext: () => context,
     queryPanelTargetTab: async () => ({ id: 3 }), figureTaskGeneration: 1,
@@ -170,6 +197,7 @@ test('batch request keeps the selected IDs captured before an async input-mode d
       return 'caption_context';
     },
     figureAnalysisState: {}, updateFigureButton() {}, showStatus: message => statuses.push(message),
+    refreshFigureAnalysisProgress: async () => null,
     waitForFigureSourceResume: async () => {}, startFigureProgressPolling() {}, stopFigureProgressPolling() {},
     observeStoppedFigureNativeRequest: async () => {}, acceptSidebarRuntimeTask() {},
     refreshArticleWorkspace: async () => {}, persistCurrentArticleArchive: async () => ({ saved: { saved: true } }),
@@ -209,4 +237,14 @@ test('source-title fallback preserves human names, deliberate blanks and existin
   assert.equal(h.figureSummaryPresentation(null, figure, { displayName: { humanReviewed: true, value: '' } }).state, 'cleared');
   assert.equal(h.figureSummaryPresentation({ coreConclusion: '微胶质细胞清除 α-synuclein' }, figure).text, '微胶质细胞清除 α-synuclein');
   assert.equal(h.figureSummaryPresentation(null, figure).text, 'Original figure title');
+});
+
+test('a completed Chinese conclusion replaces a publisher heading and a panel-only placeholder', () => {
+  const h = titleHarness();
+  const figure = { figureTitle: 'Optical response curves', figureTitleSource: 'heading' };
+  const result = { coreConclusion: '这是模型结论' };
+  assert.equal(h.figureSummaryPresentation(result, figure).text, result.coreConclusion);
+  assert.equal(h.figureSummaryPresentation(result, { figureTitleSource: 'panel-legend' }, {overview: []}).text, result.coreConclusion);
+  assert.equal(h.figureSummaryPresentation({figureTitleZh: '光响应曲线'}, figure).text, '光响应曲线');
+  assert.equal(h.figureSummaryPresentation(result, figure, {displayName: {value: '我的命名', humanReviewed: true}}).text, '我的命名');
 });

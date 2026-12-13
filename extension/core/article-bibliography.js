@@ -83,12 +83,19 @@
    * are deliberately unsupported. `title` is reserved for future verified
    * ownership support; its presence never authorizes a related-paper guess.
    */
+  function authorNames(value) {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.slice(0, 200).filter(name => typeof name === 'string' &&
+      name.length <= 256 && !UNSAFE_TEXT.test(name)).map(name => name.normalize('NFC').trim()).filter(Boolean))];
+  }
+
   function extractArticleBibliography(documentRef, options = {}) {
+    const authors = [];
     const canonicalUrl = verifiedUrl(options?.canonicalUrl);
     const fields = { journal: [], publicationDate: [] };
     const reasons = { journal: '', publicationDate: '' };
     const finish = () => ({
-      schemaVersion: 1, canonicalUrl,
+      schemaVersion: 1, canonicalUrl, ...(authors.length ? { authors: authorNames(authors) } : {}),
       journal: deriveField('journal', fields.journal, reasons.journal),
       publicationDate: deriveField('publicationDate', fields.publicationDate, reasons.publicationDate)
     });
@@ -110,6 +117,11 @@
           if (typeof key === 'string' && key.length <= 64) keys.add(key.trim().toLowerCase());
         }
         for (const key of keys) {
+          if (['citation_author','dc.creator','dc.creator.personalname'].includes(key)) {
+            const name = node?.getAttribute?.('content');
+            if (authorNames([name]).length && authors.length < 200) authors.push(name);
+            continue;
+          }
           const field = JOURNAL_KEYS.has(key) ? 'journal' : DATE_KEYS.has(key) ? 'publicationDate' : '';
           if (!field) continue;
           if (fields[field].length >= MAX_EVIDENCE) { reasons[field] = 'bounds'; continue; }
@@ -124,6 +136,7 @@
       }
     } catch (_) {
       // A partial DOM read cannot prove that a later conflicting value is absent.
+      authors.length = 0;
       reasons.journal = reasons.publicationDate = 'invalid';
     }
     return finish();
@@ -161,7 +174,8 @@
       const journal = normalizeField(input.journal, 'journal');
       const publicationDate = normalizeField(input.publicationDate, 'publicationDate');
       if (!journal || !publicationDate) return null;
-      return { schemaVersion: 1, workspaceId, canonicalUrl, journal, publicationDate };
+      const authors = authorNames(input.authors);
+      return { schemaVersion: 1, workspaceId, canonicalUrl, journal, publicationDate, ...(authors.length ? { authors } : {}) };
     } catch (_) { return null; }
   }
 

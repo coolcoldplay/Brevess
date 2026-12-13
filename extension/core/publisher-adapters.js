@@ -3,7 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
-  const PUBLISHER_ADAPTER_VERSION = '3';
+  const PUBLISHER_ADAPTER_VERSION = '5';
 
   const COMMON = Object.freeze({
     articleRootSelectors: [
@@ -24,7 +24,7 @@
       '.section-title', '.section__title', '.article-section-title'
     ],
     paragraphSelectors: [
-      'p', 'li', '[role="paragraph"]'
+      'p', 'li', '[role="paragraph"]', '[role="list"] > [role="listitem"]'
     ],
     excludedSelectors: [
       'nav', 'aside', 'footer', 'form', 'figure', '[hidden]', '[aria-hidden="true"]',
@@ -43,6 +43,7 @@
     const result = {
       id: input.id,
       family: input.family,
+      pathPattern: input.pathPattern,
       hostPatterns: Object.freeze([...(input.hostPatterns || [])]),
       specificArticleRootSelectors: Object.freeze(list(
         input.specificArticleRootSelectors || input.articleRootSelectors
@@ -87,6 +88,52 @@
   });
 
   const PUBLISHER_ADAPTERS = Object.freeze([
+    createAdapter({
+      id: 'bio-protocol', family: 'bio-protocol', hostPatterns: [/^(?:(?:www|en)\.)?bio-protocol\.org$/],
+      pathPattern: /^\/(?:[a-z]{2}\/)?bpdetail\/?$/i,
+      articleRootSelectors: ['.nav_tag:has(.protocol_body)', '.protocol_body'],
+      headingSelectors: ['.nav_tag p.pptt[id]'], excludedSelectors: ['.right_box','.link_box','.submit','.ql-editor'],
+      stabilitySelectors: ['h1.protocol_title','.protocol_body']
+    }),
+    createAdapter({
+      id: 'protocols-io', family: 'protocols-io', hostPatterns: [/^(?:www\.)?protocols\.io$/],
+      pathPattern: /^\/view\/[a-z0-9-]+(?:\/v\d+)?\/?$/i,
+      articleRootSelectors: ['#content-section > div:has(> header) > div:has(h1)', '#content-section'],
+      stabilitySelectors: ['#content-section h1','#abstract-test']
+    }),
+    createAdapter({
+      id: 'copernicus-publications', family: 'copernicus',
+      hostPatterns: [/(^|\.)copernicus\.org$/],
+      articleRootSelectors: ['#page_content_container .article'],
+      headingSelectors: ['.sec > .h1[id]', '.sec > .h2[id]', '.sec > .h3[id]', '.sec > .h4[id]'],
+      excludedSelectors: ['.mobile-citation', '.download-and-links', '.tab-navigation',
+        '.article .fig .downloads', '.article .table-wrap .downloads',
+        '.article > #article-dates', '.article > #citation-footer'],
+      stabilitySelectors: ['#page_content_container .article .sec']
+    }),
+    createAdapter({
+      id: 'peerj', family: 'peerj',
+      hostPatterns: [/(^|\.)peerj\.com$/],
+      articleRootSelectors: ['#article-main-container > article'],
+      excludedSelectors: ['.article-sidebar', '.item-action-buttons'],
+      stabilitySelectors: ['#article-item-main-sections']
+    }),
+    createAdapter({
+      id: 'iopscience', family: 'iop',
+      hostPatterns: [/(^|\.)iopscience\.iop\.org$/],
+      articleRootSelectors: ['[itemprop="articleBody"].wd-jnl-art-full-text'],
+      excludedSelectors: ['.zoom-tools', '.print-hide.btn-multi-block'],
+      stabilitySelectors: ['.wd-jnl-art-full-text .header-anchor']
+    }),
+    createAdapter({
+      id: 'ivyspring', family: 'ivyspring',
+      hostPatterns: [/(^|\.)thno\.org$/],
+      articleRootSelectors: ['#sub_container2:has(h1.articlegroup)'],
+      excludedSelectors: ['.divboxright', '.ivytablediv', '[id^="ivyciteID"]',
+        '#sub_container2 > h1.title', '#sub_container2 > #coraddress', '#sub_container2 > #coraddress + p',
+        '#sub_container2 > #other_styles', '#sub_container2 > #other_styles ~ *'],
+      stabilitySelectors: ['#sub_container2 h1.articlegroup']
+    }),
     createAdapter({
       id: 'elsevier-sciencedirect', family: 'elsevier',
       hostPatterns: [
@@ -150,6 +197,8 @@
       paragraphSelectors: ['.c-article-section__content p'],
       excludedSelectors: [
         '.c-article-header', '.c-article-author-list', '.c-article-metrics',
+        '.c-article-references__links', '.c-article-references__download',
+        '.c-article-authors-search__text',
         '#rightslink-section,#article-info-section,#article-comments-section,#researcher-profile-container',
         '.c-article-access', '.c-article-related', '[data-test*="access" i]',
         '[data-test*="related" i]', '[data-test*="recommend" i]',
@@ -192,7 +241,8 @@
       outlineRootSelectors: ['#artText .nav', '.article-toc'],
       headingSelectors: ['.title', '.heading'],
       paragraphSelectors: ['#artText p'],
-      excludedSelectors: ['figshare-widget', '.figshare-loader'],
+      excludedSelectors: ['figshare-widget', '.figshare-loader', '#artText .articleinfo',
+        '#artText .figure-inline-download', '#artText ol.references .reflinks'],
       stabilitySelectors: ['#artText']
     }),
     createAdapter({
@@ -204,16 +254,24 @@
       outlineRootSelectors: ['.JournalFullText__toc', '.article-toc'],
       headingSelectors: ['.JournalFullText h2', '.JournalFullText h3'],
       paragraphSelectors: ['.JournalFullText p'],
+      excludedSelectors: ['.ArticleContent > .Summary:has(> h2.acc-hidden)',
+        '.References__links', '.References__label', '.ArticleTable__header'],
       stabilitySelectors: ['.JournalFullText']
     }),
     createAdapter({
       id: 'mdpi', family: 'mdpi',
       hostPatterns: [/(^|\.)mdpi\.com$/],
-      articleRootSelectors: ['article.bright', '#html-body', '.article-content'],
+      articleRootSelectors: ['#article-contents', 'article.bright', '#html-body', '.article-content'],
       outlineRootSelectors: ['.art-toc', '.html-toc'],
       headingSelectors: ['.html-h2', '.html-h3', '.html-h4'],
-      paragraphSelectors: ['.html-p', '.art-text p'],
-      stabilitySelectors: ['article.bright', '#html-body', '.article-content']
+      paragraphSelectors: ['.html-p', '.art-text p', '.html-table-wrap:has(> .html-table_wrap_discription)'],
+      // The media tab repeats body figures/tables after References, with
+      // additional hidden popups. Keep the inline originals and their IDs.
+      excludedSelectors: [
+        '#article-contents > section:is(#FiguresandTables,#Figures,#Figure,#Tables,#Table):has(> [id^="media_"])',
+        '.html-fig-wrap[id^="media_"]', '.html-table-wrap[id^="media_"]',
+        '.html-fig_show.mfp-hide', '.html-table_show.mfp-hide', '#html-copyright', '#html-keywords'],
+      stabilitySelectors: ['#article-contents', 'article.bright', '#html-body', '.article-content']
     }),
     createAdapter({
       id: 'acs-publications', family: 'acs',
@@ -274,6 +332,16 @@
       stabilitySelectors: ['.o-article-body']
     }),
     createAdapter({
+      id: 'jci', family: 'jci',
+      hostPatterns: [/(^|\.)jci\.org$/],
+      articleRootSelectors: ['.content_well','.content-wrapper'],
+      excludedSelectors: ['#sidebar-container', '#article-tools-nav',
+        '.article-title ~ h3:has(+ h5 a[href^="/posts/"])',
+        '.article-title ~ h5:has(a[href^="/posts/"])',
+        '.article-title ~ h5:has(a[href^="/posts/"]) ~ div:not(.content_well):has(~ .content_well)'],
+      stabilitySelectors: ['.content_well','.article-title']
+    }),
+    createAdapter({
       id: 'pmc-jats', family: 'pmc-jats',
       hostPatterns: [/(^|\.)pmc\.ncbi\.nlm\.nih\.gov$/],
       articleRootSelectors: ['.jig-ncbiinpagenav', '.article', '#mc'],
@@ -305,8 +373,48 @@
     if (/(?:^|\/)pdf-reader\.html$/i.test(pathname)) return PDF_WORKSPACE_ADAPTER;
     const hostname = String(locationLike?.hostname || '').trim().toLowerCase();
     return PUBLISHER_ADAPTERS.find(item =>
-      item.hostPatterns.some(pattern => pattern.test(hostname))
+      item.hostPatterns.some(pattern => pattern.test(hostname)) && (!item.pathPattern || item.pathPattern.test(pathname))
     ) || GENERIC_ADAPTER;
+  }
+
+  function installPublisherReferenceNavigation(doc) {
+    if (selectPublisherAdapter(doc.location).family !== 'springer-nature') return;
+    const view = doc.defaultView;
+    let returnPoint;
+    function keepReferenceAnchor(event) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target?.closest?.('a[data-test="citation-ref"][href^="#"]');
+      if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+      const id = link.hash.slice(1);
+      const reference = doc.getElementById(id);
+      const companion = doc.getElementById('rc-' + id)?.closest('.c-reading-companion');
+      if (!companion || companion.getClientRects().length || !reference?.getClientRects().length) return;
+      if (doc.documentElement.dataset.sciReaderSingleColumn !== 'true' && !companion.closest('[style*="display: none !important"]')) return;
+      // Keep the native fragment entry. Some chapter pages reset scrolling
+      // to the top and briefly reflow when the reader navigates back.
+      if (link.href !== doc.location.href) returnPoint = {
+        link, from: doc.location.href, to: link.href, top: link.getBoundingClientRect().top,
+        scrollY: view.scrollY, width: view.innerWidth
+      };
+      event.stopPropagation();
+    }
+    function returnToCitation(event) {
+      const point = returnPoint;
+      if (!point || point.to !== event.oldURL || point.from !== event.newURL) return;
+      view.requestAnimationFrame(() => {
+        if (doc.location.href !== point.from || !point.link.isConnected) return;
+        const top = view.innerWidth === point.width ? point.scrollY :
+          view.scrollY + point.link.getBoundingClientRect().top - point.top;
+        if (Math.abs(view.scrollY - top) > 2) view.scrollTo({top, behavior: 'instant'});
+      });
+    }
+    doc.addEventListener('click', keepReferenceAnchor, true);
+    view.addEventListener('hashchange', returnToCitation);
+    doc.addEventListener('brevess:selection-reader-replaced', () => {
+      doc.removeEventListener('click', keepReferenceAnchor, true);
+      view.removeEventListener('hashchange', returnToCitation);
+      returnPoint = null;
+    }, {once: true});
   }
 
   return {
@@ -314,6 +422,7 @@
     PUBLISHER_ADAPTERS,
     PDF_WORKSPACE_ADAPTER,
     GENERIC_ADAPTER,
-    selectPublisherAdapter
+    selectPublisherAdapter,
+    installPublisherReferenceNavigation
   };
 });

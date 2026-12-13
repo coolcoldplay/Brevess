@@ -1,0 +1,486 @@
+/* Highlight settings and source list share a single vertical scroll area.
+   Scope all rules to this workspace so editor dialogs keep their own controls. */
+#sidePanelApp .workspace-main > #workspace-highlights {
+  padding: 0 var(--br-pad) 14px;
+  color: var(--br-ink);
+  overflow-wrap: anywhere;
+}
+#workspace-highlights :is(h3, #fineCategoryDetails > summary, #semanticHighlightControls > summary) {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--br-ink);
+}
+#workspace-highlights #highlightControls,
+#workspace-highlights #highlightControls .section {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#highlightControls .analysis-engine-section .r21-highlight-mode-row { display: block; }
+#highlightControls #confidenceControl {
+  border: 0;
+  background: var(--br-soft);
+  border-radius: 10px;
+  margin-block: 12px;
+  padding: 10px 12px;
+  color: var(--br-ink);
+}
+#highlightControls .confidence-hint { color: var(--br-secondary); text-wrap: balance; }
+
+/* Native radio controls stay in the tab order. */
+#workspace-highlights #highlightControls #spanModeSection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--br-rule);
+}
+#spanModeSection .mode-selector {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 2px;
+  padding: 3px;
+  flex: 1 1 178px;
+  min-width: 0;
+  max-width: 280px;
+  margin-inline-start: auto;
+  border-radius: 9px;
+  background: var(--br-soft);
+}
+#spanModeSection .mode-selector label {
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--br-secondary);
+  padding: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  min-height: 26px;
+  border-radius: 6px;
+  text-align: center;
+  transition: none;
+}
+#spanModeSection .mode-selector label:hover { color: var(--br-ink); }
+#spanModeSection .mode-selector label:has(input:checked) {
+  color: var(--br-ink);
+  background: var(--bv-surface,white);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0 0 .5px rgb(0 0 0 / 5%);
+}
+#spanModeSection .mode-selector input[type=radio] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+#spanModeSection .mode-selector input[type=radio] + span { color: inherit; }
+
+/* Preset actions are siblings of the disclosure and still work when folded. */
+#workspace-highlights #highlightControls .fine-category-section {
+  position: relative;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--br-rule);
+}
+#highlightControls .category-section-heading {
+  position: absolute;
+  inset: 10px 0 auto auto;
+  gap: 2px;
+}
+#fineCategoryDetails > summary,
+#semanticHighlightControls > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  list-style: none;
+  cursor: pointer;
+  min-height: 32px;
+  padding: 0;
+}
+#workspace-highlights #fineCategoryDetails > summary { margin-inline-end: 70px; }
+#fineCategoryDetails > summary::before,
+#semanticHighlightControls > summary::before,
+#moreCategories::after,
+#highlightDistribution summary.workspace-distribution-cell::after {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--br-secondary);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  margin: 0 2px;
+}
+#workspace-highlights :is(#fineCategoryDetails, #semanticHighlightControls)[open] > summary::before,
+#highlightDistribution [open] > summary.workspace-distribution-cell::after {
+  transform: translateY(-1px) rotate(135deg);
+}
+#fineCategoryDetails #totalMatchCount {
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  color: var(--br-secondary);
+  background: transparent;
+  margin: 0;
+  padding: 0;
+}
+#highlightControls :is(.category-rule-button, #restoreViewPreset, #editReadingScenarios) {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  color: var(--br-secondary);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  outline: none;
+}
+#highlightControls .category-rule-button:not([data-brevess-action-icon]) { width: auto; max-width: 70px; }
+#highlightControls :is(.category-rule-button, #restoreViewPreset, #editReadingScenarios):hover {
+  background: var(--br-hover);
+  color: var(--br-ink);
+}
+#highlightControls #editReadingScenarios svg { width: 16px; height: 16px; }
+/* The shared action-icon renderer sets 18px with !important. */
+#highlightControls :is(.category-rule-button, #restoreViewPreset)[data-brevess-action-icon]::after {
+  width: 16px !important;
+  height: 16px !important;
+}
+#highlightControls :is(.category-group-guidance, .manual-annotation-summary, #articleSemanticHighlightHelp) {
+  color: var(--br-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+#highlightControls .category-group-guidance { margin: 2px 0 7px; font-size: 11.5px; }
+
+#highlightControls :is(#categoriesContainer, #moreCategoryGroups, .more-category-group) {
+  max-height: none;
+  overflow: visible;
+  gap: 0;
+  border: 0;
+  background: transparent;
+}
+#highlightControls .category-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px 10px minmax(0,1fr) auto;
+  gap: 9px;
+  padding: 3px 0;
+  min-height: 39px;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  transition: none;
+}
+#highlightControls .category-item + .category-item::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 52px;
+  border-top: 1px solid var(--br-rule);
+}
+#highlightControls .category-item:hover {
+  background: var(--br-soft);
+  transform: none;
+}
+#highlightControls .category-item input[type=checkbox] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--br-ink);
+  border-radius: 6px;
+}
+#highlightControls .category-item input[type=checkbox]::before {
+  content: "";
+  grid-area: 1/1;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--br-secondary);
+}
+#highlightControls .category-item input[type=checkbox]:checked::before {
+  background: currentColor;
+  border-color: currentColor;
+}
+#highlightControls .category-item input[type=checkbox]:checked::after {
+  content: "";
+  grid-area: 1/1;
+  width: 7px;
+  height: 4px;
+  box-sizing: content-box;
+  transform: translateY(-1px) rotate(-45deg);
+  border: solid var(--bv-surface,white);
+  border-width: 0 0 1.5px 1.5px;
+}
+#highlightControls .category-color,
+#highlightDistribution .workspace-distribution-cell::before {
+  width: 10px;
+  height: 10px;
+  margin: 0;
+  border-radius: 50%;
+  border: 0;
+  box-shadow: inset 0 0 0 .5px rgb(0 0 0 / 12%);
+}
+#highlightControls .category-info {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1px 12px;
+  padding-block: 3px;
+}
+#highlightControls .category-name {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--br-ink);
+}
+#highlightControls :is(.category-count, .match-count) {
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--br-secondary);
+}
+#highlightControls .match-count {
+  margin-inline-start: auto;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--br-ink);
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+}
+#highlightControls #moreCategories {
+  min-height: 32px;
+  margin: 6px 0 0;
+  padding: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--br-soft);
+  color: var(--br-ink);
+  border: 0;
+  border-radius: 8px;
+}
+#moreCategories::after { transform: translateY(-1px) rotate(135deg); }
+#moreCategories[aria-expanded=true]::after { transform: translateY(1px) rotate(-45deg); }
+#highlightControls #moreCategoriesPanel {
+  border: 0;
+  padding: 0;
+}
+#highlightControls #moreCategoriesPanel #categorySearch {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 -2px 0 2px var(--bv-surface,white);
+  border-color: var(--br-rule);
+  font-size: 12px;
+}
+#highlightControls #moreCategoryGroups :is(button,input) { scroll-margin-top: 40px; }
+#moreCategoryGroups h4 {
+  color: var(--br-secondary);
+  font-size: 12px;
+  margin: 9px 0 2px;
+}
+#workspace-highlights #highlightControls .action-panel { padding: 13px 0; }
+#highlightControls .annotation-data-row {
+  grid-template-columns: minmax(0,1fr);
+  padding: 0;
+  gap: 8px;
+  border: 0;
+}
+#highlightControls .annotation-data-row > div:first-child {
+  display: flex;
+  gap: 3px 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+#highlightControls .clear-actions {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 8px;
+}
+#highlightControls :is(.clear-actions, .article-chat-highlight-row) .btn {
+  min-height: 32px;
+  white-space: normal;
+  padding: 5px;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--br-ink);
+  background: transparent;
+  border: 1px solid var(--br-rule);
+  border-radius: 8px;
+}
+#highlightControls .clear-actions .btn-danger-outline:not(:disabled) { color: var(--bv-red,#ab3931); }
+#highlightControls #semanticHighlightControls {
+  margin: 0;
+  padding: 7px 0;
+  background: transparent;
+  border-top: 1px solid var(--br-rule);
+  border-bottom: 1px solid var(--br-rule);
+}
+#highlightControls #semanticHighlightControls > summary .ph { display: none; }
+#highlightControls #semanticHighlightControls > summary { min-height: 32px; padding: 0; }
+#highlightControls :is(#categorySearch, textarea, select) {
+  border: 1px solid var(--br-rule);
+  border-radius: 7px;
+  color: var(--br-ink);
+  background: var(--bv-surface,white);
+  font-size: 12px;
+  min-height: 32px;
+}
+#workspace-highlights :is(button, input, summary, select, textarea):focus-visible,
+#highlightControls .category-rule-button:focus-visible,
+#spanModeSection .mode-selector label:has(input:focus-visible) {
+  outline: 2px solid var(--br-ink);
+  outline-offset: 1px;
+}
+
+/* Source toggles are independent, unlike the single-choice scope control. */
+#sidePanelApp #workspace-highlights #highlightDistribution {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+}
+#highlightDistribution .workspace-distribution-legend {
+  display: flex;
+  align-items: center;
+  margin: 0 0 0 auto;
+  gap: 4px;
+}
+#highlightDistribution .workspace-distribution-legend-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 0;
+  min-height: 28px;
+  background: var(--br-soft);
+  color: var(--br-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  border-radius: 7px;
+  text-decoration: none;
+  opacity: 1;
+  filter: none;
+}
+#highlightDistribution .workspace-distribution-legend-item[aria-pressed=false] {
+  box-shadow: inset 0 0 0 1px var(--br-rule);
+  color: var(--br-secondary);
+  background: transparent;
+}
+#highlightDistribution .workspace-distribution-legend-item::before {
+  content: "";
+  width: 7px;
+  height: 4px;
+  box-sizing: content-box;
+  transform: translateY(-1px) rotate(-45deg);
+  border: solid currentColor;
+  border-width: 0 0 1.5px 1.5px;
+}
+#highlightDistribution .workspace-distribution-legend-item[aria-pressed=false]::before {
+  visibility: hidden;
+}
+#highlightDistribution .workspace-distribution-row {
+  width: 100%;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--br-rule);
+}
+#highlightDistribution .workspace-distribution-title {
+  padding: 0;
+  min-height: 24px;
+  color: var(--br-ink);
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#highlightDistribution button.workspace-distribution-title:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#highlightDistribution .workspace-distribution-cells { align-items: flex-start; }
+#highlightDistribution .workspace-distribution-group[open] { width: 100%; }
+#highlightDistribution .workspace-distribution-cell {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  min-width: 0;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--br-ink);
+  background: var(--br-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-align: start;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+#highlightDistribution .workspace-distribution-cell::before {
+  content: "";
+  flex: none;
+  background: var(--workspace-highlight-color);
+}
+#highlightDistribution .workspace-distribution-occurrences {
+  margin-top: 6px;
+  padding: 0 0 0 12px;
+  border: 0;
+  border-left: 2px solid var(--workspace-highlight-color);
+  background: none;
+  min-width: 0;
+}
+#highlightDistribution :is(.workspace-distribution-occurrence,.workspace-web-highlight-entry) {
+  background: transparent;
+  min-height: 30px;
+  padding: 5px 8px;
+  text-align: start;
+  color: var(--br-ink);
+  font-size: 12px;
+  line-height: 1.55;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+#highlightDistribution .workspace-web-highlight-note { color: var(--br-secondary); }
+#highlightDistribution .workspace-web-highlight-entry:disabled {
+  color: var(--br-secondary);
+  cursor: default;
+}
+#highlightControls :is(.btn,#moreCategories):hover:not(:disabled),
+#highlightDistribution :is(.workspace-distribution-occurrence,.workspace-web-highlight-entry,.workspace-distribution-cell,.workspace-distribution-legend-item):hover:not(:disabled) {
+  background: var(--br-hover);
+}
+@media (forced-colors:active) {
+  #highlightControls .category-item input[type=checkbox] { appearance: auto; }
+  #highlightControls .category-item input[type=checkbox]::before,
+  #highlightControls .category-item input[type=checkbox]:checked::after { content: none; }
+  #spanModeSection .mode-selector label:has(input:checked) { outline: 1px solid Highlight; }
+}

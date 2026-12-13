@@ -9510,6 +9510,10 @@ test('Figure checkpoint slot advances partial records to synthesis without regre
   await persist(inventory(partialA, 'operation-A'), {
     figureId: 'figure-1', analysisDepth: 'deep', checkpointEnvelope: partialA
   });
+  // Opening the directory archive reorders object keys, including Panel records.
+  durable.content = JSON.parse(JSON.stringify(durable.content, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value));
   const alteredExact = clone(partialA);
   alteredExact.operationPlan = [
     { figureId: 'figure-1', panelCount: 2 },
@@ -10678,6 +10682,22 @@ test('reader parent replica convergence preserves both identity projections', ()
   assert.equal(result.secondary.sourceTitle, 'parent asset');
   assert.deepEqual(result.primary.pendingStandard, fixture.pending);
   assert.deepEqual(result.secondary.pendingStandard, fixture.pending);
+});
+
+test('supplemental asset replica preserves the edit fingerprint when no source write occurs', async () => {
+  const pair = executableContentFunction('reconcileSupplementalFigureReplicaPair');
+  const reconcile = executableContentFunction('reconcileSupplementalFigureAssetReplicas', {
+    reconcileSupplementalFigureReplicaPair: pair
+  });
+  const { identity } = supplementalReplicaFixture('supp-manual-edit');
+  const source = { panelAnalyses: {}, ...identity, sourcePage: 2 };
+  const fingerprint = JSON.stringify(source);
+  const result = await reconcile({ figures: [source] }, { figures: [structuredClone(source)] });
+  assert.equal(JSON.stringify(result.asset.figures[0]), fingerprint);
+  assert.notEqual(result.asset.figures[0], source);
+  result.asset.figures[0].sourcePage = 3;
+  assert.notEqual(JSON.stringify(result.asset.figures[0]), fingerprint);
+  assert.equal(JSON.stringify(source), fingerprint);
 });
 
 test('supplemental asset replica reconciliation durably converges partials both ways', async () => {

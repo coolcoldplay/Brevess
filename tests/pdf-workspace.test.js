@@ -1747,11 +1747,14 @@ test('supplemental PDF parsing persists rendered Markdown and restorable Figure 
 });
 
 
-test('PDF inferred titles preserve a raised charge and its exact source range across wrapped lines', () => {
+for (const sample of [
+  {element:'Ca',glyph:'2+',top:40,right:146,bottom:51,display:'²⁺'},
+  {element:'CO',glyph:'2',top:52,right:142,bottom:63,display:'₂'}
+]) test('PDF inferred titles preserve ' + sample.element + sample.display + ' and its exact source range', () => {
   const {analyzePdfHeadings} = require('../extension/core/pdf-heading-extractor.js');
   const rows = [
-    ['The effect of Ca', 'TitleBold', 20, 50, 40, 134, 60],
-    ['2+', 'TitleBold', 11, 134, 40, 146, 51],
+    ['The effect of '+sample.element, 'TitleBold', 20, 50, 40, 134, 60],
+    [sample.glyph, 'TitleBold', 11, 134, sample.top, sample.right, sample.bottom],
     ['on the timing of release', 'TitleBold', 20, 50, 64, 210, 84],
     ['Department of Physics and Applied Mathematics', 'Body', 10, 50, 105, 300, 115],
     ['Abstract', 'HeadingBold', 14, 50, 128, 107, 142],
@@ -1766,8 +1769,8 @@ test('PDF inferred titles preserve a raised charge and its exact source range ac
   const page = {pageNumber:1, pageWidth:400, pageHeight:700, text, spans};
   const headings = () => analyzePdfHeadings({documentHash:'a'.repeat(64), pages:[page]}).headings;
   const title = headings().find(heading => heading.normalizedText.startsWith('The effect'));
-  assert.equal(title.displayTitle, 'The effect of Ca²⁺ on the timing of release');
+  assert.equal(title.displayTitle, 'The effect of '+sample.element+sample.display+' on the timing of release');
   assert.equal(text.slice(title.start, title.end), rows.slice(0,3).map(row=>row[0]).join('\n'));
   spans[1].rect = {left:240, top:40, right:252, bottom:51};
-  assert.equal(headings().some(heading => heading.displayTitle?.includes('²⁺')), false);
+  assert.equal(headings().some(heading => heading.displayTitle?.includes(sample.display)), false);
 });

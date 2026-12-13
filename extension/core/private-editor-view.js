@@ -11,7 +11,6 @@
         field.setAttribute('aria-label', m.label || '私密编辑');
         if (field.value !== m.value) field.value = String(m.value || '');
         field.disabled = false;
-        if (window.parent === window) field.focus();
       } else if (m.type === 'focus') field.focus();
       else if (m.type === 'mirror' && field.value !== m.value) field.value = m.value;
       else if (m.type === 'read') connection.postMessage({type:'value',id:m.id,value:field.value,unready:field.disabled});
@@ -20,8 +19,7 @@
     connection.postMessage({type:'bind',key});
   }
   field.addEventListener('input', e => { if(e.isTrusted) port?.postMessage({type:'input',value:field.value}); });
-  if (window.parent === window) bind(location.hash.slice(1));
-  else window.addEventListener('message', e => {
+  if (window.parent !== window) window.addEventListener('message', e => {
     if (e.source === window.parent && e.data?.type === 'BREVESS_PRIVATE_FIELD') bind(e.data.key);
   });
 })();

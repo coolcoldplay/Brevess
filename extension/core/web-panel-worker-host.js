@@ -3,7 +3,7 @@
   let pending = 0, tail = Promise.resolve();
   function run(job) {
     return new Promise((resolve,reject) => {
-      const worker = new Worker(chrome.runtime.getURL('core/web-panel-worker.js'));
+      const worker = new Worker(new URL('core/web-panel-worker.js', document.baseURI));
       const timer = setTimeout(() => finish(new Error('Panel 识别超时，可以重试')), 30000);
       function finish(error,model) {
         clearTimeout(timer); worker.terminate();

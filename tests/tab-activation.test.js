@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   createBackgroundNavigationHarness
-} = require('./helpers/r28-old64-navigation.js');
+} = require('./helpers/tab-messenger-navigation-harness.js');
 
 let activation = {};
 try {
@@ -180,7 +180,7 @@ test('confirmed activation still rejects changed URL or window before injection'
   for (const changed of [{ url: 'https://example.org/other' }, { windowId: 8 }]) {
     const tab = { id: 21, windowId: 7, url: 'https://example.org/article', status: 'complete' };
     const harness = createBackgroundNavigationHarness({ tabs: [tab],
-      onLoadSettings: async () => harness.replaceTab({ ...tab, ...changed }) });
+      onPdfCheck: async () => harness.replaceTab({ ...tab, ...changed }) });
     const response = await harness.emitRuntimeMessage({ type: 'SIDE_PANEL_ACTIVATE_CURRENT_TAB',
       tabId: tab.id, url: tab.url, confirmedNonLiterature: true });
     assert.equal(response.success, false);

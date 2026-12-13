@@ -1,25 +1,13 @@
 const { projectFile } = require('../scripts/project-paths.cjs');
 const test = require('node:test');
-test('quick setup rejects missing consent and directory permission before any provider request', async () => {
-  for (const consent of [false, true]) {
-    const storageArea = createMemoryStorage(consent ? { brevessAiPrivacyAcknowledgementV1: { version: 1, acknowledged: true, updatedAt: 1 } } : {});
-    const router = createBackgroundRouter({ storageArea,
-      directorySync: { async status() { return { permission: 'prompt' }; } },
-      fetchImpl: async () => assert.fail('no network before consent and folder permission') });
-    const result = await router.handle({ type: 'LLM_QUICK_SETUP_SAVE', consentGranted: true });
-    assert.equal(result.success, false);
-    assert.equal(result.error.code, consent ? 'QUICK_SETUP_DIRECTORY_REQUIRED' : 'AI_PRIVACY_ACK_REQUIRED');
-    assert.equal(storageArea.values.sciLlmSettingsV2, undefined);
-  }
-});
-
-test('browser-only quick setup verifies an API without requesting folder access and still requires consent', async () => {
+test('quick setup verifies an API with a revoked folder permission and still requires consent', async () => {
   const storageArea = createMemoryStorage({});
   let probes = 0;
   const router = createBackgroundRouter({ storageArea,
+    directorySync: { async status() { assert.fail('model setup must not require directory access'); } },
     fetchImpl: async () => { probes++; return jsonResponse({ choices: [{ message: {content:'OK'} }] }); }
   });
-  const request = { type:'LLM_QUICK_SETUP_SAVE', storageMode:'browser', consentGranted:true,
+  const request = { type:'LLM_QUICK_SETUP_SAVE', storageMode:'folder', consentGranted:true,
     profile:{ id:'profile_quick_browser', providerId:'openai', config:{apiKey:'fixture-key', model:'fixture-model'} } };
   assert.equal((await router.handle(request)).error.code, 'AI_PRIVACY_ACK_REQUIRED');
   assert.equal(probes, 0);
@@ -75,7 +63,7 @@ test('quick setup failed authentication leaves existing configuration intact', a
   assert.equal(JSON.stringify(storageArea.values), before);
 });
 
-test('quick setup rechecks risk, directory and window ownership after the network wait', async () => {
+test('quick setup rechecks risk and window ownership after the network wait', async () => {
   for (const scenario of ['risk', 'directory', 'window', 'concurrent']) {
     const storageArea = createMemoryStorage({ sciLlmSettingsV2: SciLLM.createDefaultSettings(),
       brevessAiPrivacyAcknowledgementV1: { version: 1, acknowledged: true, updatedAt: 1 } });
@@ -92,6 +80,11 @@ test('quick setup rechecks risk, directory and window ownership after the networ
       profile: { id: 'profile_quick_race', providerId: 'openai', config: { apiKey: 'fixture-key', model: 'fixture-model' } } }, {
       async assertQuickSetupCurrent() { if (scenario === 'window') throw Object.assign(new Error('closed'), { code: 'QUICK_SETUP_OWNER_CLOSED' }); }
     });
+    if (scenario === 'directory') {
+      assert.equal(result.success, true);
+      assert.equal(storageArea.values.sciLlmSettingsV2.globalProfileId, 'profile_quick_race');
+      continue;
+    }
     assert.equal(result.success, false, scenario);
     assert.equal(storageArea.values.sciLlmSettingsV2.consentGranted, false, scenario);
     assert.equal(storageArea.values.sciLlmSettingsV2.globalProfileId, 'profile_default_openai', scenario);
@@ -2336,7 +2329,8 @@ test('fresh settings state lists merged category names and colors without prompt
   const result = await router.handle({ type: 'LLM_GET_SETTINGS' });
 
   assert.equal(result.success, true);
-  assert.equal(result.data.availableCategories.length, 50);
+  const assigned = new Set(result.data.settings.analysisModes.flatMap(mode => mode.categoryIds));
+  assert.equal(result.data.availableCategories.length, assigned.size);
   const limitation = result.data.availableCategories
     .find(category => category.categoryId === 'limitation');
   assert.equal(limitation.name, '适用边界');
@@ -2346,7 +2340,7 @@ test('fresh settings state lists merged category names and colors without prompt
   assert.doesNotMatch(JSON.stringify(result.data.availableCategories), /sk-rail-secret|apiKey/);
   assert.deepEqual(
     result.data.availableCategories.map(category => category.categoryId),
-    Object.keys(globalThis.SciLLM.createAdaptiveCategoryCatalog())
+    Object.keys(globalThis.SciLLM.createUnifiedCategoryCatalog()).filter(id => assigned.has(id))
   );
 });
 
@@ -8149,7 +8143,10 @@ test('autofills a bounded literature-note template and reuses the local result c
   const cacheIdentity = first.data.operationReceipt.cacheIdentity;
   assert.equal(cacheIdentity.cacheKey, `literature-note:${globalThis.SciLLM.stableHash({
     // New generation must not reuse the old field-only citation cache.
-    version: 5, inlineSourceContract: 'paragraph-inline-v1', backgroundGuidance: '1', documentHash: cacheIdentity.documentHash, evidence: cacheIdentity.evidenceSignature,
+    version: 6, inlineSourceContract: 'paragraph-inline-v1',
+    scientificScopeGuidance: globalThis.SciLLM.LITERATURE_NOTE_SCIENTIFIC_SCOPE_GUIDANCE_VERSION,
+    findingsReviewVersion: require('../extension/core/literature-note-findings-review.js').LITERATURE_NOTE_FINDINGS_REVIEW_VERSION,
+    backgroundGuidance: '1', documentHash: cacheIdentity.documentHash, evidence: cacheIdentity.evidenceSignature,
     template: cacheIdentity.templateSignature, profile: cacheIdentity.profileSignature,
     outputLanguage: cacheIdentity.outputLanguage
   })}`);
@@ -8159,7 +8156,7 @@ test('autofills a bounded literature-note template and reuses the local result c
   assert.equal(Object.isFrozen(first.data.evidenceReceipt), true);
   assert.equal(Object.isFrozen(first.data.evidenceReceipt.records), true);
   assert.deepEqual(first.data.evidenceReceipt.records, [{
-    paragraphId: 'intro-1', sourceIdentity: 'intro:1', textHash: 'h1'
+    paragraphId: 'intro-1', documentHash: message.document.documentHash, sourceIdentity: 'intro:1', textHash: 'h1'
   }]);
   assert.equal(second.success, true);
   assert.equal(second.data.cacheHit, true);
@@ -8409,6 +8406,65 @@ test('repairs a typed literature-note response once and retains a valid field wi
   const cacheKey = repaired.data.operationReceipt.cacheIdentity.cacheKey;
   assert.equal((await cacheStore.getMany([cacheKey])).has(cacheKey), false, 'partial result must not become a complete cache');
   assert.equal(providerCalls, 2, 'only the initial request and one repair are allowed');
+});
+
+test('separately recovers two note fields after a grouped schema repair also fails', async () => {
+  const calls = [];
+  const router = createBackgroundRouter({storageArea: createMemoryStorage(), fetchImpl: async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const ids = request.text.format.schema.properties.values.required;
+    calls.push(ids);
+    if (ids.length > 1) return jsonResponse({output_text: '{}'});
+    const id = ids[0];
+    return jsonResponse({output_text: JSON.stringify({
+      values: {[id]: 'Grounded.'}, statuses: {[id]: 'supported'}, sources: {[id]: ['result-1']}
+    })});
+  }});
+  await configureOpenAIRouter(router);
+  const fields = [{id: 'finding', label: 'Finding'}, {id: 'question', label: 'Question'}];
+  const result = await router.handle({
+    type: 'LLM_AUTOFILL_LITERATURE_NOTE', operationId: 'literature-note-separate-recovery',
+    template: {id: 'typed_note', name: 'Typed note', studyFamily: 'basic_research', fields},
+    document: {documentHash: 'a'.repeat(64), paragraphs: [{
+      paragraphId: 'result-1', sourceIdentity: 'results:1', sourceKey: 'result-1',
+      textHash: 'h1', sectionKind: 'results', sectionTitle: 'Results', text: 'The results support the finding.'
+    }]}
+  });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.deepEqual(calls, [['finding','question'], ['finding','question'], ['finding'], ['question']]);
+  assert.deepEqual({...result.data.statuses}, {finding: 'supported', question: 'supported'});
+});
+
+test('repairs repeated invalid review citations using numbered original excerpts', async () => {
+  const schemas = [];
+  const paragraphId = 'p-0123456789abcdef';
+  const router = createBackgroundRouter({storageArea: createMemoryStorage(), fetchImpl: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    schemas.push(body.text.format.name);
+    if (body.text.format.name === 'literature_note_points') {
+      const { passages } = JSON.parse(body.input);
+      assert.equal(passages[0].excerpts[0][0], 1);
+      return jsonResponse({output_text: JSON.stringify({points: [{text: '比较组采用相同的随访期限。', ref: 1}]})});
+    }
+    return jsonResponse({output_text: JSON.stringify({
+      values: {picos: '比较组采用相同的随访期限。'}, statuses: {picos: 'supported'},
+      sources: {picos: ['p-ffffffffffffffff']}
+    })});
+  }});
+  await configureOpenAIRouter(router);
+  const result = await router.handle({
+    type: 'LLM_AUTOFILL_LITERATURE_NOTE', operationId: 'literature-note-numbered-source-recovery',
+    template: {id: 'systematic_review', name: 'Review', studyFamily: 'systematic_review', fields: [{id: 'picos', label: 'PICOS'}]},
+    document: {documentHash: 'a'.repeat(64), sourceKind: 'html-canonical', paragraphs: [{
+      paragraphId, sourceKey: paragraphId, sectionKind: 'abstract', sectionTitle: 'Abstract',
+      text: 'The control group had the same follow-up duration.'
+    }]}
+  });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.equal(schemas.length, 3);
+  assert.equal(schemas.at(-1), 'literature_note_points');
+  assert.deepEqual(result.data.sources.picos, [paragraphId]);
+  assert.equal(result.data.statuses.picos, 'supported');
 });
 
 test('caches compact-retry literature notes under the immutable original evidence identity', async () => {
@@ -14435,6 +14491,57 @@ test('expands a truncated whole-Figure output budget before using structural deg
   assert.equal(progress.some(item => item.phase === 'figure_compact_fallback'), false);
 });
 
+for (const depth of ['standard','deep']) for (const persistent of [false, true]) test('synthesis-only retry from acknowledged Panels in ' + depth + ', persistent failure ' + persistent, async () => {
+  const phases = [], checkpoints = [], requests = [];
+  const labels = [...'ABCDEFGHIJKLMNOP'];
+  const owner = {...figureCheckpointContext(phases, checkpoints), trustedExtensionSender:true,
+    senderExtensionId:'extension-id',senderTabId:84,senderFrameId:0,senderDocumentId:'84848484-8484-4484-8484-848484848484'};
+  const router = createConfirmedFigureRouter({storageArea:createMemoryStorage(),sessionStorageArea:createMemoryStorage(),
+    runtimeExtensionId:'extension-id',sleepImpl:async()=>{},
+    fetchImpl:async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const input = openAIInputPayload(body);
+      const retried = phases.some(p => p.phase === 'figure_overview_retry');
+      requests.push({pass:input.pass, retried, layout:input.response_layout, panels:input.panel_evidence?.map(p => p.panel),
+        hasImage:body.input?.[0]?.content?.some?.(part=>part.type==='input_image')});
+      if (input.pass === 'figure_synthesis' && (persistent || !retried)) {
+        return jsonResponse({output_text:'{}'});
+      }
+      if (input.response_layout === 'group_form') {
+        const { panel_groups, argument_chain, ...overview } = figurePassOutput(input);
+        overview.groups = labels.map(panel => ({
+          group_goal_zh: '观察表型', group_conclusion_zh: '处理改变表型', upstream_context_zh: '',
+          criterion: 'experiment', rationale_zh: '本组测定同一指标', differences_zh: '',
+          established_zh: argument_chain[0].established_zh, handoff_zh: argument_chain[0].handoff_zh,
+          evidence_level: argument_chain[0].evidence_level
+        }));
+        overview.panel_assignments = Object.fromEntries(labels.map((label, i) => [label, {
+          group: i + 1, source_field: 'design', design_zh: '检测同一指标', timing_zh: '', endpoint_zh: '表型'
+        }]));
+        return jsonResponse({output_text:JSON.stringify(overview)});
+      }
+      return jsonResponse({output_text:JSON.stringify(figurePassOutput(input))});
+    }});
+  await configureOpenAIRouter(router);
+  const reply = await router.handle(figureMessage([{...figureInput(1),panelHints:labels}], {
+    analysisDepth:depth,operationScope:'figure',workspaceLifecycle:84,operationId:'figure-saved-panels-overview-test',
+    figureOperationPlan:[{figureId:'figure-1',panelCount:labels.length}],
+    figureRequestReceipt:'figure-request-overview-only-123456789',providerAttemptsConsumed:0,forceRefresh:true}),owner);
+  assert.equal(phases.filter(p=>p.phase==='figure_overview_retry').length,1,JSON.stringify({error:reply.error,calls:requests.map(r=>r.pass),phases:phases.map(p=>p.phase)}));
+  assert.ok(checkpoints.some(c=>c.figureResult.panels.length===labels.length));
+  const later = requests.filter(r=>r.retried);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(r=>r.pass==='figure_synthesis' && !r.hasImage));
+  assert.deepEqual(later[0].panels,labels);
+  assert.equal(later[0].layout,'group_form');
+  if (!persistent) assert.equal(later.length,1);
+  assert.equal(reply.success,!persistent);
+  if (persistent) {
+    assert.equal(reply.error.figureOverviewRetried,true);
+    assert.equal(reply.error.savedPanelCount,labels.length);
+  } else assert.deepEqual(reply.data.figureResults[0].panels.map(p=>p.panel),labels);
+});
+
 test('actual content CAS accepts recovered Panels followed by synthesis and final delivery metadata', async () => {
   for (const [panelCount, depth] of [[2, 'standard'], [26, 'standard'], [6, 'deep']]) {
   const storageArea = createMemoryStorage();
@@ -15459,6 +15566,8 @@ test('Panel heading preferences are normalized before persistence and stay crede
         evidenceType: false,
         purpose: true,
         experimentalMethods: 'yes',
+        phenotypeName: true, design: true, localInference: true, note: true,
+        contribution: true, methodSource: true, observationSource: true, inputBasis: true,
         comparison: true,
         unsupported: true
       },
@@ -15473,7 +15582,9 @@ test('Panel heading preferences are normalized before persistence and stay crede
     experimentalMethods: true,
     statisticalMethods: true,
     comparison: true,
-    directObservation: false
+    directObservation: false,
+    phenotypeName: true, design: true, localInference: true, note: true,
+    contribution: true, methodSource: true, observationSource: true, inputBasis: true
   });
   assert.doesNotMatch(JSON.stringify(response), /must-not-be-persisted-or-returned/);
   assert.equal(Object.hasOwn(storageArea.values.sciLlmSettingsV2, 'apiKey'), false);
@@ -16005,6 +16116,30 @@ test('closed-tab supplemental draft maps eight create-only conflicts to one safe
   assert.doesNotMatch(JSON.stringify(response), /raw conflict details/);
   assert.equal(putCalls, 8);
   assert.equal(providerCalls, 0);
+});
+
+test('outline UI state acknowledges a durable mirror queue without waiting for the folder', async () => {
+  const store = createArticleWorkspaceStoreDouble();
+  const workspace = await store.ensureWorkspace(await globalThis.SciLLM.createArticleWorkspaceIdentity({
+    canonicalUrl:'https://journal.example/outline', title:'Outline with saved notes'
+  }));
+  const path = 'ui/state.json', deferred = [], content = {sidePanel:{outlineTitleTranslations:[['html','r','Results','结果']]}};
+  const directorySync = createDirectorySyncDouble({
+    readWorkspaceAsset: async () => ({found:true, value:{data:content}})
+  });
+  directorySync.deferWorkspaceAsset = async (owner, name) => deferred.push([owner.workspaceId,name]);
+  const router = createBackgroundRouter({storageArea:createMemoryStorage(),directorySync,articleWorkspaceStore:store});
+  const message = {type:'ARTICLE_WORKSPACE_SAVE_ASSET',workspaceId:workspace.workspaceId,
+    workspaceGeneration:1,relativePath:path,content};
+  const result = await router.handle(message);
+  assert.equal(result.data?.saved,true);
+  assert.equal(result.data.queued,true);
+  assert.equal(result.data.directoryPersisted,false);
+  assert.deepEqual(deferred,[[workspace.workspaceId,path]]);
+  assert.equal(directorySync.workspaceAssets.length,0);
+  const verified = await router.handle({...message,requireDirectoryPersistence:true});
+  assert.equal(verified.data.directoryPersisted,true);
+  assert.equal(directorySync.workspaceAssets.length,1);
 });
 
 test('Figure catalog seed returns its local commit before an optional directory mirror', async () => {
@@ -21171,6 +21306,60 @@ test('abbreviation enrichment routes requested fields and accepts uncertainty wi
   assert.equal(invalid.success, false); assert.equal(requests.length, 1);
 });
 
+test('keeps same-spelling abbreviations separate and repairs only the missing meaning or definition', async () => {
+  const calls = [];
+  const router = createBackgroundRouter({ storageArea: createMemoryStorage(), fetchImpl: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const { terms } = JSON.parse(body.input);
+    assert.equal(terms.length, 1);
+    const term = terms[0];
+    const required = body.text.format.schema.properties.translations.items.required;
+    const needsName = required.includes('meaning_zh');
+    calls.push([term.full_name, needsName]);
+    const area = term.full_name === 'surface area';
+    assert.equal(term.source_sentence, area ? 'SA describes the surface.' : 'SA describes the signal.');
+    return jsonResponse({ output_text: JSON.stringify({ translations: [{
+      abbreviation: 'SA',
+      ...(needsName ? { meaning_zh: area ? '表面积' : '信号振幅' } : {}),
+      definition_zh: area ? (needsName ? '' : '物体表面的总面积。') : '信号离开基线的幅度。'
+    }] }) });
+  } });
+  await configureOpenAIRouter(router);
+  const result = await router.handle({
+    type: 'LLM_TRANSLATE_ABBREVIATIONS', fields: ['meaningZh', 'definitionZh'],
+    entries: [
+      { abbreviation: 'SA', fullName: 'surface area', context: 'SA describes the surface.' },
+      { abbreviation: 'SA', fullName: 'signal amplitude', context: 'SA describes the signal.' }
+    ]
+  });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.deepEqual(calls, [['surface area', true], ['surface area', false], ['signal amplitude', true]]);
+  assert.deepEqual(result.data.translations.map(t => [t.fullName, t.meaningZh, t.definitionZh]), [
+    ['surface area', '表面积', '物体表面的总面积。'], ['signal amplitude', '信号振幅', '信号离开基线的幅度。']
+  ]);
+});
+
+test('matches literature-note templates to study design and preserves the current template on uncertainty', async () => {
+  const choices = ['clear', 'uncertain'];
+  const router = createBackgroundRouter({ storageArea: createMemoryStorage(), fetchImpl: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const input = JSON.parse(body.input);
+    assert.equal(input.currentId, 'basic_research');
+    assert.equal(input.title, 'Review of study results');
+    assert.ok(input.templates.some(t => t.id === 'systematic_review'));
+    return jsonResponse({output_text: JSON.stringify({templateId: 'systematic_review', confidence: choices.shift()})});
+  } });
+  await configureOpenAIRouter(router);
+  const message = {type: 'LLM_SELECT_LITERATURE_NOTE_TEMPLATE', currentId: 'basic_research', evidence: {title: 'Review of study results'}};
+  assert.equal((await router.handle(message)).success, false);
+  for (const expected of ['systematic_review', 'basic_research']) {
+    const response = await router.handle(message, {noteTemplateUi: true});
+    assert.equal(response.success, true, JSON.stringify(response.error));
+    assert.equal(response.data.templateId, expected);
+  }
+  assert.equal(choices.length, 0);
+});
+
 test('abbreviation summary capability fails safely before any provider request', async () => {
   const originalCreateProviderAdapter = globalThis.SciLLM.createProviderAdapter;
   globalThis.SciLLM.createProviderAdapter = input => {
@@ -23325,4 +23514,177 @@ test('SPA annotation preparation and restore reject navigation during asynchrono
     ...owner, readTrustedFrameUrl: async () => { throw Object.assign(Error('CANCELLED'), { code: 'CANCELLED' }); }
   });
   assert.equal(unverified.success, false); assert.equal(writes, 0);
+});
+
+function readerExtractionPreferences(count = 2) {
+  return {
+    overview: {selected:['coreConclusion'],custom:[{label:'研究对象',instruction:'只列本文明确说明的对象'}]},
+    panel: {selected:['directObservation'],custom:Array.from({length:count},
+      (_,i) => ({label:'记录'+(i+1), instruction:'简要列出，有缺失请留空'}))}
+  };
+}
+
+function extractionFixture(input) {
+  const output = input.pass === 'missing_panel_recovery'
+    ? figureRecoveryOutput(input, input.requested_panel_labels)
+    : input.panel ? panelInterpretationOutput(input) : figurePassOutput(input);
+  function fill(scope, record) {
+    const projection = input.reader_fields?.[scope];
+    if (!projection) return;
+    for (const key of projection.omit) delete record[key];
+    // Missing, non-string and long values are confined to the corresponding optional field.
+    projection.extra.forEach(({key},index) => {
+      if (index === 0) record[key] = record.panel ? '观测 ' + record.panel : '研究对象甲';
+      if (index === 1) record[key] = {not:'a string'};
+      if (index === 2) record[key] = '长'.repeat(700);
+    });
+  }
+  fill('overview',output);
+  for (const panel of output.panels || []) fill('panel',panel);
+  if (output.panel_interpretation) fill('panel',output.panel_interpretation);
+  return jsonResponse({output_text:JSON.stringify(output)});
+}
+
+test('reader extraction projects selected fields into one request and isolates optional errors and settings changes', async () => {
+  const bodies = [];
+  const router = createConfirmedFigureRouter({storageArea:createMemoryStorage(), sessionStorageArea:createMemoryStorage(), sleepImpl:async()=>{},
+    fetchImpl:async (_,options) => {
+      const body = JSON.parse(options.body);
+      bodies.push(body);
+      return extractionFixture(openAIInputPayload(body));
+    }});
+  await configureOpenAIRouter(router);
+  const profile = readerExtractionPreferences(6);
+  const update = () => router.handle({type:'LLM_UPDATE_PREFERENCES',preferences:{figureExtraction:profile}});
+  assert.equal((await update()).success,true);
+  const figure = {...figureInput(1),panelHints:['A','B']};
+  const read = () => router.handle(figureMessage([figure],{analysisDepth:'standard'}),figureCheckpointContext());
+  const first = await read();
+  assert.equal(first.success,true, JSON.stringify(first.error));
+  assert.equal(bodies.length,1);
+  const schema = bodies[0].text.format.schema.properties;
+  assert.ok(schema.reader_field_1_zh);
+  assert.ok(schema.panels.items.properties.reader_field_6_zh);
+  assert.equal(schema.panels.items.properties.comparison_zh,undefined);
+  const value = first.data.figureResults[0];
+  assert.equal(value.extraction.custom[0].value,'研究对象甲');
+  assert.equal(value.panels[1].extraction.custom[0].value,'观测 B');
+  assert.equal(value.panels[0].extraction.custom[1].value,'');
+  assert.equal(value.panels[0].extraction.custom[2].value.length,600);
+  assert.equal(value.panels[0].extraction.custom[3].value,'');
+  const again = await read();
+  assert.equal(again.success,true,JSON.stringify(again.error));
+  assert.deepEqual(again.data.figureResults[0].panels[0].extraction,value.panels[0].extraction);
+  assert.equal(bodies.length,1);
+  profile.panel.custom[0].instruction = '仅记录图中标明的数据';
+  await update();
+  assert.equal((await read()).success,true);
+  assert.equal(bodies.length,2);
+});
+
+test('reader extraction preserves per-panel values across an interrupted Figure and a new worker', async () => {
+  const storageArea = createMemoryStorage(), sessionStorageArea = createMemoryStorage(), checkpoints = [], sent = [];
+  const create = () => createConfirmedFigureRouter({
+    storageArea, sessionStorageArea, runtimeExtensionId:'extension-id',sleepImpl:async()=>{},
+    fetchImpl: async (_,options) => {
+      const input = openAIInputPayload(JSON.parse(options.body));
+      sent.push(input);
+      if(sent.length === 2) return jsonResponse({},400);
+      return extractionFixture(input);
+    }
+  });
+  const router = create();
+  await configureOpenAIRouter(router);
+  await router.handle({type:'LLM_UPDATE_PREFERENCES',preferences:{figureExtraction:readerExtractionPreferences(6)}});
+  const panels = Array.from('ABCDEFGHIJKLMN');
+  const figure = {...figureInput(1),panelHints:panels};
+  const owner = { ...figureCheckpointContext([],checkpoints),trustedExtensionSender:true,
+    senderExtensionId:'extension-id',senderTabId:86,senderFrameId:0,
+    senderDocumentId:'86868686-8686-4686-8686-868686868686' };
+  const base = {analysisDepth:'standard',operationScope:'figure',workspaceLifecycle:86,
+    operationId:'figure-reader-extraction-resume-operation',
+    figureOperationPlan:[{figureId:figure.figureId,panelCount:panels.length}]};
+  const first = await router.handle(figureMessage([figure],{...base,
+    figureRequestReceipt:'figure-request-reader-extraction-first-12345678'}),owner);
+  assert.equal(first.error?.code,'PROVIDER_REJECTED',JSON.stringify(first.error));
+  const saved = checkpoints.at(-1);
+  assert.equal(saved.figureResult.panels.length,4);
+  assert.equal(saved.figureResult.panels[0].extraction.custom[0].value,'观测 A');
+  const resumed = await create().handle(figureMessage([figure],{...base,
+    figureRequestReceipt:'figure-request-reader-extraction-resume-12345678',
+    figureResumeCheckpoint:structuredClone(saved.checkpointEnvelope)}),owner);
+  assert.equal(resumed.success,true,JSON.stringify(resumed.error));
+  assert.deepEqual(sent.slice(2).flatMap(i=>i.requested_panel_labels||[]),panels.slice(saved.figureResult.panels.length));
+  assert.deepEqual(resumed.data.figureResults[0].panels.map(p=>p.extraction.custom[0].value),panels.map(p=>'观测 '+p));
+  assert.equal(resumed.data.figureResults[0].extraction.custom[0].value,'研究对象甲');
+});
+
+test('reader extraction on one Panel scopes the schema, retains cached values and validates identity', async () => {
+  const inputs=[];
+  const router=createConfirmedFigureRouter({storageArea:createMemoryStorage(),sessionStorageArea:createMemoryStorage(),
+    sleepImpl:async()=>{},fetchImpl:async(_,options)=>{
+      const input=openAIInputPayload(JSON.parse(options.body));
+      inputs.push(input);
+      return extractionFixture(input);
+    }});
+  await configureOpenAIRouter(router);
+  await router.handle({type:'LLM_UPDATE_PREFERENCES',preferences:{figureExtraction:readerExtractionPreferences()}});
+  const request = {type:'LLM_ANALYZE_FIGURE_PANEL', documentHash:'8'.repeat(64),
+    document:{title:'Panel extraction'},figure:{...figureInput(8),panelHints:['A'],imageVariants:[panelImageVariant(1200)]},
+    panel:{panel:'A'}};
+  for(let attempt=0;attempt<2;attempt++) {
+    const response=await router.handle(request);
+    assert.equal(response.success,true,JSON.stringify(response.error));
+    assert.equal(response.data.panelAnalysis.extraction.custom[0].value,'观测 A');
+    assert.equal(inputs[0].reader_fields.overview,undefined);
+  }
+  assert.equal(inputs.length,1);
+});
+
+test('reader pins are atomic, persist beyond six, and do not switch a template or modify history', async () => {
+  const storageArea = createMemoryStorage();
+  const router = createBackgroundRouter({storageArea});
+  const read = async target => (await target.handle({type:'LLM_GET_SETTINGS'})).data.settings;
+  const before = await read(router);
+  const ids = before.literatureNoteTemplates.map(t => t.id).slice(0,8);
+  assert.equal(ids.length,8);
+  const set = (id,pinned) => router.handle({type:'LLM_UPDATE_PREFERENCES',noteTemplatePin:{id,pinned}});
+  assert.ok((await Promise.all(ids.map(id => set(id,true)))).every(r => r.success));
+  await set(ids[1],true);
+  const reopened = await read(createBackgroundRouter({storageArea}));
+  assert.deepEqual(reopened.pinnedNoteTemplateIds,ids);
+  assert.deepEqual(reopened.recentNoteTemplateIds,before.recentNoteTemplateIds);
+  assert.equal(reopened.lastLiteratureNoteTemplateId,before.lastLiteratureNoteTemplateId);
+  assert.equal((await set('__researcher_auto__',true)).success,false);
+  assert.equal((await set('invalid_pin',true)).success,false);
+  assert.equal((await set(ids[0],false)).success,true);
+  assert.deepEqual((await read(router)).pinnedNoteTemplateIds,ids.slice(1));
+  const trimmed = await router.handle({type:'LLM_UPDATE_PREFERENCES',preferences:{
+    literatureNoteTemplates:before.literatureNoteTemplates.filter(t=>t.id!==ids[1])}});
+  assert.deepEqual(trimmed.data.settings.pinnedNoteTemplateIds,ids.slice(2));
+});
+
+test('reader identity changes prompts and note suggestions without touching reading scenarios or their categories', async () => {
+  const storageArea = createMemoryStorage({brevessAiPrivacyAcknowledgementV1:{version:1,acknowledged:true,updatedAt:1}});
+  const router=createBackgroundRouter({storageArea,
+    fetchImpl:async()=>jsonResponse({choices:[{message:{content:'OK'}}]})});
+  const base=(await router.handle({type:'LLM_GET_SETTINGS'})).data;
+  const selection=data=>[data.settings.readingViewId,data.settings.selectedCategoryIds,data.readingViews,data.availableCategories];
+  const used=new Set(Object.values(base.readingViews).flatMap(m=>m.categoryIds));
+  assert.deepEqual(new Set(base.availableCategories.map(c=>c.categoryId)),used);
+  for (const [mode,quick] of [['clinical',false],['computer_science',true]]) {
+    const readerPrompt={mode,modes:[mode],followIdentity:true,edits:{[mode]:{highlightTemplateId:'critical_review'}}};
+    const result=await router.handle(quick?{type:'LLM_QUICK_SETUP_SAVE',storageMode:'folder',consentGranted:true,readerPrompt,
+      profile:{id:'profile_quick_browser',providerId:'openai',config:{apiKey:'fixture-key',model:'fixture-model'}}}:
+      {type:'LLM_UPDATE_PREFERENCES',preferences:{readerPrompt}});
+    assert.equal(result.success,true,JSON.stringify(result.error));
+    assert.equal(result.data.settings.readerPrompt.mode,mode);
+    assert.deepEqual(selection(result.data),selection(base));
+    assert.notDeepEqual([...globalThis.SciLLM.researcherNoteIds(result.data.settings.readerPrompt)],
+      [...globalThis.SciLLM.researcherNoteIds(base.settings.readerPrompt)]);
+  }
+  const old={...storageArea.values.sciLlmSettingsV2};
+  delete old.researcherHighlightCatalogVersion;
+  storageArea.values.sciLlmSettingsV2=old;
+  assert.deepEqual(selection((await router.handle({type:'LLM_GET_SETTINGS'})).data),selection(base));
 });

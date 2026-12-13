@@ -118,7 +118,11 @@
     }
     const api = {
       backend, locks, withProjectLock,
-      async getProject(id,{includeDeleted=false}={}) { return atomic(['projects'],m=>{const r=m.projects.get(s.wbId(id));return r && (includeDeleted || !r.deleted) ? s.wbClone(r) : null;}); },
+      async getProject(id,{includeDeleted=false}={}) {
+        const key=s.wbId(id);
+        const r=backend.get ? await backend.get('projects',key) : await atomic(['projects'],m=>m.projects.get(key));
+        return r && (includeDeleted || !r.deleted) ? s.wbClone(r) : null;
+      },
       async listProjects() { return atomic(['projects'],m=>[...m.projects.values()].filter(r=>!r.deleted).map(s.wbClone)); },
       async listReadingQueues() {
         if (backend.listReadingQueues) return backend.listReadingQueues();
@@ -141,7 +145,12 @@
               m.assets.set(key,a);const meta=project.assets.find(x=>x.id===a.id);meta.sha256=a.sha256;meta.mimeType=a.mimeType;meta.byteLength=a.bytes.length;
             }
             return {value:putRevision(m,project,old)};
-          },{assets:prepared.map(a=>`${project.id}/${a.id}`)});if(result.conflict)throw s.wbError('WORKBENCH_REVISION_CONFLICT',result.conflict);return result.value;
+          }, {
+            // A revision only reads this project, its sync marker and new asset keys.
+            // Conflicts and outbox entries are append-only in this transaction.
+            projects:[project.id], meta:['sync:'+project.id], outbox:[], conflicts:[],
+            assets:prepared.map(a=>project.id+'/'+a.id)
+          });if(result.conflict)throw s.wbError('WORKBENCH_REVISION_CONFLICT',result.conflict);return result.value;
         });
       },
       async getAsset(projectId,id) { const key=`${s.wbId(projectId)}/${s.wbId(id)}`;return backend.get?s.wbClone(await backend.get('assets',key) || null):atomic(['assets'],m=>s.wbClone(m.assets.get(key) || null)); },
@@ -228,7 +237,7 @@
       async settleOutbox(item,state,error=null) { return atomic(['projects','outbox','meta'],m=>{
         const queued=m.outbox.get(item.id);if(!queued)return;const p=m.projects.get(item.projectId);queued.state=state;queued.attempts++;queued.error=error;m.outbox.set(item.id,queued);
         if(p?.revision===item.revision && p.deleted===item.deleted)m.meta.set(`sync:${item.projectId}`,{localSaved:true,state:state==='synced'?'synced':state==='pending'?'pendingDir':state==='obsolete'?'pendingDir':'failed',revision:p.revision,syncedRevision:state==='synced'?p.revision:(m.meta.get(`sync:${item.projectId}`)?.syncedRevision || 0),error});
-      }); },
+      },{projects:[item.projectId],outbox:[item.id],meta:['sync:'+item.projectId]}); },
       // All validation/hash work happens before one transaction: invalid imports cannot partially appear.
       async importProjects(entries,{selection,precondition}={}) { const atomic=(names,fn,selections)=>guardedAtomic(names,fn,selections,precondition);
         for(const entry of entries){s.wbValidateProject(entry.project);for(const a of entry.assets || [])if(await s.wbSha256(a.bytes)!==a.sha256)throw s.wbError('WORKBENCH_ASSET_HASH_MISMATCH');}

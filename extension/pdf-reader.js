@@ -700,6 +700,7 @@
         });
         section.append(fragment); section.dataset.loaded = 'true';
         if (!paragraphs.length) section.append(t('本页没有可提取的文字。'));
+        else globalThis.__brevessBilingualTranslation?.restorePdfSection?.(section, hash, generation);
       } catch (_) {
         if (!isCurrent()) return;
         delete section.dataset.loaded;
@@ -2203,7 +2204,7 @@
     return node;
   }
 
-  async function waitForOriginalPdfIndex(currentSource = workspaceSourceUrl(), expectedHash = '') {
+  async function waitForOriginalPdfIndex(currentSource = workspaceSourceUrl(), expectedHash = '', { allPagesScanned = false } = {}) {
     expectedHash ||= currentSource.match(/^file:\/\/\/brevess-local-pdf\/([a-f0-9]{64})\//)?.[1] || '';
     const initialGeneration = globalThis.__brevessNativePdfDocument?.documentGeneration;
     const failure = state.nativeReaderFailure;
@@ -2215,6 +2216,7 @@
     const ready = () => {
       const native = globalThis.__brevessNativePdfDocument;
       return ['text-ready', 'partial-index'].includes(native?.phase) &&
+        (!allPagesScanned || native.structure?.diagnostics?.textCoverage?.terminal === true) &&
         (!expectedHash || native?.structure?.documentHash === expectedHash);
     };
     if (!ready()) await new Promise((resolve, reject) => {
@@ -3081,7 +3083,7 @@
     };
     try {
       await reportHeadlessSupplementalImport('parsing', { message: '正在本机提取补图与图注' });
-      const native = await waitForOriginalPdfIndex();
+      const native = await waitForOriginalPdfIndex(workspaceSourceUrl(), '', { allPagesScanned: true });
       assertCurrent();
       const extracted = await extractWholePdfFigures(runId);
       assertCurrent();
@@ -3098,7 +3100,7 @@
       });
       await renderParsedDocument({
         markdown, originalDocumentHash: extracted.manifest.documentFingerprint,
-        pdfFigureManifest: extracted.manifest,
+        pdfFigureManifest: SciLLM.recoverSupplementalPlateCaptions(extracted.manifest, native.structure),
         runtimeImageByFigureId: extracted.runtimeImageByFigureId,
         pdfFigureBinaryAssets: extracted.binaryAssets
       });

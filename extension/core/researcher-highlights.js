@@ -14,43 +14,61 @@
   // report evidence. Exclusions are editable per category in the same rule editor.
   const rx = String.raw;
   const offlineRules = {
-    algorithm_design: [rx`\b(?:encoder|decoder) (?:uses|combines|consists of|attends to)\b`, rx`(?:编码器|解码器)(?:由|采用|通过|包含)`],
+    algorithm_design: [rx`\b(?:encoder|decoder) (?:uses|combines|consists of|attends to|mixes tokens|aggregates features|fuses features)\b`, rx`(?:编码器|解码器)(?:由|采用|通过|包含)`],
     benchmark_baseline: [rx`\b(?:outperform(?:s|ed)?|compared (?:with|against)) (?:the |a |our )?(?:baseline|state[- ]of[- ]the[- ]art)\b`, rx`(?:优于|超过|对比|相较于)(?:现有|所有|所选)?基线`],
-    ablation: [rx`\b(?:removing|disabling|replacing) (?:the |one |our )?(?:layer|module|component|residual|attention|head)\b`, rx`(?:移除|去掉|禁用|替换)(?:该|此|一个)?(?:层|模块|组件|注意力头)`],
-    resource_cost: [rx`\b[0-9]{1,8} ?(?:gpu[- ]hours?|tpu[- ]hours?|flops|gflops)\b`, rx`(?:训练耗时|推理延迟|显存占用|峰值内存)(?:为|仅为|达到|约为)?`],
-    proof_claim: [rx`\b(?:theorem|proposition|lemma) [0-9]{1,4}\b`, rx`(?:定理|命题|引理) ?[0-9一二三四五六七八九十]{1,4}`],
-    proof_step: [rx`\b(?:by induction on|by contradiction|provides a counterexample|it follows from lemma)\b`, rx`(?:对.{1,8}作归纳|反设|由引理.{0,8}可得|构成反例)`],
-    identification: [rx`\b(?:two[- ]stage least squares|synthetic control|staggered adoption)\b`, rx`(?:断点回归|合成控制法|分期实施的双重差分)`],
+    ablation: [
+      rx`\b(?:removing|disabling|replacing|omitting|without) (?:[a-z0-9-]{1,20} ){0,4}(?:layer|module|component|residual path|attention head|head|block|connection) (?:[a-z-]{1,18} ){0,2}(?:reduced|decreased|increased|lowered|improved|hurt|affected|changed|had no|did not)\b`,
+      rx`\bablation (?:stud(?:y|ies)|experiments?|results?) (?:[a-z-]{1,20} ){0,2}(?:show|showed|reveal|revealed|confirm|confirmed|indicate|indicated|demonstrate|demonstrated)\b`,
+      rx`\bablation of (?:[a-z0-9-]{1,20} ){1,5}(?:reduced|increased|decreased|improved|lowered|had no effect on) (?:the )?(?:accuracy|performance|score|loss|error|recall|precision)\b`,
+      rx`\bablation (?:study|experiment|analysis), (?:[a-z-]{1,18} ){0,2}(?:accuracy|performance|score|loss|error|recall|precision) (?:rose|fell|dropped|increased|decreased|remained)\b`,
+      rx`(?:移除|去掉|禁用|去除|替换)(?:该|此|一个)?(?:层|模块|组件|注意力头)后[，, ]?(?:准确率|精度|性能|误差|得分|损失)(?:明显下降|显著下降|下降|升高|降低|上升|不变|没有变化|无显著变化)?|消融(?:实验|研究)(?:结果)?(?:表明|显示|证实)`
+    ],
+    resource_cost: [rx`\b(?:\d{1,8}(?:\.\d{1,4})?|one|two|three|four|five|six|seven|eight|nine|ten|twelve) ?(?:gpu[- ]hours?|tpu[- ]hours?|[gtp]?flops)\b`, rx`(?:训练耗时|推理延迟|显存占用|峰值内存)(?:为|仅为|达到|约为)?`],
+    proof_claim: [rx`\b(?:theorem|proposition|lemma) [0-9]{1,4}\b`, rx`\b(?:holds?|exists?|converges?|is unique) under (?:the )?assumptions? [a-z0-9]\b`, rx`(?:定理|命题|引理) ?[0-9一二三四五六七八九十]{1,4}`],
+    proof_step: [rx`\b(?:by induction on|by contradiction|provides a counterexample|(?:it follows from|applying|by) (?:lemma|theorem|proposition) \d{1,4})\b`, rx`(?:对.{1,8}作归纳|反设|由(?:引理|定理|命题)[^，。；！？\n]{0,8}可得|构成反例)`],
+    identification: [rx`\b(?:two[- ]stage least squares|synthetic control|staggered adoption)\b`, rx`\bcomparing changes in [^,.;!?\n]{1,42} (?:with|to) changes in (?:untreated|unexposed|control|non[- ]treated)\b`, rx`(?:断点回归|合成控制法|分期实施的双重差分)`],
     identification_check: [rx`\b(?:pre[- ]treatment coefficients|joint test of pre[- ]trends|event[- ]study (?:estimates|coefficients))\b`, rx`(?:检验政策前趋势|检验处理前趋势|事前系数联合检验|虚假政策年份)`],
-    instrument_calibration: [rx`\b(?:correct(?:ed|ion)? for wavelength drift|detector nonlinearity|flat[- ]field correction)\b`, rx`(?:校正波长漂移|探测器非线性|平场校正|剔除饱和像素)`],
+    instrument_calibration: [rx`\b(?:correct(?:ed|ion)? (?:for )?wavelength drift|detector nonlinearity|flat[- ]field correction)\b`, rx`(?:校正波长漂移|探测器非线性|平场校正|剔除饱和像素)`],
     observation_signal: [rx`\b(?:transit depths?|radial velocities|measured flux density)\b`, rx`(?:凌星深度|径向速度曲线|测得的通量密度)`],
     structural_comparison: [rx`\b(?:backbone (?:rmsd|deviation)|distance to the experimental structure|compared with crystal structures)\b`, rx`(?:主链均方根偏差|与晶体结构比较|预测结构与实测结构)`],
-    clinical_endpoint: [rx`\b(?:serious adverse (?:events?|reactions?)|all[- ]cause mortality|time to first hospitalization)\b`, rx`(?:严重不良事件|全因死亡率|至首次住院时间)`],
+    clinical_endpoint: [
+      rx`\b(?:primary|secondary) (?:endpoints?|outcomes?)(?: (?:was|were) (?:not )?(?:met|achieved|reached))?\b`,
+      rx`\b(?:no (?:serious )?adverse (?:events?|reactions?)|serious adverse (?:events?|reactions?)|all[- ]cause mortality|time to first hospitalization)\b`,
+      rx`(?:未发生|未观察到|未见|无)?(?:严重)?不良事件|全因死亡率|至首次住院时间|(?:主要|次要)(?:终点|结局)(?:未达到|达标|未达标)?`
+    ],
     material_characterization: [rx`\b(?:diffraction peaks?|raman spectra|lattice spacing)\b`, rx`(?:衍射峰|拉曼光谱|晶格间距)`],
-    field_sampling: [rx`\b(?:transects? (?:were|was) sampled|sites were sampled|sampling interval)\b`, rx`(?:沿样带采样|各站点每月采样|采样间隔)`],
+    field_sampling: [rx`\b(?:(?:transects?|sites?|plots?) (?:were|was) sampled|sampling interval)\b`, rx`(?:沿样带采样|各站点每月采样|采样间隔)`],
     engineering_tradeoff: [rx`\b(?:at the expense of|power[- ]latency trade[- ]?off|reduced latency but increased)\b`, rx`(?:以.{1,10}为代价|降低延迟但增加|能耗与延迟的权衡)`],
     measurement_construct: [rx`\b(?:cronbach['’]?s alpha|validated scale|factor loadings?)\b`, rx`(?:量表信度|因子载荷|克朗巴赫系数)`],
-    qualitative_material: [rx`\b(?:coded (?:the )?transcripts|thematic coding|participant observation)\b`, rx`(?:对访谈逐字稿编码|主题编码|参与式观察)`],
-    policy_context: [rx`\b(?:pilot cities|policy (?:rollout|roll-out)|eligibility threshold)\b`, rx`(?:试点城市|政策实施时点|政策适用门槛)`],
-    legal_authority: [rx`\b(?:pursuant to (?:article|section)|under section) [0-9]{1,4}\b`, rx`(?:依据|根据).{0,16}第[一二三四五六七八九十百千0-9]{1,8}条`],
-    normative_argument: [rx`\b(?:the dissent (?:argues|reasoned)|on a purposive reading|the majority reasoned)\b`, rx`(?:从目的解释出发|少数意见认为|多数意见指出)`],
-    source_provenance: [rx`\b(?:contemporaneous account|dated manuscript|archive catalogue)\b`, rx`(?:同时代记载|手稿成书年代|档案馆藏号)`],
+    qualitative_material: [rx`\b(?:coded (?:the )?(?:interview |focus group )?transcripts|thematic coding|participant observation)\b`, rx`(?:对访谈逐字稿编码|主题编码|参与式观察)`],
+    policy_context: [rx`\b(?:pilot cities|policy (?:rollout|roll-out)|eligibility threshold|pilot (?:began|started|was launched) in (?:selected |designated )?(?:cities|provinces|districts|regions))\b`, rx`(?:试点城市|政策实施时点|政策适用门槛)`],
+    legal_authority: [rx`\b(?:pursuant to (?:article|section)|under section) [0-9]{1,4}\b`, rx`\b(?:court|tribunal) (?:treated|regarded|recognized) [^,.;!?\n]{1,30} as binding\b`, rx`(?:依据|根据).{0,16}第[一二三四五六七八九十百千0-9]{1,8}条`],
+    normative_argument: [rx`\b(?:the dissent (?:argues|reasoned|rejected|challenged)|on a purposive reading|the majority reasoned)\b`, rx`(?:从目的解释出发|少数意见认为|多数意见指出)`],
+    source_provenance: [rx`\b(?:contemporaneous account|dated manuscript|archive catalogue|dated the (?:manuscript|letter|document|fragment) (?:from|by|using|to))\b`, rx`(?:同时代记载|手稿成书年代|档案馆藏号)`],
     textual_evidence: [rx`\b(?:variant reading|the passage reads|the narrator describes)\b`, rx`(?:此处异文|原文写道|叙述者在此)`],
-    language_corpus: [rx`\b(?:annotated tokens|inter[- ]annotator agreement|aligned parallel corpus)\b`, rx`(?:已标注词元|标注者间一致性|对齐的平行语料)`],
-    design_evaluation: [rx`\b(?:task completion rate|participants tested the prototype|time on task)\b`, rx`(?:任务完成率|参与者试用原型|任务用时)`],
+    language_corpus: [rx`\b(?:annotated tokens|inter[- ]annotator agreement|aligned parallel corpus|annotators (?:independently )?(?:marked|annotated|coded) (?:clause|sentence|phrase|word|token) boundaries)\b`, rx`(?:已标注词元|标注者间一致性|对齐的平行语料)`],
+    design_evaluation: [rx`\b(?:task completion rate|participants (?:tested|used|compared|evaluated) (?:the|both|each|two) prototypes?|time on task)\b`, rx`(?:任务完成率|参与者试用原型|任务用时)`],
     assumption_sensitivity: [rx`\b(?:varying the prior|alternative priors|sensitive to the choice of)\b`, rx`(?:改变先验|更换先验|对参数设定敏感)`],
     implementation_artifact: [rx`\b(?:compiler version|build environment|reproducible build)\b`, rx`(?:编译器版本|构建环境|可复现构建)`],
     learning_transfer: [rx`\b(?:delayed post[- ]?test|near transfer|far transfer)\b`, rx`(?:延迟后测|近迁移测验|远迁移测验)`]
   };
   const futureUse = [
-    rx`\b(?:future work|we plan to|we did not (?:conduct|perform|test))\b[^.!?。！？\n]{0,90}`,
-    rx`(?:未来(?:工作|研究|将)|今后计划|计划开展|未实施|未进行)[^.!?。！？\n]{0,45}`
+    rx`\b(?:future work|future studies|we plan to|we intend to|we will|we did not (?:conduct|perform|test|run|use|assess))\b[^,;.!?。！？\n]{0,90}`,
+    rx`(?:未来(?:工作|研究|将)|今后计划|计划开展|未实施|未进行|未开展)[^，；。！？\n]{0,45}`
   ];
   const specificExclusions = {
-    ablation: [rx`\b(?:a future ablation|ablation (?:studies|experiments?) (?:are planned|would be useful|were not performed))\b`, rx`消融(?:实验|研究)(?:仍待开展|尚未进行)`],
+    ablation: [
+      rx`\b(?:no|without|future|proposed|planned|absence of|lack of) (?:an? )?ablation\b`,
+      rx`\bablation (?:studies|study|experiments?|results?) (?:would be useful|(?:is|are|was|were|has|have) (?:not|unavailable|planned))\b`,
+      rx`(?:计划|拟开展|尚无|没有|未做)消融|消融(?:实验|研究)(?:仍待|尚未|未|有待|还未|计划)`
+    ],
     identification_check: [rx`\b(?:assum(?:e|es|ing)|relies on) (?:a |the )?parallel[- ]trends?(?: assumption)?\b`, rx`(?:假设|依赖)平行趋势(?:假设|成立)?`],
-    proof_claim: [rx`\b(?:see|as cited in) theorem [0-9]{1,4}\b`, rx`(?:参见|另见)定理 ?[0-9一二三四五六七八九十]{1,4}`],
-    clinical_endpoint: [rx`\bprimary (?:endpoint|outcome) (?:was not reported|remains unspecified)\b`, rx`(?:未报告主要终点|主要结局尚未指定)`],
+    proof_claim: [rx`\b(?:see|as (?:shown|cited|stated) in|follows from|applying|by|proof of) (?:theorem|lemma|proposition) [0-9]{1,4}\b`, rx`(?:见|根据|由)(?:定理|引理|命题) ?[0-9一二三四五六七八九十]{1,4}`],
+    clinical_endpoint: [
+      rx`\b(?:primary|secondary) (?:endpoint|outcome)s? (?:(?:was|were|is|are|has|have) not (?:been )?(?:reported|specified|prespecified|defined|assessed|measured|recorded|provided|described)|remains? unspecified|was unspecified)\b`,
+      rx`\b(?:no|without|did not (?:report|specify|assess|define)) (?:a )?(?:primary|secondary) (?:endpoint|outcome)s?\b`,
+      rx`(?:未(?:报告|指定|评估)(?:主要|次要)(?:终点|结局)|(?:主要|次要)(?:终点|结局)(?:尚未|未)(?:报告|指定|评估))`
+    ],
     material_characterization: [rx`\b(?:equipped with|has access to) (?:an? )?(?:electron microscop|x-ray diffraction)[^.!?]{0,16}`, rx`(?:实验室配有|实验室拥有)(?:电子显微镜|拉曼光谱仪)`],
     legal_authority: [rx`\b(?:draft|proposed) section [0-9]{1,4}\b`, rx`(?:草案|建议稿)第[一二三四五六七八九十百千0-9]{1,8}条`]
   };
@@ -59,7 +77,7 @@
       'Our encoder mixes tokens with two successive attention layers.', 'Attention models have recently become popular.'),
     category('benchmark_baseline', '基准、指标与基线', 'Benchmarks and baselines', 'evidence', '指出评测任务、参照方法、评价指标或在同一条件下的比较。', ['baseline model','baseline methods','benchmark dataset','BLEU score','BLEU points','held-out test set','评测基准','基线模型','测试集成绩'],
       'The baseline obtained 28 BLEU on the same held-out test set.', 'The corpus has been used in earlier benchmarks.'),
-    category('ablation', '消融与组件贡献', 'Ablation and component contribution', 'validation', '标出作者改变、移除或替换模型组件并比较结果的证据。', ['ablation study','ablation studies','ablation results','ablation model','ablations of','model variations','vary the number of attention heads','消融实验','消融研究','消融结果','移除该模块'],
+    category('ablation', '消融与组件贡献', 'Ablation and component contribution', 'validation', '标出作者改变、移除或替换模型组件并比较结果的证据。', ['ablation results','消融结果'],
       'Removing the residual path reduced accuracy by four points.', 'A future ablation could test the effect of the residual path.'),
     category('resource_cost', '计算与资源开销', 'Computational cost', 'boundary', '交代运行时间、空间复杂度、硬件需求或资源比较的条件。', ['computational complexity','training costs','training time','memory footprint','time complexity','计算复杂度','训练成本','内存开销'],
       'Training required eight GPU-hours at a batch size of 32.', 'We used an efficient approach.'),
@@ -77,7 +95,7 @@
       'The transit depths were fitted jointly to estimate the radius ratio.', 'A telescope can observe this system.'),
     category('structural_comparison', '预测与实验结构参照', 'Prediction and experimental structures', 'validation', '辨认预测结构与实验测定结构的具体比较，关注参照、误差和置信度。', ['experimental structures','experimentally determined structure','experimentally resolved structure','structural alignment','结构比对','实验测定的结构','预测与实验结构'],
       'The predicted domain agreed with the experimentally determined structure within two angstroms.', 'Accurate structures would support many applications.'),
-    category('clinical_endpoint', '临床终点与不良事件', 'Endpoints and adverse events', 'evidence', '区分主要、次要与安全性终点，关注随访时点、分母和组间差异。', ['primary endpoint','primary outcome','adverse events','intention-to-treat','主要终点','主要结局','不良事件','意向性分析'],
+    category('clinical_endpoint', '临床终点与不良事件', 'Endpoints and adverse events', 'evidence', '区分主要、次要与安全性终点，关注随访时点、分母和组间差异。', ['adverse events','intention-to-treat','不良事件','意向性分析'],
       'The primary endpoint was hospitalization within 30 days of randomization.', 'The study was designed to benefit patients.'),
     category('material_characterization', '组成、结构与表征', 'Structure and characterization', 'evidence', '用材料或样品表征将组成、结构与测得特性联系起来。', ['x-ray diffraction','electron microscopy','structure-property relationship','spectroscopic characterization','衍射图谱','结构表征','构效关系'],
       'The diffraction peaks identify the crystalline phase in the sample.', 'The laboratory has an X-ray instrument.'),
@@ -148,40 +166,8 @@
 
   const templates = Object.values(presets);
   const byId = new Map(templates.map(mode => [mode.id, mode]));
-  function researcherHighlightIds(reader) {
-    const ids = shared.researcherModes?.(reader) || [reader?.mode || 'general'];
-    const options = new Set();
-    for (const id of ids) {
-      options.add(presets[id]?.id || 'quick_story');
-      if (reader?.edits?.[id]?.highlightTemplateId) options.add(reader.edits[id].highlightTemplateId);
-    }
-    return options;
-  }
-  function suggestedResearcherHighlight(reader, modes = []) {
-    const assigned = (shared.researcherAssignment?.(reader) || reader?.edits?.[reader?.mode])?.highlightTemplateId;
-    return modes.find(mode => mode.id === assigned) || byId.get(assigned) ||
-      modes.find(mode => mode.id === presets[reader?.mode]?.id) || presets[reader?.mode] ||
-      modes.find(mode => mode.id === 'quick_story') || modes[0];
-  }
-  function applyResearcherHighlight(settings, previousReader) {
-    const mode = suggestedResearcherHighlight(settings.readerPrompt, settings.analysisModes);
-    if (!mode) return;
-    for (const id of new Set([mode.id, ...researcherHighlightIds(settings.readerPrompt)])) {
-      const preset = byId.get(id);
-      if (preset && !settings.analysisModes.some(row => row.id === id)) settings.analysisModes.push({...preset, categoryIds:[...preset.categoryIds]});
-    }
-    const reader = settings.readerPrompt;
-    const priorAssignment = previousReader && shared.researcherAssignment({
-      ...previousReader, mode: reader.mode, modes: shared.researcherModes(reader)
-    });
-    const templateChanged = priorAssignment &&
-      priorAssignment.highlightTemplateId !== shared.researcherAssignment(reader).highlightTemplateId;
-    const manual = settings.analysisModes.find(row => row.id === settings.manualReadingViewId);
-    if (templateChanged) settings.manualReadingViewId = '';
-    const selected = manual && !templateChanged ? manual : mode;
-    settings.readingViewId = selected.id;
-    settings.selectedCategoryIds = [...selected.categoryIds].filter(id => !settings.deletedBuiltInCategoryIds?.includes(id));
-  }
-  return {RESEARCHER_HIGHLIGHT_CATEGORIES: categories, RESEARCHER_HIGHLIGHT_TEMPLATES: templates,
-    researcherHighlightPreset: id => byId.get(id), researcherHighlightIds, suggestedResearcherHighlight, applyResearcherHighlight};
+  // Resolve existing scenarios by id for backwards compatibility. Researcher
+  // identity is deliberately not an input to reading scenarios or categories.
+  return {RESEARCHER_HIGHLIGHT_CATEGORIES: categories,
+    researcherHighlightPreset: id => byId.get(id)};
 });

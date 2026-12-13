@@ -390,18 +390,16 @@ function createHttpServer(options) {
         response.end(html);
         return;
       }
-      if (request.method === 'POST' && requestUrl.pathname === '/bridge/poll') {
+      if (request.method === 'POST' && ['/bridge/poll','/bridge/control/poll'].includes(requestUrl.pathname)) {
         hub.authorize(bearerToken(request));
         const body = await readBody(request);
-        const job = await hub.poll(body || {});
-        if (!response.writableEnded) sendJson(response, 200, job);
-        return;
-      }
-      if (request.method === 'POST' && requestUrl.pathname === '/bridge/control/poll') {
-        hub.authorize(bearerToken(request));
-        const body = await readBody(request);
-        const job = await hub.controlPoll(body || {});
-        if (!response.writableEnded) sendJson(response, 200, job);
+        if (response.destroyed) return;
+        const poll = new AbortController();
+        response.once('close',()=>poll.abort());
+        const job = requestUrl.pathname === '/bridge/poll'
+          ? await hub.poll(body || {},poll.signal)
+          : await hub.controlPoll(body || {},poll.signal);
+        if (!response.destroyed && !response.writableEnded) sendJson(response, 200, job);
         return;
       }
       if (request.method === 'POST' && requestUrl.pathname === '/bridge/result') {

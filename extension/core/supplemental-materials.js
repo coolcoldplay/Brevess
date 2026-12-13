@@ -63,7 +63,7 @@
 
   function safeId(value, fallback = 'supplement') {
     const normalized = text(value, 240).toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 80).replace(/-+$/, '');
     return normalized || `${fallback}-${hash(value || fallback)}`;
   }
 
@@ -482,6 +482,29 @@
         record.declaredFigureLabels = [...new Set([...(record.declaredFigureLabels || []), ...declared])];
       }
     });
+    // Nature links the figure number in the prose to a local attachment
+    // heading. Only a unique file under that exact heading owns the reference.
+    if (documentLike.getElementById && materials.length) {
+      const byUrl = new Map(materials.map(material => [material.url, material]));
+      for (const anchor of anchors) {
+        if (anchor.getAttribute?.('data-track-action') !== 'supplementary material anchor') continue;
+        let link;
+        try { link = new URL(anchor.getAttribute('href'), resolvedBase); } catch { continue; }
+        if (!/^#MOESM\d+$/i.test(link.hash) ||
+            normalizeSupplementalUrl(link.href, resolvedBase) !== normalizeSupplementalUrl(resolvedBase, resolvedBase)) continue;
+        const heading = documentLike.getElementById(link.hash.slice(1));
+        const files = heading?.querySelectorAll('a[data-test="supp-info-link"][href]');
+        if (files?.length !== 1) continue;
+        const material = byUrl.get(normalizeSupplementalUrl(files[0].getAttribute('href'), resolvedBase));
+        if (!material || material.sourceFormat !== 'pdf') continue;
+        const prefix = anchor.previousSibling?.textContent || '';
+        if (!/\bsupplement(?:ary|al)\s+fig(?:ure)?s?\.?\s*$/iu.test(prefix)) continue;
+        const reference = anchor.firstChild?.nodeType === 3 ? anchor.firstChild.textContent : anchor.textContent;
+        const labels = collectReferencesFromText('Supplementary Fig. ' + reference)
+          .filter(item => item.kind === 'supplemental-figure').map(item => item.label);
+        material.declaredFigureLabels = [...new Set([...(material.declaredFigureLabels || []), ...labels])];
+      }
+    }
     let textBlocks = [];
     try {
       textBlocks = [...documentLike.querySelectorAll(

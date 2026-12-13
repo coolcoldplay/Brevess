@@ -1,0 +1,309 @@
+/* The glossary shares its base classes with notification history.
+   Keep every rule local to the glossary and its three child dialogs. */
+:is(#articleAbbreviationDialog, #addAbbreviationDialog, #abbreviationLookupDialog, #abbreviationDetailDialog) {
+  --term-ink: var(--bv-ink, #222);
+  --term-blue: var(--bv-blue, #284f72);
+  --term-note: var(--bv-muted, #5f6770);
+  --term-paper: var(--bv-surface, white);
+  --term-field: var(--bv-raised, #f5f6f8);
+  --term-line: var(--bv-line-soft, #e5e8eb);
+  --term-tint: color-mix(in srgb, var(--term-blue) 8%, var(--term-paper));
+  --term-inset: clamp(12px, 3.5vw, 18px);
+  color: var(--term-ink);
+  scrollbar-width: thin;
+  /* ui-action-icons normally floats the close button over the heading.
+     Keep it in flow, separate from the adjacent translate command. */
+  & [data-brevess-dialog-close] { position: static !important; }
+  & input[type="radio"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--term-blue);
+    cursor: pointer;
+  }
+  & :is(input:not([type="radio"]), textarea) {
+    box-sizing: border-box;
+    min-width: 0;
+    background: var(--term-field);
+    color: var(--term-ink);
+    border: 1px solid transparent;
+    border-radius: var(--bv-control-radius);
+    font: 400 13px/1.5 var(--bv-font);
+    padding: 6px 9px;
+    &:hover { border-color: var(--bv-line, #d8dde2); }
+    &:focus { background: var(--term-paper); border-color: var(--term-blue); }
+    &::placeholder { color: var(--term-note); }
+  }
+}
+
+/* Title, commands and close share one line. Status and live feedback retain
+   their own wrapping rows even when the document contains many definitions. */
+#articleAbbreviationDialog {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  height: 100dvh;
+  & .abbreviation-dialog-content {
+    height: 100%;
+    grid-template-columns: minmax(0, 1fr) auto 32px;
+    grid-template-rows: auto auto auto minmax(126px, 1fr);
+    padding-top: 7px;
+    box-sizing: border-box;
+  }
+  & .abbreviation-dialog-header,
+  & .abbreviation-dialog-header > div { display: contents; }
+  & h2 {
+    grid-area: 1 / 1;
+    align-self: center;
+    padding-inline: var(--term-inset) 0;
+    font: 650 16px/1.3 var(--bv-font);
+    overflow-wrap: anywhere;
+    color: var(--term-ink);
+  }
+  & .abbreviation-dialog-actions {
+    grid-area: 1 / 2;
+    align-self: center;
+    gap: clamp(1px, 1vw - 2px, 5px);
+    padding: 0 7px 0 0;
+    background: none;
+    border: 0;
+    & button {
+      color: var(--bv-muted, #454b53);
+      border-radius: 7px;
+      &:hover:enabled { color: var(--term-ink); background: var(--term-field); }
+      &:disabled { opacity: .36; }
+    }
+    & #removeArticleAbbreviationEntry:hover:enabled {
+      color: var(--bv-red, #ad342e);
+      background: var(--bv-red-bg, #fff0ef);
+    }
+  }
+  & .abbreviation-dialog-close {
+    grid-area: 1 / 3;
+    align-self: center;
+    border: 0;
+    border-radius: 7px;
+    color: var(--term-note);
+    &:hover { background: var(--term-field); }
+  }
+  & #articleAbbreviationStatus {
+    grid-area: 2 / 1 / 3 / -1;
+    margin: 4px var(--term-inset) 9px;
+    font: 400 11.5px/1.55 var(--bv-font);
+    font-variant-numeric: tabular-nums;
+    color: var(--term-note);
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+  & #articleAbbreviationFeedback {
+    grid-area: 3 / 1 / 4 / -1;
+    margin: 0 var(--term-inset) 8px;
+    border-radius: 7px;
+    padding: 7px 10px;
+    color: var(--term-ink);
+    background: var(--term-field);
+    max-height: 24dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  & .abbreviation-table-shell {
+    grid-area: 4 / 1 / 5 / -1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-top: 1px solid var(--term-line);
+  }
+  & .abbreviation-table-wrap {
+    /* row.offsetTop is used by the letter index; measure from this scroller. */
+    position: relative;
+    padding: 0 0 16px;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  & .abbreviation-alphabet-nav:not([hidden]) {
+    grid-template-rows: repeat(27, minmax(18px, 1fr));
+    padding: 5px 3px;
+    background: var(--term-paper);
+    border: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  & .abbreviation-alphabet-button {
+    font: 650 11px/1 var(--bv-font);
+    color: var(--term-blue);
+    border-radius: 6px;
+    &:disabled { color: var(--term-note); opacity: .53; font-weight: 400; }
+    &:enabled:is(:hover, :focus-visible) { background: var(--term-tint); color: var(--term-blue); }
+  }
+  & .abbreviation-table { color: var(--term-ink); }
+  & .abbreviation-table td { min-width: 0; border-color: var(--term-line); }
+  & .abbreviation-table td:first-child { color: var(--term-blue); }
+  & .abbreviation-row-select { margin: 0; }
+  & .abbreviation-table-jump {
+    padding: 2px 4px;
+    min-height: 27px;
+    font: 450 13px/1.42 var(--bv-font);
+    color: inherit;
+    border-radius: 5px;
+    text-wrap: pretty;
+    &:is(:hover, :focus-visible, .is-lookup-pressing) {
+      background: var(--term-tint);
+      color: var(--term-blue);
+    }
+    &.is-lookup-pressing::after { background: var(--term-blue); }
+  }
+  & td:first-child .abbreviation-table-jump { font-size: 15px; font-weight: 650; }
+  & .abbreviation-table tbody tr:hover {
+    background: color-mix(in srgb, var(--term-field) 40%, var(--term-paper));
+  }
+  & .abbreviation-table tbody tr:is([data-selected="true"], .is-alphabet-target) {
+    background: var(--term-tint);
+    box-shadow: inset 2px 0 var(--term-blue);
+    & textarea:not(:focus) { background: var(--term-paper); }
+  }
+  & .abbreviation-meaning-editor { padding: 0; }
+  & .abbreviation-meaning-input {
+    scrollbar-width: thin;
+    &[data-origin="llm"]:not(:focus) { background: var(--term-tint); }
+    &:focus { outline: 1px solid var(--term-blue); outline-offset: -1px; }
+  }
+  & .abbreviation-meaning-save {
+    font: 550 12px/1.4 var(--bv-font);
+    color: var(--term-blue);
+    padding-inline: 10px;
+    border-radius: 6px;
+    &:hover { color: var(--bv-on-primary); background: var(--bv-primary); }
+  }
+  & .workspace-empty { margin: 20px var(--term-inset); text-wrap: pretty; }
+
+  /* Narrow sidebars need the full width for the English name. Keep the
+     actual column headings for assistive technology and both resizable
+     Chinese editors next to each other, including their save controls. */
+  @media (max-width: 639px) {
+    & .abbreviation-table, & tbody { display: block; }
+    & thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    & .abbreviation-table-row {
+      display: grid;
+      grid-template-columns: minmax(0, 27fr) minmax(0, 14fr) minmax(0, 59fr);
+      gap: 4px 6px;
+      padding: 7px 6px 10px var(--term-inset);
+      border-bottom: 1px solid var(--term-line);
+    }
+    & .abbreviation-table td {
+      border: 0;
+      &:first-child { display: flex; align-items: center; gap: 3px; }
+      &:nth-child(2) { grid-column: 2 / -1; align-self: center; }
+      &:nth-child(3) { grid-column: 1 / 3; }
+    }
+    & .abbreviation-row-select { flex: 0 0 15px; }
+    & .abbreviation-table-jump { min-width: 0; }
+  }
+  @media (min-width: 640px) {
+    & .abbreviation-table th { font-weight: 550; border-bottom: 1px solid var(--term-line); }
+    & .abbreviation-table td { padding: 8px 4px; }
+    & .abbreviation-table td:first-child { padding-left: var(--term-inset); }
+    & td:first-child .abbreviation-table-jump { display: inline-block; width: calc(100% - 18px); vertical-align: middle; }
+  }
+  @media (max-width: 342px) {
+    & .abbreviation-dialog-content { grid-template-rows: auto auto auto auto minmax(126px, 1fr); }
+    & h2 { grid-column: 1 / 3; }
+    & .abbreviation-dialog-actions { grid-area: 2 / 1 / 3 / -1; padding-left: 6px; }
+    & #articleAbbreviationStatus { grid-row: 3; }
+    & #articleAbbreviationFeedback { grid-row: 4; }
+    & .abbreviation-table-shell { grid-row: 5; }
+  }
+}
+
+:is(#addAbbreviationDialog, #abbreviationLookupDialog, #abbreviationDetailDialog) {
+  --sheet-inset: clamp(15px, 4vw, 20px);
+  width: min(428px, 100vw - 24px);
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: var(--sheet-inset) var(--sheet-inset) 0;
+  border-radius: 14px;
+  scroll-padding-block: 10px 70px;
+  overscroll-behavior: contain;
+  &::backdrop {
+    background: rgb(12 18 28 / 23%);
+    backdrop-filter: blur(3px);
+  }
+  & header { align-items: center; }
+  & h2 { font: 650 17px/1.4 var(--bv-font); margin: 0; }
+  & .abbreviation-dialog-kicker { color: var(--term-blue); margin-bottom: 3px; font-size: 12px; }
+  & .abbreviation-dialog-note { color: var(--term-note); margin-block: 7px 10px; line-height: 1.55; }
+  & [role="status"]:empty { display: none; }
+  & footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 12px 0 var(--sheet-inset);
+    margin: 0;
+    background: var(--term-paper);
+    border-top: 1px solid var(--term-line);
+    & button { min-width: 66px; }
+    & button:last-child {
+      color: var(--bv-on-primary);
+      background: var(--bv-primary);
+      border-color: var(--bv-primary);
+      &:hover:enabled { filter: brightness(1.15); }
+    }
+  }
+}
+
+#addAbbreviationDialog #addAbbreviationForm {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  & label { display: grid; gap: 4px; color: var(--term-note); font-size: 12px; }
+  & label:focus-within { color: var(--term-blue); }
+  & textarea { min-height: 76px; }
+  & [role="status"] { color: var(--bv-red, #ad342e); font-size: 13px; }
+  & footer { margin-top: 2px; }
+}
+
+#abbreviationDetailDialog {
+  & h2 { font-size: 21px; }
+  & .abbreviation-details { margin: 14px 0; }
+  & dt { margin: 12px 0 3px; font: 500 12px/1.4 var(--bv-font); color: var(--term-note); }
+  & dd { line-height: 1.55; }
+  & #abbreviationDetailEnglish { color: var(--term-blue); font-size: 15px; font-weight: 500; }
+  & #abbreviationDetailMeaning { background: var(--term-field); padding: 9px 11px; border: 0; border-radius: 7px; }
+}
+
+#abbreviationLookupDialog {
+  & .abbreviation-lookup-site {
+    grid-template-columns: 16px minmax(0, 1fr) 32px;
+    gap: 3px 7px;
+    padding-block: 7px;
+    border-top-color: var(--term-line);
+    & > input { margin-top: 7px; }
+    & > button {
+      grid-area: 1 / 3;
+      padding: 0;
+      min-height: 28px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--term-note);
+      &:hover { background: var(--bv-red-bg, #fff0ef); color: var(--bv-red, #ad342e); }
+    }
+    & .abbreviation-lookup-fields { display: contents; }
+    & [data-site-field="name"] { padding: 3px 6px; font-weight: 550; background: transparent; }
+    &:has(:checked) [data-site-field="name"] { color: var(--term-blue); }
+    & [data-site-field="url"] { grid-column: 1 / -1; font-size: 12px; padding: 5px 8px; }
+  }
+  & #addAbbreviationLookupSite {
+    margin-block: 2px 10px;
+    color: var(--term-blue);
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    font: 500 13px/1.45 var(--bv-font);
+    &:hover { background: var(--term-tint); }
+  }
+}

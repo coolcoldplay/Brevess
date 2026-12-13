@@ -39,7 +39,8 @@
       const after=await receipt();if(bindingKeys.some(key=>before[key]!==after[key]))fail();
       pinned={...before};
       return {...before,documentId:structure.content.documentId,title:workspace.title,canonicalUrl:workspace.canonicalUrl,
-        doi:(workspace.aliases||[]).find(row=>row.type==='doi')?.value||'',workspace};
+        doi:(workspace.aliases||[]).find(row=>row.type==='doi')?.value||'',
+        publisherProof:structure.content.publisherProof, workspace};
     };
   }
   const htmlTags=new Set('div span main article section header footer nav aside p h1 h2 h3 h4 h5 h6 figure figcaption img picture table caption thead tbody tfoot tr td th col colgroup ul ol li dl dt dd blockquote pre code em strong b i u s sub sup small mark abbr cite q time a br hr details summary'.split(' '));
@@ -96,7 +97,7 @@
     const clone=node=>{
       if(++count>100000)throw Error('SAVED_READER_SOURCE_TOO_LARGE');
       if(node.nodeType===3)return document.createTextNode(node.textContent);
-      if(node.nodeType!==1)return null;
+      if(node.nodeType!==1 || node.hasAttribute('data-brevess-open-saved-reader'))return null;
       const tag=node.localName;
       const svg=node.namespaceURI==='http://www.w3.org/2000/svg',math=node.namespaceURI==='http://www.w3.org/1998/Math/MathML';
       if(!(svg?svgTags:math?mathTags:htmlTags).has(tag))return null;

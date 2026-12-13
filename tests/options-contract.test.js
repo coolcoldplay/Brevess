@@ -4,17 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-test('settings navigation asks for local storage before model connection', () => {
-  const html = fs.readFileSync(projectFile('options.html'), 'utf8');
-  const start = html.indexOf('<div class="settings-nav-group">');
-  const end = html.indexOf('<div class="settings-nav-group">', start + 1);
-  const firstGroup = html.slice(start, end);
-  assert.ok(firstGroup.indexOf('data-settings-nav="storage"') >= 0);
-  assert.ok(firstGroup.indexOf('data-settings-nav="models"') >= 0);
-  assert.ok(
-    firstGroup.indexOf('data-settings-nav="storage"') <
-      firstGroup.indexOf('data-settings-nav="models"')
-  );
+test('desktop and mobile settings destinations come from one section registry', () => {
+  const presentation = read('settings-focus.js');
+  assert.match(presentation, /for \(const section of sections\.filter\(section => section\.group\)\)/);
+  assert.match(presentation, /dataset\.settingsNav = section\.id/);
+  assert.match(presentation, /new Option\(section\.label, section\.id\)/);
+  assert.match(read('options.js'), /if \(page === 'storage'\) page = 'data'/);
 });
 const vm = require('node:vm');
 
@@ -159,21 +154,22 @@ test('task token dialog edits only bounded execution rules and supports preview 
   assert.doesNotMatch(dialog, /prompt|提示词|schema|API Key|credential|密码/i);
 });
 
-test('task policy collection is a strict six-field settings payload', () => {
+test('routing edits retain persisted fields and send only changed tasks with their prior values', () => {
   const script = read('options.js');
-  const start = script.indexOf('function collectTaskPolicies(');
-  const end = script.indexOf('async function addApiProfile(', start + 1);
-  const source = script.slice(start, end);
-  for (const key of [
-    'mode', 'profileId', 'reasoningEnabled', 'reasoningEffort',
-    'tokenRule', 'allowTextFallback'
-  ]) assert.match(source, new RegExp(`\\b${key}\\b`));
-  assert.match(source, /effectiveTaskProfile\(policy\)/);
-  assert.match(source, /SciLLM\.normalizeReasoningForProvider/);
-  assert.match(source, /reasoningEnabled:\s*normalizedReasoning\.enabled\s*===\s*true/);
-  for (const forbidden of ['apiKey', 'prompt', 'responseSchema', 'code']) {
-    assert.doesNotMatch(source, new RegExp(forbidden, 'i'));
-  }
+  const start = script.indexOf('function collectRoutingChanges(');
+  const source = script.slice(start, script.indexOf('\n}', start) + 2);
+  const before = {mode:'global', profileId:null, reasoningEnabled:false, reasoningEffort:'auto', tokenRule:{mode:'auto'}};
+  const persisted = {...before, allowTextFallback:true};
+  const baseDrafts = new Map([['article_chat', before], ['figure_walkthrough', before]]);
+  const context = {
+    document: {getElementById: () => ({value:'default'})},
+    routingBase: {global:'default', saved:{figure_walkthrough:persisted}, drafts:baseDrafts},
+    taskPolicyDrafts: new Map([['article_chat', before], ['figure_walkthrough', {...before, reasoningEffort:'high'}]])
+  };
+  const change = JSON.parse(JSON.stringify(vm.runInNewContext(source + '\ncollectRoutingChanges()', context)));
+  assert.deepEqual(change, {type:'LLM_UPDATE_PROFILE_ROUTING', taskPolicyEdits:{
+    figure_walkthrough: {before:persisted, after:{...persisted, reasoningEffort:'high'}}
+  }});
 });
 
 test('migrates both legacy DeepSeek thinking booleans into explicit reasoning choices', () => {
@@ -412,32 +408,26 @@ test('profile editor guards unsaved navigation and exposes a reusable in-flight 
   assert.match(guard, /globalProfileId[\s\S]*state\?\.settings\?\.globalProfileId/);
 });
 
-test('profile save snapshots auto-analysis before async state re-rendering', () => {
+test('saving analysis or storage submits only the dirty fields owned by that page', async () => {
   const script = read('options.js');
-  const start = script.indexOf('async function persistForm(');
-  const end = script.indexOf('\nasync function testProvider', start);
-  const persist = script.slice(start, end);
-  const snapshotIndex = persist.indexOf(
-    "autoAnalyze: document.getElementById('autoAnalyze').checked"
-  );
-  const firstAwaitIndex = persist.indexOf('await requestEndpointPermission');
-  const updateIndex = persist.indexOf("type: 'LLM_UPDATE_PREFERENCES'");
-  assert.ok(start >= 0 && end > start);
-  assert.ok(snapshotIndex >= 0);
-  assert.ok(firstAwaitIndex > snapshotIndex);
-  assert.ok(updateIndex > firstAwaitIndex);
-  assert.match(persist, /type: 'LLM_UPDATE_PREFERENCES',[\s\S]*preferences\s*\n/);
-  assert.equal((persist.match(/document\.getElementById\('autoAnalyze'\)\.checked/g) || []).length, 1);
+  const start = script.indexOf('async function saveScopedPreferences(');
+  const fn = script.slice(start, script.indexOf('\n}', start) + 2);
+  const calls = [];
+  const context = {
+    snapshotSettingsDrafts: () => ({fields: new Set(['autoAnalyze', 'autoCacheFigureImages', 'consentGranted'])}),
+    quickPromptEditors: [], document: {getElementById: id => ({checked: id === 'autoAnalyze'})},
+    callBackground: async message => { calls.push(JSON.parse(JSON.stringify(message))); return {}; },
+    acknowledgeSettingsDrafts() {}, applyState() {}, interfaceText: text => text
+  };
+  const save = vm.runInNewContext(fn + '\nsaveScopedPreferences', context);
+  for (const scope of ['analysis', 'storage']) await save(scope, {}, {dataset:{}});
+  assert.deepEqual(calls.map(call => call.preferences), [{autoAnalyze:true}, {autoCacheFigureImages:false}]);
 });
 
 test('settings expose and persist default-on Figure original caching', () => {
   const html = read('options.html');
   const script = read('options.js');
   assert.match(html, /id="autoCacheFigureImages"[^>]*checked/);
-  assert.match(
-    script,
-    /autoCacheFigureImages:\s*document\.getElementById\('autoCacheFigureImages'\)\.checked/
-  );
   assert.match(
     script,
     /state\.settings\?\.autoCacheFigureImages !== false/
@@ -447,17 +437,9 @@ test('settings expose and persist default-on Figure original caching', () => {
 test('local storage owns Figure caching and offline article persistence controls', () => {
   const html = read('options.html');
   const script = read('options.js');
-  const organizeStart = script.indexOf('function organizeSettingsContent()');
-  const organizeEnd = script.indexOf('\nasync function returnToPdfReader', organizeStart);
-  const organize = script.slice(organizeStart, organizeEnd);
-
   assert.match(html, /id="saveStoragePreferences"/);
   assert.match(html, /id="storagePreferencesStatus"/);
-  assert.match(organize, /storageBody\.append\(figureOriginalSettings\)/);
-  assert.doesNotMatch(
-    organize,
-    /\[\s*[\s\S]*?'figureOriginalSettings'[\s\S]*?\]\.forEach/
-  );
+  assert.match(read('settings-focus.js'), /move\('figureOriginalSettings', \$\('storageSettingsBody'\)\)/);
   assert.match(script, /saveStoragePreferences[\s\S]*saveScopedPreferences/);
 });
 
@@ -484,7 +466,7 @@ test('settings are split into top-level pages and expose full custom-category CR
   const script = read('options.js');
   const css = read('options.css');
   for (const page of ['categories', 'models', 'shortcuts', 'data', 'about']) {
-    assert.match(html, new RegExp(`data-settings-nav="${page}"`));
+    assert.match(read('settings-focus.js'), new RegExp(`id: '${page}', label:`));
     assert.match(html, new RegExp(`data-settings-page="${page}"`));
   }
   assert.match(script, /function activateSettingsPage/);
@@ -543,7 +525,7 @@ test('first-run setup is a persistent overview checklist that opens focused real
     /activateSettingsPage\(step\s*===\s*'storage'\s*\?\s*'storage'\s*:\s*'models'/
   );
   assert.match(script, /function renderSettingsOverview\(/);
-  assert.match(script, /function organizeSettingsContent\(/);
+  assert.match(script, /BrevessSettingsUI\.mount\(/);
   assert.doesNotMatch(css, /body\.is-onboarding \.settings-shell > :not/);
 });
 
@@ -1840,7 +1822,7 @@ test('settings reuse directory and API controls from a persistent skippable setu
   assert.match(css, /\.button\[aria-busy=["']true["']\]:disabled\s*\{[^}]*cursor:\s*wait/);
 });
 
-test('reading settings own the MinerU PDF parsing configuration', () => {
+test('figures and PDF settings own MinerU configuration and its legacy reader link', () => {
   const html = read('options.html');
   const script = read('options.js');
   const reader = read('pdf-reader.html');
@@ -1851,7 +1833,8 @@ test('reading settings own the MinerU PDF parsing configuration', () => {
   assert.match(html, /core\/pdf-workspace\.js/);
   assert.match(script, /function loadPdfMineruSettings\(\)/);
   assert.match(script, /function savePdfMineruSettings\(/);
-  assert.match(script, /options\.html#pdf-mineru|['"]pdf-mineru['"]:\s*['"]reading['"]/);
+  assert.match(script, /['"]pdf-mineru['"]:\s*['"]figures['"]/);
+  assert.match(read('settings-focus.js'), /move\('pdfMineruSettings', figures\)/);
   assert.doesNotMatch(reader, /id=["']pdfMineruToken["']/);
 });
 

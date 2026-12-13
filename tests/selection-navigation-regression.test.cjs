@@ -241,3 +241,26 @@ test('a rejected local language pair does not repeat creation after an unavailab
     else delete navigator.userActivation;
   }
 });
+
+test('publisher chrome can change without revising the paper or losing manual anchors', () => {
+  let paper = true, chromeText = 'Contents', text = 'The paper body';
+  const url = 'https://www.nature.com/articles/example';
+  const read = vm.runInNewContext('(' + functionSource(content, 'getManualDocumentInputAndBlocks') + ')', {
+    URL, location: new URL(url), activeSavedArticleDocument: () => null, activeLibraryHtmlDocument: () => null,
+    activeNativePdfStructure: () => null, effectiveArticlePageUrl: () => url,
+    extractArticleWithTrace: () => [{paragraphId: 'p-1', text}],
+    findManualBlockElement: () => ({}), manualReadableText: () => text,
+    collectManualHeadingBlocks: () => [], collectReadingSupplementBlocks: () => [],
+    collectManualPageReadableBlocks: () => [{paragraphId: 'manual-page-1', text: chromeText}],
+    document: {title: 'Article', querySelector: s => paper && s.includes('citation_title') ? {content: 'Article'} : null, querySelectorAll: () => []},
+    SciLLM: {normalizeAnnotationSourceUrl: value => value}
+  });
+  const original = JSON.stringify(read().input.paragraphs);
+  chromeText = 'Navigation collapsed';
+  assert.equal(JSON.stringify(read().input.paragraphs), original);
+  assert.equal(read().blocks.at(-1).text, chromeText);
+  text = 'Revised paper';
+  assert.notEqual(JSON.stringify(read().input.paragraphs), original);
+  paper = false;
+  assert.ok(read().input.paragraphs.some(block => block.text === chromeText));
+});

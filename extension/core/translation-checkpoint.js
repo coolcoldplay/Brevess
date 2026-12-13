@@ -74,6 +74,7 @@
       sourceStart: 0, sourceEnd: value.sourceEnd, partial, sourceLanguage: 'en', targetLanguage: 'zh',
       engineSignature: value.engineSignature, confirmed: true, manuallyEdited: value.manuallyEdited === true,
       ...(value.localEngine === 'browser' ? {localEngine: 'browser'} : {}),
+      ...(value.localEngine === 'browser' && /^terms2-\d{1,9}-[a-f0-9]{1,8}$/u.test(value.termRevision || '') ? {termRevision: value.termRevision} : {}),
       ...(scientificContext.length ? { scientificContext } : {}) };
   }
   function error(code) { return Object.assign(new Error(code), { code }); }

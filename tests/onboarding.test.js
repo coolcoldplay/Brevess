@@ -123,16 +123,16 @@ test('quick setup window deduplicates concurrent opens and survives a worker res
   let tabs = [], created = 0, focused = 0;
   const browser = {
     runtime: { getURL: path => `chrome-extension://test/${path}` },
-    tabs: { async query() { return tabs; }, async update() {} },
-    windows: {
-      async getLastFocused() { return { width: 1000, height: 700, left: 0, top: 20 }; },
+    tabs: {
+      async query() { return tabs; },
+      async update(id, params) { assert.equal(id, 10); assert.match(params.url, /options.html#page=quick-setup$/); },
       async create(input) {
         created++;
-        assert.equal(input.type, 'popup'); assert.equal(input.width, 560); assert.equal(input.height, 700);
-        tabs = [{ id: 10, windowId: 7, url: input.url }];
-      },
-      async update() { focused++; }
-    }
+        assert.match(input.url, /options.html#page=quick-setup$/);
+        tabs = [{ id: 10, windowId: 7, url: 'chrome-extension://test/options.html#page=models' }];
+      }
+    },
+    windows: { async update() { focused++; } }
   };
   const open = createQuickSetupWindow(browser);
   await Promise.all([open(), open(), open()]);
@@ -163,6 +163,7 @@ test('quick setup never interrupts install, update or browser upgrade before set
     let listener, openings = 0;
     vm.runInNewContext(source.slice(start, end), {
       chrome: { runtime: { onInstalled: { addListener(fn) { listener = fn; } } }, tabs: { async query() { return [{ id: 10 }]; } } },
+      SciLLM: { async restoreOpenReadersAfterUpdate() {} },
       async openOnboardingForTab(tab) { assert.equal(tab.id, 10); openings++; },
       async configureSidePanelAction() {}, async syncActiveTabSidePanels() {}, async repairAllLegacyTabSidePanelOptions() {}, console
     });
@@ -176,10 +177,9 @@ test('quick setup prompts once on the first settings visit and remains the first
   const fs = require('node:fs'); const vm = require('node:vm'); const path = require('node:path');
   for (const state of [{ acknowledged: false, startedAt: '' }, { acknowledged: true, startedAt: '' }, { acknowledged: false, startedAt: '2026-11-17T00:00:00Z' }]) {
     let opens = 0;
-    const scope = { location: { hash: '#page=models' }, chrome: { runtime: { async sendMessage(message) {
-      if (message.type === 'QUICK_SETUP_OPEN') { opens++; state.startedAt = 'shown'; }
-      return { success: true, data: state };
-    } } } };
+    const scope = { location: { hash: '' }, addEventListener() {},
+      activateSettingsPage(page) { assert.equal(page, 'quick-setup'); opens++; scope.location.hash = '#page=quick-setup'; },
+      chrome: { runtime: { async sendMessage() { return { success: true, data: state }; } } } };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension/quick-setup.js'), 'utf8'), scope);
     const expected = !state.acknowledged && !state.startedAt ? 1 : 0;
     await scope.BrevessQuickSetup.maybeOpen(); await scope.BrevessQuickSetup.maybeOpen();

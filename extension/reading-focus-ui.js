@@ -5,7 +5,22 @@
   let shownPendingSwitch = null;
   let state = M.load(), preview = { type:'unknown', outline:[], reason:'正在识别页面结构' }, tabId, windowId, selectedMode = null, notifications = false, settingsDirty = false;
   const root = document.createElement('section'); root.id = 'readingFocusRoot'; root.setAttribute('aria-label','阅读专注');
-  root.innerHTML = `<button id="focusToggle" type="button" aria-expanded="false" aria-controls="focusControls" title="自由计时 / 番茄钟" aria-label="阅读专注计时"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><g data-idle stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h12M6 20.5h12M7.5 3.5v2c0 3 2.5 4.7 4.5 6.5-2 1.8-4.5 3.5-4.5 6.5v2M16.5 3.5v2c0 3-2.5 4.7-4.5 6.5 2 1.8 4.5 3.5 4.5 6.5v2"/></g><g data-progress><circle cx="12" cy="12" r="9.5" opacity=".18"/><circle id="focusArc" cx="12" cy="12" r="9.5" pathLength="100" transform="rotate(-90 12 12)"/><text id="focusHours" x="12" y="12.5" text-anchor="middle" dominant-baseline="middle" fill="currentColor" stroke="none" font-size="11" font-weight="650"></text></g></svg><span id="focusCompactTime"></span></button>
+  root.innerHTML = `<button id="focusToggle" type="button" aria-expanded="false" aria-controls="focusControls" title="自由计时 / 番茄钟" aria-label="阅读专注计时">
+      <svg data-toolbar-icon="focusToggle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true" focusable="false">
+        <g data-idle stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.5 2h5M12 2v2.4m6.8 2.3 1.6-1.6"/>
+          <circle cx="12" cy="13.4" r="8.4"/>
+          <g data-clock-mark="idle"><path d="M12 13.4V6.9a6.5 6.5 0 0 1 5.65 9.7Z" fill="currentColor" stroke="none" opacity=".26"/><path d="M12 8v5.4l3.7 2.1"/></g>
+          <path data-clock-mark="paused" d="M9.8 10.7v5.4m4.4-5.4v5.4"/>
+          <path data-clock-mark="done" d="m8.2 13.2 2.6 2.6 5.2-5.3"/>
+        </g>
+        <g data-progress>
+          <circle cx="12" cy="12" r="10.4" opacity=".24"/>
+          <circle id="focusArc" cx="12" cy="12" r="10.4" pathLength="100" transform="rotate(-90 12 12)"/>
+          <path id="focusSecond" d="M12 13.4V5.7" stroke-linecap="round"/>
+          <text id="focusValue" x="12" y="11.2" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-weight="600"><tspan id="focusMinutes"></tspan><tspan id="focusHours"></tspan><tspan id="focusUnit" font-size="9">h</tspan></text>
+        </g>
+      </svg><span id="focusCompactTime" hidden></span></button>
     <section id="focusControls" aria-label="计时控制" hidden>
       <div class="focusHeading"><strong>阅读专注</strong><button id="focusCollapse" type="button" aria-label="收起计时面板">×</button></div>
       <div class="focusModes" role="group" aria-label="计时模式"><button type="button" data-focus-mode="free">自由计时</button><button type="button" data-focus-mode="pomodoro">番茄钟</button></div>
@@ -62,10 +77,26 @@
     const duration = !s ? (mode==='pomodoro'?state.settings.focusMinutes*60000:0) : mode==='free' ? s.freeElapsedMs : s.phase.startsWith('break')?s.breakRemainingMs:s.focusRemainingMs;
     $('focusClock').textContent=format(duration);
     const ring=M.progress(s,state.settings);const toggle=$('focusToggle');toggle.toggleAttribute('data-counting',Boolean(ring));
-    if(ring){$('focusArc').setAttribute('stroke-dasharray',`${ring.fraction*100} 100`);$('focusHours').textContent=ring.hours?String(ring.hours):'';}
+    const clockState = ring ? 'running' : done && mode==='pomodoro' ? 'done' : s ? 'paused' : 'idle';
+    if (toggle.dataset.clockState !== clockState) toggle.dataset.clockState = clockState;
+    if (ring) {
+      // Pomodoro counts down within the current phase. Free mode counts up
+      // within each hour and keeps whole hours visible after the first lap.
+      $('focusArc').setAttribute('stroke-dasharray', `${ring.fraction * 100} 100`);
+      const minutes = mode === 'pomodoro' ? String(Math.ceil(duration / 60000)) : '';
+      const hours = ring.hours ? String(ring.hours) : '';
+      if ($('focusMinutes').textContent !== minutes) $('focusMinutes').textContent = minutes;
+      if ($('focusHours').textContent !== hours) $('focusHours').textContent = hours;
+      const digits = hours ? hours.length + 1 : minutes.length;
+      $('focusValue').setAttribute('font-size', digits > 2 ? String(25 / digits) : '12');
+      if (!minutes && !hours) {
+        const angle = (Math.floor(duration / 1000) % 60) * 6;
+        $('focusSecond').setAttribute('transform', `rotate(${angle} 12 12)`);
+      }
+    }
     renderCalendar(view.days);
     $('focusCompactTime').textContent=s ? (done&&mode==='pomodoro'?'已到点':format(duration)) : '';
-    $('focusToggle').title = !s?'自由计时 / 番茄钟':(mode==='free'?'自由计时':s.phase.startsWith('break')?'休息':'番茄钟')+(s.running?' · 进行中':' · 已暂停');
+    $('focusToggle').title = !s?'自由计时 / 番茄钟':(mode==='free'?'自由计时':s.phase.startsWith('break')?'休息':'番茄钟')+(s.running?' · 进行中':clockState==='done'?' · 已到点':' · 已暂停');
     if(s)toggle.title+=' · '+format(duration);toggle.setAttribute('aria-label',toggle.title);
     $('focusPhase').textContent = !s ? (mode==='free'?'自由计时':'番茄专注') : done&&mode==='pomodoro' ? (s.phase==='focus-done'?'专注完成 · 请手动开始休息':'休息结束 · 请手动开始下一轮') : (mode==='free'?'自由计时':s.phase==='break'?'休息':'番茄专注')+(s.running?'':' · 已暂停');
     $('focusAwayVisit').textContent=format(s?.awayVisitMs||0); $('focusAwayTotal').textContent=format(s?.awayTotalMs||0);
@@ -114,7 +145,8 @@
   async function enableNotifications(){try{notifications=await chrome.permissions.request({permissions:['notifications']});note(notifications?'已启用系统通知':'未授权系统通知；到点状态仍会显示在侧栏。');}catch(e){note('系统通知未启用：'+e.message);}render();}
   function init() {
     const header=$('sidePanelHeader'), app=$('sidePanelApp');if(!header||!app)return;
-    header.insertBefore(root,$('saveCurrentArticleWorkspace') || $('openSidePanelSettings'));const main=app.querySelector('.workspace-main');main.before(pane);
+    header.insertBefore(root, $('toggleBilingualTranslation')?.nextSibling ?? $('sidePanelMoreTools'));
+    const main=app.querySelector('.workspace-main');main.before(pane);
     $('focusToggle').addEventListener('click',()=>open($('focusControls').hidden));$('focusCollapse').addEventListener('click',()=>open(false));
     root.addEventListener('keydown',e=>{if(e.key==='Escape'){open(false);$('focusToggle').focus();}});
     $('focusCalendar').addEventListener('toggle',()=>{if ($('focusCalendar').open) render();});

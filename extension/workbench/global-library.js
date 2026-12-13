@@ -47,7 +47,14 @@
   function radarBibliography(paper, source) {
     const records=[paper,...(paper.sourceRecords||[])];
     const pmid=records.map(r=>(r.source||source)==='pubmed'?r.id:r.pmid||/^epmc:MED:(\d+)$/u.exec(r.id||'')?.[1]).find(id=>/^\d+$/u.test(id||''))||'';
+    const citation=records.map(r=>r.citation).filter(c=>Number.isSafeInteger(c?.count)&&c.count>=0)
+      .sort((a,b)=>b.at-a.at)[0];
+    const serials = records.find(r=>r.journal===paper.journal && Array.isArray(r.issns))?.issns;
     return {title:paper.title,authors:authorText(paper.authors),journal:paper.journal||'',
+      ...(citation ? {citation} : {}),
+      ...(serials?.length ? {issns:serials.slice(0,8)} : {}),
+      ...(paper.preprint || ['biorxiv','medrxiv','arxiv'].includes(source) ||
+        (Array.isArray(paper.publicationTypes) && paper.publicationTypes.some(type => /^preprint$/i.test(type))) ? {preprint:true} : {}),
       publicationDate:paper.publicationDate||paper.createdDay||'', doi:records.find(r=>r.doi)?.doi||'',pmid:String(pmid),
       abstract:paper.abstract||(paper.abstractSections||[]).map(s=>[s.label,s.text].filter(Boolean).join(' ')).filter(Boolean).join('\n'),
       url:source==='pubmed'?`https://pubmed.ncbi.nlm.nih.gov/${paper.id}/`:paper.url||''};

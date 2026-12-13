@@ -675,6 +675,20 @@ function resetPdfSemanticSidecar({ terminal = false, errorCode = '' } = {}) {
   clearPdfSemanticPublication();
 }
 
+// Start the optional local lookup while PDF.js extracts pages. Previews never wait for it.
+async function savedOutlineHints(firstRecord, documentHash, documentGeneration) {
+  if (pdfArticleDoiEvidence?.status !== 'known') return null;
+  try {
+    const response = await chrome.runtime.sendMessage({type:'DOCUMENT_PAPER_SOURCES', outlineOnly:true,
+      documentId:'sha256:' + documentHash, documentHash, documentGeneration,
+      doi:pdfArticleDoiEvidence.value, doiEvidence:pdfArticleDoiEvidence,
+      title:String(pdfArticleMetadata?.title?.value || document.title || '').slice(0, 512),
+      opening:String(firstRecord?.canonicalPage?.text || '').trim().slice(0, 120)});
+    return response?.success && response.data?.outlineHints?.documentHash === documentHash
+      ? response.data.outlineHints : null;
+  } catch { return null; }
+}
+
 function activatePdfSemanticSidecar(firstRecord) {
   resetPdfSemanticSidecar();
   if (!pdfDocument || !loadedDocumentHash ||
@@ -688,11 +702,24 @@ function activatePdfSemanticSidecar(firstRecord) {
       workerUrl: chrome.runtime.getURL('core/pdf-semantic-worker.mjs')
     });
     pdfSemanticOutline = flattenPdfSemanticOutline(outlineCache);
+    const client = pdfSemanticWorkerClient, outline = pdfSemanticOutline;
+    const saved = savedOutlineHints(firstRecord, loadedDocumentHash, generation);
+    let fullBuildHints;
     pdfSemanticSidecar = globalThis.SciLLM.createPdfSemanticSidecarCoordinator({
-      buildIndex: (input, context) => pdfSemanticWorkerClient.build({
-        ...input,
-        outline: pdfSemanticOutline
-      }, { signal: context?.signal })
+      buildIndex: async (input, context) => {
+        if (input.buildScope === 'full' && !fullBuildHints) {
+          // The budget starts when all pages are ready. Reuse the same
+          // decision for subsequent builds of this document generation.
+          let timer;
+          fullBuildHints = Promise.race([saved,
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 650); })
+          ]).finally(() => clearTimeout(timer));
+        }
+        const outlineHints = input.buildScope === 'full' ? await fullBuildHints : null;
+        context?.signal?.throwIfAborted?.();
+        return client.build({ ...input, outline, ...(outlineHints ? {outlineHints} : {}) },
+          { signal: context?.signal });
+      }
     });
     pdfSemanticSidecar.subscribe(publishPdfSemanticProgress);
     pdfSemanticSourceDocument = sourceDocument;
@@ -968,6 +995,7 @@ function renderPdfAnnotationOverlay(record) {
     viewport: record.viewport,
     documentHash: pdfAnnotationSnapshot.documentHash,
     textLayer: record.textLayer,
+    bindNoteTooltip: typeof highlighter === 'undefined' ? undefined : (hit, read) => highlighter.bindAnnotationTooltip(hit, read),
     visualRows: record.selectionVisualGeneration === renderGeneration.current() ? record.selectionVisualRows || [] : [],
     onActivate(payload, target) {
       target.dispatchEvent(new CustomEvent('brevess:pdf-annotation-activate', {

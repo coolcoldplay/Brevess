@@ -57,7 +57,7 @@
         const existing = entries.get(id);
         if (existing && existing.text === value.text && JSON.stringify(existing.scientificContext || []) === JSON.stringify(value.scientificContext || [])) {
           existing.priority = Number(value.priority) || 0; existing.foreground = value.foreground === true;
-          if (typeof value.confirmedTranslation === 'string' && (existing.translation !== value.confirmedTranslation || ['done', 'save-failed'].includes(existing.status))) {
+          if (typeof value.confirmedTranslation === 'string' && (existing.translation !== value.confirmedTranslation || existing.status === 'done')) {
             active.get(id)?.abort.abort(); clearTimer(id);
             existing.translation = value.confirmedTranslation; existing.status = 'pending';
             publishEntry(existing, 'pending', 'save-edited-result');
@@ -183,8 +183,11 @@
               const unknownRetry = next.retryBlocked && provider.canQueryReceipt === true && next.budget.polls <= policy.maxReceiptPolls;
               const recover = !saving && RECOVERABLE.has(error?.code) && next.budget.noProgress < policy.maxNoProgress && next.budget.noProgressMs < policy.maxNoProgressMs && attempts < policy.maxRequests && retries < policy.maxRetries;
               const automatic = autoRecovery && next.automaticRecovery !== false;
-              const retry = automatic && (recover || unknownRetry);
-              next.status = saving ? 'save-failed' : retry ? 'retrying' : next.retryBlocked ? 'unknown' : automatic ? 'blocked' : 'failed';
+              const saveRetry = saving && next.budget.noProgress < Math.min(4, policy.maxNoProgress) &&
+                next.budget.noProgressMs < policy.maxNoProgressMs &&
+                !/quota|space|permission|denied|conflict|stale|changed|cancel|aborted/i.test([error?.name,error?.code,error?.message].join(' '));
+              const retry = automatic && (recover || unknownRetry || saveRetry);
+              next.status = retry ? 'retrying' : saving ? 'save-failed' : next.retryBlocked ? 'unknown' : automatic ? 'blocked' : 'failed';
               if (automatic && !saving && !retry && !next.retryBlocked) next.budget.exhausted = true;
               publishEntry(next, next.status, retry ? 'automatic-recovery' : 'translation-error');
               try { onError({ ...next, recovering: retry }, error); } catch { /* UI errors cannot restart inference. */ }

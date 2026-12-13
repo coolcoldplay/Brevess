@@ -33,7 +33,7 @@ const readingSourceNodes=new WeakMap();let readingSourceNodeSerial=0;
 function readingSourceNodeKey(node){if(!node||typeof node!=='object')return 0;if(!readingSourceNodes.has(node))readingSourceNodes.set(node,++readingSourceNodeSerial);return readingSourceNodes.get(node);}
 function publishReadingChange(){
  readingNotificationTimer=null;
- if(readingNotificationsSuspended||!reading)return;
+ if(readingNotificationsSuspended||!reading||!b.runtime?.id)return;
  // A same-document navigation is reconciled by the reading-page observer.
  // Do not announce its previous URL while that reconciliation is pending.
  const readingSnapshot=reading.snapshot();if(readingSnapshot.url!==document.location.href)return;
@@ -45,7 +45,7 @@ function scheduleReadingChange(){if(!readingNotificationsSuspended&&readingNotif
 window.addEventListener('pagehide',()=>{readingNotificationsSuspended=true;clearTimeout(readingNotificationTimer);readingNotificationTimer=null;});
 window.addEventListener('pageshow',()=>{readingNotificationsSuspended=false;scheduleReadingChange();});
 async function reloadReading(){if(!reading)return;const session=reading.snapshot().session;readingSession=session;try{const config=await readingCall('CONFIG',{session});if(reading.snapshot().session===session)reading.setConfig(config);}catch(error){if(reading.snapshot().session===session)reading.configurationError();throw error;}}
-if(window===window.top&&globalThis.WFGReadingPage){reading=WFGReadingPage.create({document,loadAbstract:async(pmid,session)=>(await readingCall('ABSTRACT',{pmid,session})).xml,cancelAbstract:session=>void readingCall('CANCEL_ABSTRACTS',{session}).catch(()=>{}),onChange:scheduleReadingChange});globalThis.BrevessReadingSources={listBlocks:()=>reading.blocks(),get:ref=>reading.block({...ref,session:reading.snapshot().session})};void reloadReading().catch(()=>{});}
+if(window===window.top&&globalThis.WFGReadingPage){reading=WFGReadingPage.create({document,loadAbstract:async(pmid,session)=>(await readingCall('ABSTRACT',{pmid,session})).xml,cancelAbstract:session=>void readingCall('CANCEL_ABSTRACTS',{session}).catch(()=>{}),onChange:scheduleReadingChange});globalThis.BrevessPublisherReadingLayout=()=>reading.readingLayout();globalThis.BrevessReadingSources={listBlocks:()=>reading.blocks(),get:ref=>reading.block({...ref,session:reading.snapshot().session})};void reloadReading().catch(()=>{});}
 page=WFGUXPage.create({document,engine,onDirect:data=>send('DIRECT',data)});
 b.runtime.onMessage.addListener((m,s,reply)=>{if(m?.type!=='WFG_FRAME'||s.id!==b.runtime.id||s.tab)return false;Promise.resolve().then(async()=>{
 if(m.command==='READING_FIGURE_HD'){

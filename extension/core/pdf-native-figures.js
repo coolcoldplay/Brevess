@@ -288,6 +288,60 @@
     return identity ? { ...identity, direction: match[2] ? 'outgoing' : 'incoming' } : null;
   }
 
+  function recoverSupplementalPlateCaptions(manifest, structure) {
+    if (!manifest?.documentFingerprint || manifest.documentFingerprint !== structure?.documentHash ||
+        !Array.isArray(manifest.figures) || !Array.isArray(structure.paragraphs)) return manifest;
+    // Some supplementary PDFs have one plate legend as the only selectable text
+    // on a page. The image extractor can return just its bold title.
+    const pages = new Map();
+    for (const paragraph of structure.paragraphs) {
+      const page = positivePageNumber(paragraph.pageNumber);
+      if (!page) continue;
+      pages.set(page, !pages.has(page) && paragraph.kind === 'pdf-page-text'
+        ? normalizedInlineText(paragraph.text) : '');
+    }
+    const textKey = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const nextHeading = /(?:^|[.!?]\s+)(?:(?:supplement(?:ary|al)\s+)?(?:fig(?:ure)?\.?|table)\s*S?\s*\d+\s*[.:|]|(?:supplement(?:ary|al)\s+)?(?:methods?|references?|materials and methods)\s*[:.](?:\s|$))/iu;
+    const figures = manifest.figures.map(figure => {
+      if (figure.kind !== 'supplemental') return figure;
+      const key = String(figure.figureNumber || '').toUpperCase();
+      const original = normalizedInlineText(figure.caption);
+      const titleKey = textKey(parseCaptionHeader(original)?.body || original);
+      if (titleKey.length < 12) return figure;
+      const matches = [];
+      // Caption and artwork can occupy adjacent pages. Match both printed
+      // Figure number and the already verified title before borrowing any text.
+      for (let page = Math.max(1, figure.pageIndex); page <= figure.pageIndex + 2; page++) {
+        const text = pages.get(page);
+        const header = text && parseCaptionHeader(text);
+        if (header?.figureSeries === 'supplemental' && header.figureCode === key &&
+            textKey(header.body).startsWith(titleKey) && !nextHeading.test(header.body)) {
+          matches.push({ page, text });
+        }
+      }
+      if (matches.length !== 1) return figure;
+      const { page, text } = matches[0];
+      let caption = text;
+      const captionPageNumbers = [page];
+      for (let number = page + 1; caption.length < MAX_CAPTION_CHARS; number++) {
+        const next = pages.get(number);
+        if (!next || parseCaptionHeader(next) || nextHeading.test(next) || isCaptionBoundary(next)) break;
+        const previousPanels = conservativePanelHints(caption);
+        if (!previousPanels.length) break;
+        const openingPanel = next.match(/^\(\s*([a-z])\s*\)\s+\p{L}/iu)?.[1]?.toUpperCase();
+        const advancesPanel = openingPanel?.charCodeAt(0) === previousPanels.at(-1).charCodeAt(0) + 1;
+        const completesSentence = !TERMINAL_CAPTION.test(caption) && /^[\p{Ll}\d]/u.test(next);
+        if ((!advancesPanel && !completesSentence) || caption.length + next.length + 1 > MAX_CAPTION_CHARS) break;
+        caption += ' ' + next;
+        captionPageNumbers.push(number);
+      }
+      if (textKey(parseCaptionHeader(caption)?.body || '').length <= titleKey.length ||
+          caption.length > MAX_CAPTION_CHARS) return figure;
+      return { ...figure, caption, captionPageNumbers };
+    });
+    return figures.some((figure, index) => figure !== manifest.figures[index]) ? { ...manifest, figures } : manifest;
+  }
+
   function isCaptionBoundary(line) {
     const text = normalizedInlineText(line);
     return Boolean(
@@ -426,6 +480,34 @@
       /\(\s*[A-Z]\s*\)|(?:^|[.!?]\s+)[A-Z],\s+/u.test(incoming) ? band : [];
   }
 
+  function plosFooterDoi(page, line) {
+    if (!page.view || line.y == null || line.y > page.view[1] + (page.view[3] - page.view[1]) * 0.13) return '';
+    return /^PLOS\s+.+?https?:\/\/doi\.org\/(10\.1371\/journal\.[a-z]+\.\d+)\s.+?\d+\s*\/\s*\d+\s*$/iu
+      .exec(line.text)?.[1]?.toLowerCase() || '';
+  }
+
+  function plosCaptionContinuationStart(previousPage, next, previousLine, anchor, identity) {
+    if (identity.isSupplemental || !next.view || !previousPage.view || previousLine.y == null ||
+        previousLine.y > (previousPage.view[3] - previousPage.view[1]) * 0.25) return -1;
+    const articleDois = new Set(previousPage.lines.map(line => plosFooterDoi(previousPage, line)).filter(Boolean));
+    if (articleDois.size !== 1) return -1;
+    const figureDoi = [...articleDois][0] + '.g' + String(identity.figureNumber).padStart(3, '0');
+    const ends = next.lines.map((line, index) => line.text.trim().toLowerCase() === 'https://doi.org/' + figureDoi ? index : -1)
+      .filter(index => index >= 0);
+    if (ends.length !== 1) return -1;
+    let start = -1, below = next.lines[ends[0]];
+    for (let i = ends[0] - 1; i >= 0; i--) {
+      const line = next.lines[i];
+      if (!line.text || line.furniture) continue;
+      if (!compatibleCaptionLine(line, previousLine, anchor) || line.y <= below.y ||
+          line.y - below.y > previousLine.height * 2.5 ||
+          isCaptionBoundary(line.text) || parseCaptionHeader(line.text)) break;
+      start = i; below = line;
+    }
+    return start >= 0 && /^\p{Ll}/u.test(next.lines[start].text) &&
+      next.lines[start].y >= (next.view[3] - next.view[1]) * 0.65 ? start : -1;
+  }
+
   function unmarkedCaptionRegion(next, previousPage, previousLine, anchor, rawCaption, identity) {
     const width = next.view ? next.view[2] - next.view[0] : 0;
     const height = next.view ? next.view[3] - next.view[1] : 0;
@@ -509,7 +591,7 @@
         endedByBoundary = true;
         break;
       }
-      if (page.lines[scanIndex].furniture) continue;
+      if (page.lines[scanIndex].furniture || plosFooterDoi(page, page.lines[scanIndex])) continue;
       const line = page.lines[scanIndex].text;
       if (isAnonymousOutgoingLegend(line)) {
         explicitContinuation = true;
@@ -679,7 +761,9 @@
         }
       }
       if (marker < 0 && anonymousAnchor < 0 && (anonymousContinuation || !explicitContinuation && endedAtPage)) {
-        anonymousAnchor = unmarkedCaptionRegion(next, pages[continuationPageIndex],
+        anonymousAnchor = plosCaptionContinuationStart(pages[continuationPageIndex], next,
+          lastCaptionLine, page.lines[lineIndex], identity);
+        if (anonymousAnchor < 0) anonymousAnchor = unmarkedCaptionRegion(next, pages[continuationPageIndex],
           lastCaptionLine, page.lines[lineIndex], rawCaption, identity);
         unmarkedRegion = anonymousAnchor >= 0;
         if (anonymousAnchor >= 0) trace('unmarked-caption-region', next, anonymousAnchor, 'continuation');
@@ -1148,6 +1232,7 @@
   }
 
   return {
+    recoverSupplementalPlateCaptions,
     nativePdfCaptionPanelHints: value => captionPanelHints(value).panelHints,
     createEffectivePdfFigureInventory,
     linesFromPdfTextContent,

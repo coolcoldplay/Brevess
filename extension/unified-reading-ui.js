@@ -4,9 +4,31 @@
  const $=id=>document.getElementById(id);
  let current=null,epoch=0,lastPosition=null,legacy=null,loading=false,outlineRefreshAt=0,temporaryOutline=null,temporaryOwner='',temporarySignature='',preFilterStatus='';
  const styles=document.createElement('style');
- styles.textContent='#articleNavigationTree .workspace-tree-jump[aria-current="location"]{background:var(--bv-selected,#eef5f8);color:var(--bv-on-selected,#215c80);border-radius:4px}.unified-legacy{margin:10px 0}.unified-legacy textarea{width:100%;min-height:100px;font:inherit}.unified-legacy pre{white-space:pre-wrap;overflow-wrap:anywhere}';
+ styles.textContent='#articleNavigationTree .workspace-tree-jump[aria-current="location"]:not(.conversation-question){background:var(--bv-selected,#eef5f8);color:var(--bv-on-selected,#215c80);border-radius:4px}.unified-legacy{margin:10px 0}.unified-legacy textarea{width:100%;min-height:100px;font:inherit}.unified-legacy pre{white-space:pre-wrap;overflow-wrap:anywhere}';
  document.head.append(styles);
- function mark(){for(const el of $('articleNavigationTree')?.querySelectorAll('[data-reading-section-id]')||[]){if(el.dataset.readingSectionId===lastPosition)el.setAttribute('aria-current','location');else el.removeAttribute('aria-current');}}
+ function mark(){
+  const tree = $('articleNavigationTree');
+  if (!tree) return;
+  const buttons = [...tree.querySelectorAll('[data-reading-section-id]')];
+  let active = buttons.find(el => el.dataset.readingSectionId === lastPosition);
+  // The live cursor may land on the answer wrapper before its first heading.
+  if (!active && lastPosition?.startsWith('web:') && tree.querySelector('[data-conversation-part]')) {
+    const rows = currentLive()?.rows || legacy?.snapshot?.outline;
+    const row = rows?.find(item => 'web:'+item.id === lastPosition);
+    if (row?.parentId) active = buttons.find(el => el.dataset.readingSectionId === 'web:'+row.parentId);
+  }
+  if (active?.dataset.conversationPart) {
+    for (let parent=active.closest('details')?.parentElement?.closest('details.workspace-tree-node'); parent;
+         parent=parent.parentElement?.closest('details.workspace-tree-node')) {
+      if (!parent.open) active=parent.querySelector(':scope > summary [data-reading-section-id]');
+    }
+  }
+  for(const el of buttons){
+    if (el === active) {
+      if (!el.hasAttribute('aria-current')) el.setAttribute('aria-current','location');
+    } else if (el.hasAttribute('aria-current')) el.removeAttribute('aria-current');
+  }
+ }
  function clearLegacy(){for(const el of document.querySelectorAll('[data-unified-legacy]'))el.remove();legacy=null;}
  function call(command,extra={}){return chrome.runtime.sendMessage({type:'BREVESS_WEB_READING',command,windowId:current.windowId,...extra}).then(r=>{if(!r?.success)throw Error(r?.error||'网页记录读取失败');return r.data;});}
  function card(parent,title){const box=document.createElement('details');box.className='side-panel-result-card unified-legacy';box.dataset.unifiedLegacy='true';const summary=document.createElement('summary');summary.textContent=title;box.append(summary);parent?.append(box);return box;}
@@ -17,17 +39,45 @@
   if(!truncated&&compact(value)===compact(title))return {};
   return {unifiedOutlineFullText:value.slice(0,24000),unifiedOutlineTextTruncated:truncated===true||value.length>24000};
  }
+ // Search results can arrive before annotation setup binds the content world.
+ // Ask the current document for fresh jump references once the binding changes.
+ // Never reassign an outline captured under a previous document identity.
+ let pendingSearchOwner = null;
+ function renewSearchOutline(value) {
+  const owner = documentOwner();
+  if (pendingSearchOwner === owner || !value.frames?.some(frame=>frame.searchResults)) return;
+  pendingSearchOwner = owner;
+  setTimeout(async () => {
+   if (pendingSearchOwner !== owner || documentOwner() !== owner || temporaryOwner === owner ||
+       activePanelTabContext?.tabId !== value.tabId || temporaryOutline !== value) return;
+   try { await globalThis.BrevessUnifiedComposer?.getOutline?.(); } catch { /* normal navigation refresh retries */ }
+  }, 80);
+ }
  function filterOutline(snapshot){
   const value=temporaryOutline;
-  if(!snapshot||!value||temporaryOwner!==documentOwner()||value.tabId!==activePanelTabContext?.tabId)return null;
+  if(!snapshot||!value||value.tabId!==activePanelTabContext?.tabId)return null;
   const frames=Array.isArray(value.frames)?value.frames:[],top=frames.find(f=>f.frameId===0);
   if(!top||String(top.url||'').split('#')[0]!==String(snapshot.url||'').split('#')[0])return null;
+  if(temporaryOwner!==documentOwner()){renewSearchOutline(value);return null;}
+  pendingSearchOwner=null;
   if(!frames.some(f=>Array.isArray(f.groups)&&f.groups.length))return null;
+  // Some journal templates use <article> for a promotion and a different
+  // element for the paper. Keep the publisher outline when the default
+  // generic extractor has indexed an entirely different set of headings.
+  if(!value.temporary && value.reading?.extractorId==='reading-builtin-generic-article' &&
+     snapshot.paragraphs?.length && snapshot.nodes?.length && snapshot.publisherFamily && snapshot.publisherFamily!=='generic'){
+   const normalize=s=>String(s||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+   const titles=new Set();
+   const visit=nodes=>{for(const node of nodes){titles.add(normalize(node.title));visit(node.children||[]);}};
+   visit(snapshot.nodes);
+   const overlap=frames.some(f=>f.groups?.some(g=>g.items?.some(i=>titles.has(normalize(i.title)))));
+   if(!overlap)return null;
+  }
   const nodes=[];let count=0,omitted=0,currentSectionId=null;
   for(const frame of frames){omitted+=Number(frame.omitted)||0;for(const group of frame.groups||[]){const stack=[];for(const item of group.items||[]){
    const level=Math.min(6,Math.max(1,Number(item.level)||1));
    const ref={tabId:value.tabId,frameId:frame.frameId,session:frame.session,version:frame.version,id:item.id};
-   const node={sectionId:'filter:'+JSON.stringify([ref.tabId,ref.frameId,ref.session,group.operation,item.id]),title:item.title,searchTitleFontSize:item.searchTitleFontSize,searchPublication:item.searchPublication,...outlineSourceDetails(item.fullText,item.textTruncated===true||String(item.fullText||'').length>=2400,item.title),level,children:[],paragraphs:[],paragraphCount:0,analysisSectionIds:[],unifiedFilterReference:ref};
+   const node={sectionId:'filter:'+JSON.stringify([ref.tabId,ref.frameId,ref.session,group.operation,item.id]),title:item.title,searchTitleFontSize:item.searchTitleFontSize,searchPublication:item.searchPublication,searchJournal:item.searchJournal,searchIssns:item.searchIssns,searchCitation:item.searchCitation,...outlineSourceDetails(item.fullText,item.textTruncated===true||String(item.fullText||'').length>=2400,item.title),level,children:[],paragraphs:[],paragraphCount:0,analysisSectionIds:[],unifiedFilterReference:ref};
    if(frame.currentId===item.id)currentSectionId=node.sectionId;
    while(stack.length&&stack.at(-1).level>=level)stack.pop();(stack.length?stack.at(-1).children:nodes).push(node);stack.push(node);count++;
   }}}
@@ -60,22 +110,40 @@
   if (el.textContent !== localized) el.textContent = localized;
   $('articleNavigationTree')?.setAttribute('aria-busy', String(busy));
  }
+ // Keep the excerpt verbatim and local. Only unheaded responses need one.
+ function answerExcerpt(row) {
+  const text=String(row.text||'').trim().slice(0,420).split(/\n/)[0].replace(/\s+/g,' ').trim();
+  if (!text) return '';
+  const first=text.match(/^.+?(?:[。！？!?]|\.(?=\s|$))/u)?.[0] || text;
+  const chars=Array.from(first), limit=/[\u3400-\u9fff]/u.test(first) ? 56 : 108;
+  if (chars.length <= limit) return first;
+  const short=chars.slice(0,limit).join('').replace(/\s+[a-z0-9]{1,12}$/i,'').trimEnd();
+  return short+'…';
+ }
+ function answerRoot(row) { return row.role==='assistant' && row.level===2; }
+ function answerParents(rows) {
+  return new Set(rows.filter(r=>r.role==='assistant' && r.level>2).map(r=>r.parentId));
+ }
  function updateConversationText(rows, before) {
   if (!before || before.length!==rows.length || filterOutline(currentWorkspaceSnapshot)) return false;
-  const edits=[];
+  // Once the first sentence is stable, streaming must not reset the tree.
+  let parents, liveExcerpts;
   for (let i=0;i<rows.length;i++) {
-   const row=rows[i], prior=before[i];
-   if (row.id!==prior.id || row.title!==prior.title || row.level!==prior.level || row.parentId!==prior.parentId) return false;
-   if (row.text===prior.text && row.textTruncated===prior.textTruncated) continue;
-   const jump=$('articleNavigationTree')?.querySelector('[data-reading-section-id="'+CSS.escape('web:'+row.id)+'"]');
-   const source=jump?.closest('details')?.querySelector(':scope > .workspace-outline-source');
-   const details=outlineSourceDetails(row.text,row.textTruncated,row.title);
-   if (!source || !details.unifiedOutlineFullText) return false;
-   edits.push({source,details});
-  }
-  for (const {source,details} of edits) {
-   source.querySelector('.workspace-outline-source-text').textContent=details.unifiedOutlineFullText;
-   source.querySelector('summary').textContent=t(details.unifiedOutlineTextTruncated?'已提取片段':'已提取原文');
+    const row=rows[i], prior=before[i];
+    if (row.id!==prior.id || row.title!==prior.title || row.level!==prior.level ||
+        row.parentId!==prior.parentId || row.role!==prior.role) return false;
+    if (answerRoot(row) && row.text!==prior.text) {
+      parents ||= answerParents(rows);
+      if (parents.has(row.id)) continue;
+      const excerpt=answerExcerpt(row);
+      if (excerpt===answerExcerpt(prior)) continue;
+      if (!excerpt) return false;
+      liveExcerpts ||= new Map([...$('articleNavigationTree').querySelectorAll('[data-conversation-part="excerpt"]')]
+        .map(el=>[el.dataset.readingSectionId,el.querySelector('.workspace-tree-title-primary')]));
+      const line=liveExcerpts.get('web:'+row.id);
+      if (!line) return false;
+      line.textContent=excerpt;
+    }
   }
   return true;
  }
@@ -115,7 +183,7 @@
     if (m.type==='located') { if(!m.found)locationError(Error('当前网页未找到原位置')); return; }
     if (m.type!=='outline') return;
     state.reconnects=0;
-    const previous=state.rows;
+    const previous=state.kind===m.kind && state.documentToken===m.documentToken ? state.rows : null;
     if (Array.isArray(m.outline)) {
      state.dirty=Boolean(state.revision) || state.dirty;
      Object.assign(state,{rows:m.outline,revision:m.revision,title:m.title,kind:m.kind,documentToken:m.documentToken});
@@ -143,6 +211,7 @@
   state.port.postMessage({type:'locate',...ref});
  }
  function projectOutline(snapshot){
+  if(snapshot?.publisherAdaptedOutline)return snapshot;
   const filtered=filterOutline(snapshot);
   if(filtered){
     if(!filtered.reading)return {...snapshot,nodes:filtered.nodes};
@@ -179,16 +248,46 @@
   const useLive=Array.isArray(watching?.rows) && (!snapshot || pageUrl(snapshot.url)===pageUrl(watching.owner.url)) &&
     (watching.kind==='conversation' || snapshot?.readingContentType==='web' && watching.rows.length || watching.dirty || !snapshot?.nodes?.length && watching.rows.length);
   if(!useLive&&(!structuredSnapshot()||!snapshot||pageUrl(snapshot.url)!==legacy.snapshot.sourceUrl))return snapshot;
-  const s=useLive ? {outline:watching.rows} : legacy.snapshot,items=new Map((s.outline||[]).map(r=>[r.id,{sectionId:'web:'+r.id,title:r.title,...outlineSourceDetails(r.text,r.textTruncated,r.title),level:r.level,children:[],paragraphs:[],paragraphCount:0,analysisSectionIds:[],...(useLive ? {unifiedLiveReference:{id:r.id,sourceUrl:watching.owner.url,documentToken:watching.documentToken}} : {unifiedWebReference:r})}])),nodes=[];
-  for(const r of s.outline||[]){const node=items.get(r.id),parent=items.get(r.parentId);(parent?parent.children:nodes).push(node);}
-  return {...(snapshot || {url:watching.owner.url,title:watching.title,documentId:watching.documentToken}),nodes};
+  const conversation = useLive ? watching.kind === 'conversation' : legacy.snapshot.kind === 'conversation';
+  const rows = (useLive ? watching.rows : legacy.snapshot.outline) || [];
+  const nodes = [], visibleParents = new Map();
+  const parents = conversation ? answerParents(rows) : null;
+  let turn=0;
+  for (const r of rows) {
+    const parent = visibleParents.get(r.parentId);
+    const answer = conversation && answerRoot(r);
+    const excerpt = answer && !parents.has(r.id) ? answerExcerpt(r) : '';
+    if (conversation && ((r.role === 'user' && r.parentId) || r.role === 'assistant-thought' ||
+        (answer && !excerpt))) {
+      visibleParents.set(r.id, parent);
+      continue;
+    }
+    const level = conversation ? (parent?.level || 0) + 1 : r.level;
+    const question = conversation && r.role === 'user' && !r.parentId;
+    const title = excerpt || (question && r.title === '提问：'+String(r.text || '').replace(/\s+/g,' ').slice(0,100)
+      ? r.title.slice(3) : r.title);
+    const node = {sectionId:'web:'+r.id,title,conversationQuestion:question,level,children:[],paragraphs:[],paragraphCount:0,analysisSectionIds:[],
+      ...(!conversation ? outlineSourceDetails(r.text,r.textTruncated,r.title)
+        : question ? {conversationPart:'question', conversationTurn:++turn}
+        : {conversationPart:excerpt ? 'excerpt' : 'heading'}),
+      ...(useLive ? {unifiedLiveReference:{id:r.id,sourceUrl:watching.owner.url,documentToken:watching.documentToken}} : {unifiedWebReference:r})};
+    visibleParents.set(r.id,node);
+    (parent ? parent.children : nodes).push(node);
+  }
+  return {...(snapshot || {url:watching.owner.url,title:watching.title,documentId:watching.documentToken}),nodes,
+    ...(useLive && conversation ? {liveConversationToken:watching.documentToken} : {})};
+ }
+ function questionStatus(count) {
+  return document.documentElement.lang.startsWith('en')
+   ? 'Conversation · '+count+' question'+(count===1?'':'s')+' · Loaded messages only'
+   : '对话大纲 · '+count+' 个提问 · 仅已加载内容';
  }
  function conversationStatus(){const filtered=filterOutline(typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot);if(filtered&&$('articleNavigationStatus')){$('articleNavigationStatus').textContent=(filtered.reading?'阅读大纲':'滤镜大纲')+' · '+filtered.count+' 项'+(filtered.omitted?' · 另有 '+filtered.omitted+' 项未显示':'');return;}
   const watching=currentLive();if(watching?.kind==='conversation'&&watching.rows?.length&&$('articleNavigationStatus')){
    const count=watching.rows.filter(r=>r.role==='user'&&r.level===1).length;
-   $('articleNavigationStatus').textContent='当前对话 · '+count+' 个提问 · 仅已加载内容';return;
+   $('articleNavigationStatus').textContent=questionStatus(count);return;
   }
-  if(structuredSnapshot()&&typeof currentWorkspaceSnapshot==='object'&&String(currentWorkspaceSnapshot?.url||'').split('#')[0]===legacy.snapshot.sourceUrl&&$('articleNavigationStatus'))$('articleNavigationStatus').textContent=legacy.snapshot.adapterStatus==='unrecognized'?'当前站点消息结构尚未识别':legacy.snapshot.outlineKind==='feed'?'当前动态 · '+legacy.snapshot.outline.filter(r=>r.level===1).length+' 条 · 仅已加载内容':'当前对话 · '+legacy.snapshot.outline.filter(r=>r.role==='user'&&r.level===1).length+' 个提问 · 仅已加载内容';}
+  if(structuredSnapshot()&&typeof currentWorkspaceSnapshot==='object'&&String(currentWorkspaceSnapshot?.url||'').split('#')[0]===legacy.snapshot.sourceUrl&&$('articleNavigationStatus'))$('articleNavigationStatus').textContent=legacy.snapshot.adapterStatus==='unrecognized'?'当前站点消息结构尚未识别':legacy.snapshot.outlineKind==='feed'?'当前动态 · '+legacy.snapshot.outline.filter(r=>r.level===1).length+' 条 · 仅已加载内容':questionStatus(legacy.snapshot.outline.filter(r=>r.role==='user'&&r.level===1).length);}
  function conversationOutline(){
   if(!structuredSnapshot()||!currentWorkspaceSnapshot)return;
   renderArticleNavigationTree(currentWorkspaceSnapshot);conversationStatus();
@@ -255,10 +354,17 @@
  }
  function locationError(e){if($('articleNavigationFocusStatus')){$('articleNavigationFocusStatus').hidden=false;$('articleNavigationFocusStatus').textContent=e.message;}}
  globalThis.BrevessUnifiedReading={watch:bind,scheduleRefresh,sameLoadedDocument,liveVersion,acceptVersion,liveLocate,projectOutline,locate:ref=>call('LOCATE',{context:legacy?.context,ref}).then(r=>{if(!r.found)throw Error(r.reason||'当前网页未找到原位置');}).catch(locationError),locateFilter:async(ref,sectionId)=>{const owner=documentOwner();try{if(!filterOutline(currentWorkspaceSnapshot))throw Error('滤镜大纲已更新，请重新选择');const r=await globalThis.BrevessUnifiedComposer?.locateOutline(ref);if(!r?.located)throw Error('当前网页未找到原位置');if(owner===documentOwner()&&filterOutline(currentWorkspaceSnapshot)){lastPosition=sectionId;mark();}}catch(e){locationError(e);}}};
- document.addEventListener('brevess:temporary-outline',event=>{const value=event.detail;if(value&&value.tabId!==activePanelTabContext?.tabId)return;const owner=documentOwner(),signature=owner+'|'+JSON.stringify(value);if(signature===temporarySignature)return;const snapshot=typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot,wasFiltered=filterOutline(snapshot);if(!wasFiltered)preFilterStatus=$('articleNavigationStatus')?.textContent||'';temporarySignature=signature;temporaryOwner=owner;temporaryOutline=value;if(lastPosition?.startsWith('filter:'))lastPosition=null;if(snapshot){const projected=filterOutline(snapshot);if(projected?.reading)lastPosition=projected.currentSectionId;renderArticleNavigationTree(snapshot);if(wasFiltered&&!projected&&/^(滤镜|阅读)大纲/.test($('articleNavigationStatus')?.textContent||''))$('articleNavigationStatus').textContent=preFilterStatus;conversationStatus();mark();}});
+ document.addEventListener('brevess:temporary-outline',event=>{const value=event.detail;if(value&&value.tabId!==activePanelTabContext?.tabId)return;const owner=documentOwner(),signature=owner+'|'+JSON.stringify(value,(key,item)=>key==='currentId'?undefined:item);if(signature===temporarySignature){temporaryOutline=value;const position=filterOutline(typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot);if(position?.reading&&lastPosition!==position.currentSectionId){lastPosition=position.currentSectionId;mark();}return;}const snapshot=typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot,wasFiltered=filterOutline(snapshot);if(!wasFiltered)preFilterStatus=$('articleNavigationStatus')?.textContent||'';temporarySignature=signature;temporaryOwner=owner;temporaryOutline=value;if(lastPosition?.startsWith('filter:'))lastPosition=null;if(snapshot){const projected=filterOutline(snapshot);if(projected?.reading)lastPosition=projected.currentSectionId;renderArticleNavigationTree(snapshot);if(wasFiltered&&!projected&&/^(滤镜|阅读)大纲/.test($('articleNavigationStatus')?.textContent||''))$('articleNavigationStatus').textContent=preFilterStatus;conversationStatus();mark();}});
  chrome.runtime.onMessage.addListener((m,s)=>{if(filterOutline(typeof currentWorkspaceSnapshot==='undefined'?null:currentWorkspaceSnapshot))return false;if(m?.type==='BREVESS_UNIFIED_READING_POSITION'&&!structuredSnapshot()&&s?.id===chrome.runtime.id&&s.tab?.id===activePanelTabContext?.tabId&&String(s.tab.url||'').split('#')[0]===String(m.url||'').split('#')[0]){lastPosition=m.sectionId;mark();}if(m?.type==='BREVESS_WEB_READING_EVENT'&&m.position&&structuredSnapshot()&&m.tabId===current?.tabId){lastPosition='web:'+m.currentId;legacy.snapshot.currentId=m.currentId;mark();}return false;});
  function init(){
   const tree=$('articleNavigationTree');
+  let frame;
+  tree?.addEventListener('toggle',event=>{
+   if (!frame && lastPosition?.startsWith('web:') && event.target.matches('details.workspace-tree-node') &&
+       tree.querySelector('[data-conversation-part]')) {
+     frame=requestAnimationFrame(()=>{frame=null;mark();});
+   }
+  },true);
   if(tree)new MutationObserver(()=>{mark();conversationStatus();}).observe(tree,{childList:true,subtree:true});
   chrome.runtime.onMessage.addListener(m=>{
    if(m?.type==='BREVESS_WEB_READING_EVENT' && m.changed && m.tabId===current?.tabId &&

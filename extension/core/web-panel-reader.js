@@ -11,6 +11,7 @@
       x+width<=1.000001 && y+height<=1.000001 ? {x,y,width,height} : null;
   };
   function directLabel(img) {
+    if (img?.importedKey) return '';
     const explicit = img.closest('[data-panel-id],[data-subfigure],[data-panel]');
     for (const el of [...new Set([img,explicit])].filter(Boolean)) {
       for (const key of ['data-panel','data-panel-id','data-subfigure','aria-label','alt']) {
@@ -25,10 +26,40 @@
     const seen = new Set();
     return Array.from(figure.imageElements || []).filter(img => {
       if (!img?.isConnected) return false;
-      const key = img.currentSrc || img.getAttribute('data-src') || img.src;
+      // Nature's Extended Data plates use an <a data-supp-info-image>
+      // with no src. The same declared raster can also have a lazy <img>.
+      const key = linkedThumbnail(img) || img.currentSrc || img.src;
       if (!key || seen.has(key)) return false;
       seen.add(key); return true;
     });
+  }
+  // Imported supplements have no <img> on the article. Use the same validated
+  // workspace image as the full preview, scoped to this paper and asset.
+  const importedSlots = new Map();
+  function panelSources(figure) {
+    if (!figure?.sourceExternal) return sources(figure);
+    const dataUrl = figure.analysisImages?.[0]?.dataUrl;
+    if (!dataUrl && !importedPdfFigureImageRef(figure)) return [];
+    const key = previewKey(figure);
+    const slot = importedSlots.get(key);
+    if (slot && slot.dataUrl === dataUrl) return [slot];
+    const entry = {importedKey:key, dataUrl};
+    importedSlots.set(key, entry);
+    // Do not pin the entire imported gallery in memory.
+    if (importedSlots.size > 3) importedSlots.delete(importedSlots.keys().next().value);
+    return [entry];
+  }
+  function sourceCurrent(figure, img) {
+    if (!img.importedKey) return img.isConnected;
+    const current = findFigureAnalysisTarget(figure.figureId);
+    return current?.sourceExternal && previewKey(current) === img.importedKey &&
+      current.analysisImages?.[0]?.dataUrl === img.dataUrl &&
+      (!!img.dataUrl || !!importedPdfFigureImageRef(current));
+  }
+  async function importedPicture(figure, slot) {
+    const image = slot.dataUrl ? (await preparePersistedFigureImages(figure))[0] : await readImportedPdfFigureImage(figure);
+    if (!image?.dataUrl || !sourceCurrent(figure, slot)) throw Error('补充图已变化，请重新选择');
+    return image;
   }
   function expected(figure) {
     return [...new Set((figure.panelHints || []).map(letter).filter(Boolean))].sort();
@@ -38,8 +69,9 @@
       .filter(b => b.panels.includes(label)).map(b => b.text).join(' ').slice(0,4000);
   }
   function list() {
-    return getFigureWorkspaceInventory().flatMap(figure => {
-      const images = sources(figure);
+    const inventory = typeof getFigureViewerInventory === 'function' ? getFigureViewerInventory() : getFigureWorkspaceInventory();
+    return inventory.flatMap(figure => {
+      const images = panelSources(figure);
       return images.map((img,index) => {
         const d = directLabel(img);
         const suffix = images.length>1 ? (d ? ' · '+d : ' · 图像 '+(index+1)) : '';
@@ -48,10 +80,10 @@
     });
   }
   function signature(figure,img) {
+    if (img.importedKey) return img.importedKey;
     const saved = getSavedFigureOriginalAnalysisSource(img,figure);
-    return JSON.stringify([currentPage(), figure.figureId, img.currentSrc, img.src,
-      ...['srcset','data-src','data-original','data-viewer-src','data-lazy-src'].map(k => img.getAttribute(k)),
-      img.closest('a[href]')?.getAttribute('href'), saved?.cacheKey, saved?.sha256, directLabel(img)]);
+    return JSON.stringify([currentPage(), figure.figureId, SciLLM.figureImageRequestIdentity(img),
+      saved?.cacheKey, saved?.sha256, directLabel(img)]);
   }
   let recent;
   const loading = new WeakMap();
@@ -66,8 +98,11 @@
     if (!entry) {
       let load = loading.get(img);
       if (!load || load.sig!==sig) {
-        const promise = loadPreparedFigureSource(img,Date.now()+24000,null,figure).then(source => {
-          if (!img.isConnected || signature(figure,img)!==sig) {
+        const read = img.importedKey
+          ? importedPicture(figure,img).then(image => loadFigureImage(image.dataUrl))
+          : loadPreparedFigureSource(img,Date.now()+24000,null,figure);
+        const promise = read.then(source => {
+          if (!sourceCurrent(figure,img) || signature(figure,img)!==sig) {
             if (source!==img) releaseFigureImage(source);
             throw Error('网页原图已切换，请重新选择');
           }
@@ -85,11 +120,11 @@
     entry.users++;
     try {
       const result=await work(entry.source,sig);
-      if (!img.isConnected || signature(figure,img)!==sig) throw Error('当前网页原图已变化，请重新提取');
+      if (!sourceCurrent(figure,img) || signature(figure,img)!==sig) throw Error('当前网页原图已变化，请重新提取');
       return result;
     } finally { if (--entry.users===0 && entry.expired && entry.source!==img) releaseFigureImage(entry.source); }
   }
-  addEventListener('pagehide', () => {discard(recent); recent=null;});
+  addEventListener('pagehide', () => {discard(recent); recent=null; importedSlots.clear();});
   function raster(source, edge = 1750) {
     const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
     const scale = Math.min(1,edge/Math.max(w,h));
@@ -103,15 +138,15 @@
     return data;
   }
   const recentModels = new Map(), sourceModels = new WeakMap(), warmed = new WeakMap();
-  async function detect(source,labels,direct,w,h,edge) {
+  async function detect(source,labels,direct,w,h,edge,unletteredCaption = false) {
     const data=raster(source,edge);
     const hash = globalThis.crypto?.subtle ? Array.from(new Uint8Array(
       await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data))), n=>n.toString(16).padStart(2,'0')).join('') : '';
-    const key=hash && JSON.stringify([hash,w,h,direct,labels]);
+    const key=hash && JSON.stringify([hash,w,h,direct,labels,unletteredCaption]);
     let result=key && recentModels.get(key);
     if (!result) {
       result=chrome.runtime.sendMessage({type:'WEB_FIGURE_PANEL_ANALYZE',job:{
-        raster:data,expected:labels,direct,sourceWidth:w,sourceHeight:h
+        raster:data,expected:labels,direct,sourceWidth:w,sourceHeight:h,unletteredCaption
       }}).then(answer=>{
         if (!answer?.result) throw Error(answer?.error || '未能读取网页 Panel');
         return answer.result;
@@ -126,16 +161,18 @@
   }
   async function describe(figure,img,source) {
     const labels = expected(figure), direct=directLabel(img), pageUrl=currentPage();
+    const legend = String(figure.caption || '').replace(/^\s*(?:fig(?:ure)?\.?\s*)?\d+[.:\s]*/i, '').trim();
+    const unletteredCaption = !direct && !labels.length && legend.length > 20 && !/\b(?:panels?|subfigures?)\b/i.test(legend);
     const w=source.naturalWidth || source.width, h=source.naturalHeight || source.height;
-    const sig=JSON.stringify([signature(figure,img),labels,w,h]);
+    const sig=JSON.stringify([signature(figure,img),labels,w,h,unletteredCaption]);
     let model=sourceModels.get(source);
     if (model?.sig!==sig) {
-      model={sig,promise:detect(source,labels,direct,w,h)};
+      model={sig,promise:detect(source,labels,direct,w,h,undefined,unletteredCaption)};
       sourceModels.set(source,model);
       model.promise.catch(()=>{if(sourceModels.get(source)===model)sourceModels.delete(source);});
     }
     const {fingerprint,panels} = await model.promise;
-    if(currentPage()!==pageUrl || !img.isConnected) throw Error('网页原图已切换');
+    if(currentPage()!==pageUrl || !sourceCurrent(figure,img)) throw Error('网页原图已切换');
     // A correction belongs to the exact image pixels and Figure. One key per
     // label also lets edits to different panels from two tabs coexist.
     const binding={figureId:figure.figureId,fingerprint,pageUrl};
@@ -149,7 +186,9 @@
         const saved=reply.rects[label], detected=output.get(label);
         const base=saved.preserveMask && SciLLM.PdfPanelEvidence.sameRect(rect,detected?.rect) ? detected.mask : null;
         const cuts=saved.cuts || [];
-        output.set(label,{label,rect,mask:{...base,cuts},method:'manual',needsReview:false});
+        const {polygon,additions} = saved;
+        if (!SciLLM.PdfPanelEvidence.validOutline(polygon,additions)) continue;
+        output.set(label,{label,rect,mask:{...base,cuts,polygon,additions},method:'manual',needsReview:false});
       }
     }
     return {fingerprint,binding,panels:[...output.values()].sort((a,b)=>a.label.localeCompare(b.label)),
@@ -157,16 +196,16 @@
   }
   function getFigure(id) {
     const fig = findFigureAnalysisTarget(id);
-    if (!fig || !sources(fig).length) throw Error('这幅 Figure 暂无可读取的网页原图');
+    if (!fig || !panelSources(fig).length) throw Error('这幅 Figure 暂无可读取的网页原图');
     return fig;
   }
   function imageAt(figure,index) {
-    const img = sources(figure)[index];
+    const img = panelSources(figure)[index];
     if (!img) throw Error('原图已切换，请重新选择 Figure');
     return img;
   }
   function panelImage(figure,label) {
-    const imgs=sources(figure), dedicated=imgs.filter(el=>directLabel(el)===label);
+    const imgs=panelSources(figure), dedicated=imgs.filter(el=>directLabel(el)===label);
     if (dedicated.length===1) return dedicated[0];
     const composite=imgs.filter(el=>!directLabel(el));
     if (!dedicated.length && composite.length===1) return composite[0];
@@ -177,10 +216,11 @@
   }
   const viewedPreviews = new Map();
   const thumbnailLookups = new WeakMap();
+  const viewerSourceLookups = new WeakMap();
   const pendingTiffPreviews = new Map();
   let previewBytes = 0;
   const previewKey = figure => JSON.stringify([currentPage(), figure.figureId, figure.sourceMaterialId,
-    figure.sourceFingerprint, figure.imageAssetPath, figure.nativeTiffSource?.sourceUrl,
+    figure.sourceFingerprint, figure.imageAssetPath, figure.imageSha256, figure.identityRevision, figure.nativeTiffSource?.sourceUrl,
     figure.nativeTiffSource ? figure.caption : undefined,
     Array.from(figure.imageElements || [], el => [SciLLM.figureOriginalDisplaySourceIdentity(el), el.closest?.('a[href]')?.href])]);
   function forgetOriginal(key) {
@@ -208,7 +248,7 @@
   }
   function linkedThumbnail(el) {
     const source = el.getAttribute('data-supp-info-image') || el.currentSrc || el.getAttribute('data-src') ||
-      el.getAttribute('data-lazy-src') || el.getAttribute('src');
+      el.getAttribute('data-lazy-src') || el.getAttribute('src') || el.getAttribute('data-original');
     return source && SciLLM.safeFigureSource(source,document.baseURI);
   }
   function tableFigureImage(table, edge) {
@@ -326,6 +366,38 @@
     if (!scope.current() || key !== previewKey(figure)) return null;
     return viewedPreviews.get(key)?.picture || blobOriginal(figure,resource);
   }
+  function readOwnedViewerSources(figure, image, link) {
+    if (!image?.isConnected || !link || image.closest('a[href]')?.href !== link ||
+        !SciLLM.hasOwnedFigureViewerLink(image, figure.element, figure, figure.caption, true)) return Promise.resolve([]);
+    const key = previewKey(figure), source = linkedThumbnail(image);
+    if (!/^https?:\/\//i.test(source || '')) return Promise.resolve([]);
+    const previous = viewerSourceLookups.get(image);
+    if (previous?.key === key && Date.now() < previous.expires) return previous.pending;
+    const lookup = {key, expires: Date.now() + 300000};
+    viewerSourceLookups.set(image, lookup);
+    lookup.pending = (async () => {
+      const signal = AbortSignal.timeout(6500);
+      // A publisher can serve its Figure page to the article tab while
+      // declining the same request from the extension's background worker.
+      const response = await fetch(link, {mode:'same-origin', redirect:'error', signal});
+      if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') || '')) {
+        await response.body?.cancel();
+        return [];
+      }
+      const bytes = await readBoundedFigureImageBody(response, 1024 * 1024, {signal});
+      const html = new TextDecoder().decode(bytes);
+      if (!image.isConnected || key !== previewKey(figure) || SciLLM.isFigureViewerChallenge(html)) return [];
+      const candidates = SciLLM.extractFigureImageCandidatesFromHtml(html, response.url);
+      const origins = new Set([location.origin, new URL(source).origin]);
+      return SciLLM.matchFigureViewerCandidates(candidates, {
+        imageSources:[source], figureLabel:figure.figureLabel, baseUrl:response.url
+      }).filter(url => url !== source && /^https?:\/\//i.test(url) && origins.has(new URL(url).origin));
+    })().catch(() => []).then(urls => {
+      if (!urls.length && viewerSourceLookups.get(image) === lookup) viewerSourceLookups.delete(image);
+      return urls;
+    });
+    return lookup.pending;
+  }
   async function upgradeThumbnailPreview(figureId) {
     const figure = findFigureAnalysisTarget(figureId), [image] = sources(figure);
     if (!image || figure.imageElements.length !== 1 || !image.naturalWidth ||
@@ -338,18 +410,8 @@
     const lookup = {key, started: Date.now()};
     thumbnailLookups.set(image, lookup);
     lookup.pending = (async () => {
-      const signal = AbortSignal.timeout(6500), link = image.closest('a[href]').href;
-      // Fetch the publisher's own figure page with its normal document origin.
-      // Some publishers deny the same HTML request from an extension worker.
-      const response = await fetch(link, {mode:'same-origin', redirect:'error', signal});
-      if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') || '')) return null;
-      const bytes = await readBoundedFigureImageBody(response, 1024 * 1024, {signal});
-      const candidates = SciLLM.extractFigureImageCandidatesFromHtml(new TextDecoder().decode(bytes), response.url);
-      const source = linkedThumbnail(image);
-      const origins = new Set([location.origin, new URL(source).origin]);
-      const matched = SciLLM.matchFigureViewerCandidates(candidates, {
-        imageSources:[source], figureLabel:figure.figureLabel, baseUrl:response.url
-      }).filter(url => url !== source && /^https?:\/\//i.test(url) && origins.has(new URL(url).origin));
+      const matched = await readOwnedViewerSources(figure, image, image.closest('a[href]').href);
+      const signal = AbortSignal.timeout(6500);
       const area = image.naturalWidth * image.naturalHeight;
       for (const url of matched.slice(0, 3)) {
         if (signal.aborted || !image.isConnected || key !== previewKey(figure)) return null;
@@ -405,6 +467,10 @@
     const figure = findFigureAnalysisTarget(figureId);
     if (!figure) throw Error('当前文献没有这幅 Figure');
     const result = pictures => ({name:figure.figureLabel, caption:figure.title, images:pictures});
+    if (figure.sourceExternal) {
+      const [slot] = panelSources(figure);
+      if (slot) return result([{...await importedPicture(figure,slot), panelIndex:0}]);
+    }
     const elements = sources(figure);
     const remembered = viewedPreviews.get(previewKey(figure))?.picture;
     if (remembered && elements.length <= 1) return result([{...remembered, panelIndex:elements.length ? 0 : undefined}]);
@@ -422,7 +488,8 @@
       if (pictures.length) return result(pictures);
     }
     const saved = figure.sourceExternal ? await preparePersistedFigureImages(figure) : [];
-    return result(saved.length ? saved : [await previewLinkedOriginal(figure)]);
+    const images = saved.length ? saved : [await previewLinkedOriginal(figure)];
+    return result(images.map(image => elements.length === 1 ? {...image, panelIndex:0} : image));
   }
   async function picture(id,rawLabel,edge,index) {
     const label=letter(rawLabel), fig=getFigure(id);
@@ -469,25 +536,28 @@
     const figure = getFigure(id), img = imageAt(figure,index);
     return withSource(figure,img,async source => (await describe(figure,img,source)).panels.map(p => p.label));
   }
-  async function inspect(id,index,edit) {
+  async function inspect(id,index,edit,summaryOnly=false) {
     const fig=getFigure(id),img=imageAt(fig,index);
     return withSource(fig,img,async source=>{
       const sig=signature(fig,img);
       const data=await describe(fig,img,source);
-      if (!img.isConnected || signature(fig,img)!==sig) throw Error('网页原图已切换');
+      if (!sourceCurrent(fig,img) || signature(fig,img)!==sig) throw Error('网页原图已切换');
       if (edit) {
         const rect=cleanRect(edit.rect), label=letter(edit.label);
         if (edit.fingerprint!==data.fingerprint || !label || !rect || rect.width*data.sourceWidth<4 ||
             rect.height*data.sourceHeight<4 || (directLabel(img) && directLabel(img)!==label)) throw Error('请在当前原图重新框选 Panel');
         const previous=data.panels.find(p=>p.label===label), cuts=edit.cuts || [];
-        if (!SciLLM.PdfPanelEvidence.validCuts(cuts)) throw Error('Panel 剪除范围无效');
+        const {polygon,additions} = edit;
+        if (!SciLLM.PdfPanelEvidence.validCuts(cuts) || !SciLLM.PdfPanelEvidence.validOutline(polygon,additions)) throw Error('Panel 剪除范围无效');
         const preserveMask=!!previous?.mask?.hidden?.length && edit.preserveMask===true && SciLLM.PdfPanelEvidence.sameRect(previous.rect,rect);
-        const mask={...(preserveMask ? previous.mask : null),cuts};
-        const reply=await chrome.runtime.sendMessage({type:'WEB_FIGURE_PANEL_EDITS',binding:data.binding,labels:[label],edit:{label,rect,cuts,preserveMask}});
+        const mask={...(preserveMask ? previous.mask : null),cuts,polygon,additions};
+        const reply=await chrome.runtime.sendMessage({type:'WEB_FIGURE_PANEL_EDITS',binding:data.binding,labels:[label],edit:{label,rect,cuts,polygon,additions,preserveMask}});
         if(!reply?.rects) throw Error(reply?.error || 'Panel 校正未能保存');
         data.panels = [...data.panels.filter(p=>p.label!==label),{label,rect,mask,method:'manual',needsReview:false}]
           .sort((a,b)=>a.label.localeCompare(b.label));
       }
+      if(summaryOnly)return {figureId:id,index,name:fig.figureLabel,width:data.sourceWidth,height:data.sourceHeight,
+        expected:data.expected,panels:data.panels.map(({label,method,needsReview})=>({label,method,needsReview}))};
       return {figureId:id,index,name:fig.figureLabel,fingerprint:data.fingerprint,expected:data.expected,
         width:data.sourceWidth,height:data.sourceHeight,original:encode(source,{rect:whole},1100).dataUrl,
         panels:data.panels.map(p=>({label:p.label,rect:p.rect,mask:p.mask,method:p.method,needsReview:p.needsReview,
@@ -606,7 +676,14 @@
       return {sources:result,release,warnings};
     } catch(error) {release();throw error;}
   }
-  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{journalSources,list, labels, inspect, panelRegions, picture, preview, attachmentImages, rememberOriginal, restorePreviewOriginal, upgradeThumbnailPreview,
+  globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {webPanelReader:{journalSources,list, labels, inspect, panelRegions, picture, preview, attachmentImages, rememberOriginal, restorePreviewOriginal, upgradeThumbnailPreview, readOwnedViewerSources,
+    pendingRaster(figure,img) {
+      const pending = loading.get(img);
+      // Only expose a readiness signal. The decoded panel image has its own
+      // lifetime and cannot be released or consumed by an analysis request.
+      return pending && pending.sig === signature(figure,img)
+        ? pending.promise.then(() => true, () => false) : null;
+    },
     async fallbackPreviewOriginal(id) { const f=findFigureAnalysisTarget(id);return f && f.imageElements?.length <= 1 ? previewLinkedOriginal(f) : null; }, geometry, warm, drawOriginal,
     resolveSource(figure,label) {
       const img=panelImage(figure,letter(label));

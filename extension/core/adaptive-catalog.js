@@ -185,15 +185,42 @@
     ].join(' ')
   });
 
+  const rx = String.raw;
+  // Use only for affirmative evidence. "Cannot exclude confounding" and
+  // "no difference" are informative cues in their own categories.
+  const proposedEvidence = [
+    rx`\b(?:whether|(?:unclear|unknown|asked|tested|investigated|examined) if|we hypothesi[sz]ed that|we (?:plan|propose|intend) to|we will|future (?:work|studies|research))\b[^,.;!?\n]{0,80}`,
+    rx`\b(?:(?:no|insufficient|little|lack of|lack) evidence|(?:do|did|does|could|can) not (?:show|imply|suggest|prove|demonstrate|establish|conclude|confirm)|cannot (?:infer|conclude|confirm)) that\b[^,.;!?\n]{0,70}`,
+    rx`(?:是否|尚待|有待|拟验证|计划|未来研究|我们假设|没有证据表明|尚不能证明)[^，。；！？\n]{0,36}`
+  ];
+  const missingValidation = [
+    ...proposedEvidence,
+    rx`\b(?:not|never|failed to|unable to) (?:be |externally |independently |successfully )?(?:validated?|confirm(?:ed)?|replicated?|reproduced?|consistent)\b`,
+    rx`\b(?:validation|replication) (?:cohort|dataset|sample) (?:is needed|is required|was unavailable|was not available)\b`
+  ];
+  const estimate = rx`[+−-]?(?:\d{1,8}(?:\.\d{1,8})?|\.\d{1,8})`;
+  const interval = rx`${estimate}\s{0,3}(?:[-–—−,，]|to|至)\s{0,3}${estimate}`;
+  const ci = rx`\b(?:\d{2}(?:\.\d)?% ?)?(?:CI|CrI|confidence interval|credible interval)(?: of| was| is| ranged from)?[,:=]? ?[\[(]?${interval}`;
+  const ciZh = rx`(?:\d{2}% ?)?(?:置信区间|可信区间)(?:为|是|[=:：])? ?[\[(（]?${interval}`;
+  const validationResult = rx`\b(?:validated|confirmed|replicated|reproduced) (?:in|using|across) (?:an? |two |three |the )?(?:independent|external|separate) (?:external |validation )?(?:cohorts?|data ?sets?|samples?|populations?|hospitals?|centres?|centers?)\b`;
+  const rescueOutcome = rx`(?:[a-z0-9-]{1,22} ){0,3}(?:phenotype|deficits?|response|defects?|impairment|function|activity|loss|abnormalit(?:y|ies)|survival|effect|signaling|signalling|control levels|baseline levels)`;
   const ADAPTIVE_REGEX_RULES = Object.freeze({
-    scientific_question: {expressions: [String.raw`\b(?:we (?:asked|sought to determine|tested) whether|the objective of this study was to)\b`, '本研究(?:旨在|拟回答|检验是否)|我们(?:探究|检验)是否']},
+    scientific_question: {
+      expressions: [
+        rx`\bwe (?:asked|sought to determine|tested|examined|investigated|assessed|evaluated|aimed to determine) (?:whether|how|why|if)\b`,
+        rx`\b(?:the (?:primary )?(?:objective|aim|purpose) of this study was to|this study aims? to|we aimed to|we hypothesi[sz]ed that)\b`,
+        rx`本研究(?:旨在|拟回答|检验是否|探讨|试图回答)|我们(?:探究|检验|研究|考察)(?:是否|如何)`
+      ],
+      excludeExpressions: [rx`\b(?:in future (?:work|studies)|in previous studies),? we\b`]
+    },
     known_background: Object.freeze({
       phrases: Object.freeze([
         'it is well established that', 'it is widely accepted that',
         'it is known that', 'is known to', 'are known to',
         'has long been recognized', 'has long been recognised',
         'previous work has shown', 'previous studies have shown',
-        'prior studies have shown', 'a growing body of evidence'
+        'prior studies have shown', 'a growing body of evidence',
+        '既往研究表明', '已有研究显示', '此前研究发现', '众所周知'
       ]),
       expressions: Object.freeze([
         '\\b(?:is|are|was|were) well established\\b',
@@ -204,7 +231,8 @@
       phrases: Object.freeze([
         'remains unclear', 'remain unclear', 'remains unknown', 'remain unknown',
         'poorly understood', 'not fully understood', 'little is known about',
-        'has yet to be determined', 'have yet to be determined',
+        'has yet to be determined', 'have yet to be determined', 'remains unresolved',
+        '尚不清楚', '尚未明确', '仍不清楚', '仍有争议',
         'is not known whether', 'it is unclear whether',
         'has not been established', 'have not been established',
         'lacks a formal definition', 'has no formal definition'
@@ -244,19 +272,23 @@
         'our main result'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:blockade|inhibition|deletion|knockdown) (?:prevented|abolished|reversed) [a-z0-9-]{1,30}-induced\b`,
+        rx`(?:本研究的?|我们(?:的)?)?(?:主要|关键|核心)(?:结果|发现)(?:是|为|表明|显示)`,
         '\\b(?:our|the) (?:key|main|principal|central) (?:finding|result) (?:is|was) that\\b',
         '\\bmost importantly,? (?:we|our (?:data|results|findings))\\b'
       ])
     }),
     significance_novelty: Object.freeze({
       phrases: Object.freeze([
-        'for the first time', 'to our knowledge',
+        'for the first time', '据我们所知', '本研究首次', '我们首次',
         'our findings provide new insights', 'these findings provide new insights',
         'our findings provide novel insights', 'these findings provide novel insights',
         'our study provides new insights', 'this study provides new insights',
         'a marked step towards', 'a marked step toward'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:these|our) (?:data|results|findings) (?:reveal|identify|uncover) (?:an? |the )(?:[a-z-]{1,18} )?(?:mechanism|pathway|role|link)\b`,
+        rx`\bto our knowledge,? (?:this|we|ours) [^,.;!?\n]{0,40}\b(?:first|novel|previously unknown)\b`,
         '\\bthis (?:study|work) is the first to\\b',
         '\\b(?:our|these) findings (?:provide|offer) (?:new|novel|important) insights?\\b',
         '\\b(?:our|these) findings have (?:important|broad|clinical) implications\\b',
@@ -274,19 +306,32 @@
         'were treated with', 'was treated with'
       ]),
       expressions: Object.freeze([
+        rx`\bwe (?:increased|decreased|inhibited|activated|silenced|manipulated|stimulated) [^,.;!?\n]{1,42} (?:using|by|with)\b`,
+        rx`(?:我们|本研究)(?:干预|刺激|抑制|激活|阻断|敲除|敲低)|(?:干预|刺激|处理|阻断|敲除)后`,
         '\\b(?:cells?|mice|animals?|patients?|participants?) (?:were|was) (?:treated|stimulated|exposed) with\\b',
         '\\bfollowing (?:treatment|stimulation|inhibition|activation)\\b'
       ])
     }),
     association_evidence: Object.freeze({
       phrases: Object.freeze([
-        'associated with', 'association between', 'correlated with',
-        'correlation between', 'linked to', 'relationship between',
-        'covaried with'
+        'associated with', 'correlated with', 'linked to', 'covaried with'
       ]),
       expressions: Object.freeze([
-        '\\b(?:positively|negatively|significantly) correlat(?:e|es|ed) with\\b',
-        '\\b(?:positive|negative|significant) correlation (?:with|between)\\b'
+        rx`\b(?:positively|negatively|significantly|inversely|independently) (?:(?:correlat(?:e|es|ed)|associated) with|related to)\b`,
+        rx`\b(?:positive|negative|inverse|significant|strong|weak|independent) (?:correlation|association|relationship) (?:with|between)\b`,
+        rx`\b(?:positive |negative |inverse |significant |strong |weak |independent )?(?:correlation|association|relationship) (?:was|is) (?:observed|found|detected|identified) between\b`,
+        rx`\b(?:found|showed|observed|reported|identified|detected|there was) (?:an? |the )?(?:association|correlation|relationship) (?:with|between)\b`,
+        rx`(?:呈|存在|显示出)(?:显著|明显|独立|统计学)?(?:正相关|负相关|相关性|关联)|(?:显著|明显|独立)(?:相关|关联)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:not(?! only\b)|(?:was|were|is|are|did|does|do)n['’]t|never|no longer|neither|non[- ]significantly) (?:[a-z-]{1,18} ){0,3}(?:associated|correlat(?:e|es|ed)|linked|covaried|related)\b`,
+        rx`\b(?:no|without|lack of|absence of|little|did not find|did not observe) (?:[a-z-]{1,18} ){0,5}(?:association|correlation|relationship)\b`,
+        rx`\b(?:tested|examined|investigated|assessed|to assess) (?:[a-z-]{1,18} ){0,3}(?:association|correlation|relationship)\b`,
+        rx`\b(?:association|correlation|relationship) between [^,.;!?\n]{1,46} (?:was|is) not (?:found|observed|detected|significant|confirmed)\b`,
+        rx`\b(?:analy[sz]ed|evaluated|explored|examined|investigated|to identify) (?:[a-z-]{1,16} ){0,3}(?:factors|variables|predictors) associated with\b`,
+        rx`(?:不|无|未|没有)(?:呈|存在)?(?:显著|明显|独立)?(?:正相关|负相关|相关|关联)`,
+        rx`(?:未发现|未观察到|未见|没有发现|未检测到)[^，。；！？\n]{0,26}?(?:相关|关联)`
       ])
     }),
     causal_effect: Object.freeze({
@@ -297,8 +342,12 @@
         'was blocked by', 'were blocked by'
       ]),
       expressions: Object.freeze([
-        '\\b(?:treatments?|intervention|stimulation|activation|inhibition|depletion|deletion|knockdown|overexpression|exposure)[^,.;]{0,48}\\b(?:resulted in|led to|caused|induced|promoted|suppressed|reduced|increased|decreased)\\b',
+        rx`\b(?:treatments?|intervention|stimulation|activation|inhibition|depletion|deletion|knockdown|overexpression|exposure)(?: (?:of|with) [a-z0-9-]{1,24})? (?:significantly |directly )?(?:resulted in|led to|caused|induced|promoted|suppressed|reduced|increased|decreased)\b`,
         '\\b(?:caused|induced) (?:an?|the) (?:increase|decrease|reduction|response|effect|phenotype)\\b'
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:not|never|neither) (?:directly |significantly )?(?:caused|induced|abolished|prevented|blocked)\b`
       ])
     }),
     mechanism_mediator: Object.freeze({
@@ -307,46 +356,64 @@
         'mediated through', 'acts through', 'acted through'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:which|that|in turn) (?:partially |fully |in turn )?mediated [a-z0-9-]{1,24}\b`,
+        rx`(?:该效应|这一效应|该作用|这一作用)由[^，。；！？\n]{1,20}介导|(?:起|发挥)(?:部分|完全)?中介作用`,
         '\\b(?:effect|response|phenotype) (?:is|was) mediated by\\b',
         '\\bthrough (?:activation|inhibition|induction|suppression) of\\b',
         '\\b(?:effect|response|phenotype|activity|progression|survival) (?:depends|depended) on\\b'
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence, rx`\b(?:not|never) (?:mediated through|through (?:activation|inhibition))\b`
       ])
     }),
     necessity_evidence: Object.freeze({
-      phrases: Object.freeze([
-        'is required for', 'was required for', 'are required for', 'were required for',
-        'is necessary for', 'was necessary for', 'are necessary for',
-        'is essential for', 'was essential for',
-        'was abolished by', 'was prevented by', 'was blocked by',
-        'loss of function abolished', 'loss-of-function abolished'
-      ]),
       expressions: Object.freeze([
-        '\\b(?:required|necessary|essential) for (?:the )?(?:effect|response|phenotype|development|formation|maintenance)\\b',
-        '\\b(?:inhibition|depletion|deletion|knockdown) (?:abolished|prevented|blocked)\\b'
+        rx`\b(?:is|was|are|were) (?:strictly )?(?:required|necessary|essential) for (?:[a-z0-9-]{1,24} ){0,4}(?:effects?|responses?|phenotype|development|formation|maintenance|survival|activation|recovery|function|signaling|signalling|loss|induction)\b`,
+        rx`\b(?:blocking|inhibiting|silencing|removing|deleting|depleting) (?:[a-z0-9-]{1,26} ){1,4}(?:abolished|prevented|eliminated|attenuated|blocked)\b`,
+        rx`\b(?:inhibition|depletion|deletion|knockdown|blockade|loss[- ]of[- ]function)(?: of [a-z0-9-]{1,30})? (?:completely |markedly )?(?:abolished|prevented|blocked|attenuated|eliminated)\b`,
+        rx`\b(?:effects?|responses?|phenotype|change|signal|benefit) (?:was |were )?(?:abolished|blocked|prevented|lost|eliminated|attenuated) (?:by|after|following|upon) (?:[a-z0-9-]{1,20} ){0,2}(?:inhibition|deletion|removal|blockade|knockdown|loss|blocking|inhibiting|silencing)\b`,
+        rx`\b(?:loss|removal|silencing|inhibition|knockout|disruption) of (?:[a-z0-9-]{1,22} ){1,4}(?:abolished|attenuated|prevented|eliminated|blocked)\b`,
+        rx`\b(?:disappeared|was lost|was abolished|was attenuated) when (?:[a-z0-9-]{1,25} ){1,4}(?:was|were) (?:blocked|deleted|inhibited|removed|silenced)\b`,
+        rx`(?:阻断|抑制|敲除|敲低|去除)[^，。；！？\n]{0,18}后[，, ]?(?:原有的?|原先的?|该|上述)?(?:效应|作用|反应|表型)(?:完全|明显|显著)?(?:消失|减弱|丧失)`,
+        rx`(?:效应|作用|反应|表型)在(?:阻断|抑制|敲除|敲低|去除)[^，。；！？\n]{0,18}后(?:完全|明显|显著)?(?:消失|减弱|丧失)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:consent|approval|sample size|samples?|participants?|patients?|power|permission|subjects?|funding) (?:is|was|were|are) (?:required|necessary|essential)\b`,
+        rx`\b(?:survival analysis|response rate calculation|development of (?:guidelines|software|methods|protocols))\b`,
+        rx`\b(?:not|never|neither) (?:[a-z-]{1,14} ){0,2}(?:abolished|prevented|eliminated|attenuated|blocked)\b`,
+        rx`\b(?:did not|never|failed to|without) (?:[a-z-]{1,18} ){0,2}(?:abolish|prevent|block|attenuate|eliminate|inhibit)\b`
       ])
     }),
     sufficiency_evidence: Object.freeze({
-      phrases: Object.freeze([
-        'is sufficient to', 'was sufficient to', 'are sufficient to',
-        'alone is sufficient', 'alone was sufficient',
-        'by itself was sufficient', 'by itself is sufficient',
-        'in the absence of the upstream', 'without the upstream stimulus'
-      ]),
       expressions: Object.freeze([
-        '\\b(?:expression|activation|stimulation|treatment) alone (?:is|was) sufficient to\\b',
-        '\\b(?:alone|by itself) (?:induced|triggered|produced|recapitulated)\\b'
+        rx`\b(?:alone|by itself|on its own|in isolation) (?:is|was|were|are|proved) sufficient to (?:induce|trigger|produce|recapitulate|restore|elicit|cause|drive|reproduce|activate|initiate|promote|reduce|increase|prevent|generate|mimic)\b`,
+        rx`\b(?:alone|by itself|on its own|in isolation) (?:induced|triggered|produced|recapitulated|elicited|caused|restored|reproduced|mimicked|activated|increased|reduced|prevented)\b`,
+        rx`\b(?:was|is) sufficient to (?:induce|trigger|elicit|recapitulate|produce|restore|reproduce) [^,.;!?\n]{1,42} (?:without|in the absence of)\b`,
+        rx`\b(?:activation|stimulation|expression|administration|addition|induction) of (?:[a-z0-9-]{1,24} ){1,3}(?:was|is) sufficient to (?:trigger|induce|elicit|recapitulate|produce|restore|reproduce)\b`,
+        rx`(?:单独|仅|只需)(?:激活|表达|刺激|给予|添加|加入|抑制)[^，。；！？\n]{1,16}?(?:即可|足以|就能)(?:引发|引起|产生|诱导|诱发|重现|导致|恢复|触发|抑制)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:sample size|statistical power|power|duration|data|evidence|information) (?:alone|by itself)\b`,
+        rx`\b(?:trigger|induce|cause|produce|restore|elicit|induced|caused|produced|triggered) (?:no|neither)\b`,
+        rx`(?:并非|不能|并不|未能)(?:单独|仅|只需)`
       ])
     }),
     rescue_evidence: Object.freeze({
-      phrases: Object.freeze([
-        'rescued the', 'rescues the', 'partially rescued', 'fully rescued',
-        'was rescued by', 'were rescued by', 'could be rescued by',
-        'restored the', 'restores the', 'restored to control levels',
-        'reversed the', 'reverses the', 'rescue experiment'
-      ]),
       expressions: Object.freeze([
-        '\\b(?:rescue|restoration) of (?:the )?(?:phenotype|effect|response|defect)\\b',
-        '\\b(?:restored|rescued|reversed) (?:the )?(?:phenotype|effect|response|defect)\\b'
+        rx`\b(?:partially |fully |completely )?(?:rescued|rescues|restored|restores|reversed|reverses) ${rescueOutcome}\b`,
+        rx`\b(?:phenotype|deficits?|response|defects?|impairment|function|activity|loss|effect|abnormality) (?:was|were|could be) (?:partially |fully |completely )?(?:rescued|restored|reversed) by\b`,
+        rx`\b(?:observed|showed|demonstrated|achieved|resulted in) (?:full |partial |complete )?(?:rescue|restoration|reversal) of (?:the |this )?(?:phenotype|response|defect|deficit|function|impairment)\b`,
+        rx`\b(?:re[- ]?expression|reintroduction|reconstitution|reinstatement|add[- ]back) [^,.;!?\n]{1,36} (?:fully |partially )?(?:rescued|restored|reversed) ${rescueOutcome}\b`,
+        rx`\b(?:restored|returned) to (?:control|baseline|normal|wild[- ]type) levels\b`,
+        rx`(?:重新表达|回补|补回|恢复表达|再引入)[^，。；！？\n]{0,20}后[，, ]?(?:异常|受损的?|该|原有的?)?(?:表型|功能|反应|缺陷)(?:得到|被)?(?:部分|完全|明显)?(?:恢复|逆转|纠正|挽救)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:not(?! only\b)|never|neither|failed to|unable to|could not) (?:[a-z-]{1,16} ){0,2}(?:rescue[ds]?|restore[ds]?|reverse[ds]?|return(?:ed)?)\b`,
+        rx`\b(?:no|without) (?:evidence (?:of|that) )?(?:re[- ]?expression|rescue|restoration|reversal)\b`,
+        rx`\b(?:would|could|might|should) have (?:rescued|restored|reversed)\b|\beffect (?:estimate|size)\b`
       ])
     }),
     temporal_dose_evidence: Object.freeze({
@@ -355,24 +422,25 @@
         'concentration dependent', 'time-dependent', 'time dependent',
         'in a dose-dependent manner', 'in a time-dependent manner',
         'with increasing doses', 'with increasing concentrations',
-        'dose-response relationship', 'time course'
+        'dose-response relationship', '呈剂量依赖性', '呈时间依赖性'
       ]),
       expressions: Object.freeze([
         '\\b(?:dose|concentration|time)[ -]dependent\\b',
-        '\\bat (?:increasing|higher) (?:doses|concentrations)\\b'
+        '\\bat (?:increasing|higher) (?:doses|concentrations)\\b',
+        rx`\b(?:increased|decreased|rose|fell|declined|varied) with (?:[a-z-]{1,18} ){0,2}(?:dose|duration|concentration)\b`,
+        rx`随(?:着)?(?:剂量|浓度|时间)[^，。；！？\n]{0,12}(?:增加|升高|降低|减弱|增强)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:no|not|absence of|lack of) (?:a |an )?(?:dose|time|concentration)[ -](?:dependent|response)\b`
       ])
     }),
     cross_system_validation: Object.freeze({
-      phrases: Object.freeze([
-        'independent cohort', 'independent dataset', 'independent data set',
-        'consistent across', 'in both human and mouse',
-        'in both humans and mice',
-        'validated in a separate', 'validated in an independent',
-        'replicated in a separate', 'replicated in an independent',
-        'confirmed in a separate', 'confirmed in an independent'
-      ]),
+      excludeExpressions: Object.freeze(missingValidation),
       expressions: Object.freeze([
-        '\\b(?:validated|confirmed|replicated) in (?:a|an) independent (?:cohort|dataset|sample|population)\\b',
+        validationResult,
+        rx`\b(?:reproduced|replicated|confirmed|observed|validated) in (?:both )?(?:mice|humans?|animals?|cells?) and (?:[a-z-]{1,20} ){0,2}(?:mice|humans?|tissue|animals?|cells?)\b`,
+        rx`在(?:独立|外部|另一)(?:队列|样本|数据集)中(?:得到|获得|得以)(?:重复|复现|验证)`,
         '\\bconsistent across (?:models|datasets|cohorts|species|systems)\\b',
         '\\b(?:demonstrated|confirmed|validated|observed|replicated|recapitulated|shown) (?:both )?in vitro and in vivo\\b',
         '\\b(?:both )?in vitro and in vivo (?:studies|experiments|models|results)[^,.;]{0,36}\\b(?:show|showed|demonstrate|demonstrated|confirm|confirmed|indicate|indicated|support|supported)\\b'
@@ -388,6 +456,8 @@
         'requires further mechanistic study', 'requires further mechanistic investigation'
       ]),
       expressions: Object.freeze([
+        rx`\bhow [^,.;!?\n]{2,64} remains (?:unclear|unknown|unresolved|poorly understood)\b`,
+        rx`(?:具体|内在|作用|分子)?机制(?:仍|尚|还)?(?:不清楚|不明确|未明确|未阐明|有待阐明)`,
         '\\b(?:precise |exact |underlying )?mechanisms? (?:remains?|is|are) (?:unclear|unknown|unresolved)\\b',
         '\\bmechanisms? (?:by|through) which[^,.;]{0,80}\\b(?:remain|remains|is|are) (?:unclear|unknown|poorly understood)\\b'
       ])
@@ -411,21 +481,32 @@
         'double blind', 'single-blind', 'single blind', 'placebo-controlled',
         'placebo controlled', 'vehicle control', 'sham control',
         'negative control', 'positive control', 'matched controls',
-        'allocation concealment'
+        'allocation concealment', '随机对照', '安慰剂对照', '随机分组', '随机分配', '双盲', '单盲', '阴性对照', '阳性对照'
       ]),
       expressions: Object.freeze([
-        '\\bparticipants? (?:were|was) randomi[sz]ed\\b',
+        rx`\b(?:participants?|patients?|subjects?|animals?|mice|rats|clusters?|schools?|sites?) (?:were|was) (?:randomi[sz]ed|randomly (?:allocated|assigned))\b`,
+        rx`\b(?:outcome assessors|investigators|evaluators|observers|participants) were (?:masked|blinded)\b`,
         '\\b(?:age|sex|baseline)[ -]matched controls?\\b'
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:no|not|non[- ]|without|lacked|lack of) ?(?:a |an |any )?(?:randomi[sz]ed|double[- ]blind|single[- ]blind|placebo[- ]controlled|(?:positive|negative|sham|vehicle) controls?|matched controls?|allocation concealment)\b`,
+        rx`\b(?:positive control|negative control|allocation concealment|matched controls?) (?:was|were) not\b`,
+        rx`(?:未|没有|并非|非|无)(?:设置|采用|进行|实施)?(?:随机|双盲|单盲|阴性对照|阳性对照|安慰剂对照)`
       ])
     }),
     sample_population: Object.freeze({
       phrases: Object.freeze([
-        'sample size', 'study population', 'participants were', 'patients were',
-        'subjects were', 'inclusion criteria', 'exclusion criteria',
+        'sample size', 'study population', 'inclusion criteria', 'exclusion criteria',
         'eligible patients', 'eligible participants',
-        'cohort consisted of', 'we enrolled', 'we recruited'
+        'cohort consisted of', 'we enrolled', 'we recruited',
+        '纳入标准', '排除标准', '入选标准', '样本量'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:a sample of|a cohort of|sample size (?:of|was)) \d{1,7}\b`,
+        rx`\b(?:participants|patients|subjects) were (?:[a-z-]{1,22} ){0,2}(?:adults|children|adolescents|volunteers|recruited|enrolled|eligible|aged)\b`,
+        rx`\b\d{1,7} (?:eligible )?(?:patients|participants|subjects|individuals|volunteers|animals|mice|rats) (?:were|from|aged|with|met)\b`,
+        rx`(?:纳入|入组|招募|入选)(?:了|共)?\s{0,3}\d{1,7}\s{0,3}(?:名|例|人|位|只)`,
         '\\b[nN] ?= ?\\d+\\b',
         '\\bwe (?:enrolled|recruited|included) \\d+ (?:patients|participants|subjects|mice|animals)\\b'
       ])
@@ -444,39 +525,51 @@
       ])
     }),
     effect_uncertainty: Object.freeze({
-      phrases: Object.freeze([
-        'confidence interval', 'credible interval', 'effect size',
-        'standard error', 'hazard ratio', 'odds ratio', 'risk ratio',
-        'relative risk', 'mean difference', 'standardized mean difference',
-        'standardised mean difference'
-      ]),
       expressions: Object.freeze([
-        '\\b95% (?:CI|confidence interval)\\b',
-        '\\b(?:HR|OR|RR) ?[=:] ?\\d'
+        rx`\b(?:adjusted |unadjusted |standardi[sz]ed )?(?:hazard ratio|odds ratio|risk ratio|rate ratio|relative risk|mean difference|effect size|standard error|risk difference)(?: was | is | of |[:=,] ?| [=:] ?| )${estimate}%?(?: \(${ci}\))?`,
+        rx`\b(?:a?HR|a?OR|a?RR|IRR|SMD|MD|SE)(?: was | is | of |\s{0,3}[=:,]\s{0,3})${estimate}\b`,
+        rx`\b(?:OR|HR|RR|IRR|SMD|MD) ${estimate} \(${ci}\)`,
+        rx`\b(?:HR|RR|IRR|aOR|aHR|SMD|MD) ${estimate}\b`,
+        ci,
+        rx`(?:风险比|比值比|优势比|相对风险|均值差|效应量|标准误)(?:为|是|约为|[=:：]) ?${estimate}(?:[，,] ?${ciZh})?`,
+        ciZh
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:assuming|assumed|prespecified|to detect|target|expected|hypothetical) (?:an? )?(?:hazard ratio|odds ratio|risk ratio|relative risk|mean difference|effect size|risk difference|HR|RR|OR)\b`,
+        rx`\b(?:resting |peak |maximum )?HR (?:was |is |[=:] ?)?\d{1,3} (?:bpm|beats per minute|beats\/min)\b`
       ])
     }),
     statistical_robustness: Object.freeze({
       phrases: Object.freeze([
         'false discovery rate', 'multiple testing correction',
-        'multiple comparison correction', 'adjusted p value',
-        'adjusted p-value', 'sensitivity analysis', 'permutation test',
+        'multiple comparison correction', 'multiplicity correction', 'adjusted p value',
+        'adjusted p-value', 'sensitivity analysis', 'sensitivity analyses', 'permutation test',
         'bootstrap analysis', 'bootstrapping', 'cross-validation',
-        'cross validation', 'robustness check'
+        'cross validation', 'robustness check', '敏感性分析', '多重比较校正', '稳健性检验'
       ]),
       expressions: Object.freeze([
         '\\b(?:bonferroni|benjamini-hochberg) correction\\b',
         '\\bresults? (?:remained|were) (?:robust|significant) after\\b'
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:no|without|did not|never|failed to) (?:[a-z-]{1,20} ){0,4}(?:correction|sensitivity analys[ie]s|cross[- ]validation|bootstrapping|permutation test|robustness check)\b`,
+        rx`\b(?:correction|sensitivity analys[ie]s|cross[- ]validation|permutation test|robustness check) (?:is|are|was|were) (?:not|planned|proposed|needed)\b`,
+        rx`(?:未|没有)(?:进行|实施|开展|采用)?(?:敏感性分析|多重比较校正|稳健性检验)`
       ])
     }),
     confounding_reverse_causality: Object.freeze({
       phrases: Object.freeze([
         'residual confounding', 'potential confounding', 'unmeasured confounding',
         'reverse causality', 'confounding factors', 'adjusted for confounders',
-        'cannot exclude confounding', 'cannot rule out confounding'
+        'cannot exclude confounding', 'cannot rule out confounding',
+        '无法排除混杂', '残余混杂', '残留混杂', '反向因果', '逆向因果'
       ]),
       expressions: Object.freeze([
         '\\bcannot exclude (?:residual |unmeasured )?confounding\\b',
-        '\\bthe possibility of reverse causality\\b'
+        '\\bthe possibility of reverse causality\\b',
+        rx`\b(?:may|could|might) (?:influence|affect|increase|decrease|drive) both [^,.;!?\n]{0,32}\bexposure and (?:[a-z-]{1,18} ){0,3}outcomes?\b`
       ])
     }),
     causal_overreach: Object.freeze({
@@ -494,9 +587,11 @@
         'limits causal inference', 'limit causal inference',
         'restricts causal inference', 'restrict causal inference',
         'constrains causal inference', 'constrain causal inference',
+        '不能推断因果', '无法确定因果', '相关不等于因果', '不能证明因果',
         'limits causal interpretation', 'limit causal interpretation'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:observational|cross-sectional|cohort) (?:study|analysis|association|correlation) (?:was described as |was interpreted as )?(?:proves?|proving|establishes|establishing) (?:that|causality)\b`,
         '\\b(?:cannot|could not) (?:establish|infer|determine) causality\\b',
         '\\bno causal (?:claim|conclusion|inference) can be made\\b',
         '\\b(?:observational|cross-sectional) design (?:limits|restricts|precludes) causal (?:inference|interpretation)\\b',
@@ -517,16 +612,13 @@
       ])
     }),
     replication_external_validation: Object.freeze({
-      phrases: Object.freeze([
-        'external validation cohort', 'external validation dataset',
-        'independent validation cohort', 'independent validation dataset',
-        'replication cohort', 'validation cohort',
-        'validated using an independent', 'validated in an independent',
-        'for independent validation that'
-      ]),
+      excludeExpressions: Object.freeze(missingValidation),
       expressions: Object.freeze([
-        '\\b(?:validated|replicated|reproduced) in (?:a|an) independent (?:cohort|dataset|sample|population)\\b',
-        '\\bexternally validated (?:in|using)\\b'
+        validationResult,
+        rx`\bexternally validated (?:in|using|on|with)\b`,
+        rx`\b(?:retained|maintained|preserved) (?:calibration|accuracy|performance|discrimination) (?:in|on|across) (?:an? |the )?(?:independent external|independent|external|separate) (?:cohort|dataset|population|sample)s?\b`,
+        rx`\b(?:confirmed|replicated|validated|tested|evaluated) (?:in|on|using) (?:the |an? )?(?:replication|external validation|independent validation) (?:cohort|dataset)\b`,
+        rx`在(?:独立|外部)(?:验证)?(?:队列|数据集|样本)中(?:复现|重复|验证|得到验证)`
       ])
     }),
     generalizability: Object.freeze({
@@ -571,25 +663,34 @@
       phrases: Object.freeze([
         'this review summarizes', 'this review summarises',
         'this review discusses', 'this review examines',
-        'this review focuses on', 'we review',
-        'we provide an overview', 'the aim of this review',
+        'this review focuses on', 'the aim of this review',
         'the purpose of this review'
       ]),
       expressions: Object.freeze([
         '\\bthis (?:review|article) (?:provides|presents) (?:a|an) (?:overview|synthesis)\\b',
-        '\\bwe (?:summari[sz]e|synthesize|synthesise) (?:the|current) evidence\\b'
+        rx`\bwe (?:review|summari[sz]e|synthesi[sz]e) (?:the |current |available )?(?:evidence (?:for|on|of|linking|that)|how|whether|the role of|mechanisms? (?:of|underlying))\b`,
+        rx`\bwe (?:review|provide an overview of) [^,.;!?\n]{2,55}(?:, | )(?:focusing on|with an emphasis on|across|in relation to)\b`,
+        rx`(?:本文|本综述)(?:系统|重点)?(?:综述|总结|梳理|回顾)[^，。；！？\n]{1,32}(?:作用|证据|机制|影响|关系|争议)`
+      ]),
+      excludeExpressions: Object.freeze([
+        rx`\bthis review (?:summari[sz]es|discusses|examines) (?:recent advances|recent progress|the literature) (?:in|on) [a-z-]{2,24}[.]`
       ])
     }),
     evidence_consensus: Object.freeze({
       phrases: Object.freeze([
         'consistent evidence', 'evidence consistently',
         'broad consensus', 'general consensus', 'there is consensus',
-        'multiple studies have shown', 'studies consistently show',
+        'studies consistently show', '多项研究一致', '多项研究均表明',
         'converging evidence', 'convergent evidence'
       ]),
       expressions: Object.freeze([
         '\\bthe literature consistently (?:shows|indicates|supports)\\b',
-        '\\bfindings (?:are|were) consistent across (?:studies|cohorts|datasets)\\b'
+        '\\bfindings (?:are|were) consistent across (?:studies|cohorts|datasets)\\b',
+        rx`\b(?:cohorts|models|studies|trials|datasets) (?:have )?consistently (?:associated?|link(?:ed)?|report(?:ed)?|find|found|show|showed|shown|support(?:ed)?|confirm(?:ed)?)\b`,
+        rx`\b(?:multiple|several|independent) studies (?:have )?(?:shown|reported|found) (?:a |the )?(?:consistent|similar|same|concordant)\b`
+      ]),
+      excludeExpressions: Object.freeze([
+        rx`\b(?:no|without|lack of|little) (?:consistent evidence|broad consensus|general consensus|converging evidence)\b`
       ])
     }),
     conflicting_evidence: Object.freeze({
@@ -601,21 +702,30 @@
       ]),
       expressions: Object.freeze([
         '\\b(?:evidence|results|findings) (?:is|are|were) (?:mixed|inconsistent|conflicting)\\b',
-        '\\bstudies (?:have )?(?:reported|produced|yielded) (?:mixed|inconsistent|conflicting) (?:results|findings)\\b'
+        '\\bstudies (?:have )?(?:reported|produced|yielded) (?:mixed|inconsistent|conflicting) (?:results|findings)\\b',
+        rx`\b(?:study|cohort|trial) [^,.;!?\n]{0,48}\b(?:increase|higher|rise|improvement)\b,? (?:whereas|but|while) (?:another|a second|a separate|other) [^,.;!?\n]{0,42}\b(?:decrease|lower|decline|no change|no improvement)\b`,
+        rx`\b(?:study|cohort|trial) [^,.;!?\n]{0,48}\b(?:decrease|lower|decline|reduction)\b,? (?:whereas|but|while) (?:another|a second|a separate|other) [^,.;!?\n]{0,42}\b(?:increase|higher|rise|no change|no reduction)\b`,
+        rx`\b(?:study|cohort|trial) (?:found|linked|reported|observed|showed) [^,.;!?\n]{1,65}(?:, | )(?:whereas|but|while) (?:[a-z-]{1,18} ){0,4}(?:cohort|study|trial) (?:found|observed|reported) no (?:association|effect|difference|correlation)\b`,
+        rx`(?:不同|多项|各项)研究的?(?:结果|结论)(?:并不一致|不一致|相互矛盾|存在分歧)`
+      ]),
+      excludeExpressions: Object.freeze([
+        ...proposedEvidence,
+        rx`\b(?:no|without|absence of|lack of) (?:conflicting evidence|inconsistent findings|mixed results|contradictory findings)\b`,
+        rx`\bno (?:increase|decrease|decline|rise|reduction|association|effect|difference|correlation)\b[^,.;!?\n]{0,28}(?:, | )(?:whereas|but|while)\b`,
+        rx`\b(?:whereas|but|while) [^,.;!?\n]{0,38}\bno (?:increase|decrease|decline|rise|reduction)\b`
       ])
     }),
     heterogeneity_source: Object.freeze({
       phrases: Object.freeze([
-        'between-study heterogeneity', 'between study heterogeneity',
         'heterogeneity may be due to', 'heterogeneity could reflect',
         'sources of heterogeneity', 'source of heterogeneity',
         'heterogeneity was driven by', 'heterogeneity is driven by',
         'heterogeneity can be explained by', 'heterogeneity was explained by',
-        'between-study differences'
+        '异质性可能源于', '异质性主要来自', '异质性可由'
       ]),
       expressions: Object.freeze([
         '\\bheterogeneity (?:arose|arises|resulted) from\\b',
-        '\\bvariability across (?:studies|cohorts|populations|assays|models)\\b',
+        rx`\b(?:heterogeneity|discrepant (?:results|effects|findings)|between[- ]study differences) (?:may reflect|reflected|was attributable to|could be explained by|was due to)\b`,
         '\\b(?:population|methodological|clinical|design) differences (?:accounted for|explained|drove) (?:the )?heterogeneity\\b'
       ])
     }),
@@ -628,6 +738,8 @@
         'risk of bias', 'publication bias', 'GRADE assessment'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:certainty|quality of evidence|certainty of evidence) (?:is|was) (?:very low|low|moderate|high)\b`,
+        rx`(?:证据质量|证据确定性|证据的确定性)(?:为|较|很)?(?:极低|低|中等|高)`,
         '\\bthe evidence was rated as (?:very low|low|moderate|high) certainty\\b',
         '\\b(?:low|moderate|high) quality evidence\\b'
       ])
@@ -640,6 +752,7 @@
         'provides a framework', 'integrated model'
       ]),
       expressions: Object.freeze([
+        rx`\bwe (?:organi[sz]e|classify|group) [^,.;!?\n]{1,36} into [^.;!?\n]{1,68}\b(?:phases|stages|subtypes|pathways|classes)\b`,
         '\\b(?:this|the) framework integrates\\b',
         '\\bwe propose (?:a|an) (?:integrative|unifying|conceptual) (?:model|framework)\\b'
       ])

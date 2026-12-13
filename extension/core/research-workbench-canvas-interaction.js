@@ -40,8 +40,11 @@
       const before=a.x===old.x?{x:a.x,y:q.y}:{x:q.x,y:a.y},after=b.x===old.x?{x:b.x,y:q.y}:{x:q.x,y:b.y};
       p.splice(index,1,before,q,after);
     }
+    return canvasSimplifyRoute(p);
+  }
+  function canvasSimplifyRoute(points){
     const out=[];
-    for(const q of p){const b=out.at(-1),a=out.at(-2);if(b&&b.x===q.x&&b.y===q.y)continue;
+    for(const q of points){const b=out.at(-1),a=out.at(-2);if(b&&b.x===q.x&&b.y===q.y)continue;
       if(a&&((a.x===b.x&&b.x===q.x&&(b.y-a.y)*(q.y-b.y)>=0)||(a.y===b.y&&b.y===q.y&&(b.x-a.x)*(q.x-b.x)>=0)))out.pop();out.push(q);
     }return out;
   }
@@ -86,5 +89,5 @@
     const axis=g.axis,size=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',rows=[...g.pair,p].sort((a,b)=>a[axis]-b[axis]),level=Math.min(...rows.map(r=>r[cross]))-14;
     return rows.slice(1).map((r,i)=>{const start=rows[i][axis]+rows[i][size],end=r[axis];return axis==='x'?`M ${start} ${level} H ${end} M ${start} ${level-4} V ${level+4} M ${end} ${level-4} V ${level+4}`:`M ${level} ${start} V ${end} M ${level-4} ${start} H ${level+4} M ${level-4} ${end} H ${level+4}`;}).join(' ');
   }
-  return {canvasWorldPoint,canvasRouteDistance,canvasProjectRoutePoint,canvasRouteTarget,canvasGestureMode,canvasToggleSelection,canvasPan,canvasPortTarget,canvasEditRoute,canvasSnapBox,canvasSnapGuidePath};
+  return {canvasWorldPoint,canvasRouteDistance,canvasProjectRoutePoint,canvasRouteTarget,canvasGestureMode,canvasToggleSelection,canvasPan,canvasPortTarget,canvasEditRoute,canvasSimplifyRoute,canvasSnapBox,canvasSnapGuidePath};
 });

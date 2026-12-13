@@ -1,8 +1,8 @@
 # Brevess Privacy Policy / 隐私政策
 
-Updated / 更新日期：2026-11-26
+Updated / 更新日期：2026-12-13
 
-Applies to / 适用产品：Brevess 1.0.2 for Google Chrome and Microsoft Edge.
+Applies to / 适用产品：Brevess 1.0.3 for Google Chrome and Microsoft Edge.
 
 Brevess is a free research reading extension for navigating and annotating papers, understanding figures, source-based questions, and a local research workspace. Optional AI and other online services may require your own credentials and charge you separately.
 
@@ -37,6 +37,10 @@ Optional portable configuration backup includes model/API credentials and config
 - AI 分析、问答、解图、语义查找和模型翻译：用户配置服务、授权内容发送后，所使用的功能（或已启用的自动模式）会把必要文本、问题、上下文及图片发送到选定地址。路由包括 OpenAI、Anthropic、Google Gemini、DeepSeek、Typesafe/Jina 兼容服务及自定义接口。联网搜索/抓取还可能发送检索式/来源网址。刷新模型列表和连接测试访问所选服务，并在需要时使用凭据。
 - PDF enhancement: original-page reading and native text indexing use packaged PDF.js locally. Choosing enhanced recognition sends the PDF file or URL to MinerU (`mineru.net`) and its upload/result storage endpoints. This separate service does not depend on the AI article-content checkbox. Precision parsing uses your configured MinerU token.
 - PDF 增强识别：原页阅读和原生文本索引使用随包提供的 PDF.js 在本机完成。选择增强识别会把 PDF 文件或网址发送至 MinerU（`mineru.net`）及其上传/结果存储地址。它独立于模型服务，不受 AI 正文发送勾选框控制；精准解析使用用户配置的 MinerU Token。
+- Journal metrics are on by default. On first use and for updates, the extension requests public journal tables from ShowJCR on GitHub or jsDelivr and the NLM catalogue on NCBI. These servers see network information such as the IP address. Matching uses a local cache. These requests include no search terms, paper identifiers, titles, journal queries or account credentials. Selecting DOAJ fields also downloads the public DOAJ journal list via its file host on Amazon S3, checked weekly while in use. Disable display and automatic updates in Reading & highlights → Journal metrics.
+- 期刊指标默认开启。首次使用和更新时，扩展从 GitHub 或 jsDelivr 下载 ShowJCR 期刊表，从 NCBI 下载 NLM 期刊目录。数据源会收到 IP 地址等网络信息。匹配在本机缓存中完成，请求不含检索词、文章标识、标题、期刊查询或账户凭据。选中 DOAJ 信息列时还会通过其 Amazon S3 文件服务下载 DOAJ 公开目录，使用时每周检查更新。可在「阅读与高亮 → 期刊指标」关闭显示和自动更新。
+- Article citation counts use available source data and a local cache. Additional queries to Europe PMC are enabled by default for search outlines and off by default for the library and radar. When enabled, the extension sends article identifiers (PMID, PMCID or DOI) without titles, search terms, notes, cookies or credentials. The service sees these identifiers and the IP address. Sorting or filtering by citation count checks all candidates. Lookups are cached locally for 24 hours. The last result may remain available offline. Manage both switches in Metric filters or Reading & highlights → Journal metrics.
+- 单篇被引次数使用来源数据和本机缓存。检索大纲默认联网补查，总库和雷达默认关闭联网补查。启用后仅向 Europe PMC 提交论文标识（PMID、PMCID 或 DOI），不含标题、检索词、笔记、Cookie 或账户凭据。服务方可见这些标识和 IP 地址。按引用数排序或筛选时会查询全部候选文章。结果在本机缓存 24 小时，离线时可能继续显示上次记录。可在「指标筛选」或「阅读与高亮 → 期刊指标」管理联网开关。
 - Literature discovery: manual checks and enabled scheduled radars send queries, filters and necessary source credentials to the selected source: NCBI PubMed, Europe PMC (also used for bioRxiv/medRxiv indexing), arXiv, Crossref, Asta/Allen AI, Web of Science or Scopus. Enabled schedules may run in the background while the browser runs. Results remain in the local library; optional AI scoring/translation separately uses your model settings.
 - 文献发现：手动检查和已启用的定时雷达把检索式、筛选条件和必要凭据发送至所选来源，包括 NCBI PubMed、Europe PMC（也用于 bioRxiv/medRxiv 索引）、arXiv、Crossref、Asta/Allen AI、Web of Science、Scopus。启用的定时任务可在浏览器运行时后台检查。结果保存在本机文献库；可选 AI 评分/翻译另外使用模型设置。
 - Translation/speech: the browser Translator API works according to browser support and may download language models. Browser/system speech can use local or network voices. Local Kokoro, DeepSeek speech or a configured online speech endpoint receives the selected text when used. Automatic speech after selection is off by default and uses separate speech settings.

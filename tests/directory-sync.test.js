@@ -219,6 +219,32 @@ function workspaceFixture(overrides = {}) {
   };
 }
 
+test('offline snapshot is directly readable HTML and restores the original sync envelope', async () => {
+  const handles = createFakeHandleStore();
+  const sync = createDirectorySync({ handleStore: handles, queueStore: createMemorySyncQueue() });
+  const workspace = workspaceFixture();
+  const assetPath = 'article/offline-snapshot.html';
+  const diskPath = 'Brevess/workspaces/' + workspace.directoryName + '/' + assetPath;
+  const html = '<!doctype html>\n<html lang="zh"><p data-source="p1">段落 α – β</p></html>';
+  const save = async () => {
+    await sync.enqueueWorkspaceAsset(workspace, assetPath, html, { revision: 1, workspaceGeneration: 1 });
+    assert.equal((await sync.flush()).failed, 0);
+  };
+  await save();
+  const original = (await sync.readWorkspaceAsset(workspace, assetPath)).value;
+  assert.equal(original.data, html);
+  assert.equal(original.revision, 1);
+  const onDisk = handles.readText(diskPath);
+  assert.match(onDisk, /^<!doctype html><!--BREVESS-WORKSPACE-V1:/);
+  assert.ok(onDisk.includes('<p data-source="p1">段落 α – β</p>'));
+  handles.writeText(diskPath, JSON.stringify(original));
+  assert.deepEqual((await sync.readWorkspaceAsset(workspace, assetPath)).value, original);
+  await save();
+  assert.equal(handles.readText(diskPath), onDisk);
+  handles.writeText(diskPath, onDisk.replace('段落 α', '另一段'));
+  await assert.rejects(sync.readWorkspaceAsset(workspace, assetPath), /WORKSPACE_ASSET_IDENTITY_CONFLICT/);
+});
+
 function json(revision, extra = {}) {
   return { schemaVersion: 1, revision, ...extra };
 }
@@ -1669,4 +1695,44 @@ test('PDF index mirror is queued before filesystem access and resumes from the l
   asset.content = {title:'Different generation'};
   assert.equal((await restarted.flush()).pendingCount, 0);
   assert.equal((await restarted.readWorkspaceAsset({...workspace, workspaceGeneration:1},path)).value.data.title,'Complete index');
+});
+
+test('an outline folder mirror waits through pending writes and resumes with confirmed rows', async () => {
+  const workspace = workspaceFixture({workspaceGeneration:1});
+  const queueStore = createMemorySyncQueue(), handleStore = createFakeHandleStore();
+  const path = 'ui/state.json';
+  const item = {relativePath:path,workspaceGeneration:1,revision:2,contentHash:'22222222',
+    content:{rows:['pending']},updatedAt:'2026-12-13T00:00:00.000Z'};
+  const data = [item,{content:{kind:'figure_retry_candidate',target:{relativePath:path}}}];
+  const workspaceAssetStore = {getWorkspace:async () => workspace, getAsset:async () => assert.fail('raw read'),
+    readPublicAssetCandidates:async () => structuredClone(data)};
+  const sync = createDirectorySync({queueStore,handleStore,workspaceAssetStore});
+  await sync.deferWorkspaceAsset(workspace,path);
+  assert.equal((await sync.flush()).pendingCount,1);
+  assert.equal((await sync.readWorkspaceAsset(workspace,path)).found,false);
+  data.pop();
+  item.content = {rows:['confirmed']};
+  assert.equal((await sync.flush()).pendingCount,0);
+  assert.deepEqual((await sync.readWorkspaceAsset(workspace,path)).value.data,item.content);
+});
+
+test('chat mirror acknowledges offline, flushes the latest turn after restart and skips deleted turns',async()=>{
+  const workspace=workspaceFixture({workspaceGeneration:1});
+  const queueStore=createMemorySyncQueue(), handleStore=createFakeHandleStore();
+  const turnId='turn-17', path='chat/turns/turn-17.json';
+  let turn={turnId,workspaceGeneration:1,revision:1,status:'generating',updatedAt:'2026-12-01T00:00:00.000Z'};
+  const workspaceAssetStore={getWorkspace:async()=>workspace,getTurn:async(id,t)=>t===turnId?turn:null};
+  let reads=0;
+  const offline=createDirectorySync({queueStore,workspaceAssetStore,handleStore:{load(){reads++;throw Error('offline')}}});
+  await offline.deferWorkspaceAsset(workspace,path,{turnId});
+  turn={...turn,revision:2,status:'completed',summary:'模型已返回。'};
+  await offline.deferWorkspaceAsset(workspace,path,{turnId});
+  assert.equal(reads,0);
+  assert.equal((await queueStore.getAll()).length,1);
+  const online=createDirectorySync({queueStore,workspaceAssetStore,handleStore});
+  assert.equal((await online.flush()).failed,0);
+  assert.deepEqual((await online.readWorkspaceAsset(workspace,path)).value.data,turn);
+  await online.deferWorkspaceAsset(workspace,'chat/turns/deleted.json',{turnId:'deleted'});
+  assert.equal((await online.flush()).pendingCount,0);
+  assert.equal(handleStore.writes.some(name=>name.includes('deleted.json')),false);
 });

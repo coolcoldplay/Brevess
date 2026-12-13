@@ -153,7 +153,7 @@ async function loadState() {
     pageTitle.textContent = next.title || '当前页面';
     document.getElementById('resumeQuickSetup').hidden = !next.setupPending;
     startButton.classList.toggle('action-popup__button--primary', !next.setupPending);
-    updatePrimaryLabel(next.nativePdf ? '打开 PDF 阅读侧栏' : '侧栏打开工作台');
+    updatePrimaryLabel(next.nativePdf ? '打开 PDF 阅读侧栏' : '打开研读侧栏');
     startButton.disabled = !next.readable;
     if (next.pageTools?.supported && !next.pageDocumentId) {
       renderPageTools();

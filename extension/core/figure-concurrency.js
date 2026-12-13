@@ -4,15 +4,27 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
   const INITIAL_FIGURE_CONCURRENCY = 2;
-  const MAX_FIGURE_CONCURRENCY = 4;
+  const MAX_FIGURE_CONCURRENCY = 6;
   const IDLE_RESET_MS = 60000;
   const DEFAULT_ORIGINS = {
     deepseek: 'https://api.deepseek.com', openai: 'https://api.openai.com',
     anthropic: 'https://api.anthropic.com', gemini: 'https://generativelanguage.googleapis.com'
   };
 
-  // Profiles and models on the same HTTP origin can share a provider quota.
-  // Store only the origin, without URL paths, credentials or model inputs.
+  function isIndependentFigureFailure(error, options = {}) {
+    if (!(options.figureCount > 1) || options.cancelled || options.uncertainWrites ||
+        error?.cleanupPending || error?.failureScope === 'global' ||
+        error?.causeCode === 'WRITE_OUTCOME_UNKNOWN') return false;
+    // A timeout while writing is not a provider timeout. Only the
+    // compare-and-swap refusal proves that this write was not accepted.
+    if (error?.code === 'FIGURE_CHECKPOINT_PERSIST_FAILED') {
+      return error.causeCode === 'FIGURE_CHECKPOINT_CONFLICT';
+    }
+    return ['FIGURE_CHECKPOINT_CONFLICT','REQUEST_TIMEOUT'].includes(error?.code) ||
+      (options.independentStaleCheckpoint === true && error?.code === 'FIGURE_CHECKPOINT_STALE');
+  }
+
+  // Profiles on one origin share a quota. Never key on credentials or paths.
   function figureConnection(route) {
     const provider = route.providerId;
     if (provider === 'codex-local' || provider === 'deepseek-harness') {
@@ -86,7 +98,8 @@
           return () => {
             if (credited || generation !== lane.generation || lane.limit >= lane.max || now() < lane.until) return;
             credited = true;
-            if (++lane.healthy >= Math.max(2, lane.limit)) {
+            // Above four, require another full healthy wave at saturation.
+            if (++lane.healthy >= (lane.limit >= 4 ? lane.limit + 1 : Math.max(2, lane.limit))) {
               lane.limit++;
               lane.generation++;
               lane.healthy = 0;
@@ -119,21 +132,47 @@
 
   // Admit more images for preparation only after a completed Figure reports
   // the background's current limit. Join started work before releasing ownership.
-  async function runFigureBatchQueue(count, max, run, initialStaggerMs = 250) {
+  async function runFigureBatchQueue(count, max, run, initialStaggerMs = 40, options = {}) {
     if (count === 0) return;
     if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(max) || max < 1) throw new RangeError('Invalid Figure queue bounds');
     const capacity = Math.min(count, max, MAX_FIGURE_CONCURRENCY);
     let width = Math.min(capacity, INITIAL_FIGURE_CONCURRENCY);
-    let next = 0, failure = null;
+    let next = 0, failure = null, pressureEpoch = 0, cooling = 0;
+    // Keep up to two independent preparations (images or text) in flight
+    // during inference and durable writes. Every model call still passes
+    // through the shared origin scheduler, including Panel retries.
+    const workerSlots = () => options.pipeline && width >= 2 && !cooling
+      ? Math.min(capacity, width + 2) : width;
     const active = new Set();
+    // Keep the first pair for quick feedback. Start the largest remaining
+    // independent jobs early, without reordering results, IDs or receipts.
+    const order = Array.from({length:count}, (_,i)=>i);
+    if (capacity > 1 && options.costs?.length === count) {
+      const cost = i => Math.max(0, Number(options.costs[i]) || 0);
+      order.splice(2, count, ...order.slice(2).sort((a,b)=>cost(b)-cost(a)));
+    }
+    const adapt = (feedback, epoch) => {
+      if (epoch !== pressureEpoch) return;
+      if (feedback?.pressure || feedback?.queueWaitMs > 1800) {
+        width = Math.max(1,Math.floor(width/2));
+        pressureEpoch++;
+        cooling = 2;
+        return;
+      }
+      const limit = Number.isInteger(feedback) ? feedback : feedback?.limit;
+      if (!Number.isInteger(limit) || limit < 1) return;
+      if (cooling && limit > width) { cooling--; return; }
+      width = Math.min(capacity, limit, width + 1);
+    };
     while ((!failure && next < count) || active.size) {
-      while (!failure && next < count && active.size < width) {
-        const index = next++;
+      while (!failure && next < count && active.size < workerSlots()) {
+        const index = order[next++];
+        const epoch = pressureEpoch;
         const task = Promise.resolve().then(async () => {
           if (index === 1 && capacity > 1 && initialStaggerMs) await new Promise(resolve => setTimeout(resolve, initialStaggerMs));
           if (failure) return;
           const feedback = await run(index);
-          if (Number.isInteger(feedback) && feedback > 0) width = Math.min(capacity, feedback);
+          adapt(feedback, epoch);
         }).catch(error => { failure ||= { error }; }).finally(() => active.delete(task));
         active.add(task);
       }
@@ -142,5 +181,5 @@
     if (failure) throw failure.error;
   }
 
-  return { MAX_FIGURE_CONCURRENCY, createFigureDispatchScheduler, runFigureBatchQueue };
+  return { isIndependentFigureFailure, MAX_FIGURE_CONCURRENCY, createFigureDispatchScheduler, runFigureBatchQueue };
 });

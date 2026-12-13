@@ -23,3 +23,14 @@
 #webAnnotations article,#webFigures article{display:grid;gap:7px;padding:12px 0;border-bottom:1px solid var(--bv-line, #e1e6ea)}#webAnnotations article>button:first-child{text-align:left;white-space:pre-wrap;background:var(--bv-amber-bg, #fff7d9)}#webAnnotations textarea{min-height:65px;width:100%;resize:vertical}#webFigures img{max-width:100%;max-height:280px;object-fit:contain}
 #webReadingRoot dialog{max-width:calc(100% - 28px);width:420px;border:1px solid var(--bv-line, #c8d7df);border-radius:10px;padding:20px;color:inherit}#webReadingRoot dialog::backdrop{background:#182c3a66}#webReadingRoot dialog label{display:block;margin:15px 0}#webReadingRoot dialog .webActions{margin-top:18px}
 .brevess-storage-choice{max-width:calc(100% - 28px);width:420px;border:1px solid var(--bv-line, #c8d7df);border-radius:10px;padding:20px;color:var(--bv-blue, #263f4c);font:14px/1.6 system-ui}.brevess-storage-choice::backdrop{background:#182c3a66}.brevess-storage-choice label{display:block;margin:16px 0}.brevess-storage-choice button{padding:7px 14px;margin:6px;border:1px solid var(--bv-line, #cad5dc);border-radius:5px;background:var(--bv-surface, white);color:inherit}.brevess-storage-choice form>div{display:flex;justify-content:flex-end}
+.brevess-storage-choice{box-sizing:border-box;margin:auto;max-height:calc(100dvh - 28px);padding:18px;background:var(--bv-surface,white);color:var(--bv-text,#23313c)}
+.brevess-storage-choice h3{font-size:17px;margin:0 0 8px}
+.brevess-storage-choice fieldset{border:0;border-block:1px solid var(--bv-line,#d9dfe7);margin:10px 0;padding:6px 0}
+.brevess-storage-choice legend{font-size:12px;font-weight:600;padding-right:8px;color:var(--bv-muted,#646e7a)}
+.brevess-storage-choice label{display:flex;align-items:center;gap:9px;margin:0;padding:7px 4px;cursor:pointer;border-radius:5px}
+.brevess-storage-choice label:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
+.brevess-storage-choice input{margin:0;width:15px;height:15px;accent-color:#aa3027}
+.brevess-storage-choice small{display:block;margin:12px 0;color:var(--bv-muted,#646e7a)}
+.brevess-storage-choice button{margin:2px 0 0 8px;cursor:pointer}
+.brevess-storage-choice button[value="confirm"]{color:white;background:#ac3026;border-color:#ac3026}
+.brevess-storage-choice button:disabled{opacity:.45;cursor:default}

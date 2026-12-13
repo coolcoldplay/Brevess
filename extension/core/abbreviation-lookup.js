@@ -7,7 +7,9 @@
   const defaults = [
     { id: 'wikipedia', name: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Special:Search?search={query}&go=Go' },
     { id: 'google', name: 'Google', url: 'https://www.google.com/search?q={query}' },
-    { id: 'bing', name: '必应', url: 'https://www.bing.com/search?q={query}' }
+    { id: 'bing', name: '必应', url: 'https://www.bing.com/search?q={query}' },
+    { id: 'pubmed', name: 'PubMed', url: 'https://pubmed.ncbi.nlm.nih.gov/?term={query}' },
+    { id: 'biorxiv', name: 'bioRxiv', url: 'https://www.biorxiv.org/search/{query}' }
   ];
   function normalizeAbbreviationLookupUrl(value) {
     let text = String(value || '').trim().replace(/%7Bquery%7D/gi, '{query}').replace(/%s/g, '{query}');
@@ -28,12 +30,16 @@
         text = `${url.origin}/search?q={query}`;
       } else if (host === 'bing.com' || host === 'cn.bing.com') {
         text = `${url.origin}/search?q={query}`;
+      } else if (host === 'pubmed.ncbi.nlm.nih.gov') {
+        text = defaults.find(site => site.id === 'pubmed').url;
+      } else if (host === 'biorxiv.org') {
+        text = defaults.find(site => site.id === 'biorxiv').url;
       } else throw new Error('自定义网站请在搜索网址中用 {query} 代替查词内容。');
     }
     return text;
   }
   function normalizeAbbreviationLookupSettings(value) {
-    if (value == null) return { schemaVersion: 1, defaultSiteId: 'wikipedia', sites: defaults.map(site => ({ ...site })) };
+    if (value == null) return { schemaVersion: 2, defaultSiteId: 'wikipedia', sites: defaults.map(site => ({ ...site })) };
     if (!Array.isArray(value.sites) || !value.sites.length || value.sites.length > 20) {
       throw new Error('请保留 1–20 个查词网站。');
     }
@@ -46,8 +52,13 @@
       if (!name) throw new Error(`请填写第 ${index + 1} 个网站的名称。`);
       return { id, name, url: normalizeAbbreviationLookupUrl(site.url) };
     });
+    if (value.schemaVersion === 1) {
+      for (const site of defaults.slice(3)) {
+        if (sites.length < 20 && !sites.some(item => item.id === site.id || item.url === site.url)) sites.push({...site});
+      }
+    }
     if (!ids.has(value.defaultSiteId)) throw new Error('请选择一个默认查词网站。');
-    return { schemaVersion: 1, defaultSiteId: value.defaultSiteId, sites };
+    return { schemaVersion: 2, defaultSiteId: value.defaultSiteId, sites };
   }
   function abbreviationLookupTarget(settings, entry) {
     const config = normalizeAbbreviationLookupSettings(settings);

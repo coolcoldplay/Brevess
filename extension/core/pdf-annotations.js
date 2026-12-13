@@ -541,7 +541,7 @@
   }
 
   function syncPdfAnnotationOverlay({
-    layer, annotations = [], pageNumber, viewport, documentHash, onActivate, textLayer, visualRows = []
+    layer, annotations = [], pageNumber, viewport, documentHash, onActivate, bindNoteTooltip, textLayer, visualRows = []
   } = {}) {
     if (!layer?.ownerDocument?.createElement || typeof layer.replaceChildren !== 'function') {
       fail('INVALID_PDF_ANNOTATION_LAYER');
@@ -594,7 +594,8 @@
         hit.style.setProperty?.('--sci-manual-color', fill);
         const t = value => globalThis.SciLLM?.translateInterfaceText?.(value) || value;
         hit.setAttribute('data-i18n-ignore', '');
-        hit.title = String(annotation.note || annotation.categorySnapshot?.name || t('PDF 高亮'));
+        if (bindNoteTooltip && annotation.note) bindNoteTooltip(hit, () => annotation);
+        else hit.title = String(annotation.note || annotation.categorySnapshot?.name || t('PDF 高亮'));
         hit.setAttribute('aria-label',
           noteOnly ? t('仅备注') + ' · ' + normalized.quote.slice(0, 100) : t(`${annotation.categorySnapshot?.name || 'PDF'}高亮：${normalized.quote.slice(0, 100)}`));
         hit.addEventListener('click', event => {

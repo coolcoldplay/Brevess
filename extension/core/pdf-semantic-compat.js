@@ -351,7 +351,7 @@
     if (index.algorithmVersion < 6) return null;
     const candidates = [...(index.layoutDiagnostics?.repeatedFurnitureRanges || []).filter(range =>
       range.pageNumber === pageNumber && range.start >= start && range.end <= end &&
-      range.end > range.start && ['running-header', 'running-footer', 'publisher-citation', 'publisher-running-header', 'repeated-page-furniture', 'page-number'].includes(range.kind)),
+      range.end > range.start && ['running-header', 'running-footer', 'publisher-citation', 'publisher-running-header', 'repeated-page-furniture', 'page-number', 'folio'].includes(range.kind)),
       ...captionRanges];
     const unique = [...new Map(candidates.map(range => [range.start + ':' + range.end, range])).values()]
       .sort((a, b) => a.start - b.start);
@@ -396,7 +396,27 @@
     const hasProjected=(index.spans || []).some(s=>s.pageNumber===range.pageNumber &&
       s.start<range.end && s.end>range.start);
     if (hasProjected && (!projected || !same(projected))) return false;
-    if (range.kind==='repeated-page-furniture' && range.rect.top>=range.pageHeight*.94) {
+    if (range.kind === 'folio') {
+      const offset = Number(pageText.slice(range.start,range.end)) - range.pageNumber;
+      const matched = new Set();
+      for (const other of index.layoutDiagnostics?.repeatedFurnitureRanges || []) {
+        if (other.kind !== 'folio' || other.pageNumber === range.pageNumber || !other.rect ||
+            Math.abs(other.rect.top / other.pageHeight - range.rect.top / range.pageHeight) > 0.011 ||
+            Math.abs((other.rect.left + other.rect.right) / other.pageWidth -
+              (range.rect.left + range.rect.right) / range.pageWidth) > 0.101) continue;
+        const text = index.mappings.find(m => m.pageNumber === other.pageNumber)?.rawText;
+        if (!text || !dependency.pdfFlowFurnitureRangeIsValid(other, text) ||
+            Number(text.slice(other.start, other.end)) - other.pageNumber !== offset) continue;
+        const actual = canonicalSourceRect(index, other.pageNumber, other.start, other.end);
+        if (actual && ['left','right','top','bottom'].every(k => Math.abs(actual[k]-other.rect[k]) < .001))
+          matched.add(other.pageNumber);
+        if (matched.size >= 2) return true;
+      }
+      return false;
+    }
+    if (range.kind==='repeated-page-furniture' && (range.rect.top>=range.pageHeight*.94 ||
+        (range.rect.bottom<=range.pageHeight*.055 && range.rect.left>=range.pageWidth*.60 &&
+          !/^(?:Articles?|ll|OPEN ACCESS)$/u.test(pageText.slice(range.start,range.end).trim())))) {
       const text=pageText.slice(range.start,range.end).trim();
       return (index.layoutDiagnostics?.repeatedFurnitureRanges || []).some(other=>{
         if (other.pageNumber===range.pageNumber || other.kind!=='repeated-page-furniture') return false;
@@ -819,7 +839,10 @@
       // only when it describes precisely the same visible characters.
       const displayTitle = heading.displayTitle;
       const plain = value => value.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
-      const title = fragments?.title || (typeof displayTitle === 'string' && displayTitle.length <= 180 &&
+      const hanLabel = heading.hanTitle && dependency.pdfHanRowLabel?.(
+        index.sourceGeometry?.find(p => p.pageNumber === pageNumber)?.spans.filter(s =>
+          s.start >= start && s.end <= end) || [], pageText)?.text;
+      const title = fragments?.title || hanLabel || (typeof displayTitle === 'string' && displayTitle.length <= 180 &&
         plain(displayTitle) === plain(quote) ? displayTitle : pageText.slice(start,end).normalize('NFC').replace(/\s+/gu,' ').trim());
       candidates.set(headingId, title ? {
         title,
@@ -837,12 +860,116 @@
     return candidates;
   }
 
-  function bindEmbeddedOutlineParagraphs(index, outlineNodes, paragraphs) {
-    const entries = index.headingDiagnostics?.outlineEntries || [];
+  function mediaKey(title) {
+    const match = /^(?:(extended data|supplementary)\s+)?(fig(?:ure)?\.?|table)\s*([A-Z]?\d+)\b/iu.exec(String(title || '').trim());
+    return match ? [match[1] || '', /^tab/iu.test(match[2]) ? 'table' : 'fig', match[3]].join(':').toLowerCase() : '';
+  }
+
+  // Classify for display only. Keep the exact same selectable text, offsets,
+  // notes and focus targets, including all individual chart labels.
+  function classifyOutlineMedia(index, paragraphs) {
+    const bounds = new Map();
+    for (const span of index.spans) {
+      const r = span.geometry?.rect;
+      if (!r) continue;
+      const box = bounds.get(span.paragraphId) || { top: Infinity, bottom: -Infinity };
+      box.top = Math.min(box.top, r.top);
+      box.bottom = Math.max(box.bottom, r.bottom);
+      bounds.set(span.paragraphId, box);
+    }
+    const owners = new Map();
+    const heights = new Map((index.sourceGeometry || []).map(p => [p.pageNumber, p.pageHeight]));
+    index.paragraphs.forEach((paragraph, i, all) => {
+      const target = paragraphs.get(paragraph.paragraphId);
+      const title = paragraph.normalizedText;
+      const box = bounds.get(paragraph.paragraphId);
+      if (target?.pageNumbers.length === 1 && dependency.pdfFootnoteEvidence?.(title, box, heights.get(target.pageNumber))) {
+        target.outlineRole = 'footnote';
+        return;
+      }
+      const key = mediaKey(title);
+      if (!target || !key || (!/^(?:(?:extended data|supplementary)\s+)?(?:fig(?:ure)?\.?|table)\s*[A-Z]?\d+\s*[|.:]\s/iu.test(title) &&
+          !/^(?:FIGURE|TABLE)\s+[A-Z]?\d+(?:$|\s+\p{Lu})/u.test(title))) return;
+      target.outlineRole = 'caption';
+      owners.set(paragraph, key);
+      if (!box || target.pageNumbers.length !== 1) return;
+      let j = i, short = 0, symbols = 0;
+      while (j > 0) {
+        const candidate = all[j - 1], value = candidate.normalizedText;
+        const extent = bounds.get(candidate.paragraphId);
+        if (candidate.ranges[0].pageNumber !== target.pageNumber || !extent || extent.bottom > box.top + 2 ||
+            owners.has(candidate) || value.length > 140 || /[.!?。！？]$/u.test(value) ||
+            candidate.referenceEntry || /^[•●▪◦‣]/u.test(value) || /(?:[a-z]{3,} ){4}|\p{Script=Han}{8}/u.test(value)) break;
+        if (value.length < 30) short++;
+        if (value.length < 30 && (/\d/u.test(value) || /^[A-Za-z]$/u.test(value))) symbols++;
+        j--;
+      }
+      if (short < 4 || short < (i - j) * 0.6 || symbols < 2) return;
+      for (; j < i; j++) {
+        const item = paragraphs.get(all[j].paragraphId);
+        if (item) item.outlineRole = 'media-label';
+        owners.set(all[j], key);
+      }
+    });
+    return owners;
+  }
+
+  // Insert only compiled, source-backed headings. The native outline path,
+  // destination, and relative order of every bookmark remain unchanged.
+  function supplementEmbeddedSections(index, sections, outlineNodes, roots) {
     const boundaries = [];
+    const supplements = new Map();
+    const offsets = new Map();
+    for (const entry of index.headingDiagnostics?.outlineEntries || []) {
+      if (entry.status === 'resolved') offsets.set(entry.outlineId, entry.start);
+    }
+    const byHeading = new Map(index.sections.map(section => [section.headingId, sections.get(section.sectionId)]));
+    for (const heading of index.headings || []) {
+      if (!heading.supplemental || heading.source !== 'inferred') continue;
+      const section = byHeading.get(heading.headingId);
+      if (section?.target?.kind !== 'heading') continue;
+      const { pageNumber, start } = section.target;
+      let node = outlineNodes.get(heading.bindingOutlineId);
+      if (!node) {
+        const parent = heading.parentHeadingId ? supplements.get(heading.parentHeadingId) :
+          outlineNodes.get(heading.parentOutlineId);
+        node = { ...section, parentSectionId: parent?.sectionId || null, children: [], paragraphTargets: [] };
+        const siblings = parent?.children || roots;
+        let after = siblings.findIndex(other => !mediaKey(other.title) && (other.pageNumber > pageNumber ||
+          (other.pageNumber === pageNumber && offsets.get(other.sectionId) > start)));
+        if (after < 0) {
+          after = siblings.length;
+          while (after && mediaKey(siblings[after - 1].title)) after--;
+        }
+        siblings.splice(after, 0, node);
+        supplements.set(heading.headingId, node);
+      }
+      const parent = outlineNodes.get(heading.parentOutlineId);
+      if (parent && Number.isSafeInteger(heading.returnToParentAt) && heading.returnToParentAt > heading.end) {
+        boundaries.push({ node: parent, pageNumber, start: heading.returnToParentAt, order: boundaries.length });
+      }
+      node.paragraphBinding = 'printed-heading';
+      boundaries.push({ node, pageNumber, start, order: boundaries.length });
+    }
+    return boundaries;
+  }
+
+  function bindEmbeddedOutlineParagraphs(index, outlineNodes, paragraphs, media, boundaries) {
+    const entries = index.headingDiagnostics?.outlineEntries || [];
+    const hasSections = entries.some(entry => entry.status === 'resolved' && !mediaKey(entry.title));
+    const figures = new Map();
     for (const entry of entries) {
       const node = outlineNodes.get(entry.outlineId);
-      if (!node?.pageNumber) continue;
+      if (!node?.pageNumber || node.paragraphBinding === 'printed-heading') continue;
+      // A figure bookmark points at a float, not a section extending to
+      // the next heading. Keep the native target and bind only its caption
+      // and any compact cluster of panel labels immediately above it.
+      const key = hasSections && mediaKey(node.title);
+      if (key) {
+        figures.set(node.pageNumber + ':' + key, node);
+        node.paragraphBinding = 'page';
+        continue;
+      }
       let start = 0;
       let precision = 'page';
       if (entry.status === 'resolved' && Number.isSafeInteger(entry.start)) {
@@ -852,7 +979,10 @@
         // Destination coordinates and text offsets are distinct evidence. Use
         // the nearest real text span to assign a whole paragraph, while keeping
         // the bookmark's navigation target page-only (no invented heading).
-        const candidates = index.spans.filter(span => span.pageNumber === node.pageNumber &&
+        const sharedDestination = entries.some(other => other.status === 'resolved' &&
+          other.pageNumber === entry.pageNumber && other.targetTop === entry.targetTop &&
+          other.targetLeft === entry.targetLeft);
+        const candidates = sharedDestination ? [] : index.spans.filter(span => span.pageNumber === node.pageNumber &&
           span.geometry?.kind === 'rect' && span.geometry.rect).map(span => {
           const rect = span.geometry.rect;
           const dx = typeof entry.targetLeft === 'number' && Number.isFinite(entry.targetLeft)
@@ -873,7 +1003,7 @@
     }
     if (!boundaries.length) return false;
     boundaries.sort((a, b) => a.pageNumber - b.pageNumber || a.start - b.start || a.order - b.order);
-    const firstRoot = [...outlineNodes.values()].find(node => !node.parentSectionId) || boundaries[0].node;
+    const firstRoot = boundaries.find(({ node }) => !node.parentSectionId)?.node || boundaries[0].node;
     for (const paragraph of index.paragraphs) {
       const first = paragraph.ranges[0];
       let owner = firstRoot;
@@ -883,7 +1013,8 @@
         owner = boundary.node;
       }
       const target = paragraphs.get(paragraph.paragraphId);
-      if (target) owner.paragraphTargets.push(target);
+      const figure = figures.get(first.pageNumber + ':' + media.get(paragraph));
+      if (target) (figure || owner).paragraphTargets.push(target);
     }
     return true;
   }
@@ -950,7 +1081,9 @@
       const parent = outlineNodes.get(entry.parentOutlineId);
       if (parent) parent.children.push(node); else outlineSections.push(node);
     }
-    const preferEmbeddedOutline = bindEmbeddedOutlineParagraphs(index, outlineNodes, paragraphs);
+    const media = classifyOutlineMedia(index, paragraphs);
+    const boundaries = supplementEmbeddedSections(index, sections, outlineNodes, outlineSections);
+    const preferEmbeddedOutline = bindEmbeddedOutlineParagraphs(index, outlineNodes, paragraphs, media, boundaries);
     return deepFreeze({
       schemaVersion: 1,
       type: 'pdf-semantic-navigation',

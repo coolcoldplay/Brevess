@@ -145,7 +145,7 @@ test('non-stream offscreen fetch rechecks abort after listener registration and 
   const signal = {
     get aborted() {
       abortedReads += 1;
-      return abortedReads >= 2;
+      return abortedReads >= 4;
     },
     addEventListener(type) {
       assert.equal(type, 'abort');
@@ -177,18 +177,17 @@ test('non-stream offscreen fetch rechecks abort after listener registration and 
     })('https://api.example/test', { signal }),
     error => error.name === 'AbortError'
   );
-  assert.equal(abortedReads, 2);
-  assert.equal(listenerAdds, 1);
-  assert.equal(listenerRemoves, 1);
+  assert.equal(abortedReads, 4);
+  assert.equal(listenerAdds, 2);
+  assert.equal(listenerRemoves, 2);
   assert.deepEqual(posted.map(message => message.type), [
     'SCI_OFFSCREEN_FETCH', 'SCI_OFFSCREEN_FETCH_CANCEL'
   ]);
 });
 
-test('pre-cancelled non-stream offscreen fetch observes the abandoned pending request', async () => {
+test('non-stream cancellation during send observes the abandoned pending request', async () => {
   const { createOffscreenFetch } = loadApi();
   const controller = new AbortController();
-  controller.abort();
   let pendingObserved = 0;
   const pending = {
     then(resolve, reject) {
@@ -201,7 +200,9 @@ test('pre-cancelled non-stream offscreen fetch observes the abandoned pending re
       getURL: pathName => `chrome-extension://extension-id/${pathName}`,
       async getContexts() { return [{ contextType: 'OFFSCREEN_DOCUMENT' }]; },
       sendMessage(message) {
-        return message.type === 'SCI_OFFSCREEN_FETCH_CANCEL' ? Promise.resolve() : pending;
+        if (message.type === 'SCI_OFFSCREEN_FETCH_CANCEL') return Promise.resolve();
+        controller.abort();
+        return pending;
       }
     },
     offscreen: { async createDocument() {} }

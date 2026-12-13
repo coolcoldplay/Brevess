@@ -10,6 +10,13 @@
     ? Math.min(Number.MAX_SAFE_INTEGER, Math.round(value)) : null;
   const add = (a, b) => Math.min(Number.MAX_SAFE_INTEGER, a + b);
 
+  function translationProgress(value) {
+    if (!Number.isSafeInteger(value?.total) || value.total <= 0 ||
+        !Number.isSafeInteger(value.completed) || value.completed < 0 || value.completed > value.total) return null;
+    return { total: value.total, completed: value.completed,
+      cause: ['save', 'receipt', 'timeout', 'engine'].includes(value.cause) ? value.cause : '' };
+  }
+
   // Only metadata is accepted here. Prompts, responses and document content are
   // deliberately absent from the public task summary.
   function createTaskTelemetry(options = {}) {
@@ -36,8 +43,10 @@
     const complete = requests > 0 && known === requests;
     const some = inputKnown > 0 || outputKnown > 0;
     const started = count(options.startedAt), finished = count(options.finishedAt);
+    const progress = options.label === '全文翻译' && translationProgress(options.translationProgress);
     return {
       taskId: clean(options.taskId, 80), label: clean(options.label, 80),
+      ...(progress ? { translationProgress: progress } : {}),
       operationId: clean(options.operationId, 160),
       status: ['success', 'failed', 'cancelled'].includes(options.status) ? options.status : 'success',
       startedAt: started, finishedAt: finished,
@@ -63,7 +72,13 @@
       : `Token${value.estimated ? '（估算）' : ''}：输入 ${number(value.inputTokens)} · ` +
         `输出 ${number(value.outputTokens)} · 总计 ${number(value.totalTokens)}` +
         (value.usageState === 'partial' ? '（部分用量）' : '');
-    return `${clean(value.label, 80) || '任务'}${status} · 模型：${model} · 耗时 ${duration} · ${tokens}` +
+    const progress = value.label === '全文翻译' && translationProgress(value.translationProgress);
+    const reason = progress && ({ save: '译文保存失败', receipt: '请求回执待确认', timeout: '翻译引擎响应超时',
+      engine: '翻译引擎未能处理部分原文' })[progress.cause];
+    const summary = progress ? `全文翻译已完成 ${progress.completed}/${progress.total} 段` +
+      (progress.completed < progress.total ? `，${progress.total - progress.completed} 段未完成${reason ? '（' + reason + '）' : ''}` : '') :
+      (clean(value.label, 80) || '任务') + status;
+    return `${summary} · 模型：${model} · 耗时 ${duration} · ${tokens}` +
       (count(value.requests) > 0 ? ` · ${count(value.requests)} 次调用` : '');
   }
   function mergeTaskTelemetry(values, options = {}) {
@@ -107,5 +122,70 @@
       missingUsageRequests: missing, estimated
     };
   }
-  return { createTaskTelemetry, mergeTaskTelemetry, formatTaskTelemetry };
+  // A disconnected Chrome message is not proof the provider didn't run.
+  // Wait for the original job in short windows. A lookup has no prompt, no
+  // credentials and cannot start work, even if the worker or tab was replaced.
+  const receiptActions = new Set([
+    'LLM_ASK_ARTICLE','LLM_TRANSLATE_ABBREVIATIONS','LLM_AUTOFILL_LITERATURE_NOTE',
+    'askArticleWithLLM','regenerateArticleChatTurn','cancelArticleChatWithLLM',
+    'deleteArticleChatTurn','deleteArticleChatAnswer','deleteQueuedArticleChatTurn',
+    'updateArticleAbbreviationTranslations','analyzeFiguresWithLLM','analyzeSingleFigurePanelWithLLM','autofillLiteratureNoteWithLLM'
+  ]);
+  const receipts = new Map();
+  const disconnected = () => Object.assign(new Error(
+    '连接已中断，无法确认本次结果。请检查已保存内容后再重试。'
+  ), { code: 'AI_REPLY_UNCONFIRMED' });
+
+  async function sendAiWithReceipt(send, message) {
+    const name = message.action || message.type;
+    if (!receiptActions.has(name) || !globalThis.crypto?.randomUUID) return send(message);
+    const id = globalThis.crypto.randomUUID();
+    const lookup = { [message.action ? 'action' : 'type']:name, aiReceipt:id, aiLookup:true };
+    let next = { ...message, aiReceipt:id };
+    let losses = 0;
+    for (;;) {
+      try {
+        const result = await send(next);
+        if (result?.aiMissing === id) throw disconnected();
+        if (result?.aiPending !== id && result !== undefined) return result;
+        if (result === undefined && ++losses > 2) throw disconnected();
+      } catch (error) {
+        if (!/message (?:channel|port) closed|asynchronous response|receiving end does not exist/i.test(String(error?.message))) throw error;
+        if (++losses > 2) throw disconnected();
+      }
+      next = lookup;
+    }
+  }
+
+  async function receiveAiWithReceipt(message, sender, run, waitMs = 15000) {
+    const { aiReceipt:id, aiLookup, ...payload } = message;
+    const name = payload.action || payload.type;
+    if (!receiptActions.has(name) || !/^[a-f0-9-]{36}$/i.test(id) || !sender?.id) {
+      return { aiMissing:id };
+    }
+    const key = JSON.stringify([sender.id,sender.tab?.id,sender.frameId,sender.documentId || sender.url,name,id]);
+    let job = receipts.get(key);
+    if (!job) {
+      if (aiLookup || receipts.size >= 96) return { aiMissing:id };
+      job = Promise.resolve().then(() => run(payload)).catch(() => ({
+        success:false, code:'AI_TASK_INTERRUPTED',
+        error:message.action ? '本次操作未完成，请检查已保存内容。' :
+          { code:'AI_TASK_INTERRUPTED', message:'本次任务意外中断，请检查已保存内容。' }
+      }));
+      receipts.set(key,job);
+      void job.then(() => {
+        const expiry = setTimeout(() => receipts.delete(key), 45000);
+        expiry?.unref?.();
+      });
+    }
+    let timer;
+    try {
+      return await Promise.race([job, new Promise(resolve => {
+        timer = setTimeout(() => resolve({aiPending:id}),waitMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  return { createTaskTelemetry, mergeTaskTelemetry, formatTaskTelemetry,
+    sendAiWithReceipt, receiveAiWithReceipt };
 });

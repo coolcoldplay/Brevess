@@ -7,8 +7,103 @@
   'use strict';
   const clock = value => typeof value === 'number' ? value : Date.parse(value) || 0;
   const record = value => value && typeof value === 'object' && !Array.isArray(value);
+  function paperPreviewUrl(value, base) {
+    if (!value) return '';
+    try {
+      const u = new URL(value,base || undefined);
+      if (u.protocol !== 'https:' || u.username || u.password || u.href.length>2200 ||
+          [...u.searchParams.keys()].some(k=>/token|signature|credential|api[-_]?key|^x-amz-/i.test(k))) return '';
+      return u.href;
+    } catch { return ''; }
+  }
   function paperReadingKey(source) {
     return shared.automaticCrossFormatRole(source) === 'main' ? shared.normalizeCrossFormatPaperDoi(source.doi) : '';
+  }
+  // Compare the whole paragraph, never just its beginning and end. Normalise
+  // typesetting differences, but retain case, numbers, accents and symbols.
+  // These fingerprints are local boundary hints, not identity or permissions.
+  function outlineComparisonText(value) {
+    return value.normalize('NFKC').replace(/[\s\u00ad\u200b\ufeff]/gu, '')
+      .replace(/(\p{L})[‐-](?=\p{Ll})/gu, '$1');
+  }
+  function outlineParagraphKey(text) {
+    let a = 2166136261, b = 5381;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      a = Math.imul(a ^ code, 16777619);
+      b = Math.imul(b ^ code, 0x5bd1e995);
+    }
+    return text.length + ':' + (a >>> 0).toString(16) + ':' + (b >>> 0).toString(16);
+  }
+  function paperOutlineFingerprints(paragraphs) {
+    if (!Array.isArray(paragraphs) || paragraphs.length > 5000) return [];
+    const unique = new Map();
+    for (const p of paragraphs) {
+      // The workspace truncates text at 4000 characters. A clipped prefix
+      // must never become evidence of a paragraph ending.
+      if (typeof p?.text !== 'string' || p.text.length >= 4000 ||
+          /^(?:references?|bibliography|参考文献)$/iu.test(p.sectionTitle || '') ||
+          /^(?:references?|caption|figure|table|footnote)$/iu.test(p.sectionKind || '')) continue;
+      const text = outlineComparisonText(p.text);
+      if (text.length < 80 || text.length > 3999 || !/\p{L}/u.test(text)) continue;
+      const key = outlineParagraphKey(text);
+      unique.set(key, !unique.has(key));
+    }
+    return [...unique.keys()].filter(k => unique.get(k));
+  }
+
+  async function readSavedOutlineHints(target, {workspaceStore, documentStore}) {
+    const doi = paperReadingKey(target);
+    if (!doi || target.sourceFormat !== 'pdf') return null;
+    const owners = (await workspaceStore.listWorkspaces()).filter(w => !w.deletionPending &&
+      w.aliases?.some(a => a.type === 'doi' && a.value === doi) && /^https:\/\//iu.test(w.canonicalUrl));
+    if (!owners.length || owners.length > 12) return null;
+    let candidate = null;
+    for (const owner of owners) {
+      const id = owner.workspaceId, generation = owner.workspaceGeneration || 1;
+      const structure = await workspaceStore.getAsset(id, 'article/structure.json');
+      const source = structure?.content;
+      if (!source?.documentId || !source.nodes?.length || source.readingContentType === 'web' ||
+          (structure.workspaceGeneration || 1) !== generation || source.documentHash === target.documentHash ||
+          !Number.isSafeInteger(source.revision)) continue;
+      const peer = await documentStore.getDocument(source.documentId);
+      if (peer?.sourceFormat !== 'html' || peer.documentId !== source.documentId ||
+          !/^[a-f0-9]{64}$/u.test(peer.documentHash) || peer.documentHash !== source.documentHash ||
+          peer.paperWorkspaceId !== id || paperReadingKey(peer) !== doi ||
+          (source.url && shared.normalizeWorkspaceCanonicalUrl(source.url) !== owner.canonicalUrl) ||
+          shared.normalizeWorkspaceCanonicalUrl(peer.canonicalUrl) !== owner.canonicalUrl) continue;
+      const revoked = [...(peer.crossFormatLinks || []), ...(target.crossFormatLinks || [])].some(link =>
+        link.scope?.kind === 'local' && link.state === 'revoked' &&
+        [link.source?.documentId, link.target?.documentId].includes(target.documentId) &&
+        [link.source?.documentId, link.target?.documentId].includes(peer.documentId));
+      if (revoked) continue;
+      const body = await workspaceStore.getAsset(id, 'article/paragraphs.json');
+      if (!body || (body.workspaceGeneration || 1) !== generation ||
+          body.content?.revision !== source.revision) continue;
+      const keys = paperOutlineFingerprints(body.content.paragraphs);
+      if (keys.length < 3) continue;
+      // There must be one unambiguous saved edition. Recheck ownership after
+      // all reads so replacing or deleting a workspace cannot rebind its text.
+      const current = await workspaceStore.getWorkspace(id);
+      if (candidate || !current || current.deletionPending || (current.workspaceGeneration || 1) !== generation ||
+          current.canonicalUrl !== owner.canonicalUrl || current.contentHash !== owner.contentHash ||
+          !current.aliases?.some(a => a.type === 'doi' && a.value === doi)) return null;
+      candidate = { documentHash: target.documentHash, sourceHash: peer.documentHash, keys };
+    }
+    return candidate;
+  }
+  function savedArticlePublisherIdentity(saved, original) {
+    if (!saved?.documentId || !saved.workspaceId || original?.sourceRole === 'supplement') return null;
+    const doi = shared.normalizeCrossFormatPaperDoi(saved.doi);
+    const sameEdition = original?.sourceFormat === 'html' && original.documentId === saved.documentId &&
+      original.documentHash === saved.documentHash && original.paperWorkspaceId === saved.workspaceId && original.doi === doi;
+    // The owner guard supplies the archived proof. A rendered snapshot has no publisher metadata.
+    for (const proof of [sameEdition && original.automaticPaperIdentity, saved.publisherProof]) {
+      if (paperReadingKey({doi, documentHash:saved.documentHash, sourceFormat:'html', automaticPaperIdentity:proof})) {
+        return {version:1, doi, documentHash:saved.documentHash, format:'html', evidence:'article-meta-doi'};
+      }
+    }
+    return null;
   }
   function paperHighlightSources(distribution, paragraphs, notes) {
     const normalize = text => text.normalize('NFKC').replace(/\s+/gu,' ').trim();
@@ -88,7 +183,10 @@
       edition.figureUpdatedAt = clock(figs?.updatedAt);
       if (!own) {
         const catalog = current(figs);
+        edition.sourceUrl = paperPreviewUrl(source.canonicalUrl || workspace.canonicalUrl);
         edition.figures = (catalog?.figures || []).map(f => ({figureId:f.figureId, figureLabel:f.figureLabel,
+          figureTitle:f.figureTitle,caption:f.caption,hasImage:f.hasImage===true,
+          previewImageUrl:paperPreviewUrl(f.previewImageUrl),sourceAnchor:String(f.sourceAnchor||'').slice(0,180),
           isSupplemental:f.isSupplemental === true, figureSeries:f.figureSeries, panelHints:f.panelHints,
           standard:f.standard, deep:f.deep, panelAnalyses:f.panelAnalyses, panelFollowups:f.panelFollowups,
           panelFollowupHistories:f.panelFollowupHistories}));
@@ -197,19 +295,28 @@
       if (key) local.set(key, local.has(key) ? null : f);
     }
     const peers = editions.filter(e=>e.documentId!==documentId).sort((a,b)=>b.figureUpdatedAt-a.figureUpdatedAt);
-    const times = new Map();
+    const times = new Map(), unmatchedKeys = new Set();
     for (const edition of peers) {
       const rows = edition.figures || [], byKey = new Map();
       for (const f of rows) { const key=paperFigureKey(f); byKey.set(key,(byKey.get(key)||0)+1); }
       for (const f of rows) {
         const fields = edition.draft?.figures?.[f.figureId];
         if (!fields || !reviewedTime(fields)) {
-          if (!f.standard && !f.deep && !Object.keys(f.panelAnalyses||{}).length && !Object.keys(f.panelFollowups||{}).length) continue;
+          if (!f.hasImage && !f.caption && !f.standard && !f.deep && !Object.keys(f.panelAnalyses||{}).length && !Object.keys(f.panelFollowups||{}).length) continue;
         }
         const key=paperFigureKey(f), target = local.get(key);
-        if (!target || byKey.get(key)!==1) { unmatched.push({figure:f,draft:{figures:{[f.figureId]:fields}},format:edition.format}); continue; }
+        if (!target || byKey.get(key)!==1) {
+          const peerKey=JSON.stringify([edition.format,key||f.figureId]);
+          if (!unmatchedKeys.has(peerKey)) {
+            unmatchedKeys.add(peerKey);
+            unmatched.push({figure:f,draft:{figures:{[f.figureId]:fields}},format:edition.format,sourceUrl:edition.sourceUrl});
+          }
+          continue;
+        }
         const index=figures.indexOf(target), merged={...target};
         for (const prop of ['standard','deep','panelAnalyses','panelFollowups','panelFollowupHistories']) {
+          // An explicit local reset must survive reopening a linked PDF / HTML version.
+          if (target.analysisClearedAt && !prop.startsWith('panelFollowup')) continue;
           const other = f[prop];
           if (!other || !Object.keys(other).length) continue;
           const timeKey=key+'/'+prop, time=times.get(timeKey)??ownTime;
@@ -220,7 +327,7 @@
           }
           times.set(timeKey,Math.max(time,edition.figureUpdatedAt));
         }
-        if (fields) draft.figures[target.figureId] = {...mergeFigureFields(draft.figures[target.figureId],fields),
+        if (fields && !target.analysisClearedAt) draft.figures[target.figureId] = {...mergeFigureFields(draft.figures[target.figureId],fields),
           figureId:target.figureId,figureLabel:target.figureLabel};
         figures[index]=merged; local.set(key,merged);
       }
@@ -234,5 +341,6 @@
     return {...catalog,figures,draft,paperUnmatched:unmatched,
       ...(crossResult ? {crossFigureLogic:{...catalog.crossFigureLogic,result:crossResult}} : {})};
   }
-  return {paperReadingKey,paperHighlightSources,readPaperEditions,mergePaperTurns,projectPaperFigures};
+  return {paperPreviewUrl,paperReadingKey,savedArticlePublisherIdentity,paperHighlightSources,readPaperEditions,mergePaperTurns,projectPaperFigures,
+    outlineComparisonText,outlineParagraphKey,paperOutlineFingerprints,readSavedOutlineHints};
 });

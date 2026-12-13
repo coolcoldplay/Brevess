@@ -2,7 +2,7 @@
  'use strict';
  const methods=new Set(['connect','start','cancel','conversations']),error=code=>({code,message:'Agent 工作台连接已变化，请在当前工作台重新打开侧栏。'});
  function isProjectWorkbench(url,base){
-  try{const page=new URL(url);return page.href.split(/[?#]/)[0]===base+'workbench/index.html'&&!['#library','#radar'].includes(page.hash);}catch{return false;}
+  try{const page=new URL(url);return page.href.split(/[?#]/)[0]===base+'workbench/index.html';}catch{return false;}
  }
  function createBroker({base,verifyHost,verifySidebar,activeTab,frame,id=()=>crypto.randomUUID()}){
   const hosts=new Map(),sides=new Set();const send=(port,message)=>{try{port.postMessage(message)}catch{}};

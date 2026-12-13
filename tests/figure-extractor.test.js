@@ -13,9 +13,15 @@ const {
   splitFigureCaptionByPanelGroups,
   extractElementPanelHints,
   figureInventoryNeedsRefresh,
+  hasOwnedFigureViewerLink,
   extractArticleFigures,
   extractArticleFiguresFromRecords
 } = require('../extension/core/figure-extractor.js');
+
+test('a cell type following an unpunctuated Figure label does not add a phantom Panel', () => {
+  assert.deepEqual(extractPanelHints('Extended Data Fig. 5 T cell clones shared between tissues. a, Counts. b,c, Frequencies.'), ['A', 'B', 'C']);
+  assert.deepEqual(extractPanelHints('Fig. 5 T cells. See Fig. 5t for the final comparison.'), ['T']);
+});
 
 test('Figure extraction keeps large MinerU Panel image groups intact', () => {
   const source = require('node:fs').readFileSync(
@@ -136,6 +142,32 @@ test('split publisher captions carry the exact heading independently of the full
     assert.equal(result.caption, caption);
     assert.equal(result.figureId, 'figure-1');
   } finally { globalThis.SciLLM.collectArticleCaptionSources = previous; }
+});
+
+test('a supplement retains its own title and first panel after a reference to a different figure', t => {
+  const title = {textContent: 'Optical measurements, Related to Figure 4'};
+  const legend = {textContent: '(A) Optical density.\n(B) Background correction.'};
+  const caption = {
+    textContent: 'Figure S4 ' + title.textContent + '\n' + legend.textContent,
+    querySelectorAll: selector => selector.includes('.figure__title__text') ? [title] : []
+  };
+  legend.closest = selector => selector === 'figcaption' ? caption : null;
+  // The article text reader may join adjacent caption blocks with no separator.
+  t.mock.method(globalThis.SciLLM, 'articleCaptionSource', node => node === caption ? {
+    element: caption, text: caption.textContent.replaceAll('\n', ''),
+    displayText: caption.textContent.replaceAll('\n', '')
+  } : null);
+  const owner = figure({captionCandidates: [caption, legend]});
+  const [item] = extractArticleFiguresFromRecords(documentWith([owner]), []);
+  assert.equal(item.figureId, 'figure-s4');
+  assert.equal(item.figureTitle, title.textContent);
+  assert.equal(item.figureTitleSource, 'heading');
+  assert.equal(item.captionElement, caption);
+  assert.deepEqual(item.panelHints, ['A', 'B']);
+  assert.deepEqual(splitFigureCaptionByPanelGroups(item.captionWithBlockBreaks).map(b => b.panels), [[], ['A'], ['B']]);
+  assert.equal(figureInventoryNeedsRefresh([item]), false);
+  caption.textContent = caption.textContent.replace('Optical measurements', 'Revised measurements');
+  assert.equal(figureInventoryNeedsRefresh([item]), true);
 });
 
 test('builds Figure context from supplied body records without resolving images', () => {
@@ -367,6 +399,7 @@ test('recognizes the compact no-space Nature caption used by the glioblastoma ar
 });
 
 test('does not turn Nature Figure glossary abbreviations into Panels', () => {
+  assert.deepEqual(extractPanelHints('Figure 2. The coding chart. Key: X: unknown; V: valid; P: pending.'),[]);
   assert.deepEqual(extractPanelHints(
     'a,Schematic overview of the 10x chromium setup. Tumors were resected from seven ND ' +
     'and four recurrent tumor samples. Mouse data contained GL261 tumors microdissected ' +
@@ -554,6 +587,16 @@ test('JCI small thumbnails must link to their own article and figure number', ()
   }
   const [result] = extractArticleFiguresFromRecords(documentWith([candidate]), []);
   assert.deepEqual(result.imageElements, [owned]);
+  // Analysis can follow an already catalogued image's numbered viewer before
+  // its thumbnail decodes. An unrelated or decorative image still fails.
+  const pending = image(owned.src, 0, 0);
+  pending.ownerDocument = owned.ownerDocument;
+  pending.closest = owned.closest;
+  targets.add(pending);
+  const admitted = {...result, imageElements: [pending]};
+  assert.equal(hasOwnedFigureViewerLink(pending, candidate, admitted, admitted.caption, true), true);
+  assert.equal(hasOwnedFigureViewerLink(pending, candidate, result, result.caption, true), false);
+  assert.equal(hasOwnedFigureViewerLink(mismatched, candidate, admitted, admitted.caption, true), false);
 });
 
 test('discovers a caption-only Extended Data Figure inside an accordion', () => {
@@ -748,6 +791,21 @@ test('keeps lazy-loaded publisher images from data-src attributes', () => {
 
   assert.equal(result.figureId, 'figure-5');
   assert.equal(result.imageElements[0], lazyImage);
+});
+
+test('a lazy figure resolves past its placeholder without admitting a tracking pixel', () => {
+  const lazy = image('https://journal.example/placeholder.gif', 1, 1);
+  const pixel = image('https://journal.example/pixel.gif', 12, 12);
+  const attr = lazy.getAttribute.bind(lazy);
+  lazy.getAttribute = name => {
+    if (name === 'data-src') return '/assets/figure-5.png';
+    if (name === 'width' || name === 'height') return null;
+    return attr(name);
+  };
+  lazy.ownerDocument = { baseURI: 'https://journal.example/papers/study' };
+  const candidate = figure({ caption: 'Figure 5. Results.', images: [lazy, pixel] });
+  const [result] = extractArticleFigures(documentWith([candidate]), []);
+  assert.deepEqual(result.imageElements, [lazy]);
 });
 
 test('links plural and compound Figure citations to every referenced Figure', () => {

@@ -76,7 +76,9 @@ test('web search capability follows implemented task, provider, model and offici
   assert.equal(supportsTaskWebSearch('openai', { baseUrl: 'https://example.com/v1/responses' }, 'article_chat'), false);
   assert.equal(supportsTaskWebSearch('openai', { baseUrl: 'https://api.openai.com/v1/responses?key=x' }, 'article_chat'), false);
   assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-flash' }, 'selection_chat'), true);
-  assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-v4-flash' }, 'article_chat'), false);
+  assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-v4-flash' }, 'article_chat'), true);
+  assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-v4-flash', baseUrl: 'https://example.com/chat/completions' }, 'article_chat'), false);
+  assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-v4-pro' }, 'article_chat'), false);
   assert.equal(supportsTaskWebSearch('deepseek', { model: 'deepseek-flash' }, 'figure_walkthrough'), false);
   assert.equal(supportsTaskWebSearch('gemini', {}, 'article_chat'), false);
   const policy = { model: 'qwen-plus', modelProfileId: 'p', modelProviderId: 'openai-compatible', modelPresetId: 'qwen' };

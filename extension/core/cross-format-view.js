@@ -28,7 +28,7 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
     } catch (_) { return null; }
   }
 
-  function createCrossFormatHighlightView({ document: doc, name, isCurrent, onOpen, pastelColor, readParts, rewrite = (_, fn) => fn() }) {
+  function createCrossFormatHighlightView({ document: doc, name, isCurrent, onOpen, bindNoteTooltip, pastelColor, readParts, rewrite = (_, fn) => fn() }) {
     if (!/^brevess-cross-[a-z-]+$/u.test(name || '')) throw Error('INVALID_HIGHLIGHT_NAME');
     const win = doc.defaultView, registry = win?.CSS?.highlights, marks = new Map();
     let entries = new Map(), painted = [], style = null;
@@ -66,6 +66,10 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
         mark.dataset.paperAnnotation = row.key;
         mark.tabIndex = first && !i ? 0 : -1;
         mark.setAttribute('role', 'button');
+        if (!row.derived) bindNoteTooltip?.(mark, () => {
+          const live = entries.get(row.key)?.row;
+          return isCurrent() && live?.local && !live.derived ? live.source : null;
+        });
         text.replaceWith(mark); mark.append(text);
         return mark;
       }));
@@ -134,7 +138,7 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
               mark.style.setProperty('--sci-manual-color', noteOnly ? 'transparent' : pastelColor(color));
               const label = row.source.categorySnapshot?.name || row.source.categoryName || row.source.categoryId || '';
               const privateReader = /^(chrome|moz)-extension:$/.test(doc.location?.protocol || '');
-              mark.title = privateReader ? row.text || label : 'BREVESS';
+              if (!bindNoteTooltip || row.derived) mark.title = privateReader ? row.text || label : 'BREVESS';
               mark.setAttribute('aria-label', privateReader ? [label,row.text || row.source.quote].filter(Boolean).join(' · ') : 'BREVESS');
             }
           } else if (!noteOnly && registry && win.Highlight) {

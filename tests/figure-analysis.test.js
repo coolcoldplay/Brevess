@@ -16,6 +16,7 @@ const {
   compileFigurePanelBatchPrompt,
   compileFigurePanelRecoveryPrompt,
   compileFigureSynthesisPrompt,
+  compileFigureOverviewForm,
   compileUnlabeledFigureOverviewPrompt,
   compileFigurePanelInterpretationPrompt,
   compilePanelFollowupPrompt,
@@ -47,6 +48,46 @@ const figureInput = {
     { paragraphId: 'p7', text: 'Figure 2 shows lower tumor volume after treatment.' }
   ]
 };
+
+test('the recovery form binds each selected saved source to its Panel and retains strict overview validation', () => {
+  const raw = validStandardFigureOutput();
+  const figure = { ...figureInput, panelHints: ['A'] };
+  const options = { visualInput: true, analysisDepth: 'standard' };
+  const panels = validateFigurePanelBatch({ figure_id: raw.figure_id, analysis_depth: raw.analysis_depth,
+    basis: raw.basis, panels: raw.panels }, figure, options).panels;
+  const form = compileFigureOverviewForm(figure, panels, options);
+  const { panels: ignored, panel_groups, argument_chain, ...root } = raw;
+  const record = { ...root, groups: [{
+    group_goal_zh: panel_groups[0].group_goal_zh, group_conclusion_zh: panel_groups[0].group_conclusion_zh,
+    upstream_context_zh: '', criterion: 'experiment', rationale_zh: '同一组别的体积比较', differences_zh: '',
+    established_zh: argument_chain[0].established_zh, handoff_zh: argument_chain[0].handoff_zh,
+    evidence_level: argument_chain[0].evidence_level
+  }], panel_assignments: { A: { group: 1, source_field: 'directObservation',
+    design_zh: '连续测量', timing_zh: '', endpoint_zh: '肿瘤体积' } } };
+  const result = form.validate(record);
+  assert.equal(result.coreConclusion, root.core_conclusion_zh);
+  assert.deepEqual(result.panelGroups[0].groupingBasis.sourceRefs, [{ sourceId: 'panel:A',
+    panels: ['A'], quote: panels[0].directObservation }]);
+  assert.deepEqual(result.argumentChain[0].panels, ['A']);
+  assert.equal(result.argumentChain[0].established, argument_chain[0].established_zh);
+  for (const mutate of [
+    r => { r.basis = 'caption_context'; },
+    r => { r.figure_id = 'figure-3'; },
+    r => { r.panel_assignments.A.source_field = 'B.directObservation'; },
+    r => { r.panel_assignments.A.quote = 'other text'; },
+    r => { r.panel_assignments.A.group = 2; },
+    r => { delete r.panel_assignments.A; },
+    r => { r.panel_assignments.B = r.panel_assignments.A; },
+    r => { r.groups.push(r.groups[0]); },
+    r => { r.core_conclusion_zh = ''; },
+    r => { r.groups = []; }
+  ]) {
+    const invalid = structuredClone(record);
+    mutate(invalid);
+    assert.throws(() => form.validate(invalid), { code: 'INVALID_RESPONSE' });
+  }
+  assert.equal(compileFigureOverviewForm(figure, [{ panel: 'A', design: 'x' }], options), null);
+});
 
 function validStandardFigureOutput(depth = 'standard') {
   const value = {
@@ -989,7 +1030,7 @@ test('prompt separates role, phenotype, and open method evidence without guessin
 });
 
 test('prompt binds each concrete fact to its real source and keeps statistics out of experimental methods', () => {
-  assert.equal(FIGURE_ANALYSIS_PROMPT_VERSION, '27-elife-supplement-ownership');
+  assert.equal(FIGURE_ANALYSIS_PROMPT_VERSION, '28-source-first');
   const visual = compileFigureAnalysisPrompt(figureInput, { visualInput: true }).systemPrompt;
   assert.match(visual, /each concrete fact/i);
   assert.match(visual, /visible only in pixels.*image_observation/i);
@@ -2139,5 +2180,21 @@ test('only aborts a Figure batch for settings, authentication, quota or cancella
     'FIGURE_IMAGE_FAILED'
   ]) {
     assert.equal(isFatalFigureBatchError({ code }), false, code);
+  }
+});
+
+test('synthesis binds every emitted panel and source to this Figure and provides copyable exact evidence', () => {
+  const rows=[{panel:'A',design:'A verifiable observation in the study.'},{panel:'B',directObservation:'A distinct reported observation.'}];
+  for (const analysisDepth of ['standard','deep']) {
+    const p=compileFigureSynthesisPrompt(figureInput,rows,{analysisDepth});
+    const query=JSON.parse(p.userPrompt),schema=p.responseSchema.properties,group=schema.panel_groups.items.properties;
+    assert.deepEqual(query.expected_panel_labels,['A','B']);
+    assert.deepEqual(query.verbatim_reference_options[0],{source_id:'panel:A',panels:['A'],quote:rows[0].design});
+    assert.deepEqual(schema.figure_id.enum,[figureInput.figureId]);
+    assert.deepEqual(schema.basis.enum,['caption_context']);
+    assert.deepEqual(group.grouping_basis.properties.panel_facts.items.properties.panel.enum,['A','B']);
+    assert.deepEqual(group.grouping_basis.properties.source_refs.items.properties.source_id.enum,query.grouping_source_ids);
+    assert.deepEqual(schema.argument_chain.items.properties.panels.items.enum,['A','B']);
+    if(analysisDepth==='deep')assert.deepEqual(schema.control_analysis.items.properties.panels.items.enum,['A','B']);
   }
 });

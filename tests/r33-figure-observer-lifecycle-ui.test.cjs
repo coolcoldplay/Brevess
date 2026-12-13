@@ -44,6 +44,7 @@ test('source recovery is bounded and never retries a physical owner change or an
 test('a deferred reply arriving after a tab owner switch cannot replace the new owner pending state or text',async()=>{
  let release,current=true;const old={tabId:7,key:'old'},next={key:'new',operationId:'new-operation'},status={textContent:'New owner status'};
  const h={workspaceRefreshSequence:0,articleChatHistoryPageSize:1,articleChatVisibleTurnCount:1,currentWorkspaceSnapshot:{documentHash:'old'},articleSourceRefreshPending:next,SciLLM:{},isCurrentPanelContext:()=>current,capturePanelContext:()=>old,sendTabMessage:()=>new Promise(resolve=>{release=resolve;}),document:{getElementById:()=>status}};
+ h.workspaceNavigationIntentRevision = 0;
  vm.createContext(h);vm.runInContext(functionSource(source,'performArticleWorkspaceRefresh'),h);const pending=h.performArticleWorkspaceRefresh({panelContext:old});current=false;release({success:false,code:'ARTICLE_SOURCE_REFRESH_DEFERRED',deferred:true,operationId:'old-operation',epoch:1,workspaceLifecycle:1});assert.equal(await pending,null);assert.equal(h.articleSourceRefreshPending,next);assert.equal(status.textContent,'New owner status');
 });
 for(const scenario of ['canonical URL','DOI','user-stop first','source first'])test(`actual owner gate to terminal receipt to popup status preserves ${scenario}`,async()=>{

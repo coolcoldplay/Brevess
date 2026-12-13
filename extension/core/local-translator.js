@@ -99,6 +99,7 @@
   }
   function classify(error, stage) {
     if (error?.code === 'ABORTED' || error?.name === 'AbortError') return abortError();
+    if (stage === 'translate' && error?.name === 'QuotaExceededError') return failure('TOKEN_BUDGET_EXCEEDED', 'The native translation input exceeds the available input quota.', error);
     if (error?.code && typeof error.code === 'string') return error;
     if (error?.name === 'NotAllowedError') return nativeEnvironmentFailure() || failure('USER_ACTIVATION_REQUIRED', 'The browser requires an active page interaction or permission before creating a Translator.', error);
     if (stage === 'initialize' && /(?:model download hasn.t started|awaiting device capability check|model.*(?:not ready|not available yet))/iu.test(String(error?.message || ''))) {
@@ -208,21 +209,30 @@
     }
     return items.map(item => ({ sourceKey: item.sourceKey, translatedText: translated.get(item.sourceKey) }));
   }
-  function createNavigationTitleBatches(targets) {
-    // Translate specific Results headings first; retain hierarchy/document order
-    // within each priority, without changing request sizes or source identities.
-    const priority = target => target.resultsPriority === true ? 0 : 1;
-    const ordered = [...targets].sort((a, b) => priority(a) - priority(b) ||
-      (a.depth || 1) - (b.depth || 1)), batches = [];
+  function createNavigationTitleBatches(targets, { local = false, missing } = {}) {
+    // Build stable batches before filtering cached rows so a partial run does
+    // not reshuffle remaining requests. Native translation takes one title.
+    const queues = { results: [], methods: [], other: [] };
+    const ordered = [...targets].sort((a, b) => (a.depth || 1) - (b.depth || 1));
     for (const target of ordered) {
+      const section = target.prioritySection;
+      const batches = section === 'results' || section === 'methods' ? queues[section] : queues.other;
+      if (local) { batches.push([target]); continue; }
       const previous = batches.at(-1), next = [...(previous || []), target];
-      if (previous && priority(previous[0]) === priority(target) &&
-          previous[0].depth === target.depth && next.length <= 12 &&
+      if (previous && previous[0].depth === target.depth && next.length <= 12 &&
           next.every(item => item.sourceTitle.length <= 1800 && (item.parentTitle || '').length <= 1800) &&
           JSON.stringify(navigationTitleBatchItems(next)).length <= 6000) previous.push(target);
       else batches.push([target]);
     }
-    return batches;
+    const pending = groups => missing ? groups.map(group => group.filter(item => missing.has(item)))
+      .filter(group => group.length) : groups;
+    // Let both sections start in the first pair of slots, even after resume.
+    const results = pending(queues.results), methods = pending(queues.methods), first = [];
+    for (let i = 0; i < Math.max(results.length, methods.length); i++) {
+      if (results[i]) first.push(results[i]);
+      if (methods[i]) first.push(methods[i]);
+    }
+    return first.concat(pending(queues.other));
   }
   function createProvider(options = {}) {
     const pair = options.sourceLanguage === 'zh' && options.targetLanguage === 'en'
@@ -632,13 +642,31 @@
       if (expectedGlossarySignature && expectedGlossarySignature !== signature) {
         throw failure('TRANSLATION_ROUTE_CHANGED', 'The terminology library changed; refresh the translation route.');
       }
-      const terms = index.find(source, scientificContext);
+      const article = !reverse && options.articleTerms?.();
+      if (!reverse) index = glossary.localIndex(index, article);
+      const termRevision = article && (article.termRevision || glossary.articleRevision(article));
+      const glossaryTerms = index.find(source, scientificContext);
+      const catalogueNumbers = [];
+      // Keep publisher identifiers verbatim. Some Edge language packs reject
+      // an entire sentence containing a literal hash-prefixed catalogue number.
+      for (const match of source.matchAll(/#[^\S\r\n]*[a-z\d]+(?:[-./_][a-z\d]+)*/giu)) {
+        if (!/[\d-]/u.test(match[0])) continue;
+        const sourceStart = match.index, sourceEnd = sourceStart + match[0].length;
+        const overlaps = span => span.sourceStart < sourceEnd && span.sourceEnd > sourceStart;
+        if (!glossaryTerms.some(overlaps) && !scientificContext.some(overlaps)) {
+          catalogueNumbers.push({ text: match[0], displayText: match[0], target: match[0], sourceStart, sourceEnd });
+        }
+      }
+      const terms = catalogueNumbers.length
+        ? [...glossaryTerms, ...catalogueNumbers].sort((a, b) => a.sourceStart - b.sourceStart)
+        : glossaryTerms;
       const boundaries = terms.length ? [...scientificContext, ...terms].sort((a,b) => a.sourceStart-b.sourceStart) : scientificContext;
       const cacheKey = scientificContext.length ? JSON.stringify([source, scientificContext]) : source;
       const cacheNamespace = scientificContext.length ? 'scientific\u0000' : 'plain\u0000';
-      const key = signature + cacheNamespace + cacheKey;
+      const key = signature + (termRevision || '') + cacheNamespace + cacheKey;
       let saved = cached(key);
       if ((!resumeFrom?.engineSignature || resumeFrom.engineSignature === signature) &&
+          (resumeFrom?.termRevision || '') === (termRevision || '') &&
           !resumeFrom?.manuallyEdited && JSON.stringify(resumeFrom?.scientificContext || []) === JSON.stringify(scientificContext) &&
           !boundaries.some(item => item.sourceStart < resumeFrom?.sourceEnd && item.sourceEnd > resumeFrom?.sourceEnd) &&
           resumeFrom?.sourceText === source && resumeFrom.sourceStart === 0 &&
@@ -660,13 +688,14 @@
       const valid = () => { if (job.signal.aborted || epoch !== generation) throw abortError(); };
       function progress(extra = {}) {
         const value = { translatedText: accepted.join(' '), sourceStart: 0, sourceEnd, totalLength: source.length, complete: sourceEnd === source.length,
+          ...(termRevision ? {termRevision} : {}),
           ...(scientificContext.length ? {scientificContext, sourceText:source, engineSignature:signature} : {}), ...extra };
         try { onProgress?.({ ...value }); } catch { /* Display observers cannot break translation. */ }
         return value;
       }
       if (foreground) context.onStage = phase => {
         try { onProgress?.({ phase, translatedText: accepted.join(' '), sourceStart: 0, sourceEnd,
-          totalLength: source.length, complete: false,
+          totalLength: source.length, complete: false, ...(termRevision ? {termRevision} : {}),
           ...(scientificContext.length ? {scientificContext, sourceText:source, engineSignature:signature} : {}) }); } catch { /* Optional observer. */ }
       };
       function details(error, chunk, start, index, attempt, translated) {
@@ -725,15 +754,35 @@
           return { text, target: text, sourceStart, sourceEnd: span.modelEnd };
         });
         const protectedTerms = projectedTerms.concat(notation).sort((a,b) => a.sourceStart - b.sourceStart);
-        const body = await glossary.apply(inputText, protectedTerms, input =>
-          call(chunk, level > 0, start, index, attempt, input));
-        const translated = tail ? body.trimEnd() + tail.displayText : body;
-        valid();
+        let translated;
         try {
+          const body = await glossary.apply(inputText, protectedTerms, input =>
+            call(chunk, level > 0, start, index, attempt, input));
+          translated = tail ? body.trimEnd() + tail.displayText : body;
+          valid();
           const value = validateTranslation(projected.text, translated);
           if (start === sourceEnd) { accepted.push(value); sourceEnd = start + chunk.length; progress(); }
           return value;
         } catch (error) {
+          // Edge also rejects some otherwise valid paragraphs with an
+          // untyped UnknownError. Keep the same local session and subdivide
+          // only the rejected input under the existing recovery budget.
+          const nativeInputFailure = error?.name === 'UnknownError';
+          if (nativeInputFailure || error?.name === 'QuotaExceededError' || error?.code === 'TOKEN_BUDGET_EXCEEDED') {
+            if (chunk.length < (nativeInputFailure ? 48 : 4)) throw classify(error,'translate');
+            if (recoveryStarted === null) recoveryStarted = clock();
+            const limit = Math.ceil(chunk.length / 2);
+            const pieces = boundaries.length ? nativeScientificChunks(source,boundaries,start,start+chunk.length,limit) : splitText(chunk,limit);
+            if (pieces.length < 2 || pieces.some(piece => piece.length >= chunk.length)) throw classify(error,'translate');
+            const recovered = [];
+            let offset = start;
+            for (const piece of pieces) {
+              recovered.push(await runChunk(piece,Math.min(level+1,2),offset,index));
+              offset += piece.length;
+            }
+            return recovered.join(' ');
+          }
+          if (!['INVALID_TRANSLATION','EMPTY_TRANSLATION'].includes(error?.code)) throw error;
           details(error, chunk, start, index, attempt, translated);
           if (recoveryStarted === null) recoveryStarted = clock();
           if (level >= 2 || chunk.length <= 80) {
@@ -832,6 +881,7 @@
         !bridge?.getRoute || !bridge?.translate) throw new TypeError('A translation task bridge is required.');
     const LOCAL_SIGNATURE = 'browser-translator:en:zh:validated-prefix-v2';
     let route = null, generation = 0, initialized = false, nativeTail = Promise.resolve();
+    const titleJobs = new Map();
     let state = { phase: 'idle', availability: null, engineSignature: '', taskId };
     const tasks = new Set();
     const cancellations = new Map();
@@ -921,10 +971,14 @@
           let dispatched = false;
           const run = async () => {
             valid(epoch, identity, job.signal);
-            if (queryReceipts) {
+            const readReceipt = async () => {
               const { operationId: ignored, ...query } = request;
               const receipt = await abortable(bridge.getReceipt({ ...query, type: 'TRANSLATION_RECEIPT_GET' }), job.signal);
               valid(epoch, identity, job.signal);
+              return receipt;
+            };
+            if (queryReceipts) {
+              const receipt = await readReceipt();
               if (receipt?.status === 'success') return receipt.result;
               if (['pending', 'unknown'].includes(receipt?.status)) {
                 unresolved.add(blockKey); throw failure('TRANSLATION_OUTCOME_UNKNOWN', 'Translation receipt is pending.');
@@ -939,11 +993,32 @@
             requests++; dispatched = true;
             try { return await bridge.translate(request, { signal: job.signal }); }
             catch (error) {
+              if (navigationBatch && queryReceipts && !job.signal.aborted &&
+                  (!error?.code || ['TRANSLATION_OUTCOME_UNKNOWN','TRANSLATION_BRIDGE_UNAVAILABLE'].includes(error.code))) {
+                // Only ask about this exact request. A dropped reply is never
+                // permission to make another billable translation.
+                unresolved.add(blockKey);
+                for (const delay of [0, 250, 750]) {
+                  if (delay) await abortable(new Promise(resolve => setTimeout(resolve, delay)), job.signal);
+                  const receipt = await readReceipt();
+                  if (receipt?.status === 'success') return receipt.result;
+                  if (receipt?.status !== 'pending') break;
+                }
+                throw failure('TRANSLATION_OUTCOME_UNKNOWN', 'Translation receipt could not be confirmed.', error);
+              }
               if (job.signal.aborted || error?.code === 'TRANSLATION_OUTCOME_UNKNOWN') unresolved.add(blockKey);
               throw error;
             }
           };
-          const operation = nativeTail.then(run, run); nativeTail = operation.catch(() => {});
+          // Independent title batches can use both background slots. Keep
+          // duplicate blocks ordered through the ledger and prose serialized.
+          const tail = navigationBatch ? titleJobs.get(blockKey) || Promise.resolve() : nativeTail;
+          const operation = tail.then(run, run);
+          if (navigationBatch) {
+            titleJobs.set(blockKey, operation);
+            const clear = () => { if (titleJobs.get(blockKey) === operation) titleJobs.delete(blockKey); };
+            operation.then(clear, clear);
+          } else nativeTail = operation.catch(() => {});
           const cancelled = () => {
             if (!dispatched) {
               if (unresolved.has(blockKey)) cancellations.set(operationId, { status: 'unknown', blockKey, request });

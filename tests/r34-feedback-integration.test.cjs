@@ -108,15 +108,79 @@ test('TRANS-068 PDF title translation accepts embedded outline sources and the s
   assert.match(content, /\['outline', 'embedded-outline'\]\.includes\(node\?\.source\)/);
 });
 
-test('UI-070 keeps evidence panel range and summary on one line with a larger type size', () => {
+test('UI-070 groups the Panel range with the evidence title under its sticky Figure', () => {
   const popup = read('popup.js');
-  const css = read('popup.css');
-  assert.match(popup, /workspace-evidence-block-separator', '：'/);
-  const summary = css.match(/^\.workspace-evidence-block-summary\s*\{([^}]*)\}/m)?.[1] || '';
-  const description = css.match(/^\.workspace-evidence-block-description\s*\{([^}]*)\}/m)?.[1] || '';
-  assert.match(summary, /font-size:\s*13px/);
-  assert.match(description, /display:\s*inline/);
-  assert.doesNotMatch(description, /display:\s*block/);
+  const css = read('core/sidebar-figures.css');
+  const context = vm.createContext({
+    t: label => label,
+    createWorkspaceElement: (tag, className, textContent) => ({
+      tag, className, textContent, dataset: {}, children: [],
+      appendChild(child) { this.children.push(child); }
+    }),
+    SciLLM: { figureEvidenceHeading: ({ conclusion }) => conclusion },
+    summarizeFigureEvidenceLabel: title => title,
+    ensureMechanismDrawingPanel: () => ({ bindMaterialDrag() {} }),
+    bindFigureWorkspaceNameEditor: (node, descriptor) => { node.editor = descriptor; },
+    resolveFigureEvidenceUpstreamContext: () => ({ value: '' }),
+    appendFigureWorkspaceViewField: (node, field) => node.appendChild(field),
+    bindFigureEvidenceExpansion() {},
+    bindFigureEvidenceEditFlush: node => node
+  });
+  for (const name of ['compactFigureDisplayNumber', 'figureBadgeNumber', 'compactFigureEvidencePanels',
+    'figureEvidenceContext', 'figureEvidenceSummaryParts', 'appendFigureEvidenceEditableField',
+    'createFigureEvidenceBlockDetails']) vm.runInContext(functionSource(popup, name), context);
+  const block = { id: 'second', panelIds: ['C', 'B', 'C'], groupConclusion: 'Signal rises', evidenceLevel: 'Direct' };
+  const { children: [summary, body] } = context.createFigureEvidenceBlockDetails('figure-3', block, 1);
+  const [references, title] = summary.children;
+  assert.deepEqual(references.children.map(node => node.textContent), ['3B-3C']);
+  assert.equal(context.compactFigureEvidencePanels({figureId:'figure-3'}, ['A','B']), '3A-3B');
+  assert.equal(context.compactFigureEvidencePanels({figureId:'figure-3'}, ['A','C']), '3A、3C');
+  assert.equal(context.compactFigureEvidencePanels({figureId:'figure-3'}, ['3A','3B']), '3A-3B');
+  assert.match(css, /&\[open\][^{]*\{[^}]*> \.workspace-figure-summary\s*\{[^}]*position:\s*sticky/);
+  assert.equal(title.textContent, block.groupConclusion);
+  assert.equal(title.editor.blockId, block.id);
+  const [heading, ...fields] = body.children[0].children;
+  assert.equal(heading.textContent, '模块小结');
+  assert.equal(heading.children[0].key, 'evidenceLevel');
+  assert.equal(heading.children[0].value, 'Direct');
+  assert.ok(!fields.some(field => field.key === 'evidenceLevel'));
+  assert.match(functionSource(popup, 'appendFigureWorkspaceViewField'), /row\.append\('（', target, '）'\)/);
+  assert.match(css, /\.workspace-evidence-block\s*\{[\s\S]*?& > summary\s*\{[^}]*font:\s*\d+\s+14px/);
+});
+
+test('Figure title gestures toggle only their own details and keep the initial state for a double click', () => {
+  const listeners = {};
+  const details = { open: false, matches: selector => selector === 'details' };
+  const target = {
+    isConnected: true, closest: selector => selector === 'summary' && { parentElement: details },
+    querySelector: () => null, getClientRects: () => [{}],
+    addEventListener: (name, fn) => { listeners[name] = fn; }
+  };
+  let pending, edits = 0;
+  const context = vm.createContext({
+    setTimeout: fn => (pending = fn),
+    clearTimeout: fn => { if (fn === pending) pending = null; }
+  });
+  vm.runInContext(functionSource(read('popup.js'), 'bindFigureSummaryEditor'), context);
+  context.bindFigureSummaryEditor(target, () => edits++);
+  const fire = (type, detail) => listeners[type]({ detail, target, preventDefault() {}, stopPropagation() {} });
+  fire('click', 1);
+  pending();
+  assert.equal(details.open, true);
+  assert.equal(edits, 0);
+  for (const late of [false, true]) {
+    fire('click', 1);
+    if (late) pending();
+    fire('mousedown', 2);
+    assert.equal(pending, null);
+    fire('click', 2);
+    fire('dblclick', 2);
+    assert.equal(details.open, true);
+  }
+  assert.equal(edits, 2);
+  fire('click', 1);
+  pending();
+  assert.equal(details.open, false);
 });
 
 function singleFigureHarness(choice) {

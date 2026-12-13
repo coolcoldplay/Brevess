@@ -14,13 +14,60 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const DEFAULT_FIGURE_PANEL_HEADER_FIELDS = Object.freeze({
-    evidenceType: true,
     purpose: false,
+    evidenceType: true,
+    phenotypeName: false,
     experimentalMethods: true,
-    statisticalMethods: true,
+    design: false,
     comparison: false,
-    directObservation: false
+    statisticalMethods: true,
+    directObservation: false,
+    localInference: false,
+    note: false,
+    contribution: false,
+    methodSource: false,
+    observationSource: false,
+    inputBasis: false
   });
+  // Field names are protocol identifiers. Free-form labels are always data and
+  // must never become model schema property names or HTML.
+  const FIGURE_EXTRACTION_FIELDS = Object.freeze({
+    overview: Object.freeze({ figureQuestion: '本图问题', coreConclusion: '核心结论',
+      claimBoundary: '证据边界', authorAssembly: '组图逻辑', remainingQuestion: '遗留问题' }),
+    panel: Object.freeze({ purpose: '实验目的', evidenceType: '证据类型', phenotypeName: '表型名称',
+      experimentalMethods: '实验方法', design: '设计/组别', comparison: '比较/对照',
+      statisticalMethods: '统计方法', directObservation: '图像观察', localInference: '实验结论',
+      contribution: '对论证链的贡献' })
+  });
+  const FIGURE_CUSTOM_LIMIT = 6;
+  function normalizeFigureExtraction(value) {
+    const clean = (text, limit) => typeof text === 'string'
+      ? text.normalize('NFC').replace(/[\s\u0000-\u001f]+/gu, ' ').trim().slice(0, limit) : '';
+    const result = {};
+    for (const [scope, fields] of Object.entries(FIGURE_EXTRACTION_FIELDS)) {
+      const source = value?.[scope];
+      const selected = Object.keys(fields).filter(key => !Array.isArray(source?.selected) ||
+        source.selected.includes(key));
+      const names = new Set([...Object.values(fields), '笔记', '方法来源', '观察来源', '本次解读依据']);
+      const custom = [];
+      if (Array.isArray(source?.custom)) for (const item of source.custom.slice(0, FIGURE_CUSTOM_LIMIT)) {
+        const label = clean(item?.label, 32);
+        if (!label || names.has(label.toLowerCase())) continue;
+        names.add(label.toLowerCase());
+        custom.push({ label, instruction: clean(item.instruction, 180) });
+      }
+      result[scope] = { selected, custom };
+    }
+    return result;
+  }
+  function figureExtractionPolicy(settings, taskId) {
+    if (!['figure_walkthrough', 'figure_panel_interpretation'].includes(taskId)) return {};
+    const profile = normalizeFigureExtraction(settings?.figureExtraction);
+    if (taskId === 'figure_panel_interpretation') delete profile.overview;
+    return Object.entries(profile).some(([scope, fields]) =>
+      fields.custom.length || fields.selected.length !== Object.keys(FIGURE_EXTRACTION_FIELDS[scope]).length)
+      ? { figureExtraction: profile } : {};
+  }
   const FALLBACK_PANEL_FOLLOWUP_PROMPTS = Object.freeze({
     grouping: '解释实验分组、对照组与比较关系，并明确这些分组能够和不能支持的结论。',
     technique_principle: '解释实验或生物信息学技术的原理、读出指标及合理的解释边界。',
@@ -450,11 +497,14 @@
 
   function normalizeFigurePanelHeaderFields(value) {
     const source = isPlainObject(value) ? value : {};
-    return Object.fromEntries(Object.entries(DEFAULT_FIGURE_PANEL_HEADER_FIELDS)
+    const normalized = Object.fromEntries(Object.entries(DEFAULT_FIGURE_PANEL_HEADER_FIELDS)
       .map(([key, fallback]) => [
         key,
         typeof source[key] === 'boolean' ? source[key] : fallback
       ]));
+    for (const key of Object.keys(source).filter(key => /^custom:[^\u0000-\u001f]{1,32}$/u.test(key) &&
+      source[key] === true).slice(-32)) normalized[key] = true;
+    return normalized;
   }
 
   function normalizeDeletedBuiltInCategoryIds(value) {
@@ -887,6 +937,7 @@
       profileOrder: ['profile_default_openai'],
       taskPolicies: createDefaultTaskPolicies(profiles, ['profile_default_openai']),
       figurePanelHeaderFields: normalizeFigurePanelHeaderFields(),
+      figureExtraction: normalizeFigureExtraction(),
       figurePanelFollowupPrompts: normalizeStoredPanelFollowupPrompts({}),
       figurePanelFollowupPresets: normalizePanelFollowupPresets(),
       articleChatPromptCatalogVersion: 5,
@@ -895,6 +946,8 @@
       literatureNoteTemplates: shared.normalizeLiteratureNoteTemplates
         ? shared.normalizeLiteratureNoteTemplates() : [],
       lastLiteratureNoteTemplateId: 'general_paper',
+      recentNoteTemplateIds: [],
+      pinnedNoteTemplateIds: [],
       selectionLlmActions: shared.normalizeSelectionActions
         ? shared.normalizeSelectionActions() : [],
       keyboardShortcuts: normalizeStoredKeyboardShortcuts({})
@@ -999,14 +1052,8 @@
     merged.deletedBuiltInCategoryIds = normalizeDeletedBuiltInCategoryIds(
       saved.deletedBuiltInCategoryIds
     );
-    const quickView = merged.analysisModes.find(row => row.id === 'quick_story');
-    const originalQuickView = shared.READING_VIEWS?.quick_story;
-    if (!saved.researcherHighlightCatalogVersion && merged.readerPrompt.followIdentity &&
-        merged.readingViewId === 'quick_story' && quickView && originalQuickView &&
-        quickView.name === originalQuickView.name && quickView.description === originalQuickView.description &&
-        JSON.stringify(quickView.categoryIds) === JSON.stringify(originalQuickView.categoryIds)) {
-      shared.applyResearcherHighlight(merged);
-    }
+    // Existing scenarios are reader-owned, including ones from older identity presets.
+    // Loading a profile must never add a scenario or change its active categories.
     merged.researcherHighlightCatalogVersion = 1;
     merged.studyTypeOverrides = normalizeStudyTypeOverrides(saved.studyTypeOverrides);
     merged.autoCacheFigureImages = saved.autoCacheFigureImages !== false;
@@ -1015,6 +1062,7 @@
       ? 'en' : 'zh-CN';
     merged.tts = shared.normalizeTtsSettings(saved.tts);
     merged.literatureUrlWhitelist = shared.normalizeLiteratureUrlWhitelist(saved.literatureUrlWhitelist);
+    merged.figureExtraction = normalizeFigureExtraction(saved.figureExtraction);
     merged.figurePanelHeaderFields = normalizeFigurePanelHeaderFields(
       saved.figurePanelHeaderFields
     );
@@ -1050,6 +1098,10 @@
     const availableNoteTemplateIds = new Set(
       merged.literatureNoteTemplates.map(template => template.id)
     );
+    merged.recentNoteTemplateIds = (Array.isArray(saved.recentNoteTemplateIds)
+      ? saved.recentNoteTemplateIds : []).slice(0, 30).filter(id => availableNoteTemplateIds.has(id));
+    merged.pinnedNoteTemplateIds = [...new Set(Array.isArray(saved.pinnedNoteTemplateIds)
+      ? saved.pinnedNoteTemplateIds : [])].filter(id => availableNoteTemplateIds.has(id));
     merged.lastLiteratureNoteTemplateId = availableNoteTemplateIds.has(
       String(saved.lastLiteratureNoteTemplateId || '')
     ) ? String(saved.lastLiteratureNoteTemplateId) :
@@ -1240,6 +1292,7 @@
     V5_SETTINGS_BACKUP_KEY,
     PROFILE_ID_PATTERN,
     DEFAULT_FIGURE_PANEL_HEADER_FIELDS,
+    FIGURE_EXTRACTION_FIELDS, FIGURE_CUSTOM_LIMIT, normalizeFigureExtraction, figureExtractionPolicy,
     normalizeFigurePanelHeaderFields,
     DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS,
     DEFAULT_DISPLAY_QUICK_PROMPTS,

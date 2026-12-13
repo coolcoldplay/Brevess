@@ -1,7 +1,8 @@
 /* These surfaces live in the article's viewport, beside the native side panel. */
 (() => {
   if (globalThis.BrevessArticleFigures) return;
-  let preview, gallery, closeTimer;
+  const previews = new Map();
+  let gallery;
   const page = () => location.href.split('#')[0];
   const askButton = '<button type="button" class="image-action" data-ask aria-label="带图提问" title="带图提问">' +
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4Z"/><path d="m6.5 13 3.2-3.3 2.7 2.7 2-2 2.6 2.6"/><circle cx="15.4" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg></button>';
@@ -11,6 +12,102 @@
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3H6a1.5 1.5 0 0 0-1.5 1.5v15A1.5 1.5 0 0 0 6 21h12a1.5 1.5 0 0 0 1.5-1.5V9L13.5 3Z"/><path d="M13 3v6h6m-11 6 2.4 2.4L16 12"/></svg></button>';
   const cropButton = '<button type="button" class="image-action" data-review aria-label="重新框选" title="重新框选">' +
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3v12a2 2 0 0 0 2 2h12M3 7h12a2 2 0 0 1 2 2v12"/></svg></button>';
+  const previewHeader = '<header data-preview-title><strong></strong><button type="button" class="image-action" data-pin aria-pressed="false" title="固定预览" aria-label="固定预览"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3 7 7-3 1-3 4-1 3-8-8 3-1 4-3zM10 14l-7 7"/></svg></button></header>';
+  const resizeGrip = '<button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>';
+  function headerWithActions(actions) {
+    return previewHeader.replace('</header>', actions + '<button type="button" data-close aria-label="关闭预览" title="关闭预览">×</button></header>');
+  }
+  const previewHeaderCss = '[data-preview-title]{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;flex:none}[data-preview-title] strong{min-width:0;flex:1;margin-right:auto;overflow-wrap:anywhere}[data-preview-title]:has([data-tool]){flex-wrap:wrap;row-gap:2px}[data-preview-title]:has([data-tool]) strong{flex-basis:4em}[data-preview-title]{grid-column:1/-1;justify-content:flex-start}[data-preview-title] button{flex:none}[data-preview-title]:has([aria-pressed=true]){cursor:move;touch-action:none;user-select:none}[data-pin][aria-pressed=true]{color:var(--bv-focus,#286aa1);background:#4489b922}';
+  const previewResizeCss = `
+    [data-resize]{position:absolute;bottom:2px;left:2px;width:24px;height:24px;padding:4px;touch-action:none;user-select:none;cursor:nesw-resize;color:var(--bv-muted,#555)}
+    [data-resize] svg{display:block;pointer-events:none}
+    aside:has(> [data-resize]):not([data-foreground]) > p{margin-inline-start:18px}
+    aside[data-foreground] > [data-resize]{display:none}
+  `;
+  function bindPreviewResize(surface, layout, commit, leave) {
+    const card = surface.el('aside'), grip = surface.el('[data-resize]');
+    let drag;
+    function resize(rect, dx, dy) {
+      const win = card.ownerDocument.defaultView;
+      // A bottom-left grip keeps the opposite corner stationary, including on a pinned card.
+      const width = Math.round(Math.min(Math.max(1, rect.right - 4), Math.max(190, rect.width + dx)));
+      const height = Math.round(Math.min(Math.max(1, win.innerHeight - rect.top - 4), Math.max(150, rect.height + dy)));
+      surface.size = {width, height};
+      surface.resizeCorner = {right:rect.right, top:rect.top};
+      if (surface.position) surface.position = {x:rect.right-width, y:rect.top};
+      layout();
+    }
+    grip.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary || drag) return;
+      event.preventDefault();
+      clearTimeout(surface.closeTimer);
+      drag = {id:event.pointerId, x:event.clientX, y:event.clientY, rect:card.getBoundingClientRect(),
+        previous:{size:surface.size, position:surface.position, resizeCorner:surface.resizeCorner}};
+      surface.dragging = true;
+      grip.setPointerCapture(event.pointerId);
+    };
+    grip.onpointermove = event => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = drag.x - event.clientX, dy = event.clientY - drag.y;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      drag.moved = true;
+      resize(drag.rect, dx, dy);
+    };
+    function end(event) {
+      if (drag?.id !== event.pointerId) return;
+      if (event.type !== 'pointerup') Object.assign(surface, drag.previous);
+      else if (drag.moved) commit(surface.size);
+      drag = null;
+      surface.dragging = false;
+      if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+      layout();
+      if (!card.matches(':hover') && !surface.root.activeElement) leave();
+    }
+    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = end;
+    grip.onkeydown = event => {
+      const delta = {ArrowLeft:[16,0], ArrowRight:[-16,0], ArrowDown:[0,16], ArrowUp:[0,-16]}[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      resize(card.getBoundingClientRect(), ...delta);
+      commit(surface.size);
+    };
+  }
+  function bindPin(surface, changed, layout) {
+    const card = surface.el('aside'), bar = surface.el('[data-preview-title]'), button = surface.el('[data-pin]');
+    let drag;
+    button.onclick = () => {
+      const rect = card.getBoundingClientRect();
+      surface.position = surface.position ? null : {x:rect.left,y:rect.top};
+      button.setAttribute('aria-pressed', String(!!surface.position));
+      const en = globalThis.SciLLM?.getInterfaceLanguage?.() === 'en';
+      button.title = surface.position ? (en ? 'Unpin preview' : '取消固定') : (en ? 'Pin preview' : '固定预览');
+      button.setAttribute('aria-label',button.title);
+      if (!surface.position) { card.style.left = card.style.right = ''; }
+      clearTimeout(surface.closeTimer);
+      changed();
+      layout();
+    };
+    bar.onpointerdown = event => {
+      if (!surface.position || event.target.closest('button') || event.button !== 0) return;
+      const rect = card.getBoundingClientRect();
+      drag = {id:event.pointerId,x:event.clientX - rect.left,y:event.clientY - rect.top};
+      bar.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    };
+    bar.onpointermove = event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      surface.position = {x:event.clientX-drag.x,y:event.clientY-drag.y};
+      layout();
+    };
+    bar.onlostpointercapture = bar.onpointercancel = bar.onpointerup = () => { drag = null; };
+  }
+  function placePinned(surface) {
+    const card = surface.el('aside'), win = card.ownerDocument.defaultView;
+    const pos = surface.position;
+    pos.x = Math.max(4, Math.min(win.innerWidth-card.offsetWidth-4,pos.x));
+    pos.y = Math.max(4, Math.min(win.innerHeight-card.offsetHeight-4,pos.y));
+    Object.assign(card.style, {right:'auto',left:pos.x+'px',top:pos.y+'px'});
+  }
   function surface(tag, css, html) {
     const host = document.createElement('div');
     host.dataset.sciPluginUi = 'true';
@@ -18,7 +115,7 @@
     const shadow = host.attachShadow({ mode: 'closed' });
     const rules =
       ':host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}button{background:transparent;border:0;border-radius:5px;padding:6px 9px}button:hover{background:var(--bv-hover,#ededed)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--bv-focus,#286aa1)}button:disabled{opacity:.4}' +
-        css + ' button.image-action{display:inline-grid;place-items:center;width:32px;height:32px;flex:none;padding:5px}' +
+        css + previewHeaderCss + previewResizeCss + ' button.image-action{display:inline-grid;place-items:center;width:32px;height:32px;flex:none;padding:5px}' +
         ' .image-action svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}' +
         ' [data-close]{color:var(--bv-text,#202020);background:transparent;border:0;font:18px/1 system-ui;padding:4px;width:26px;height:26px} [data-close]:hover{color:var(--bv-red,#bd2927);background:transparent} footer form button[type="submit"]{order:1;margin-left:auto}';
     const sheets = new WeakMap();
@@ -62,6 +159,7 @@
       const {rect, mask} = region;
       if (!rect || !rect.width || !rect.height || !contains(rect,x,y)) continue;
       const px = (x-rect.x)/rect.width, py = (y-rect.y)/rect.height;
+      if (mask?.polygon && !SciLLM.PdfPanelEvidence.insideOutline(mask,px,py)) continue;
       if (mask?.cuts?.some(cut => contains(cut,px,py))) continue;
       const mx = px*mask?.width, my = py*mask?.height;
       if (mask?.hidden?.some(([l,t,r,b]) => mx>=l && mx<r && my>=t && my<b)) continue;
@@ -70,29 +168,56 @@
     return match;
   }
   function hidePreview(token, soft = false) {
-    if (!preview || (token && preview.token !== token)) return;
-    clearTimeout(closeTimer);
-    if (soft && (preview.hovered || preview.focused || preview.dragging || preview.detailActive)) return;
-    const old = preview;
-    if (soft) {
-      closeTimer = setTimeout(() => hidePreview(old.token), 300);
+    if (!token) {
+      for (const item of [...previews.values()]) hidePreview(item.token, soft);
       return;
     }
-    preview = null;
+    const old = previews.get(token);
+    if (!old) return;
+    clearTimeout(old.closeTimer);
+    if (soft && (old.pinned || old.hovered || old.focused || old.dragging || old.detailActive)) return;
+    if (soft) {
+      old.closeTimer = setTimeout(() => {
+        if (!old.pinned && !old.hovered && !old.focused && !old.dragging && !old.detailActive) hidePreview(old.token);
+      }, 300);
+      return;
+    }
+    previews.delete(token);
     old.dispose?.();
+    old.closed?.();
     old.host.remove();
   }
   async function showPreview({ token, figureId, label, anchor = 0.5, size, sidebarPixelRatio,
-    sidebarWidth = 0, sidebarScreenLeft, catalogSequence, pdfFigure = false }, reader, onAction, canReview) {
-    if (preview && preview.token === token && preview.owner === page()) {
-      clearTimeout(closeTimer);
+    sidebarWidth = 0, sidebarScreenLeft, catalogSequence, pdfFigure = false, index, pinnedPosition, editionImage = false }, reader, onAction, canReview, onImageTool) {
+    const existing = previews.get(token);
+    if (existing?.owner === page()) {
+      clearTimeout(existing.closeTimer);
       return;
     }
-    hidePreview();
+    for (const item of [...previews.values()]) {
+      if (item.owner !== page() || (!item.pinned && !pinnedPosition)) hidePreview(item.token);
+    }
     const pdfTools = pdfFigure && !label && canReview && catalogSequence === undefined;
+    const icons = globalThis.SciLLM?.figureQuickIcons;
+    const imageTools = (panel) => {
+      if (!icons || !onImageTool) return '';
+      const button = (name, title) => '<button type="button" class="image-action" data-tool="' + name +
+        '" aria-label="' + title + '" title="' + title + '">' + icons[name] + '</button>';
+      return button('pen', panel ? '标注整图' : '图片标注') + button('notes', panel ? '整图笔记' : '图片笔记');
+    };
+    function bindImageTools(view) {
+      for (const button of view.root.querySelectorAll('[data-tool]')) {
+        button.onclick = () => {
+          if (!isLive()) return;
+          hidePreview(token);
+          onImageTool(button.dataset.tool);
+        };
+      }
+    }
     const v = surface(
       'preview',
       `aside{${base}position:fixed;inset:auto 8px auto auto;margin:0;padding:10px;max-width:calc(100vw - 16px);width:min(440px,53vw);max-height:90vh;overflow:auto;border:1px solid var(--bv-line,#d5d7d9);border-radius:10px;box-shadow:0 6px 22px #0002}strong{font-size:14px}p{margin:6px 0;font-size:12px;max-height:6em;overflow:auto}section{display:grid;gap:4px}img{display:block;width:100%;max-height:53vh;object-fit:contain}aside:popover-open{display:flex;flex-direction:column}
+        [data-preview-title]:has([data-tool]){margin-bottom:5px}
         aside[data-sized] section{flex:1;min-height:0;grid-auto-rows:minmax(0,1fr)}
         aside[data-sized] img{height:100%;max-height:none;min-height:0}
         aside[data-foreground]{inset:var(--sci-window-top,0px) auto auto var(--sci-window-left,0px)!important;width:var(--sci-window-width,100vw)!important;height:var(--sci-window-height,100vh)!important;max-width:100vw;max-height:100vh!important;overflow:hidden}
@@ -101,22 +226,24 @@
         aside[data-foreground] img{height:100%;max-height:100%;min-height:0}
         aside[data-foreground] p{grid-area:3/1/4/3;margin:0;max-height:min(14vh,4.2em);overflow:auto}
         aside[data-foreground] footer{grid-area:1/2}
-        aside[data-foreground] [data-resize]{display:none}
         aside[data-foreground] strong{grid-area:1/1;align-self:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        strong,p,footer{flex:none}footer{display:flex;align-items:center;justify-content:flex-end;gap:3px}
-        [data-resize]{margin-right:auto;width:24px;height:24px;padding:4px;touch-action:none;user-select:none;cursor:nesw-resize;color:var(--bv-muted,#555);flex:none}
-        [data-resize] svg{display:block;pointer-events:none}`,
-      '<aside popover="manual" aria-label="图像预览"><strong></strong><section></section><p role="status">正在读取原图…</p><footer><button type="button" data-resize aria-label="调整预览大小" title="拖动调整预览大小"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 7 6 6M3 11l2 2M4 3l9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>' + askButton + (pdfTools ? pageButton + cropButton : reviewButton) + '</footer></aside>'
+        [data-panel-state]{display:block;font-weight:550;color:var(--bv-accent,#25618a);line-height:1.6}
+        [data-panel-state] button{padding:1px 6px;margin-left:4px;text-decoration:underline}
+        @media(prefers-color-scheme:dark){[data-panel-state]{color:var(--bv-accent,#a5cdea)}}
+        strong,p,footer{flex:none}footer{display:flex;align-items:center;justify-content:flex-end;gap:3px}`,
+      '<aside popover="manual" aria-label="图像预览">' + headerWithActions(imageTools(label) + askButton + (pdfTools ? pageButton + cropButton : reviewButton)) + '<section></section><p role="status">正在读取原图…</p>' + resizeGrip + '</aside>'
     );
     Object.assign(v, { token, owner: page() });
-    preview = v;
+    previews.set(token,v);
+    v.closed = () => onAction('closed');
+    const isLive = () => previews.get(token) === v && v.owner === page();
+    bindImageTools(v);
+    v.el('[data-close]').onclick = () => hidePreview(token);
     const card = v.el('aside'),
       caption = v.el('p'),
       ask = v.el('[data-ask]'),
       review = v.el('[data-review]');
-    const grip = v.el('[data-resize]');
-    let preferred = size && Number.isFinite(size.width) && Number.isFinite(size.height) ? size : null;
-    let drag = null;
+    v.size = size && Number.isFinite(size.width) && Number.isFinite(size.height) ? size : null;
     let articleRect, floating, poll = 0, obscuredToolbar, closingWindow;
     const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
     const fit = (width, height) => ({
@@ -124,8 +251,8 @@
       height: Math.round(clamp(height, 150, Math.max(1, innerHeight - 12)))
     });
     function placeOnArticle() {
-      if (preferred) {
-        const fitted = fit(preferred.width, preferred.height);
+      if (v.size) {
+        const fitted = fit(v.size.width, v.size.height);
         card.dataset.sized = '';
         card.style.width = fitted.width + 'px';
         card.style.height = fitted.height + 'px';
@@ -134,8 +261,9 @@
         delete card.dataset.sized;
         card.style.width = card.style.height = card.style.maxHeight = '';
       }
-      const top = drag ? drag.top : anchor * innerHeight - card.offsetHeight / 2;
+      const top = v.resizeCorner?.top ?? (anchor * innerHeight - card.offsetHeight / 2);
       card.style.top = clamp(top, 6, innerHeight - card.offsetHeight - 6) + 'px';
+      if (v.position) placePinned(v);
       articleRect = card.getBoundingClientRect();
     }
     function articleScreenOrigin(pip) {
@@ -189,12 +317,12 @@
       stackPreview();
     }
     function stackPreview() {
-      if (preview !== v || drag) return;
+      if (!isLive() || v.dragging) return;
       const win = window.documentPictureInPicture?.window;
       const toolbar = win && win !== closingWindow && !win.closed &&
         win.document.querySelector('#sci-manual-toolbar[data-pinned="true"][data-detached]');
       watchFloating(toolbar ? win : null);
-      const foreground = !!toolbar && overFloatingWindow(win);
+      const foreground = !v.position && !!toolbar && overFloatingWindow(win);
       const doc = foreground ? win.document : document;
       if (v.host.ownerDocument === doc) { placeDetail(); return; }
       if (card.matches(':popover-open')) card.hidePopover();
@@ -208,14 +336,14 @@
       placeDetail();
     }
     function place() {
-      if (preview !== v) return;
+      if (!isLive()) return;
       if (v.host.ownerDocument === document) placeOnArticle();
       stackPreview();
       placeDetail();
     }
     function onTopLayerChange(event) {
       const other = event.target;
-      if (event.newState !== 'open' || other === card || other === v.host || other === detail?.host || other === detailCard ||
+      if (event.newState !== 'open' || other.closest?.('[data-brevess-figure-surface]') || other.getRootNode()?.host?.hasAttribute('data-brevess-figure-surface') || other === card || other === v.host || other === detail?.host || other === detailCard ||
           other.ownerDocument !== card.ownerDocument || !other.matches?.(':popover-open,dialog[open]') ||
           !card.matches(':popover-open')) return;
       const focused = v.root.activeElement;
@@ -224,6 +352,14 @@
       focused?.focus({preventScroll:true});
     }
     let detail, detailCard, detailTimer, detailRequest, detailInside = false;
+    function pinChanged() {
+      v.pinned = !!v.position;
+      onAction(v.pinned ? 'pin' : 'unpin');
+    }
+    bindPin(v, () => {
+      pinChanged();
+      if (!v.pinned && !card.matches(':hover')) hidePreview(token,true);
+    }, place);
     function clearDetail() {
       clearTimeout(detailTimer);
       detailRequest = null;
@@ -236,7 +372,7 @@
     function leaveDetailSoon() {
       clearTimeout(detailTimer);
       detailTimer = setTimeout(() => {
-        if (!detailInside && !detail?.root.activeElement) clearDetail();
+        if (!detail?.position && !detail?.dragging && !detailInside && !detail?.root.activeElement) clearDetail();
       }, 240);
     }
     function placeDetail() {
@@ -252,14 +388,15 @@
         top = (win.screenY + win.outerHeight - win.innerHeight - origin.y) / origin.scale + rect.top;
       }
       const sideSpace = left - 12;
-      const preferredWidth = Math.min(440,innerWidth-12,sideSpace >= 160 ? sideSpace : innerWidth*.52);
-      const targetLeft = Math.max(5,Math.min(innerWidth-preferredWidth-5,left-preferredWidth-6));
+      const preferredWidth = detail.size ? Math.min(detail.size.width, innerWidth-12) : Math.min(440,innerWidth-12,sideSpace >= 160 ? sideSpace : innerWidth*.52);
+      const right = detail.resizeCorner?.right ?? (left-6);
+      const targetLeft = Math.max(5,Math.min(innerWidth-preferredWidth-5,right-preferredWidth));
       const height = detailCard.offsetHeight || 80;
       const targetTop = Math.max(4,Math.min(innerHeight-height-4,top));
       const covered = floating && win === window && overFloatingWindow(floating,{
         left:targetLeft, right:targetLeft+preferredWidth, top:targetTop, bottom:targetTop+height
       });
-      const doc = covered ? floating.document : win !== window && sideSpace < 160 ? win.document : document;
+      const doc = detail.position ? document : covered ? floating.document : win !== window && sideSpace < 160 ? win.document : document;
       if (doc === document && win === window) restoreToolbar();
       if (doc !== document && !obscuredToolbar) {
         const toolbar = doc.querySelector('#sci-manual-toolbar[data-pinned="true"][data-detached]');
@@ -271,30 +408,52 @@
       }
       detailCard.toggleAttribute('data-foreground', doc !== document);
       const vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
-      const width = Math.max(1, doc === document ? preferredWidth : Math.min(440,vw-12,covered ? vw : vw*.52));
+      const width = Math.max(1, doc === document ? (detail.position ? Math.min(detail.pinnedWidth || preferredWidth, vw-12) : preferredWidth) : Math.min(440,vw-12,covered ? vw : vw*.52));
       detailCard.style.width = width+'px';
+      detailCard.toggleAttribute('data-sized', !!detail.size && doc === document);
+      detailCard.style.height = detail.size && doc === document ? Math.min(detail.size.height, vh-12)+'px' : '';
       detailCard.style.left = (doc === document ? targetLeft : 5)+'px';
       if (!detailCard.matches(':popover-open')) detailCard.showPopover();
-      detailCard.style.top = Math.max(4,Math.min(vh-detailCard.offsetHeight-4,doc === document ? top : 6))+'px';
+      detailCard.style.top = Math.max(4,Math.min(vh-detailCard.offsetHeight-4,doc === document ? detail.resizeCorner?.top ?? top : 6))+'px';
+      if (detail.position) placePinned(detail);
     }
     function openDetail(panel, index) {
       clearTimeout(detailTimer);
+      if (detail?.position) return;
       if (detailRequest?.label === panel.label && detailRequest.index === index) return;
       const job = detailRequest = {label:panel.label,index};
       if (!detail) {
         detail = surface('panel-detail',
           `aside{${base}position:fixed;inset:auto;margin:0;padding:10px;border:1px solid var(--bv-line,#d5d7d9);border-radius:10px;box-shadow:0 6px 22px #0002;max-height:90vh;overflow:auto}
+           aside[data-sized]:popover-open{display:flex;flex-direction:column}aside[data-sized] img{flex:1;min-height:0;max-height:none}
            img{display:block;width:100%;max-height:53vh;object-fit:contain}p{font-size:12px;margin:6px 0;max-height:6em;overflow:auto}footer{display:flex;justify-content:flex-end;gap:3px}
            aside[data-foreground]:popover-open{display:grid;grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) auto;gap:3px 6px;padding:6px;height:calc(100vh - 12px);max-height:100vh;overflow:hidden}
            aside[data-foreground] strong{grid-area:1/1;align-self:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
            aside[data-foreground] footer{grid-area:1/2}
            aside[data-foreground] img{grid-area:2/1/3/3;height:100%;max-height:100%;min-height:0}
            aside[data-foreground] p{grid-area:3/1/4/3;margin:0;max-height:min(14vh,4.2em)}`,
-          '<aside popover="manual" aria-label="Panel 预览"><strong></strong><img hidden><p role="status"></p><footer>'+askButton+reviewButton+'</footer></aside>');
+          '<aside popover="manual" aria-label="Panel 预览">' + headerWithActions(imageTools(true)+askButton+reviewButton) + '<img hidden><p role="status"></p>' + resizeGrip + '</aside>');
+        bindImageTools(detail);
         detailCard = detail.el('aside');
+        bindPreviewResize(detail, placeDetail, next => onAction('resize', next, detailRequest?.label, detailRequest?.index), leaveDetailSoon);
+        // Promote a nested panel to its own preview so it can outlive its parent.
+        detail.el('[data-pin]').onclick = () => {
+          const active = detailRequest;
+          if (!active) return;
+          const rect = detailCard.getBoundingClientRect();
+          const nestedToken = crypto.randomUUID();
+          onAction('pin-child',undefined,active.label,active.index,nestedToken);
+          const relay = (kind,size,nextLabel,nextIndex) =>
+            onAction(kind,size,nextLabel || active.label,nextIndex ?? active.index,nestedToken);
+          clearDetail();
+          void showPreview({token:nestedToken,figureId,label:active.label,index:active.index,anchor,
+            pinnedPosition:{x:rect.left,y:rect.top},size:{width:Math.round(rect.width),height:Math.round(rect.height)},
+            sidebarPixelRatio,sidebarWidth,sidebarScreenLeft,catalogSequence},reader,relay,canReview,onImageTool);
+        };
+        detail.el('[data-close]').onclick = clearDetail;
         detailCard.onpointerenter = detailCard.onfocusin = () => {
           detailInside = v.detailActive = true;
-          clearTimeout(detailTimer); clearTimeout(closeTimer);
+          clearTimeout(detailTimer); clearTimeout(v.closeTimer);
         };
         function depart(e) {
           if (detailCard.contains(e.relatedTarget)) return;
@@ -315,9 +474,9 @@
       status.textContent = '正在读取 Panel…';
       placeDetail();
       reader.picture(figureId,job.label,780,index).then(data => {
-        if (preview !== v || detailRequest !== job || v.owner !== page()) return;
+        if (!isLive() || detailRequest !== job || v.owner !== page()) return;
         detail.el('strong').textContent = [data.name,job.label,data.page && '第 '+data.page+' 页'].filter(Boolean).join(' · ');
-        status.textContent = [data.caption || data.legend,data.needsReview && '建议核对边界'].filter(Boolean).join(' · ');
+        status.textContent = data.caption || data.legend || '';
         image.alt = detail.el('strong').textContent;
         image.onload = placeDetail;
         image.src = data.dataUrl;
@@ -325,65 +484,73 @@
         placeDetail();
       }).catch(error => { if (detailRequest === job) { status.textContent = error.message; placeDetail(); } });
     }
-    function bindPlate(img, item) {
+    let statusOwner;
+    const progress = document.createElement('span');
+    progress.dataset.panelState = '';
+    function panelStatus(img, message, retry) {
+      if (!isLive() || !img.isConnected || statusOwner !== img) return;
+      progress.textContent = message;
+      if (retry) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.textContent = '重试';
+        action.onclick = retry;
+        progress.append(action);
+      }
+      if (!progress.isConnected) caption.prepend(progress);
+      caption.scrollTop = 0;
+      place();
+    }
+    function bindPlate(img, item, single) {
       if (!Number.isInteger(item.panelIndex)) return;
-      let regions = item.panelRegions, point, pending;
+      let regions = item.panelRegions, point, pending = false, failed = false;
+      const current = () => isLive() && img.isConnected;
+      function report() {
+        if (pending) panelStatus(img, '正在提取 Panel…');
+        else if (failed) panelStatus(img, 'Panel 提取失败', extract);
+        else if (regions?.length) panelStatus(img, '已提取 ' + regions.length + ' 个 Panel · 悬停查看');
+        else panelStatus(img, '未识别到独立 Panel' + (!review.hidden ? '，可点击右上角核对原图' : ''));
+      }
+      async function extract() {
+        if (!current() || pending || !reader.panelRegions) return;
+        statusOwner = img;
+        failed = false;
+        pending = true;
+        report();
+        try {
+          regions = await reader.panelRegions(figureId, item.panelIndex);
+        } catch (_) {
+          failed = true;
+        } finally {
+          pending = false;
+        }
+        if (!current() || statusOwner !== img) return;
+        report();
+        if (point && regions?.length) move(point);
+      }
       function move(event) {
         point = {clientX:event.clientX, clientY:event.clientY};
-        if (!regions) {
-          if (!pending && reader.panelRegions) pending = reader.panelRegions(figureId,item.panelIndex)
-            .then(found => { regions = found; if (point && preview === v) move(point); })
-            .catch(() => { pending = null; });
-          return;
-        }
+        if (!regions) return;
         const panel = hoveredPanel(img,regions,point);
         if (panel) openDetail(panel,item.panelIndex);
         else leaveDetailSoon();
       }
+      function prepare() {
+        if (!current() || !reader.panelRegions) return;
+        statusOwner = img;
+        if (!regions && !failed && !pending) void extract();
+        else report();
+      }
       img.addEventListener('pointermove',move);
-      img.addEventListener('pointerenter',move);
+      img.addEventListener('pointerenter',event => { prepare(); move(event); });
+      img.addEventListener('load', () => {
+        if (single && statusOwner !== img) prepare();
+        if (point && regions?.length) move(point);
+      });
       img.addEventListener('pointerleave',() => { point=null; leaveDetailSoon(); });
+      if (single && img.complete && img.naturalWidth) prepare();
     }
-    function commit() {
-      if (preferred) onAction('resize', preferred);
-    }
-    grip.onpointerdown = e => {
-      if (e.button !== 0 || !e.isPrimary || drag) return;
-      e.preventDefault();
-      clearTimeout(closeTimer);
-      const rect = card.getBoundingClientRect();
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, top: rect.top,
-        width: rect.width, height: rect.height, previous: preferred, moved: false };
-      v.dragging = true;
-      grip.setPointerCapture(e.pointerId);
-    };
-    grip.onpointermove = e => {
-      if (drag?.id !== e.pointerId) return;
-      const dx = drag.x - e.clientX, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
-      drag.moved = true;
-      preferred = fit(drag.width + dx, drag.height + dy);
-      place();
-    };
-    function endDrag(e) {
-      if (drag?.id !== e.pointerId) return;
-      if (e.type !== 'pointerup') preferred = drag.previous;
-      else if (drag.moved) commit();
-      drag = null;
-      v.dragging = false;
-      if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
-      place();
-      if (!card.matches(':hover') && !v.focused) hidePreview(token, true);
-    }
-    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = endDrag;
-    grip.onkeydown = e => {
-      const delta = { ArrowLeft: [16,0], ArrowRight: [-16,0], ArrowDown: [0,16], ArrowUp: [0,-16] }[e.key];
-      if (!delta) return;
-      e.preventDefault();
-      preferred = fit(card.offsetWidth + delta[0], card.offsetHeight + delta[1]);
-      place();
-      commit();
-    };
+    bindPreviewResize(v, place, next => onAction('resize', next), () => hidePreview(token, true));
     addEventListener('resize', place);
     document.addEventListener('toggle', onTopLayerChange, true);
     document.addEventListener('brevess:pinned-reader-window', place);
@@ -397,6 +564,7 @@
       document.addEventListener('brevess:pdf-figure-preparation',showPreparation);
     }
     v.dispose = () => {
+      clearTimeout(v.closeTimer);
       clearDetail();
       watchFloating(null);
       restoreToolbar();
@@ -406,11 +574,16 @@
       document.removeEventListener('brevess:pdf-figure-preparation',showPreparation);
     };
     card.showPopover();
+    if (pinnedPosition) {
+      v.el('[data-pin]').click();
+      v.position = {...pinnedPosition};
+    }
     v.el('strong').textContent = [figureId, label].filter(Boolean).join(' · ');
+    if (label) caption.textContent = '正在提取 Panel ' + label + '…';
     place();
     card.onpointerenter = () => {
       v.hovered = true;
-      clearTimeout(closeTimer);
+      clearTimeout(v.closeTimer);
     };
     card.onpointerleave = () => {
       v.hovered = false;
@@ -418,17 +591,17 @@
     };
     card.onfocusin = () => {
       v.focused = true;
-      clearTimeout(closeTimer);
+      clearTimeout(v.closeTimer);
     };
     card.onfocusout = (e) => {
       v.focused = card.contains(e.relatedTarget);
       if (!v.focused) hidePreview(token, true);
     };
     card.onkeydown = (e) => {
-      if (e.key === 'Escape') hidePreview(token);
+      if (e.key === 'Escape') { e.stopPropagation(); hidePreview(token); }
     };
     ask.disabled = true;
-    ask.hidden = catalogSequence !== undefined;
+    ask.hidden = catalogSequence !== undefined || editionImage;
     review.hidden = !canReview || catalogSequence !== undefined;
     if (pdfTools) v.el('[data-pages]').onclick = () => {
       onAction('pages');
@@ -443,22 +616,21 @@
       hidePreview(token);
     };
     try {
-      const data = label ? await reader.picture(figureId, label, 780) : await reader.preview(figureId, 920);
-      if (preview !== v || v.owner !== page()) return;
+      const data = label ? await reader.picture(figureId, label, 780, index) : await reader.preview(figureId, 920);
+      if (!isLive() || v.owner !== page()) return;
       v.el('strong').textContent = [data.name, label, data.page && '第 ' + data.page + ' 页']
         .filter(Boolean)
         .join(' · ');
-      caption.textContent = [data.caption || data.legend, data.needsReview && '建议核对边界']
-        .filter(Boolean)
-        .join(' · ');
+      caption.textContent = data.caption || data.legend || '';
       const images = label ? [data] : data.images;
       v.el('section').style.gridTemplateColumns =
         'repeat(' + Math.ceil(Math.sqrt(images.length)) + ',minmax(0,1fr))';
       for (const item of images) {
         const img = document.createElement('img');
         img.decoding = 'async';
+        if (editionImage) img.referrerPolicy = 'no-referrer';
         img.alt = [data.name, item.label].filter(Boolean).join(' ');
-        const current = () => preview === v && v.owner === page() && img.isConnected;
+        const current = () => isLive() && v.owner === page() && img.isConnected;
         img.onload = place;
         img.onerror = async () => {
           if (!current()) return;
@@ -471,7 +643,7 @@
         };
         img.src = item.dataUrl;
         v.el('section').append(img);
-        if (!label) bindPlate(img,item);
+        if (!label) bindPlate(img,item,images.length === 1);
         if (!label && images.length === 1 && reader.restorePreviewOriginal) {
           const restored = item.original ? Promise.resolve(item) : reader.restorePreviewOriginal(figureId).catch(() => null);
           restored.then(async original => {
@@ -491,10 +663,15 @@
           }).catch(() => {});
         }
       }
+      if (!label && !editionImage && canReview && reader.panelRegions &&
+          images.length && !images.some(image => Number.isInteger(image.panelIndex))) {
+        statusOwner = v.el('section img');
+        if (statusOwner) panelStatus(statusOwner, '当前图源仅支持整图预览');
+      }
       ask.disabled = false;
       place();
     } catch (e) {
-      if (preview === v) {
+      if (isLive()) {
         caption.textContent = e.message;
         place();
       }
@@ -549,8 +726,14 @@
   }
   async function openGallery({ figureId, label, index: requestedIndex, redrawFigure }, reader, onAsk) {
     document.dispatchEvent(new Event('brevess:figure-gallery-open'));
-    hidePreview();
+    for (const item of previews.values()) if (!item.pinned) hidePreview(item.token);
     gallery?.close();
+    const editTools = [
+      ['rect','矩形重画','M3 4h18v16H3z'],
+      ['include','补选矩形','M3 5h14v14H3z M18 11v10m-5-5h10'],
+      ['exclude','剪除矩形','M3 3h18v12M3 3v12 M6 21l12-10M6 11l12 10 M6 11a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M6 21a2 2 0 1 1-4 0 2 2 0 0 1 4 0'],
+      ['lasso','不规则框选','M4 14a9 7 0 1 1 3 3 M7 21a5 5 0 0 1-2-4 M7 15.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0']
+    ].map(([tool,label,path]) => '<button type="button" data-edit-tool="'+tool+'" title="'+label+'" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+path+'"/></svg>'+label+'</button>').join('');
     const v = surface(
       'gallery',
       `
@@ -561,17 +744,22 @@
       [data-stage]{position:relative;overflow:hidden;background:var(--bv-canvas,#eff0f1);touch-action:none;cursor:grab}
       [data-stage].drawing{cursor:crosshair}[data-surface]{position:absolute;top:0;left:0;aspect-ratio:1;transform-origin:0 0}
       [data-original]{display:block;width:100%;height:100%;user-select:none;pointer-events:none}
-      [data-region]{position:absolute;border:2px solid #2470a8;box-shadow:0 0 0 1px #fff7;pointer-events:none}
+      [data-region]{position:absolute;box-sizing:border-box;border:2px solid #2470a8;box-shadow:0 0 0 1px #fff7;pointer-events:none}
       [data-frame]{position:absolute;box-sizing:border-box;border:2px dashed #996215;pointer-events:none}
       [data-region] i{position:absolute;background:repeating-linear-gradient(135deg,#bb34444a 0 2px,#fff8 2px 6px);outline:1px solid #a83747}
       [data-gesture]{position:absolute;pointer-events:none;border:2px dashed #17649f;background:#2277a922}
+      form:not([hidden]),[data-edit-tools]:not([hidden]){display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+      [data-edit-tool]{display:inline-flex;align-items:center;gap:4px}[data-edit-tool] svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+      [data-edit-tool][aria-pressed=true]{color:#174d75;box-shadow:inset 0 0 0 2px #3479aa;background:#e9f3f9}
+      [data-lasso]{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}[data-lasso] polygon{fill:#2277a91c;stroke:#216da1;stroke-width:2px;vector-effect:non-scaling-stroke}
+      [data-region].irregular{border-color:transparent;box-shadow:none}[data-region] .included{position:absolute;outline:2px solid #2470a8}
       [data-gesture].cut{border-color:#a83747;background:#bb344432}
       aside{overflow:auto;padding:8px;border-left:1px solid var(--bv-line,#ddd)}aside button{width:100%;display:grid;gap:3px;text-align:left;margin-bottom:6px;border:1px solid var(--bv-line,#ddd)}
       aside button[aria-pressed=true]{outline:2px solid var(--bv-focus,#303235);outline-offset:-2px}aside img{width:100%;height:76px;object-fit:contain}
-      footer{border-top:1px solid var(--bv-line,#ddd)}footer p{margin:0;flex:1;min-width:9em;font-size:12px}nav{padding:0;gap:2px;flex-wrap:nowrap}header{gap:clamp(3px,1vw,14px)}@media(max-width:420px){header{padding:5px;gap:3px}header button{padding-inline:3px}header select{max-width:24vw}}nav output{min-width:3em;text-align:center}
+      footer{border-top:1px solid var(--bv-line,#ddd)}footer{flex-wrap:wrap}footer p{margin:0;flex:1 1 8em;min-width:0;font-size:12px}nav{padding:0;gap:2px;flex-wrap:nowrap}header{gap:clamp(3px,1vw,14px)}@media(max-width:420px){header{padding:5px;gap:3px}header button{padding-inline:3px}header select{max-width:24vw}}nav output{min-width:3em;text-align:center}
       @media(max-width:520px){main{grid-template-columns:minmax(0,1fr) 83px}aside img{height:44px}}
     `,
-      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-frame hidden></span><span data-region hidden></span><span data-gesture hidden></span></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-frame-edit hidden>重选整图</button><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button>' + askButton + '</div><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
+      '<dialog aria-label="核对 Figure 与 Panel 图像"><header><strong>核对图像</strong><nav aria-label="图像缩放"><button data-zoom="fit">适应</button><button data-zoom="actual">1:1</button><button data-zoom="out" aria-label="缩小">−</button><output></output><button data-zoom="in" aria-label="放大">＋</button></nav><select aria-label="选择 Figure 原图"></select><button data-close aria-label="关闭">✕</button></header><main><div data-stage><div data-surface><canvas data-original role="img" aria-label="Figure 原图"></canvas><span data-frame hidden></span><span data-region hidden></span><span data-gesture hidden></span><svg data-lasso viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg></div><i class="eraser-ring" hidden></i></div><aside aria-label="Panel 裁片"></aside></main><footer><p role="status"></p><div data-actions><button data-frame-edit hidden>重选整图</button><button data-draw>校正边界</button><button data-add>补选 Panel</button><button data-download>下载裁片</button></div><span data-edit-tools hidden role="group" aria-label="Panel 边界工具">' + editTools + '</span><form hidden><label>Panel <input size="2" maxlength="1" pattern="[A-Za-z]" required></label><button type="button" data-undo>撤回框选</button><button type="submit">保存</button><button type="button" data-cancel>取消</button></form></footer></dialog>'
     );
     const dialog = v.el('dialog'),
       stage = v.el('[data-stage]'),
@@ -588,13 +776,12 @@
       selected,
       drawing = false,
       drag,
-      draft, firstInclude, preserveMask, history = [], wheelFrame = 0, wheelDelta = 0, wheelPointer;
+      draft, preserveMask, tool, history = [], wheelFrame = 0, wheelDelta = 0, wheelPointer;
     const gesture = v.el('[data-gesture]'), undo = v.el('[data-undo]');
     const geometry = SciLLM.PdfPanelEvidence;
     const active = (n) => dialog.open && owner === page() && n === serial;
     gallery = dialog;
     dialog.showModal();
-    if (!onAsk) v.el('[data-ask]').hidden=true;
     const controls = v.el('nav');
     controls.style.visibility = 'hidden';
     const viewport = panelViewport(stage, v.el('[data-surface]'), v.el('output'));
@@ -602,47 +789,69 @@
       element.hidden = !rect;
       if (rect) Object.assign(element.style,{left:rect.x*100+'%',top:rect.y*100+'%',width:rect.width*100+'%',height:rect.height*100+'%'});
     }
-    function outline(rect, cuts = []) {
+    const line = v.el('[data-lasso] polygon'), toolset = v.el('[data-edit-tools]');
+    function showPolygon(points = []) {
+      line.setAttribute('points', points.map(p => p.x+','+p.y).join(' '));
+    }
+    function outline(rect, cuts = [], mask = {}) {
       placeRect(region,rect);
       region.replaceChildren();
+      showPolygon(rect && mask.polygon ? mask.polygon.map(p => ({x:rect.x+p.x*rect.width,y:rect.y+p.y*rect.height})) : []);
+      region.classList.toggle('irregular',!!mask.polygon);
+      for (const r of mask.additions || []) {
+        const box=document.createElement('span'); box.className='included';
+        placeRect(box,r); region.append(box);
+      }
       for (const cut of cuts) {
         const hatch=document.createElement('i');
         placeRect(hatch,cut); region.append(hatch);
       }
     }
     function redraw() {
-      outline(draft?.rect,draft?.cuts);
+      outline(draft?.rect,draft?.cuts,draft || {});
       undo.disabled = !history.length;
       v.el('[type=submit]').disabled = !draft;
       gesture.hidden = true;
     }
     undo.onclick = () => {
-      if (history.length) ({draft,firstInclude,preserveMask}=history.pop());
+      if (history.length) ({draft,preserveMask}=history.pop());
       redraw();
     };
     function select(name) {
       selected = model?.panels.find((p) => p.label === name);
-      outline(selected?.rect,selected?.cuts);
+      outline(selected?.rect,selected?.mask?.cuts || selected?.cuts,selected?.mask || {});
+      toolset.hidden = !selected;
+      if (!drawing) for (const b of toolset.querySelectorAll('button')) b.setAttribute('aria-pressed','false');
       for (const b of tiles.children) b.setAttribute('aria-pressed', String(b.dataset.label === name));
-      for (const b of v.root.querySelectorAll('[data-draw],[data-download],[data-ask]'))
+      for (const b of v.root.querySelectorAll('[data-draw],[data-download]'))
         b.disabled = !selected;
       v.el('[data-add]').disabled = !model;
       status.textContent = selected
-        ? [selected.label, selected.caption, selected.needsReview ? '建议核对边界' : '']
+        ? ['Panel '+selected.label, selected.needsReview ? '建议核对边界' : '']
             .filter(Boolean)
             .join(' · ')
         : model
           ? (model.page ? 'PDF 第 '+model.page+' 页 · 可重选整图或补选 Panel' : '可在原图上补选 Panel')
           : '';
     }
+    function chooseTool(next) {
+      tool = next;
+      for (const b of toolset.querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.dataset.editTool===tool));
+      status.textContent = {rect:'拖动矩形，重画 Panel 边界。',include:'拖动矩形，将区域补入当前 Panel。',exclude:'拖动矩形，从当前 Panel 剪除该区域。',lasso:'按住并沿 Panel 外缘拖动，松开后闭合套索。'}[tool];
+    }
+    for (const b of toolset.querySelectorAll('button')) b.onclick = () => {
+      if (!drawing && selected) edit('draw');
+      if (drawing) chooseTool(b.dataset.editTool);
+    };
     function edit(mode) {
       drawing = mode;
       form.hidden = !drawing;
+      toolset.hidden = mode === 'frame';
       v.el('[data-actions]').hidden = drawing;
       stage.classList.toggle('drawing', drawing);
       drag = null;
       draft = null;
-      history = []; firstInclude = true; preserveMask = false; gesture.hidden = true;
+      history = []; preserveMask = false; gesture.hidden = true;
       if (!mode) {
         select(selected?.label);
         return;
@@ -656,10 +865,11 @@
           : selected.label;
       field.readOnly = mode !== 'add';
       if (mode === 'draw' && selected) {
-        draft = {rect:selected.rect,cuts:selected.cuts || []}; preserveMask = true;
+        draft = {rect:selected.rect,cuts:selected.mask?.cuts || selected.cuts || [],polygon:selected.mask?.polygon,additions:selected.mask?.additions}; preserveMask = true;
       }
       redraw();
-      status.textContent = mode === 'frame' ? '在整页上拖动，框住这幅 Figure 的所有 Panel。' : '拖动框选 Panel，可继续框选纳入。按住 Ctrl 或 Option 拖动剪除。';
+      chooseTool('rect');
+      if (mode === 'frame') status.textContent = '拖动矩形重选整幅 Figure。点右侧的 Panel 可校正单个裁片。';
       if (!field.readOnly) field.focus();
     }
     function render(data, preferred, reset) {
@@ -734,7 +944,8 @@
     stage.onpointerdown = (e) => {
       if (e.button !== 0 || !model || (drawing && !viewport.hit(e))) return;
       stage.setPointerCapture(e.pointerId);
-      drag = {point:point(e), x:e.clientX, y:e.clientY, id:e.pointerId, cut:e.ctrlKey || e.altKey};
+      drag = {point:point(e), x:e.clientX, y:e.clientY, id:e.pointerId, cut:drawing && drawing!=='frame' && (tool==='exclude' || e.ctrlKey || e.altKey)};
+      if (drawing && tool==='lasso' && !drag.cut) drag.points=[drag.point];
       gesture.classList.toggle('cut',drag.cut);
     };
     stage.onpointermove = (e) => {
@@ -747,6 +958,15 @@
       }
       const a = drag.point,
         b = point(e);
+      if (drag.points) {
+        const last=drag.points.at(-1);
+        if (Math.hypot((b.x-last.x)*model.width,(b.y-last.y)*model.height)>=1) {
+          if (drag.points.length>=1024) drag.points=drag.points.filter((_,i)=>i%2===0);
+          drag.points.push(b);
+        }
+        showPolygon(drag.points);
+        return;
+      }
       drag.rect = {
         x: Math.min(a.x, b.x),
         y: Math.min(a.y, b.y),
@@ -758,14 +978,16 @@
     stage.onpointerup = (e) => {
       if (!drag || e.pointerId!==drag.id) return;
       stage.onpointermove(e);
-      if (drawing && drag.rect && drag.rect.width*model.width>=2 && drag.rect.height*model.height>=2) {
+      if (drawing && (drag.points || (drag.rect && drag.rect.width*model.width>=2 && drag.rect.height*model.height>=2))) {
         try {
-          const next = drawing === 'frame' ? {rect:drag.rect,cuts:[]} : geometry.editRegion(!drag.cut && firstInclude ? null : draft, drag.rect, drag.cut);
+          const next = drag.points ? geometry.lassoRegion(drag.points)
+            : geometry.editRegion(drag.cut || tool==='include' ? draft : null,drag.rect,drag.cut);
           if (next && next!==draft) {
-            history.push({draft,firstInclude,preserveMask});
+            history.push({draft,preserveMask});
             if (!drag.cut) preserveMask=false;
-            firstInclude=false; draft=next;
+            draft=next;
           } else if (!draft) status.textContent='请先框选需要保留的 Panel。';
+          else if (drag.cut) status.textContent='剪除矩形与当前 Panel 没有交集。';
         } catch (err) { status.textContent=err.message; }
         redraw();
       }
@@ -774,6 +996,7 @@
     };
     stage.onpointercancel = () => {
       gesture.hidden=true; drag = null;
+      if (drawing) redraw();
     };
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -790,7 +1013,7 @@
       try {
         const data = await reader.inspect(model.figureId, model.index, {
           label: l, target:updatingFrame ? 'figure' : 'panel',
-          rect:draft.rect, cuts:draft.cuts, preserveMask,
+          rect:draft.rect, cuts:draft.cuts, polygon:draft.polygon, additions:draft.additions, preserveMask,
           fingerprint: model.fingerprint
         });
         if (active(n)) {
@@ -802,12 +1025,6 @@
         if (active(n)) status.textContent = err.message;
       } finally {
         save.disabled = false;
-      }
-    };
-    v.el('[data-ask]').onclick = () => {
-      if (selected) {
-        onAsk(model.figureId, selected.label, model.index);
-        dialog.close();
       }
     };
     v.el('[data-download]').onclick = async () => {
@@ -859,8 +1076,8 @@
     gallery?.close();
   });
   function handleEscape(event) {
-    if (preview) {
-      hidePreview();
+    if (previews.size && !gallery?.open) {
+      hidePreview([...previews.keys()].at(-1));
       event.preventDefault();
       event.stopPropagation();
       return true;

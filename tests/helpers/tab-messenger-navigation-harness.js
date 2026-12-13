@@ -164,6 +164,7 @@ function listenerRegistry() {
 }
 
 function createBackgroundNavigationHarness({
+  onPdfCheck = async () => {},
   isTabActivated = async () => true,
   sendTabMessageWithRecovery = async () => undefined,
   ensureContentScriptForActivation = async () => undefined,
@@ -191,6 +192,7 @@ function createBackgroundNavigationHarness({
   const inertFactory = () => new Proxy({}, {
     get(_target, property) {
       if (property === Symbol.toStringTag) return 'InertFactory';
+      if (property === 'handles') return () => false;
       return () => Promise.resolve({});
     }
   });
@@ -222,6 +224,8 @@ function createBackgroundNavigationHarness({
       return markTabActivated(...args);
     },
     isLikelyPdfUrl: () => false,
+    isBrowserPdfTab: async () => { await onPdfCheck(); return false; },
+    parseOfflineArticleReaderUrl: () => null,
     isPdfReaderUrl: () => false,
     normalizeTabDocumentUrl: hashlessUrl,
     LLM_TASK_IDS: []
@@ -280,14 +284,24 @@ function createBackgroundNavigationHarness({
   const context = {
     chrome,
     SciLLM,
+    BrevessBrowserTranslation: require(projectFile('core/browser-translation-bridge.js')),
     // Alarm scheduling is outside this navigation/identity harness; its own
     // real-module tests cover registration. Do not start a radar database here.
     BrevessRadar: { installRadarBackground() {} },
+    BrevessJournalIndex: { createService: inertFactory },
+    BrevessJournalDirectory: { createService: inertFactory },
+    BrevessCitations: { createService: inertFactory },
     // Sharing transport is exercised separately in the feature bridge suite.
     BrevessSharingBackground: { install() {} },
     // These additional listeners do not participate in the navigation handshake.
     BrevessWebReading: { createStore: inertFactory, createWebController: inertFactory },
-    BrevessReadingFocusController: {},
+    BrevessReadingFocusController: {
+      async preview(tab) {
+        const { classifyLiteratureUrl } = require(projectFile('core/literature-url.js'));
+        const { classify } = require(projectFile('core/reading-focus-classifier.js'));
+        return classify({ readable: true, url: tab.url, articleRoute: classifyLiteratureUrl(tab.url).recognized });
+      }
+    },
     WFGBackground: { install: inertFactory },
     WFGMulti: { install: inertFactory },
     WFGUX: { install: inertFactory },
@@ -322,6 +336,7 @@ function createBackgroundNavigationHarness({
 
   return {
     calls,
+    replaceTab: tab => tabsById.set(tab.id, { ...tab }),
     emitUpdated: (...args) => events.updated.emit(...args),
     emitRemoved: (...args) => events.removed.emit(...args),
     async emitRuntimeMessage(message, sender = {}) {

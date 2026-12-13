@@ -4,7 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const splitCaptionHeadings = new WeakMap();
-  const FIGURE_PANEL_DIRECTORY_VERSION = '17-owned-caption-blocks';
+  const FIGURE_PANEL_DIRECTORY_VERSION = '19-protocol-figures';
   const FIGURE_SELECTOR = [
     'figure',
     '[role="figure"]',
@@ -13,7 +13,8 @@
     '.figure-wrap',
     '.figure-container',
     '.article-figure',
-    '.fig-inline-img-set'
+    '.fig-inline-img-set',
+    '.ivytablediv[id^="F"]'
   ].join(',');
   const CAPTION_SELECTOR = [
     'figcaption',
@@ -446,7 +447,7 @@
       const group = match[1].toUpperCase();
       // Author initials such as "Gerdt, J. P." are not legend headings.
       // Lowercase expansions in a run of glossary entries are not headings.
-      if (/^[A-Z]$/.test(group) && /^,\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7},\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7},/u.test(text.slice(match.index + match[0].length))) continue;
+      if (/^[A-Z]$/.test(group) && /^[:,]\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7}[:,]\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7}[:,]/u.test(text.slice(match.index + match[0].length))) continue;
       if (/^[A-Z]$/.test(group) && /\b[A-Z]\.\s*$/.test(text.slice(0, match.index + match[0].indexOf(match[1]))) &&
           text[match.index + match[0].length] === '.') continue;
       if (/^\.[A-Z]$/i.test(match[0]) && text[match.index + match[0].length] === '.') {
@@ -463,7 +464,14 @@
     // inline references and statistical variables cannot create a directory.
     for (const match of text.matchAll(
       /(?:^|[.!?;|]\s*)([a-z](?:\s*[-\u2010-\u2015\u2212]\s*[a-z])?)\)?\s+(?=[A-Z0-9(])/g
-    )) plainLegendGroups.push(match[1].toUpperCase());
+    )) {
+      // Nature: "n (number of cells) = ..." is sample size, even when
+      // adjacent A/B labels came from structured headings. Keep real n, n)
+      // and grouped headings. Do not let markup turn a variable into a panel.
+      if (match[1] === 'n' && /^\(\s*(?:number\b|independent\b|biological\b|technical\b|replicates?\b|[^()]{1,100}\)\s*[=:])/i.test(
+        text.slice(match.index + match[0].length))) continue;
+      plainLegendGroups.push(match[1].toUpperCase());
+    }
     for (const match of text.matchAll(
       /(?:^|[.!?;|]\s*)\(?([A-P](?:\s*[-\u2010-\u2015\u2212]\s*[A-P])?)\)?\s+(?=[A-Z0-9(])/g
     )) {
@@ -948,6 +956,9 @@
         return !live || live.figureId !== figure.figureId || live.caption !== figure.caption ||
           live.sourceUrl !== figure.nativeTiffSource.sourceUrl;
       }
+      if (figure.imageElements?.some(image => image.isConnected === false) ||
+          (Array.isArray(figure.imageElements) && !figure.imageElements.length &&
+           collectImages(figure.element, figure, figure.caption).length)) return true;
       const heading = splitCaptionHeadings.get(figure);
       if (heading) {
         return heading.isConnected === false || (figure.element.contains &&
@@ -1007,17 +1018,26 @@
     return best || { element, caption: '', score: 0 };
   }
 
+  function lazyFigureImageSource(image) {
+    for (const name of ['data-src', 'data-original', 'data-lazy-src', 'data-supp-info-image']) {
+      const value = image?.getAttribute?.(name);
+      if (!value) continue;
+      try {
+        const base = image.ownerDocument?.baseURI || image.ownerDocument?.location?.href;
+        const url = new URL(!base && value.startsWith('//') ? 'https:' + value : value, base);
+        if (/^https?:$/.test(url.protocol)) return url.href;
+      } catch (_) { /* A later attribute may contain the asset. */ }
+    }
+    return '';
+  }
+
   function imageSource(image) {
-    return normalizeText(
-      image?.currentSrc ||
-      image?.src ||
-      image?.getAttribute?.('src') ||
-      image?.getAttribute?.('data-src') ||
-      image?.getAttribute?.('data-original') ||
-      image?.getAttribute?.('data-lazy-src') ||
-      image?.getAttribute?.('data-supp-info-image') ||
-      ''
-    );
+    const displayed = normalizeText(image?.currentSrc || image?.src || image?.getAttribute?.('src') || '');
+    if (!displayed || /^data:image\//i.test(displayed) ||
+        /(?:^|[/_.-])(?:blank|spacer|placeholder|transparent|loading)(?:[./_?#-]|$)/i.test(displayed)) {
+      return lazyFigureImageSource(image) || displayed;
+    }
+    return displayed;
   }
 
   function imageDimension(image, name) {
@@ -1027,24 +1047,34 @@
     return [natural, rendered, attribute].find(value => Number.isFinite(value) && value > 0) || 0;
   }
 
-  function isUsefulFigureImage(image) {
+  function isUsefulFigureImage(image, ownedImages) {
     const source = imageSource(image);
     if (!source || /^data:image\/svg/i.test(source) && shared.isLibraryHtmlVectorImage?.(image) !== true) return false;
     if (/\b(?:icon|logo|avatar|spinner|placeholder|tracking)\b/i.test(source)) return false;
-    const width = imageDimension(image, 'width');
-    const height = imageDimension(image, 'height');
+    const signals = [image?.getAttribute?.('alt'), image?.getAttribute?.('class'),
+      image?.getAttribute?.('role')].filter(Boolean).join(' ');
+    if (/\b(?:icon|logo|avatar|spinner|tracking)\b/i.test(signals) || signals === 'presentation' &&
+        /^data:/i.test(source)) return false;
+    // The publisher adapter can identify the exact figure image before the
+    // browser knows its intrinsic dimensions.
+    if (!image?.naturalWidth && ownedImages?.includes(image)) return true;
+    const displayed = image?.currentSrc || image?.src || image?.getAttribute?.('src');
+    const pendingLazy = Boolean(displayed && source !== displayed && source === lazyFigureImageSource(image));
+    const width = pendingLazy ? Number(image.getAttribute?.('width')) : imageDimension(image, 'width');
+    const height = pendingLazy ? Number(image.getAttribute?.('height')) : imageDimension(image, 'height');
     if (width && height && (width < 96 || height < 72 || width * height < 10000)) return false;
     return true;
   }
 
-  function hasOwnedFigureViewerLink(image, candidate, figureReference, caption) {
+  function hasOwnedFigureViewerLink(image, candidate, figureReference, caption, allowPendingImage = false) {
     // Publishers can show a small landscape or portrait thumbnail next to a
     // numbered caption. Require its matching viewer before accepting it.
     if (!figureReference || figureReference.figureSeries !== 'main' ||
         !candidate?.contains?.(image) || image?.closest?.(FIGURE_SELECTOR) !== candidate) return false;
     const width = imageDimension(image, 'width');
     const height = imageDimension(image, 'height');
-    if (Math.min(width, height) < 24 || Math.max(width, height) < 48) return false;
+    if (!(allowPendingImage && !image.naturalWidth && Array.from(figureReference.imageElements || []).includes(image)) &&
+        (Math.min(width, height) < 24 || Math.max(width, height) < 48)) return false;
     const signals = ['src', 'alt', 'title', 'class', 'aria-label']
       .map(name => image?.getAttribute?.(name) || '').join(' ');
     if (/\b(?:icon|logo|avatar|spinner|placeholder|tracking)\b/i.test(signals) ||
@@ -1070,19 +1100,20 @@
     } catch (_) { return false; }
   }
 
-  function collectImages(candidate, figureReference = null, caption = '') {
+  function collectImages(candidate, figureReference = null, caption = '', ownedImages) {
     const seen = new Set();
     const images = [];
-    for (const image of Array.from(candidate?.querySelectorAll?.(
+    for (const image of Array.from(ownedImages ?? candidate?.querySelectorAll?.(
       'img,picture img,[data-supp-info-image]'
-    ) || [])) {
+    ) ?? [])) {
       if (isSourceUi(image)) continue;
       if (candidate.matches?.('#artText .figure') && image.closest?.('.figcaption,.inline-formula,.inline-graphic,p.caption_target,p.caption_object')) continue;
+      if (image.matches?.('[role="math"]') || image.closest?.('.inline-eqn,.inline-formula,.texImage')) continue;
       if (candidate.tagName === 'FIGURE' && image.closest?.('figure') !== candidate) continue;
       const imageIdentity = parseFigureLabel(image?.getAttribute?.('alt'));
       if (imageIdentity && figureReference && !sameFigureIdentity(imageIdentity, figureReference)) continue;
       const source = imageSource(image);
-      if ((!isUsefulFigureImage(image) && !hasOwnedFigureViewerLink(image, candidate, figureReference, caption)) ||
+      if ((!isUsefulFigureImage(image, ownedImages) && !hasOwnedFigureViewerLink(image, candidate, figureReference, caption)) ||
           !source || seen.has(source)) continue;
       seen.add(source);
       images.push(image);
@@ -1234,6 +1265,8 @@
       candidateElements.add(element);
       candidates.push({ element, captionElement, expectedIdentity, captionOverride, captionHeading });
     };
+    for (const source of globalThis.SciLLM?.publisherPageAdaptation?.figures(documentLike) || [])
+      appendCandidate(source.element, source.caption, parseLeadingFigureLabel(source.text), source.text);
     nativeSources.forEach(source => appendCandidate(source.element, source.titleElement,
       parseLeadingFigureLabel(source.text), source.text));
     const separateLegends = new Map();
@@ -1244,6 +1277,9 @@
       if (host === 'pmc.ncbi.nlm.nih.gov' && element.matches?.('figure.fig[id]') && element.querySelector('figure.fig')) {
         heading = element.querySelector(':scope > h4.obj_head');
         legend = element.querySelector(':scope > figcaption');
+      } else if (element.matches?.('.ivytablediv[id^="F"]')) {
+        heading = element.querySelector(':scope > b, :scope > strong');
+        legend = element.querySelector(':scope > p');
       } else if (host === 'lens.elifesciences.org' && element.matches?.('.resource-view .content-node.figure[data-id]')) {
         heading = element.querySelector(':scope > .content > .label');
         legend = element.querySelector(':scope > .content > .content-node.caption');
@@ -1372,7 +1408,7 @@
         parseLeadingFigureLabel(sourceText(titleElement))?.figureId === parsed.figureId;
       const figureTitle = separateLegend || isolatedHeading
         ? extractFigureTitle(sourceText(titleElement), parsed.figureLabel, { heading: true }).title : '';
-      const imageElements = collectImages(element, parsed, caption);
+      const imageElements = collectImages(element, parsed, caption, scientificSource?.ownedImages);
       const mediaElements = imageElements.length ? [] : collectFigureMedia(element);
       const item = {
         ...parsed,
@@ -1424,6 +1460,32 @@
         contextParagraphs:relatedParagraphs(citationParagraphs,parsed),documentOrder:candidates.length+byId.size};
       byId.set(source.figureId,{score:source.caption.length,item});
     }
+    if (documentLike.location?.hostname === 'journals.plos.org') {
+      const doi = String(documentLike.querySelector('meta[name="citation_doi"]')?.content || '').trim().toLowerCase();
+      for (const element of documentLike.querySelectorAll('#artText .supplementary-material')) {
+        const heading = element.querySelector(':scope > h3.siTitle');
+        const link = heading?.querySelector(':scope > a[href]');
+        const match = /^S([1-9]\d*)\s+Fig\.?(?:\s|$)/iu.exec(sourceText(link));
+        const captionElement = element.querySelector(':scope > p.preSiDOI');
+        if (!match || !captionElement || !/^10\.1371\/journal\.[a-z]+\.\d+$/u.test(doi)) continue;
+        let url;
+        try { url = new URL(link.getAttribute('href'), documentLike.baseURI); } catch (_) { continue; }
+        const material = url.searchParams.get('id') || '';
+        if (url.origin !== documentLike.location.origin || !/\/article\/file$/u.test(url.pathname) ||
+            url.searchParams.get('type') !== 'supplementary' || !material.startsWith(doi + '.') ||
+            !/^s\d+$/u.test(material.slice(doi.length + 1))) continue;
+        const parsed = parseLeadingFigureLabel('Figure S' + match[1]);
+        if (!parsed || byId.has(parsed.figureId)) continue;
+        const title = normalizeText(sourceText(heading)).replace(/^S\d+\s+Fig\.?\s*/iu, '');
+        const caption = normalizeText(sourceText(heading) + ' ' + sourceText(captionElement));
+        const item = { ...parsed, figureTitle: title, caption, captionElement, element,
+          sourceKind: 'publisher-supplement-caption', isSupplemental: true, imageElements: [],
+          panelHints: extractPanelHints(caption, parsed), panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
+          contextParagraphs: relatedParagraphs(citationParagraphs, parsed), documentOrder: candidates.length + byId.size };
+        splitCaptionHeadings.set(item, heading);
+        byId.set(parsed.figureId, { score: caption.length, item });
+      }
+    }
     return [...byId.values()]
       .map(entry => entry.item)
       .sort((left, right) => {
@@ -1464,6 +1526,7 @@
     figureInventoryNeedsRefresh,
     isUsefulFigureImage,
     hasOwnedFigureViewerLink,
+    paragraphReferencesFigure,
     rebindFigureContextLocators,
     extractArticleFiguresFromRecords,
     extractArticleFigures

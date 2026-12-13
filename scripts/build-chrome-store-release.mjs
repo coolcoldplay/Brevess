@@ -50,7 +50,7 @@ function collectSource(dir) {
     if (entry.isDirectory()) collectSource(name); else sourceExtras.push(name);
   }
 }
-for (const dir of ['scripts', 'tests', 'native-host', 'mcp', 'licenses', 'docs/chrome-store'])
+for (const dir of ['scripts', 'tests', 'native-host', 'mcp', 'docs/chrome-store'])
   if (fs.existsSync(projectFile(dir))) collectSource(dir);
 for (const name of sourceExtras) {
   const full = projectFile(name);

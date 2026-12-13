@@ -3,7 +3,7 @@
 <p align="center"><strong>Brevity · Evidence · Essence</strong></p>
 <p align="center">面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。</p>
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
-<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42"><strong>1.0.3 RC42</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
+<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc88"><strong>1.0.3 RC88</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
 读论文时，划线、看图、问答和记笔记往往分散在不同工具里，关掉网页后很难再串回自己的课题。BREVESS 把**单篇精读**和**课题整理**放在同一套浏览器流程里：先在侧栏把单篇论文拆透，保存后的标注、图解和笔记会直接进入本地工作台，供后续梳理假说、规划组图时复用，每一条都能跳回原文核对。
 
@@ -71,7 +71,13 @@
 
 单篇论文保存后，你的高亮、图解和笔记会沉淀到课题工作台，不再散落在浏览器标签页里。四个模块对应研究推进的不同环节：
 
-文献雷达用来保存检索式并追踪新文献，文献总库用于回看已读材料。下面两张图来自 r23.19.9 中打开的 AlphaFold 阅读课题，记录的是读者提出的假说与后续检验计划。
+文献雷达用来保存检索式并追踪新文献，文献总库用于回看已读材料。将鼠标放到雷达中的英文标题或摘要，按 Alt / Option 查看译文。标题译文显示在下方，摘要可逐句对照。点击「已读删除」会直接从雷达中移除该条目。
+
+**引用数与期刊指标**　在检索侧栏、文献雷达和文献总库中，可查看可用的引用数、影响因子和分区。悬停可查看年份和来源。不同来源的引用数分别显示。期刊数据由 [ShowJCR](https://github.com/hitfyd/ShowJCR)、[NLM](https://www.ncbi.nlm.nih.gov/nlmcatalog/) 等来源提供，可在「设置 → 阅读与高亮 → 期刊指标」管理下载。
+
+**组图规划**　在材料库中展开论文、Figure 和证据块，拖动单个 Panel 进入画布。已保存的本地 Panel 图片可直接显示，缺少图片时用实验目的提示内容。
+
+下面两张图来自 r23.19.9 中打开的 AlphaFold 阅读课题，记录的是读者提出的假说与后续检验计划。
 
 | 假说梳理 | 组图规划 |
 | --- | --- |
@@ -104,14 +110,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 
 ## 五、安装预览版
 
-1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc42/Brevess-v1.0.3.42-rc42-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
+1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc88/Brevess-v1.0.3.88-rc88-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
 2. 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 3. 点击工具栏中的 BREVESS 图标 →「开始配置」：
    - **用模型 API**：粘贴 DeepSeek API Key，确认发送给服务商的数据范围，点击「测试连接并完成」（其余模型可在设置页继续添加）。
    - **连本机应用**：点击「连接本机应用」，按界面指引对接已安装的客户端。
    - **先手动阅读**：点击「暂不配置，先手动阅读」，保存文件夹和模型配置都可以稍后再设。
 
-> **1.0.3 RC42 公开预览版**（扩展版本 `1.0.3.42`）支持从工具栏弹窗直接启动整页英译中。除正文外，还会翻译图注、列表和表格里的文字，并自动补译页面稍后加载的文字。首次使用本机翻译时，浏览器会准备语言包。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc42)和[完整使用教程](docs/使用教程.md)。
+> **1.0.3 RC88 公开预览版**（扩展版本 `1.0.3.88`）支持自定义整图与 Panel 提取字段、在问答里分批核对图解，以及把文献中的 Panel 拖入组图规划。更新时先保存编辑，覆盖原安装目录里的文件，再到扩展管理页重新加载 BREVESS。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc88)和[完整使用教程](docs/使用教程.md)。
 
 ---
 
@@ -126,14 +132,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 ```sh
 npm ci
 npm run test:chrome-store
-npm run build:public -- --name Brevess-Public-v1.0.3-rc42
+npm run build:public -- --name Brevess-Public-v1.0.3-rc88
 ```
 
 公开预览包保留现有扩展标识，产物输出至 `dist/<名称>/`。需要构建商店上传包时：
 
 ```sh
-npm run build:chrome-store -- --name Brevess-Chrome-v1.0.2
-npm run verify:chrome-store -- dist/Brevess-Chrome-v1.0.2
+npm run build:chrome-store -- --name Brevess-Chrome-v1.0.3
+npm run verify:chrome-store -- dist/Brevess-Chrome-v1.0.3
 ```
 
 运行完整现有回归可使用 `npm test`，已知范围见[发布检查说明](docs/chrome-store/RELEASE_READINESS.md)，构建与许可说明见 [OPEN_SOURCE.md](extension/OPEN_SOURCE.md)。

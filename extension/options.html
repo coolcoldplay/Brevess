@@ -48,50 +48,14 @@
 
   <div class="settings-frame">
     <aside class="settings-sidebar" aria-label="设置导航">
-      <div class="settings-sidebar-heading">
-        <p class="section-kicker">Brevess 设置</p>
-        <h2>设置中心</h2>
-      </div>
-      <div class="settings-nav-group">
-        <span class="settings-nav-label">开始使用</span>
-        <button type="button" data-settings-nav="overview" aria-selected="true"><span class="settings-nav-number" aria-hidden="true">01</span><i class="ph ph-compass" aria-hidden="true"></i><span class="settings-nav-title">设置概览</span></button>
-        
-        <button type="button" data-settings-nav="storage" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">03</span><i class="ph ph-folder-open" aria-hidden="true"></i><span class="settings-nav-title">本地保存</span><small id="settingsNavStorageState">可选</small></button>
-        <button type="button" data-settings-nav="models" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">04</span><i class="ph ph-chats-circle" aria-hidden="true"></i><span class="settings-nav-title">模型与连接</span><small id="settingsNavModelState">待配置</small></button>
-      </div>
-      <div class="settings-nav-group">
-        <span class="settings-nav-label">阅读与分析</span>
-        <button type="button" data-settings-nav="workbench" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">05</span><i class="ph ph-squares-four" aria-hidden="true"></i><span class="settings-nav-title">课题工作台</span></button>
-        <button type="button" data-settings-nav="modes" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">06</span><i class="ph ph-gear" aria-hidden="true"></i><span class="settings-nav-title">阅读场景</span></button>
-        <button type="button" data-settings-nav="categories" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">07</span><i class="ph ph-highlighter" aria-hidden="true"></i><span class="settings-nav-title">高亮类别</span></button>
-        <button type="button" data-settings-nav="reading-preferences" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">08</span><i class="ph ph-book-open" aria-hidden="true"></i><span class="settings-nav-title">网页滤镜</span></button>
-        <button type="button" data-settings-nav="reading" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">09</span><i class="ph ph-note-pencil" aria-hidden="true"></i><span class="settings-nav-title">PDF 与阅读工具</span></button>
-      </div>
-      <div class="settings-nav-group">
-        <span class="settings-nav-label">系统</span>
-        <button type="button" data-settings-nav="shortcuts" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">10</span><i class="ph ph-floppy-disk" aria-hidden="true"></i><span class="settings-nav-title">快捷键</span></button>
-        <button type="button" data-settings-nav="data" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">11</span><i class="ph ph-database" aria-hidden="true"></i><span class="settings-nav-title">数据与备份</span></button>
-        <button type="button" data-settings-nav="about" aria-selected="false"><span class="settings-nav-number" aria-hidden="true">12</span><i class="ph ph-file-magnifying-glass" aria-hidden="true"></i><span class="settings-nav-title">关于与反馈</span></button>
-      </div>
+      <span id="settingsNavStorageState" hidden></span>
+      <span id="settingsNavModelState" hidden></span>
+      <label class="settings-mobile-nav" for="settingsMobilePage">
+        <span class="sr-only">设置分类</span>
+        <select id="settingsMobilePage" aria-label="设置分类"></select>
+      </label>
     </aside>
     <div class="settings-content">
-      <label class="settings-mobile-nav" for="settingsMobilePage">
-        <span id="settingsMobileNumber" class="settings-mobile-number" aria-hidden="true">01</span>
-        <span>设置页面</span>
-        <select id="settingsMobilePage">
-          <option value="overview">设置概览</option>
-          
-          <option value="storage">本地保存</option>
-          <option value="models">模型与连接</option>
-          <option value="workbench">课题工作台</option>
-          <option value="modes">阅读场景</option>
-          <option value="categories">高亮类别</option>
-          <option value="reading-preferences">网页滤镜</option><option value="reading">PDF 与阅读工具</option>
-          <option value="shortcuts">快捷键</option>
-          <option value="data">数据与备份</option>
-          <option value="about">关于与反馈</option>
-        </select>
-      </label>
   <main class="settings-shell">
     
     <section id="researchWorkbenchSettings" class="settings-panel workbench-settings" data-settings-page="workbench" aria-labelledby="workbenchSettingsHeading" hidden>
@@ -119,9 +83,9 @@
     </section>
     <header class="page-header">
       <div>
-        <p id="settingsPageEyebrow" class="eyebrow">Brevess · 规则工作区</p>
-        <h1 id="settingsPageTitle">让每一种证据都有清楚的判定边界</h1>
-        <p id="settingsPageSubtitle" class="subtitle">逐个查看和编辑给 AI 的提示词与离线正则规则。修改只保存在本机，内置类别可随时恢复。</p>
+
+        <h1 id="settingsPageTitle">设置概览</h1>
+        <p id="settingsPageSubtitle" class="subtitle"></p>
       </div>
     </header>
 
@@ -129,7 +93,7 @@
       aria-labelledby="settingsOverviewHeading">
       <header class="settings-overview-header">
         <div>
-          <p class="section-kicker">设置概览</p>
+
           <h1 id="settingsOverviewHeading">确认阅读、保存与模型状态</h1>
           
         </div>
@@ -156,14 +120,13 @@
         </article>
       </div>
 
-      <p class="support-message">AI 风险知情与模型接入请在<a href="#page=models">模型与连接</a>查看并设置。</p>
+
 
       <div class="settings-overview-grid">
         <section id="onboardingGuide" class="overview-setup-card" aria-labelledby="setupChecklistHeading">
           <header>
             <div>
-              <p class="section-kicker">开始使用</p>
-              <h2 id="setupChecklistHeading">按需开启更多能力</h2>
+              <h2 id="setupChecklistHeading">待配置项目</h2>
               
             </div>
             <div id="onboardingProgress" class="overview-progress" aria-label="阅读就绪状态">可直接阅读</div>
@@ -180,7 +143,7 @@
               <div><strong>选择本地保存目录</strong></div>
               <span id="setupStorageState" class="setup-check-state">可选</span>
               <div class="setup-check-actions">
-                <button id="overviewConfigureStorage" class="button secondary compact-button" type="button">选择目录</button>
+                <button id="overviewConfigureStorage" class="button quiet compact-button" type="button" data-action-icon="none">选择目录</button>
                 <button id="overviewSkipStorage" class="button quiet compact-button" type="button">暂时跳过</button>
               </div>
             </article>
@@ -189,21 +152,21 @@
               <div><strong>连接 AI 模型</strong></div>
               <span id="setupApiState" class="setup-check-state">待检查</span>
               <div class="setup-check-actions">
-                <button id="overviewConfigureApi" class="button secondary compact-button" type="button">去配置</button>
+                <button id="overviewConfigureApi" class="button quiet compact-button" type="button" data-action-icon="none">配置连接</button>
                 <button id="overviewSkipApi" class="button quiet compact-button" type="button">暂时跳过</button>
               </div>
             </article>
             <article id="setupConsentRow" class="setup-check-row" role="listitem">
               <span class="setup-check-icon"><i class="ph ph-check-circle" aria-hidden="true"></i></span>
-              <div><strong>确认正文发送许可</strong><p>只有在启用 LLM 功能时，才把所需正文或图注发送给所选服务商。</p></div>
+              <div><strong>确认正文发送许可</strong></div>
               <span id="setupConsentState" class="setup-check-state">待确认</span>
+              <div class="setup-check-actions"><button data-settings-nav="privacy" class="button quiet compact-button" type="button">查看许可</button></div>
             </article>
           </div>
           <button id="onboardingFinish" class="button primary overview-finish" type="button" hidden disabled>完成并打开插件</button>
         </section>
 
         <aside class="overview-quick-card" aria-labelledby="overviewQuickHeading">
-          <p class="section-kicker">常用入口</p>
           <h2 id="overviewQuickHeading">当前阅读配置</h2>
           <dl class="overview-current-list">
             <div hidden><dt>当前模型</dt><dd id="overviewCurrentModel">仅本地功能</dd></div>
@@ -212,7 +175,7 @@
             <div hidden><dt>保存目录</dt><dd id="overviewDirectoryState">仅浏览器本地</dd></div>
           </dl>
           <div class="overview-quick-actions">
-            <button class="overview-link-button" data-settings-nav="reading" type="button"><span>PDF 与阅读工具</span><i class="ph ph-caret-down is-forward" aria-hidden="true"></i></button>
+            <button class="overview-link-button" data-settings-nav="figures" type="button"><span>图表与 PDF</span><i class="ph ph-caret-down is-forward" aria-hidden="true"></i></button>
             <button class="overview-link-button" data-settings-nav="categories" type="button"><span>高亮类别规则</span><i class="ph ph-caret-down is-forward" aria-hidden="true"></i></button>
             <button class="overview-link-button" data-settings-nav="data" type="button"><span>浏览本地数据</span><i class="ph ph-caret-down is-forward" aria-hidden="true"></i></button>
           </div>
@@ -486,7 +449,9 @@
           <p>选择文献文件的保存位置；保存的正文、笔记和图片可用于离线阅读与备份。</p>
         </div>
       </div>
-      <div id="storageSettingsBody" class="local-data-layout"></div>
+      <div id="storageSettingsBody" class="local-data-layout">
+        <a href="data-transfer.html" id="openDataTransfer" class="focus-transfer-link"><span>浏览器数据备份与恢复</span><span aria-hidden="true">↗</span></a>
+      </div>
       <div class="settings-actions storage-settings-actions">
         <button id="saveStoragePreferences" class="button primary" type="button"><i class="ph ph-floppy-disk" aria-hidden="true"></i>保存本地存储设置</button>
       </div>
@@ -502,16 +467,25 @@
           <p>集中管理 PDF 解析、全文问答快捷提示词、选中文段动作、Panel 追问和离线正文保存。</p>
         </div>
       </div>
-      <nav class="reading-settings-nav" aria-label="阅读工具分区">
-        <button type="button" data-reading-settings-target="pdfMineruSettings">PDF 解析</button>
-        <button type="button" data-reading-settings-target="ttsSettings">选区朗读</button>
-        <button type="button" data-reading-settings-target="literatureUrlSettings">论文网址</button>
-        <button type="button" data-reading-settings-target="articleChatPromptSettings">快捷提示词</button>
-        <button type="button" data-reading-settings-target="literatureNoteTemplateSettings">文献笔记模板</button>
-        <button type="button" data-reading-settings-target="selectionLlmActionSettings">选区动作</button>
-        <button type="button" data-reading-settings-target="panelFollowupSettings">Panel 追问</button>
-      </nav>
+
       <div id="readingSettingsBody" class="reading-settings-stack">
+        <section class="settings-section" id="readerPromptSettings">
+          <h3>研究者身份</h3>
+          <div id="readerIdentityFields"></div>
+          <div class="settings-actions"><button type="button" id="saveReaderPrompt" class="button primary">保存研究者身份</button><span id="readerPromptStatus" role="status"></span></div>
+        </section>
+        <section id="journalMetricsSettings" class="settings-section">
+          <h3>期刊指标</h3>
+          <label><input type="checkbox" id="journalMetricsEnabled" checked> <span>显示影响因子、JCR 分区和引用数</span></label>
+          <p>在检索大纲、文献总库和文献雷达中显示最新年度指标。多学科期刊显示最高分区，悬停查看各学科排名。</p>
+          <p>按需从 ShowJCR 和 NLM 下载公开期刊表，使用时通常每 24 小时检查一次更新。刊名在本机匹配，关闭后停止显示和自动更新。</p>
+          <button id="updateJournalMetrics" type="button" class="button secondary" disabled>立即更新期刊数据</button>
+          <p id="journalMetricsStatus" class="status show" role="status" data-i18n-ignore></p>
+          <p>总库选择 DOAJ 信息列时按需下载公开目录，每周检查更新。</p>
+          <label><input type="checkbox" id="brevessCitationsSearch" checked> <span>在检索大纲联网补查引用数</span></label>
+          <label><input type="checkbox" id="brevessCitationsLibrary"> <span>在文献总库和文献雷达联网补查引用数</span></label>
+          <p>按需向 Europe PMC 提交 PMID、PMCID 或 DOI，缓存 24 小时。按引用数排序或筛选时会查询全部候选文章。关闭后仅使用已有数据。</p>
+        </section>
         <section id="literatureUrlSettings" class="settings-section" aria-labelledby="literatureUrlHeading">
           <div class="section-heading"><div><h3 id="literatureUrlHeading">文献网页白名单</h3><p>内置规则识别出版社与预印本的论文网址。未识别网页在点击侧栏时会询问是否开启；插件图标中的“开始研读”可直接开启。</p></div></div>
           <label class="field"><span>自定义网址，每行一条</span>
@@ -551,10 +525,6 @@
           <p id="ttsStatus" class="status" role="status" aria-live="polite"></p>
         </section>
       </div>
-      <div class="settings-actions reading-settings-actions">
-        <button id="saveReadingSettings" class="button primary" type="button"><i class="ph ph-floppy-disk" aria-hidden="true"></i>保存阅读工具设置</button>
-      </div>
-      <div id="readingSettingsStatus" class="status" role="status" aria-live="polite"></div>
     </section>
 
     <section id="providerSettings" class="settings-panel" data-settings-page="models"
@@ -578,10 +548,10 @@
         <label>每站每日请求上限 <input id="outboundSite" type="number" min="0" max="1000000"></label>
         <label>每日请求体字节与声明输出 token 合计上限 <input id="outboundVolume" type="number" min="0" max="1000000000"></label>
         <p>上限填 0 可关闭对应限制。按 UTC 日期累计，重试也占用额度。实际金额以供应商账单为准。</p>
-        <button type="button" id="saveOutboundPolicy">保存外发策略</button> <span id="outboundStatus" role="status"></span>
+        <button type="button" class="button primary" id="saveOutboundPolicy">保存外发策略</button> <span id="outboundStatus" role="status"></span>
       </section>
       <fieldset id="apiProfilesSettings" class="settings-section r20-risk-gated" disabled>
-        <div class="section-heading"><div><h3>内部模型 · 任务调用</h3><p>选择供应商并填写 API Key 即可接入，自动使用默认模型。具体模型与功能选项在下方表格设置。</p></div></div>
+        <div class="section-heading"><div><h3>内部模型 · 任务调用</h3><p>选择供应商并填写 API Key 即可接入，自动使用默认模型。可在此设置连接的默认模型。</p></div></div>
         <ol hidden class="provider-setup-steps" aria-label="接入配置流程">
           <li><strong>1 · 保存配置</strong><span id="providerConfigurationStep">待配置</span></li>
           <li><strong>2 · 读取目录</strong><span id="providerDirectoryStep">可手填模型 ID</span></li>
@@ -660,17 +630,29 @@
                       </div>
           </div>
         </div>
-        <div class="form-grid" id="readerPromptSettings">
-          <div id="readerIdentityFields"></div>
-          <div class="settings-actions"><button type="button" id="saveReaderPrompt" class="button primary">保存研究者身份</button><span id="readerPromptStatus" role="status"></span></div>
-        </div>
         <div class="privacy-section connection-consent">
           <h4>正文发送许可</h4>
           <label class="consent-box"><input id="consentGranted" type="checkbox"><span>我知道启用 LLM 模式后，插件会根据任务路由，把论文正文、图注或图片发送到我选择的第三方模型服务；API Key 仍只保存在本机扩展存储中。</span></label>
           <ul><li>API Key 不放入论文页面、浏览器同步存储或普通语料导出；含凭据的迁移导出会先弹窗确认。</li><li>“测试连接”会发送插件内置的合成文本、微型 PNG 和 JSON Schema；绝不发送当前论文内容。</li><li>自定义接口只在你点击保存或测试时申请对应域名权限。</li></ul>
         </div>
+        <details class="settings-disclosure"><summary>连接默认模型</summary>                <div class="field model-discovery-field">
+                  <span>当前连接的默认模型</span>
+                  <div class="model-discovery-row">
+                    <input id="model" type="text" list="modelSuggestions" autocomplete="off" placeholder="选择或输入模型 ID">
+                    <select id="modelSuggestionsSelect" aria-label="选择联网获取的模型"
+                      title="选择联网获取的模型">
+                      <option value="">在线模型</option>
+                    </select>
+                    <button id="refreshModels" class="button quiet compact-button" type="button"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span id="modelDiscoveryActionLabel">联网获取</span></button>
+                  </div>
+                  <datalist id="modelSuggestions"></datalist>
+                  <input id="modelDirectorySearch" type="search" autocomplete="off" aria-label="筛选模型候选" placeholder="搜索目录或内置候选（不修改模型 ID）">
+                  <small id="modelInputHint">可直接填写服务商提供的完整模型 ID，包括未出现在候选列表中的新模型。保存和调用均以左侧输入框为准。</small>
+                  <small id="modelDiscoveryStatus" role="status" aria-live="polite">选择 Provider 后会读取目录；内置候选、目录模型与手填 ID 分别标注，目录不代表能力验证。</small>
+                </div>
+</details>
         <div id="providerConnectionActions" class="settings-actions provider-connection-actions">
-          <button id="saveSettings" class="button primary" type="button"><i class="ph ph-floppy-disk" aria-hidden="true"></i>保存连接</button>
+          <button id="saveSettings" class="button primary" type="button" data-action-icon="none"><i class="ph ph-floppy-disk" aria-hidden="true"></i>保存连接</button>
           <button id="testProvider" class="button secondary" type="button"><i class="ph ph-test-tube" aria-hidden="true"></i>测试连接</button>
           <label id="reasoningStructuredProbeField" class="check-field compact" hidden>
             <input id="testReasoningStructured" type="checkbox">
@@ -695,34 +677,17 @@
       </fieldset>
       <div id="taskRoutingSettings" class="settings-section task-routing-section">
         <div class="section-heading"><div><h3>按功能指定模型</h3><p>各功能默认沿用默认连接与模型；可分别选择具体模型，设置思考、推理强度、联网和 Token 规则。</p></div></div>
-        <div class="form-grid two-columns">
-          <label class="field"><span>默认连接</span><select id="globalProfileId"></select></label>
+        <div class="route-default">
+          <label for="globalProfileId"><strong>全局默认连接</strong><small id="routeDefaultHint">文献雷达使用全局默认连接。</small></label>
+          <select id="globalProfileId" aria-describedby="routeDefaultHint"></select>
         </div>
-        <p class="support-message">以下是未保存的编辑预览；点击保存后生效。全局默认仅用于明确选择继承全局的任务。原文与导航翻译默认使用浏览器本地翻译，专用配置失效时不会转用其他模型。</p>
-        <details class="settings-disclosure"><summary>默认模型与在线模型目录</summary><p id="connectionModelOwner" class="support-message"></p>                <div class="field model-discovery-field">
-                  <span>当前连接的默认模型</span>
-                  <div class="model-discovery-row">
-                    <input id="model" type="text" list="modelSuggestions" autocomplete="off" placeholder="选择或输入模型 ID">
-                    <select id="modelSuggestionsSelect" aria-label="选择联网获取的模型"
-                      title="选择联网获取的模型">
-                      <option value="">在线模型</option>
-                    </select>
-                    <button id="refreshModels" class="button quiet compact-button" type="button"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span id="modelDiscoveryActionLabel">联网获取</span></button>
-                  </div>
-                  <datalist id="modelSuggestions"></datalist>
-                  <input id="modelDirectorySearch" type="search" autocomplete="off" aria-label="筛选模型候选" placeholder="搜索目录或内置候选（不修改模型 ID）">
-                  <small id="modelInputHint">可直接填写服务商提供的完整模型 ID，包括未出现在候选列表中的新模型。保存和调用均以左侧输入框为准。</small>
-                  <small id="modelDiscoveryStatus" role="status" aria-live="polite">选择 Provider 后会读取目录；内置候选、目录模型与手填 ID 分别标注，目录不代表能力验证。</small>
-                </div>
-</details>
+
         <div id="taskPolicyModules"></div>
-        <div class="settings-actions"><button id="saveTaskRouting" class="button primary" type="button">保存功能设置</button></div>
-        <p id="taskRoutingStatus" role="status" aria-live="polite"></p>
-        <div hidden aria-hidden="true">
-          <table id="llmTaskPolicyTable"><tbody id="llmTaskPolicyTableBody"></tbody></table>
-          <details id="advancedTaskRouting"><table><tbody id="llmAdvancedTaskPolicyTableBody"></tbody></table></details>
-        </div>
-        <p class="support-message">解图支持已配置的生成模型：多模态模型读取原图，纯文本模型使用正文与图注。</p>
+        <footer id="taskRoutingActions" class="focus-routing-footer">
+          <span id="taskRoutingStatus" role="status" aria-live="polite"></span>
+          <button id="discardTaskRouting" class="button quiet" type="button" data-action-icon="none">取消</button>
+          <button id="saveTaskRouting" class="button primary" type="button" data-action-icon="none">保存分配</button>
+        </footer>
       </div>
       <details id="modelBehaviorAdvanced" class="settings-section settings-disclosure model-behavior-settings">
         <summary>高级：正文分析方式</summary>
@@ -857,6 +822,12 @@
           </div>
         </div>
         <div id="selectionLlmActionList" class="named-prompt-list"></div>
+      </div>
+      <div id="figureExtractionSettings" class="settings-section">
+        <p>选择下一次解图要提取的内容。每组可新增 6 个字段。已保存的结果和手写笔记保持原样。</p>
+        <div id="figureExtractionFields"></div>
+        <p>本图问题、核心结论和图像观察用于证据核验，取消勾选后仍在后台生成。自定义字段及要求会随解图请求发给所选模型。没有依据或模型漏填的自定义项会标为“未提取到”。</p>
+        <button id="restoreFigureExtraction" type="button" class="button quiet compact-button">恢复默认字段</button>
       </div>
       <div id="panelFollowupSettings" class="settings-section panel-followup-settings">
         <div class="section-heading">
@@ -1072,7 +1043,7 @@
         <section class="settings-section local-data-section migration-section" aria-labelledby="migrationHeading">
           <div class="section-heading local-data-heading">
             <div>
-              <h3 id="migrationHeading">旧版配置与标注迁移</h3><p><a href="data-transfer.html">浏览器数据备份与恢复 →</a></p>
+              <h3 id="migrationHeading">旧版配置与标注迁移</h3>
               <p>导出模型配置、API Key、自定义请求头、阅读场景、分类提示词/正则、手动标注与反馈语料；此文件不含全部工作台、附件及本地目录；完整保留历史数据请同时备份这些资料。</p>
             </div>
             <span class="credential-state">完整配置</span>
@@ -1156,8 +1127,10 @@
         </section>
     </section>
   <section id="readingPreferences" class="settings-panel" data-settings-page="reading-preferences" aria-labelledby="readingPreferencesHeading" hidden>
+  <details id="websiteReadingModules" class="focus-disclosure">
+    <summary>网站阅读模块</summary>
   <div class="wfg-preferences-head">
-    <div><p class="section-kicker">READING PREFERENCES</p><h2 id="readingPreferencesHeading">把网页调成习惯的样子</h2><p class="wfg-preferences-intro">在支持的页面自动应用。修改排版与大纲，保留原文和原来的阅读工具。</p></div>
+    <div><p class="section-kicker">READING PREFERENCES</p><h2 id="readingPreferencesHeading">网站阅读模块</h2><p class="wfg-preferences-intro">在支持的页面自动应用。修改排版与大纲，保留原文和原来的阅读工具。</p></div>
     <button type="button" class="btn btn-secondary" data-reading-import><i class="ph ph-download-simple" aria-hidden="true"></i> 导入模块</button>
     <input type="file" accept=".json,application/json" data-reading-file hidden>
   </div>
@@ -1165,7 +1138,14 @@
   <p class="wfg-preferences-status" data-reading-status role="status"></p>
   <div data-reading-list class="wfg-preferences-list"></div>
   <div class="wfg-preferences-footer"><p>内置模块也可以编辑或删除。删除后不会自动恢复，批注、笔记和归档会保留。</p><button type="button" class="btn btn-secondary" data-reading-restore>添加内置模块副本</button></div>
-  <details class="wfg-preferences-legacy"><summary>此前保存的滤镜 <span data-reading-legacy-count></span></summary><p>保留原来的匹配范围。可加载、停用、导出或删除。</p><div data-reading-legacy-list></div></details>
+  </details>
+  <details id="publisherPageSettings" class="focus-disclosure">
+    <summary>单篇论文适配</summary>
+    <p>在论文问答中通过 @@@大纲 或 @@@解图 保存的网页规则。</p>
+    <p data-page-rules-status role="status"></p>
+    <ul data-page-rules-list class="focus-paper-rules"></ul>
+  </details>
+  <details id="legacyPageFilters" class="wfg-preferences-legacy focus-disclosure"><summary>此前保存的滤镜 <span data-reading-legacy-count></span></summary><p>保留原来的匹配范围。可加载、停用、导出或删除。</p><div data-reading-legacy-list></div></details>
   <dialog class="wfg-preferences-editor" aria-labelledby="readingEditorHeading">
     <form method="dialog"><header><h2 id="readingEditorHeading">编辑阅读模块</h2><button type="button" data-reading-close aria-label="关闭编辑器"><i class="ph ph-x" aria-hidden="true"></i></button></header>
       <label>名称<input data-reading-name maxlength="120" required></label><label>说明<input data-reading-description maxlength="600"></label>
@@ -1341,6 +1321,8 @@
     <script src="core/outbound-policy.js"></script><script src="core/outbound-settings.js"></script>
     <script src="core/r20-privacy-gate.js"></script>
   <script src="core/provider-brand-icons.js"></script>
+  <script src="settings-page-rules.js"></script>
+  <script src="core/citation-counts.js"></script><script src="core/citation-counts-ui.js"></script><script src="core/journal-metrics-ui.js"></script>
   <script src="settings-focus.js"></script>
   <script src="options.js"></script>
     <script src="core/agent-settings-client.js"></script>

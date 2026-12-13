@@ -67,4 +67,10 @@ test('offline save improves a partial snapshot without replacing a better copy',
   assert.equal(replace(html(previous), { ...improved, embeddedImages: 3 }), true);
   assert.equal(replace(html(previous), { ...improved, missingResources: [{ ...missing, url: 'another' }] }), false);
   assert.equal(replace(html(previous), { ...improved, documentHash: 'changed' }), false);
+  const owned = { ...previous, workspaceId: 'workspace:' + 'a'.repeat(64), workspaceGeneration: 1 };
+  const revised = { ...owned, documentHash: 'new-revision' };
+  assert.equal(replace(html(owned), revised), true);
+  assert.equal(replace(html(owned), { ...revised, embeddedImages: 2 }), false);
+  assert.equal(replace(html(owned), { ...revised, workspaceGeneration: 2 }), false);
+  assert.equal(replace(html(owned), { ...revised, workspaceId: 'workspace:' + 'b'.repeat(64) }), false);
 });

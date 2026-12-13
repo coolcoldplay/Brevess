@@ -44,15 +44,52 @@
     if (value !== undefined) node.textContent = value; return node;
   };
   const notice = message => text('notice', message);
+  function paperLinks(paper, source) {
+    const links = element('div', 'links');
+    const records = [{...paper,source}, ...(paper.sourceRecords || [])];
+    const seen = new Set();
+    function append(href, label, kind) {
+      if (!href || seen.has(href)) return;
+      seen.add(href);
+      const link = element('a', kind, label+' ↗');
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      if (kind) link.setAttribute('translate','no');
+      links.append(link);
+    }
+    const pmid = records.map(R.radarPmid).find(Boolean);
+    if (pmid) append(R.radarPaperUrl('pubmed',{id:pmid}), 'PMID '+pmid, 'paper-pmid');
+    const item = records.find(r => R.radarDoi(r.doi));
+    if (item) {
+      const doi = String(item.doi).trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\/|^doi:\s*/iu,'');
+      append('https://doi.org/'+doi.split('/').map(encodeURIComponent).join('/'), 'DOI '+doi, 'paper-doi');
+    }
+    for (const record of records) {
+      if (record.source === 'crossref' && item && R.radarDoi(record.doi) === R.radarDoi(item.doi)) continue;
+      append(R.radarPaperUrl(record.source,record), R.RADAR_SOURCES[record.source].name+(record.version?' v'+record.version:''));
+    }
+    for (const related of records.flatMap(r=>r.relatedPublications || [])) {
+      append(R.radarPaperUrl(related.source,related),related.relation==='Preprint of'?'关联正式版':related.relation);
+    }
+    return links;
+  }
   const current = () => state?.radars.find(r => r.id === selected);
+  let feedGeneration = 0;
+  const journals = window.BrevessJournalMetrics?.createFilters({
+    sort:$('paper-sort'), anchor:document.querySelector('.enrichment-controls'),
+    change(){ limit = 40; if (state) void safe(() => refresh(true)); }
+  });
+  $('paper-sort').addEventListener('change', () => { limit = 40; });
   async function refresh(force = false) {
     state = await store.read();
     if (!state.radars.some(r => r.id === selected)) selected = state.radars[0]?.id || null;
     const fingerprint = JSON.stringify([state, selected, revisionNumber, filter, limit, $('unread-only').checked, state.active?.expiresAt > Date.now()]);
     if (!force && fingerprint === lastRender) return;
-    lastRender = fingerprint; render();
+    lastRender = fingerprint; await render();
   }
-  function render() {
+  async function render() {
+    const ticket = ++feedGeneration;
     $('check-all').disabled=!!batch||!!(state.active?.expiresAt>Date.now())||!state.radars.length;
     $('cancel-check-all').hidden=!batch;
     text('radar-count', String(state.radars.length).padStart(2, '0'));
@@ -107,16 +144,34 @@
     selector.value = revision.number;
     text('count-new', revision.articles.filter(p => !p.isBaseline).length); text('count-baseline', revision.articles.filter(p => p.isBaseline).length); text('count-all', revision.articles.length);
     for (const button of document.querySelectorAll('[data-filter]')) button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
-    const articles = revision.articles.filter(p => (filter === 'all' || (filter === 'baseline') === p.isBaseline) && (!$('unread-only').checked || !p.read))
+    const candidates = revision.articles.filter(p => (filter === 'all' || (filter === 'baseline') === p.isBaseline) && (!$('unread-only').checked || !p.read))
       .sort(enrichment.compare);
-    text('feed-description', `${articles.length} 篇 · ${enrichment.isRelevanceSort() ? '相关性从高到低 · 并列按时间' : '时间由新到旧'}${revision !== latest ? ' · 历史检索版本' : ''}`);
+    const articles = journals?.active() ? await journals.apply(candidates,
+      paper => ({...paper,source:paper.source||radar.source,preprint:R.isRadarPreprint(paper,paper.source||radar.source)})) : candidates;
+    if (ticket !== feedGeneration) return;
+    const order = journals?.ordered ? $('paper-sort').selectedOptions[0].textContent :
+      enrichment.isRelevanceSort() ? '相关性从高到低 · 并列按时间' : '时间由新到旧';
+    text('feed-description', `${articles.length} 篇 · ${order}${revision !== latest ? ' · 历史检索版本' : ''}`);
     const feed = $('paper-list'); feed.replaceChildren(); let previousDay;
-    if (!articles.length) feed.append(element('p', 'feed-empty', !revision.baselineAt ? '首次检查后，基线文献将出现在这里。' : !revision.articles.length ? T('当前窗口无匹配。可补充更早的历史基线，或编辑检索式与回溯范围。') : filter === 'new' ? '尚无新增文献。首次结果可在“基线”中查看。' : '当前筛选下没有文献。'));
+    if (!articles.length) feed.append(element('p', 'feed-empty', !revision.baselineAt ? '首次检查后，基线文献将出现在这里。' : !revision.articles.length ? T('当前窗口无匹配。可补充更早的历史基线，或编辑检索式与回溯范围。') : candidates.length ? T('当前筛选下没有文献。') : filter === 'new' ? '尚无新增文献。首次结果可在“基线”中查看。' : '当前筛选下没有文献。'));
     for (const paper of articles.slice(0, limit)) {
       const day = paper.createdDay || R.radarDay(paper.firstSeenAt);
-      if (!enrichment.isRelevanceSort() && day !== previousDay) { feed.append(element('div', 'date-divider', `${day} / ${paper.createdDay ? R.RADAR_SOURCES[(paper.source||radar.source)].date : T('首次发现')}`)); previousDay = day; }
+      if (!journals?.ordered && !enrichment.isRelevanceSort() && day !== previousDay) { feed.append(element('div', 'date-divider', `${day} / ${paper.createdDay ? R.RADAR_SOURCES[(paper.source||radar.source)].date : T('首次发现')}`)); previousDay = day; }
       const article = element('article', 'paper');
-      const label = element('div', 'paper-label'); label.append(element('span', 'badge' + (!paper.isBaseline && !paper.read ? ' badge-new' : ''), paper.isBaseline ? '基线' : paper.read ? '新增 · 已读' : '新增 · 未读'), element('span', '', (paper.source||radar.source)==='pubmed'?`PMID ${paper.id}`:R.RADAR_SOURCES[(paper.source||radar.source)].name));
+      const source = paper.source || radar.source;
+      const label = element('div', 'paper-label');
+      label.append(element('span', 'badge' + (!paper.isBaseline && !paper.read ? ' badge-new' : ''), paper.isBaseline ? '基线' : paper.read ? '新增 · 已读' : '新增 · 未读'));
+      if (paper.publicationDate) {
+        const date = element('span', 'paper-date', paper.publicationDate);
+        date.title = '来源提供的发表日期';
+        date.setAttribute('translate','no');
+        label.append(date);
+      }
+      const metrics = element('span','paper-metrics');
+      if (!R.isRadarPreprint(paper,source)) window.BrevessJournalMetrics?.attach(metrics, paper);
+      window.BrevessCitations?.attach(metrics, {...paper,source});
+      label.append(metrics);
+      if (source !== 'pubmed') label.append(element('span','',R.RADAR_SOURCES[source].name));
       const title = element('h3'), link = element('a', '', paper.title || '未提供标题');
       if (paper.title) title.setAttribute('translate', 'no');
       link.href = R.radarPaperUrl((paper.source||radar.source),paper); link.target = '_blank'; link.rel = 'noopener noreferrer'; title.append(link);
@@ -124,18 +179,24 @@
       const heading = element('div', 'paper-heading'), publication = element('div', 'paper-publication');
       publication.setAttribute('translate', 'no');
       if (paper.journal) publication.append(element('strong', '', paper.journal));
-      if (paper.publicationDate) { const date = element('span', '', paper.publicationDate); date.title = '来源提供的发表日期'; publication.append(date); }
       heading.append(label, publication); article.append(heading, title);
       if (paper.authors?.length) article.append(element('p', '', paper.authors.slice(0, 5).join(', ') + (paper.authors.length > 5 ? ' et al.' : '')));
-      const footer = element('div', 'paper-footer'), links = element('div', 'links'), open = element('a', '', R.RADAR_SOURCES[(paper.source||radar.source)].name+' ↗');
-      open.href = link.href; open.target = '_blank'; open.rel = 'noopener noreferrer'; links.append(open);
-      for(const related of new Map([paper,...(paper.sourceRecords||[])].flatMap(r=>r.relatedPublications||[]).map(r=>[r.source+':'+r.id,r])).values()){const href=R.radarPaperUrl(related.source,related);if(!href)continue;const a=element('a','',related.relation==='Preprint of'?'关联正式版 ↗':related.relation+' ↗');a.href=href;a.target='_blank';a.rel='noopener noreferrer';links.append(a);}
-      for(const record of paper.sourceRecords||[]){if(record.source===(paper.source||radar.source)&&record.id===paper.id)continue;const href=R.radarPaperUrl(record.source,record);if(!href)continue;const more=element('a','',R.RADAR_SOURCES[record.source].name+(record.version?' v'+record.version:'')+' ↗');more.href=href;more.target='_blank';more.rel='noopener noreferrer';links.append(more);}
+      const footer = element('div', 'paper-footer'), links = paperLinks(paper,source);
       if(paper.sourceRecords?.length>1)label.append(element('span','badge','已合并 '+paper.sourceRecords.length+' 条来源记录（DOI/PMID）'));
-      if (paper.doi) { const doi = element('a', '', 'DOI ↗'); doi.href = 'https://doi.org/' + encodeURIComponent(paper.doi); doi.target = '_blank'; doi.rel = 'noopener noreferrer'; links.append(doi); }
-      const read = element('button', '', paper.read ? '标为未读' : '标为已读'); read.type = 'button';
-      read.addEventListener('click', () => safe(async () => { await store.markRead(radar.id, revision.number, [paper.id], !paper.read); await refresh(true); }));
-      const add=element('button','','加入课题待读');add.type='button';links.append(add);
+      const actions = element('div','paper-actions');
+      const dismiss = element('button','paper-dismiss',T('已读删除'));
+      dismiss.type = 'button';
+      dismiss.title = T('从当前雷达版本移除，不影响已加入的课题待读或文献总库');
+      dismiss.addEventListener('click', () => safe(async () => {
+        dismiss.disabled = true;
+        try {
+          await store.dismissPaper(radar.id,revision.number,paper.id);
+          await refresh(true);
+          notice(T('已从当前雷达版本删除。'));
+        } finally { dismiss.disabled = false; }
+      }));
+      const add=element('button','paper-queue',T('加入课题待读'));add.type='button';
+      actions.append(add,dismiss);
       add.addEventListener('click',()=>safe(async()=>{
         const queue=window.parent!==window && window.parent.BrevessProjectReadingQueue;
         add.disabled=true;
@@ -156,12 +217,12 @@
           const saved=await queue.add(radar.id,revision.number,paper.id,enrichment.scoreFor(paper)?.score);
           if(!saved)return;
           notice('已加入「'+saved.name+'」的课题待读');
-          let view=links.querySelector('[data-open-queued-paper]');
-          if(!view){view=element('button','','在文献总库查看');view.type='button';view.dataset.openQueuedPaper='';links.append(view);}
+          let view=actions.querySelector('[data-open-queued-paper]');
+          if(!view){view=element('button','','在文献总库查看');view.type='button';view.dataset.openQueuedPaper='';actions.prepend(view);}
           view.onclick=()=>safe(()=>queue.show(saved));
         } finally{add.disabled=false;}
       }));
-      footer.append(links, read); article.append(footer); enrichment.decorate(article, paper); feed.append(article);
+      footer.append(links, actions); article.append(footer); enrichment.decorate(article, paper); feed.append(article);
     }
     $('load-more').hidden = articles.length <= limit;
   }
@@ -337,7 +398,7 @@
   window.addEventListener('focus', () => { void tick(); });
   enrichment = window.BrevessRadarUI.create({store, adapter, service, refresh, notice});
   void globalThis.SciLLM?.bootstrapInterfaceLanguage?.();
-  globalThis.SciLLM?.onInterfaceLanguageChange?.(() => { if (state) render(); });
+  globalThis.SciLLM?.onInterfaceLanguageChange?.(() => { if (state) void safe(render); });
   void safe(async () => { await refresh(true); await tick(); });
   setInterval(() => safe(() => refresh()), 2000);
   setInterval(tick, 60000);

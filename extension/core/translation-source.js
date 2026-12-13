@@ -6,8 +6,74 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
   'use strict';
   const OMIT = 'script,style,template,noscript,input,textarea,select,button,iframe,object,embed,' +
-    'annotation,annotation-xml,[data-sci-plugin-ui],[data-sci-translation],[data-pdf-page-furniture],' +
+    'annotation,annotation-xml,[data-sci-plugin-ui],[data-sci-translation],.bv-offline-translation,.es-inline-ifqb,[data-pdf-page-furniture],' +
     '.immersive-translate-target-wrapper,[data-immersive-translate-translation-element-mark="1"]';
+
+  const blockChild = 'p,h1,h2,h3,h4,h5,h6,div,section,article,aside,header,footer,nav,main,' +
+    'ul,ol,dl,table,figure,fieldset,details,blockquote,pre';
+  const structuredParent = 'ol,ul,dl,table,thead,tbody,tfoot,tr,colgroup,figure,fieldset,details,picture';
+  const layoutTracks = /^(?:(?:inline-)?(?:flex|grid|table)|table-(?:row|row-group|header-group|footer-group)|contents)$/;
+  const bibliography = '[role="doc-bibliography"],#references,#References,.references,.ref-list,[id^="ref-list"],.c-article-references';
+  const referenceTools = '.c-article-references__links,:is(' + bibliography +
+    ') :is(.reflinks,.ref-links,.reference__links,.ref-list__links,.ref-actions)';
+  const referenceService = /^(?:article|view article|CAS|PubMed(?: Central)?|PMC|Google Scholar|Crossref(?: Full Text)?|DOI|Web of Science|Scopus|Full Text)$/i;
+  function isReferenceLookupRow(element) {
+    if (element.closest(referenceTools)) return true;
+    if (!element.closest(bibliography)) return false;
+    if (element.matches('a[href]')) return referenceService.test(element.textContent.trim());
+    if (!element.firstElementChild) return false;
+    const links = Array.from(element.querySelectorAll('a[href]'));
+    if (!links.length || !links.every(link => referenceService.test(link.textContent.trim()))) return false;
+    const words = text => text.replace(/[\s|·•,;()[\]]+/gu, '').toLowerCase();
+    return words(element.textContent) === words(links.map(link => link.textContent).join(''));
+  }
+  function translationSlot(source) {
+    const view = source.ownerDocument?.defaultView;
+    const style = node => view?.getComputedStyle?.(node);
+    // Keep the publisher's flex/grid items, native markers and semantic children in place.
+    // A flex heading or button often already has a text span next to a decorative icon.
+    let lane = source;
+    while (lane) {
+      const css = style(lane);
+      const clipped = Number.parseInt(css?.webkitLineClamp, 10) > 0 ||
+        (css?.textOverflow === 'ellipsis' && css.whiteSpace === 'nowrap' && css.overflowX !== 'visible');
+      if (clipped) break;
+      if (!layoutTracks.test(css?.display)) {
+        let before = null;
+        // For "intro <ol>…</ol>", keep the translation next to the intro.
+        for (let child = lane.lastChild; child; child = child.previousSibling) {
+          if (child.nodeType === 1 && child.matches(blockChild)) before = child;
+          else if (child.nodeType === 3 ? child.nodeValue.trim() : child.nodeType === 1 && !child.matches(OMIT)) {
+            return { parent: lane, before };
+          }
+        }
+        // Some publisher snippet anchors contain only block children; follow the visible snippet.
+        return { parent: lane, before: null };
+      }
+      const prose = Array.from(lane.childNodes).filter(child =>
+        (child.nodeType === 3 || (child.nodeType === 1 &&
+          !child.matches(OMIT + ',' + blockChild + ',[aria-hidden="true"],[hidden],svg,math'))) &&
+        /\p{L}/u.test(child.textContent));
+      lane = prose.length === 1 && prose[0].nodeType === 1 ? prose[0] : null;
+    }
+    // An anonymous flex item or clipped label has no independent text container.
+    // Put its translation in normal flow after the group without creating another track.
+    let group = source;
+    while (group.parentElement && !group.parentElement.matches('html,body') &&
+      (group.parentElement.matches(structuredParent) || layoutTracks.test(style(group.parentElement)?.display))) {
+      group = group.parentElement;
+    }
+    if (group.parentElement?.matches('body') && layoutTracks.test(style(group.parentElement)?.display)) {
+      // A toolbar can itself be a direct child of a page-wide grid. Use an existing
+      // content region so a translation cannot shift the article into the sidebar track.
+      const region = Array.from(group.parentElement.children).find(child => child !== group &&
+        child.matches('main,article,section,[role="main"]') && !layoutTracks.test(style(child)?.display));
+      if (region) return {parent: region, atStart: true};
+      return {parent: source, before: null};
+    }
+    return group.parentElement && !group.matches('html,body')
+      ? { parent: group.parentElement, after: group } : { parent: source, before: null };
+  }
 
   const scriptCharacters = {
     sup: ['0123456789+-−=()in', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁱⁿ'],
@@ -821,7 +887,7 @@
     }
     return ranges;
   }
-  return { extractSource, paragraphAtPoint, indexHoverSentences, paintScientific, sourceNotation, sourceAppearance, addColor,
+  return { extractSource, translationSlot, referenceTools, isReferenceLookupRow, paragraphAtPoint, indexHoverSentences, paintScientific, sourceNotation, sourceAppearance, addColor,
     includeUnicodeScripts, scriptNotation, readSourceText, readRangeText, citationPeriods, sentenceRanges, alignSentences,
     hoverSentenceMatches, sourceRanges };
 });

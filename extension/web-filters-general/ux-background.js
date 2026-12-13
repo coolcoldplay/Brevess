@@ -26,7 +26,28 @@ function abandonPending(st){st.busy=false;st.turns=st.turns.map(t=>t.status==='p
 function publish(st){if(states.get(st.tabId)!==st)return;void b.runtime.sendMessage({type:'WFG_UX_STATE',state:view(st)}).catch(()=>{});}
 async function snapshot(st){if((await b.tabs.get(st.tabId)).url!==st.url)throw Error('PAGE_CHANGED');await ensure(await b.tabs.get(st.tabId));const o=await broker.overview(st.tabId);if(!o.frames.some(f=>f.frameId===0&&f.ok))throw Error('PAGE_UNAVAILABLE');return o;}
 async function bind(st){const o=await snapshot(st);st.binding=o.frames.filter(f=>f.ok).map(f=>({frameId:f.frameId,session:f.data.session,version:f.data.version}));return Object.fromEntries(st.binding.map(f=>[f.frameId,f.session]));}
-async function guard(st){const o=await snapshot(st);if(st.binding)for(const old of st.binding){const now=o.frames.find(f=>f.frameId===old.frameId&&f.ok);if(!now||now.data.session!==old.session||now.data.version!==old.version)throw Error('PREVIEW_DOCUMENT_CHANGED');}return o;}
+async function guard(st,{layout=false,outlineReplay=false}={}){
+ const current=await snapshot(st),operations=st.plan?.operations||[],proof=st.sampleEvidence;
+ if(layout&&proof?.groups?.length===operations.length&&operations.length&&operations.every(op=>
+    ['style','hide'].includes(op.type)&&op.target.frame==='top'&&!op.target.roots.length)){
+  const top=current.frames.find(f=>f.frameId===0&&f.ok),bound=st.binding?.find(f=>f.frameId===0);
+  if(!bound||!top||top.data.session!==bound.session||proof.session!==bound.session)throw Error('PREVIEW_DOCUMENT_CHANGED');
+  if(top.data.version!==bound.version){
+   // Ads and lazy media can change the document version while the article and exact target nodes survive.
+   const previous=proof.groups.map(({target,ids})=>({target,ids}));
+   const targets=await broker.rpc(st.tabId,0,'TOOL',{tool:'planTargets',args:{session:proof.session,targets:operations.map(op=>op.target),previous}});
+   if(targets?.groups?.length!==previous.length)throw Error('SOURCE_TARGET_CHANGED');
+   const module=await broker.rpc(st.tabId,0,'READING_VALIDATE_PLAN',{plan:st.plan,reusable:false});
+   if(!module?.rules?.roots?.length)throw Error('PREVIEW_DOCUMENT_CHANGED');
+  }
+  return current;
+ }
+ for(const old of st.binding||[]){
+  const now=current.frames.find(f=>f.frameId===old.frameId&&f.ok);
+  if(!now||now.data.session!==old.session||(!outlineReplay&&now.data.version!==old.version))throw Error('PREVIEW_DOCUMENT_CHANGED');
+ }
+ return current;
+}
 async function rebaseSelectedAfterOwnEdit(st){
  const key=t=>JSON.stringify([t?.frame,t?.roots,t?.selector]);
  const colorRefresh=!!st.plan?.operations.length&&st.plan.operations.every(op=>op.type==='replaceColor'&&st.planTargets?.some(proof=>st.binding?.some(frame=>frame.frameId===proof.frameId&&frame.session===proof.session)&&proof.groups?.some(group=>key(group.target)===key(op.target)&&Array.isArray(group.ids)&&group.ids.length>0)));
@@ -118,7 +139,7 @@ async function toggleAutomaticFilter(st){
 async function prepareFilterSave(st, scopeUrl, similar=false){
  if(st.busy)throw Error('QUESTION_RUNNING');
  if(!st.plan||!st.preview)throw Error('PREVIEW_FIRST');
- await guard(st);
+ await guard(st,{layout:true});
  if(!st.feedback?.length||!st.feedback.every(r=>r.verified))throw Error('PREVIEW_NOT_VERIFIED');
  const baseUrl=new URL(st.url), selectedUrl=new URL(scopeUrl || baseUrl.origin+baseUrl.pathname);
  if(selectedUrl.pathname!==baseUrl.pathname)throw Error('GENERALIZE_TWO_PAGES_REQUIRED');
@@ -127,11 +148,13 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
  if(g.BrevessReadingModulesController){
   const M=g.WFGReadingModules,repository=g.BrevessReadingModulesController.repo,store=await repository.read();
   const module=await broker.rpc(st.tabId,0,'READING_VALIDATE_PLAN',{plan:st.plan,reusable:false});
+  const identity=M.pageQuery(st.url);
+  if(!identity&&M.requiresPageIdentity(st.url))throw Error('无法确认当前论文编号，请打开一篇具体的论文后保存。');
   const old=store.entries.find(e=>e.module.id===st.readingModuleId);
-  if(old&&['exact','pubmed-results'].includes(old.module.match.pathMode)&&old.module.match.pathPrefixes.includes(baseUrl.pathname)&&(!(module.rules.operations||[]).some(op=>op.extraction)||(old.module.rules.operations||[]).some(op=>op.extraction))){module.id=old.module.id;module.revision=old.module.revision;}
+  if(old&&Boolean(old.module.match.queryEquals)===Boolean(identity)&&M.matches(old.module,st.url)&&['exact','pubmed-results'].includes(old.module.match.pathMode)&&old.module.match.pathPrefixes.includes(baseUrl.pathname)&&(!(module.rules.operations||[]).some(op=>op.extraction)||(old.module.rules.operations||[]).some(op=>op.extraction))){module.id=old.module.id;module.revision=old.module.revision;}
   const extraction=(module.rules.operations||[]).some(op=>op.type==='outline'&&op.extraction);
   if(extraction&&selectedUrl.pathname!==baseUrl.pathname)throw Error('SAVE_SCOPE_EXTRACTION');
-  module.match.hosts=[baseUrl.hostname];module.match.pathPrefixes=[selectedUrl.pathname];module.match.pathMode=module.rules.operations.some(op=>op.type==='pubmedAbstracts')?'pubmed-results':'exact';const identity=g.WFGReadingModules.pageQuery(st.url);if(identity)module.match.queryEquals=identity;else delete module.match.queryEquals;M.validate(module);
+  module.match.hosts=[baseUrl.hostname];module.match.pathPrefixes=[selectedUrl.pathname];module.match.pathMode=module.rules.operations.some(op=>op.type==='pubmedAbstracts')?'pubmed-results':'exact';if(identity)module.match.queryEquals=identity;else delete module.match.queryEquals;M.validate(module);
   if(similar){
    const prefix=new URL('.',baseUrl).pathname;
    const outlineOnly=module.rules.operations.length>0&&module.rules.operations.every(op=>op.type==='outline'&&op.placement==='sidebar');
@@ -167,7 +190,7 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
   for(const e of store.entries)if(e.plan.id!==plan.id&&e.enabled&&e.autoApply&&await S.matches(e.plan.scope,st.url))pending.competing.push(e.plan.id);
   pending.scopeLabel=pubmed?'PubMed 检索结果页（更换检索式、翻页）':'同站点 '+u.pathname+'（查询参数变化时）';
  }
- await guard(st);
+ await guard(st,{layout:true});
  if(st.epoch!==pending.epoch||st.url!==pending.url||(st.documentKey||'')!==pending.documentKey||JSON.stringify(st.plan)!==pending.planJSON||!st.preview)throw Error('SAVE_CONFIRMATION_EXPIRED');
  if(pending.kind==='recipe'&&pending.value.scope.mode!=='pubmed-results'){pending.value.scope=await S.scope(g.WFGReadingModules.pageQuery(st.url)?st.url:selectedUrl.href,g.WFGReadingModules.pageQuery(st.url)?'exact':'route',selectedUrl.pathname);S.validate(pending.value);}
  pending.scopeLabel=pending.value.match?g.WFGGeneralization.scopeLabel(pending.value):pending.value.scope.mode==='pubmed-results'?pending.scopeLabel:'当前网页路径 '+selectedUrl.pathname+'（查询参数可变，不包含其他路径）';
@@ -177,7 +200,7 @@ async function commitFilterSave(st,token){
  const pending=st.pendingSave;
  if(!pending||!token||token!==pending.token||st.busy||pending.epoch!==st.epoch||pending.url!==st.url||pending.documentKey!==(st.documentKey||'')||pending.planJSON!==JSON.stringify(st.plan))throw Error('SAVE_CONFIRMATION_EXPIRED');
  if(!st.preview)throw Error('PREVIEW_FIRST');
- await guard(st);
+ await guard(st,{layout:true});
  if(!st.feedback?.length||!st.feedback.every(r=>r.verified))throw Error('PREVIEW_NOT_VERIFIED');
  if(st.pendingSave!==pending||pending.epoch!==st.epoch||pending.url!==st.url||pending.documentKey!==(st.documentKey||''))throw Error('SAVE_CONFIRMATION_EXPIRED');
  if(pending.peer){
@@ -392,7 +415,7 @@ if(m.command==='CANCEL'||m.command==='PAGE_CHANGED'){st.outlineFailure=null;st.p
 if(m.command==='PREPARE_SAVE')return prepareFilterSave(st,m.scopeUrl,m.similar===true);
 if(m.command==='CANCEL_SAVE'){st.pendingSave=null;publish(st);return view(st);}
 if(m.command==='SAVE')return commitFilterSave(st,m.confirmationToken);
-if(m.command==='TOGGLE'){st.pendingSave=null;if(st.automaticModuleView)return toggleAutomaticFilter(st);if(!st.plan)throw Error('NO_PREVIEW');if(!st.preview){const current=await snapshot(st);for(const old of st.binding||[]){const frame=current.frames.find(f=>f.frameId===old.frameId&&f.ok);if(!frame||frame.data.session!==old.session)throw Error('PREVIEW_DOCUMENT_CHANGED');if(frame.data.version!==old.version&&!st.plan.operations.every(op=>op.type==='outline'&&op.placement==='sidebar'))throw Error('PREVIEW_DOCUMENT_CHANGED');}}if(st.preview){await broker.allUndo(st.tabId,true);if(st.readingViewSession)await broker.rpc(st.tabId,0,'READING_VIEW',{session:st.readingViewSession,original:true});st.preview=false;}else{st.feedback=await broker.action(st.tabId,st.url,st.plan,await bind(st),'preview');st.preview=true;}await bind(st);st.selectionRebase=true;publish(st);return view(st);}
+if(m.command==='TOGGLE'){st.pendingSave=null;if(st.automaticModuleView)return toggleAutomaticFilter(st);if(!st.plan)throw Error('NO_PREVIEW');if(!st.preview)await guard(st,{layout:true,outlineReplay:st.plan.operations.every(op=>op.type==='outline'&&op.placement==='sidebar')});if(st.preview){await broker.allUndo(st.tabId,true);if(st.readingViewSession)await broker.rpc(st.tabId,0,'READING_VIEW',{session:st.readingViewSession,original:true});st.preview=false;}else{st.feedback=await broker.action(st.tabId,st.url,st.plan,await bind(st),'preview');st.preview=true;}await bind(st);st.selectionRebase=true;publish(st);return view(st);}
 if(m.command==='UNDO'){await guard(st);if(!st.undo.length)throw Error('NOTHING_TO_UNDO');const old=st.undo.pop();if(old)await preview(st,old,false);else{await broker.allUndo(st.tabId);st.plan=null;st.preview=false;await bind(st);st.selectionRebase=true;publish(st);}return view(st);}
 if(m.command==='DIRECT'){if(st.busy)throw Error('QUESTION_RUNNING');const o=await snapshot(st),f=o.frames.find(f=>f.frameId===sender.frameId&&f.ok);if(!f||f.data.session!==m.session)throw Error('SELECTION_STALE');if(st.plan)await guard(st);const plan=S.validate({schemaVersion:2,id:st.plan?.id||crypto.randomUUID(),revision:st.plan?.revision||0,name:st.plan?.name||'我的网页布局',scope:await S.scope(st.url),operations:merge(st.plan,m.operations)});st.notice='拖动已成为临时预览，可继续提要求或撤销。';return preview(st,plan);}
 if(m.command==='DISABLE'&&st.readingModuleId){const repo=g.BrevessReadingModulesController.repo,s=await repo.read();await repo.setEnabled(st.readingModuleId,false,s.generation);await broker.allUndo(st.tabId);st.plan=null;st.saved=false;st.preview=false;st.readingModuleId=null;st.notice='阅读模块已停用。';await g.BrevessReadingModulesController.notify();await bind(st);publish(st);return view(st);}

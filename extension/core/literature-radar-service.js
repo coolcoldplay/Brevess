@@ -68,10 +68,12 @@
           const radar = store.find(state, id), revision = m.radarRevision(radar);
           if (state.active?.owner !== owner || revision.number !== snapshot.revision.number) throw m.radarError('RADAR_STALE', '检索式已变化，本次旧结果未写入。');
           const known = new Set(revision.articles.map(p => p.id)), baseline = !revision.baselineAt;
+          const dismissed = m.radarDismissalFilter(revision);
           let added = 0;
           for (const paper of result.articles) {
             const url=m.radarPaperUrl(radar.source,paper);
             if (!url || typeof paper.title !== 'string') throw m.radarError('RADAR_RESULT_INVALID');
+            if (dismissed(radar.source,paper)) continue;
             if (known.has(paper.id)) { mergeAbstract(revision.articles.find(p=>p.id===paper.id),paper); continue; }
             known.add(paper.id); added++;
             revision.articles.push({ ...paper, url,
@@ -127,10 +129,11 @@
           signal?.throwIfAborted();const radar=store.find(state,id),revision=m.radarRevision(radar);
           if(state.active?.owner!==owner||revision.number!==snapshot.revision.number)throw m.radarError('RADAR_STALE');
           revision.sourceStates||={};let added=0,newCount=0,merged=0;const warnings=[];
+          const dismissed = m.radarDismissalFilter(revision);
           for(const item of results){
             const status=revision.sourceStates[item.source]||={};status.lastAttemptAt=startedAt;
             if(item.error){status.error=item.error;warnings.push(m.RADAR_SOURCES[item.source].name+'：'+item.error.message);continue;}
-            const counts=m.mergeRadarArticles(revision.articles,item.result.articles,{source:item.source,defaultSource:radar.source,baseline:item.baseline,at:startedAt});added+=counts.added;newCount+=counts.newCount;merged+=counts.merged;
+            const counts=m.mergeRadarArticles(revision.articles,item.result.articles,{source:item.source,defaultSource:radar.source,baseline:item.baseline,at:startedAt,dismissed});added+=counts.added;newCount+=counts.newCount;merged+=counts.merged;
             status.windowStart||=item.window.startDay;status.baselineAt||=startedAt;status.lastSuccessAt=startedAt;status.lastWindow=item.window;status.error=null;status.queryTranslation=String(item.result.queryTranslation||item.query).slice(0,16000);
             warnings.push(...(item.result.warnings||[]).map(s=>m.RADAR_SOURCES[item.source].name+'：'+String(s)));
           }
@@ -208,10 +211,11 @@
           signal?.throwIfAborted();controller.signal.throwIfAborted();const radar=store.find(state,id),revision=m.radarRevision(radar);
           if(state.active?.owner!==owner||revision.number!==version||revision.query!==snapshot.query)throw m.radarError('RADAR_STALE','任务已变化，本次历史结果未写入。');
           const known=new Set(revision.articles.map(p=>p.id)),received=new Set();let added=0;
+          const dismissed = m.radarDismissalFilter(revision);
           for(const paper of result.articles){
             const url=m.radarPaperUrl(radar.source,paper);
             if(!url||typeof paper.title!=='string'||!paper.title.trim()||received.has(paper.id))throw m.radarError('RADAR_RESULT_INVALID');
-            received.add(paper.id);if(known.has(paper.id))continue;
+            received.add(paper.id);if(known.has(paper.id)||dismissed(radar.source,paper))continue;
             known.add(paper.id);added++;
             revision.articles.push({...paper,url,firstSeenAt:startedAt,isBaseline:true,read:false});
           }

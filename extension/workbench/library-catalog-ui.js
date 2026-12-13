@@ -2,9 +2,43 @@
 (() => {
   'use strict';
   const E=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const labels={title:'标题',authors:'作者',journal:'期刊',publicationDate:'发表日期',addedAt:'添加日期',doi:'DOI',pmid:'PMID',legacyTags:'旧标签',attachments:'附件'};
+  const labels={title:'标题',authors:'作者',journal:'期刊',jcrQuartile:'JCR 分区',impactFactor:'影响因子',citationCount:'引用数',...window.BrevessJournalMetrics?.columns,publicationDate:'发表日期',addedAt:'添加日期',doi:'DOI',pmid:'PMID',legacyTags:'旧标签',attachments:'附件'};
   const fields=['title','authors','journal','publicationDate','doi','pmid'];
   const rt=()=>window.__workbenchRuntime;
+  // Extra columns are browser preferences, never editable bibliographic data.
+  const defaults=['jcrQuartile','impactFactor','citationCount'];
+  const extra=Object.keys(window.BrevessJournalMetrics?.columns || {});
+  const journalKeys=[...defaults,...extra];
+  const legacy='brevessJournalColumnsV1',journalPreference='brevessJournalColumnsV2',enabledKey='brevessJournalMetricsEnabled';
+  let journalColumns=defaults,metricsEnabled=true;
+  const selectJournals=value=>Array.isArray(value)?journalKeys.filter(key=>value.includes(key)):defaults;
+  function displayColumns(prefs){
+    const columns=[...(prefs?.columns||['title','publicationDate','journal','addedAt'])];
+    if(metricsEnabled && window.BrevessJournalMetrics){
+      const after=columns.includes('journal')?columns.indexOf('journal'):columns.indexOf('title');
+      columns.splice(after+1,0,...journalColumns);
+    }
+    return columns;
+  }
+  if(globalThis.chrome?.storage?.local){
+    let changed=false;
+    const rerender=()=>{if(rt()?.ui.library)rt().renderLibraryView();};
+    chrome.storage.local.get([journalPreference,legacy,enabledKey]).then(values=>{
+      if(changed)return;
+      const old=Array.isArray(values[legacy])?[...values[legacy],'citationCount']:defaults;
+      journalColumns=selectJournals(values[journalPreference]??old);
+      metricsEnabled=values[enabledKey]!==false;
+      rerender();
+    }).catch(()=>{});
+    chrome.storage.onChanged.addListener((changes,area)=>{
+      if(area!=='local'||!(changes[journalPreference]||changes[enabledKey]))return;
+      changed=true;
+      if(changes[journalPreference])journalColumns=selectJournals(changes[journalPreference].newValue);
+      if(changes[enabledKey])metricsEnabled=changes[enabledKey].newValue!==false;
+      rerender();
+    });
+  }
+  window.SciLLM?.registerInterfaceTranslations?.({'影响因子':'Impact factor','JCR 分区':'JCR quartile'});
   const run=fn=>Promise.resolve().then(fn).catch(error=>rt()?.toast(error.code==='LIBRARY_CATALOG_REVISION_CONFLICT'?'总库已被其他窗口修改，请刷新后重试。':error.message||error.code));
   const active=()=>rt()?.ui.libraryEntries.find(entry=>entry.id===rt().ui.librarySelected);
   const groups=()=>rt()?.ui.libraryGroups||[];
@@ -53,9 +87,13 @@
     const groupSelect=document.getElementById('library-query-group');if(groupSelect){const value=ui.libraryQueryGroup||'';groupSelect.innerHTML='<option value="">全部标签组</option>'+groups().filter(g=>!g.removedAt).map(g=>`<option value="${E(g.id)}">${E(g.name)}</option>`).join('');groupSelect.value=value;groupSelect.hidden=(ui.libraryQueryField||'all')!=='tags';}
     ui.catalogSelection ||= new Map();
     const available=new Map(groups().filter(g=>!g.removedAt).map(g=>[g.id,g]));
-    const columns=(ui.libraryPreferences?.columns||['title','publicationDate','journal','addedAt']).filter(key=>labels[key]||available.has(key));
+    const columns=displayColumns(ui.libraryPreferences).filter(key=>labels[key]||available.has(key));
     if(!columns.includes('title'))columns.unshift('title');
+    const metricSort=window.BrevessJournalMetrics?.isOrder(ui.librarySort);
+    const headerSort=metricSort?{field:ui.librarySort.startsWith('q-')?'jcrQuartile':ui.librarySort.startsWith('cites-')?'citationCount':'impactFactor',
+      direction:ui.librarySort.endsWith('-asc')?'asc':'desc'}:ui.catalogHeaderSort;
     const cell=(entry,key)=>{
+      if(journalKeys.includes(key))return '';
       if(available.has(key))return (entry.tagGroups?.find(group=>group.id===key)?.tags||[]).map(tag=>`<span class="catalog-tag">${E(tag.name)}</span>`).join('')||'<span class="muted">—</span>';
       if(key==='attachments')return String(entry.attachments?.length||0);
       if(key==='legacyTags')return E((entry.legacyTags||[]).join(' · '));
@@ -63,7 +101,7 @@
       return key==='title'?`<button class="catalog-title" type="button" title="${E(value||'未命名文献')}">${E(value||'未命名文献')}</button>${entry.removedAt?'<small>已移除</small>':''}`:`<span title="${E(value||'')}">${E(value||'—')}</span>`;
     };
     const exactNote=ui.libraryQueryOperator==='exact'&&['all','notes','fulltext','abstract','method','caption'].includes(ui.libraryQueryField||'all')?'<p class="muted catalog-search-coverage">正文等内容的精确匹配仅检查已取得的索引文本；旧来源仅提供包含检索，未覆盖内容不会作为精确命中。可改用“包含”继续检索。</p>':'';
-    return `${legacyTagFilters(ui)}${exactNote}<div class="catalog-summary" role="status"><span>${ui.libraryMatchedCount??entries.length} / ${ui.libraryTotalCount??entries.length} 篇${ui.libraryIncludeRemoved?' · 含已移除条目':''}</span>${ui.catalogSelection.size?`<button type="button" data-catalog-batch-remove>移除选中（${ui.catalogSelection.size}）</button>`:''}</div><div class="catalog-table-scroll"><table class="catalog-table"><thead><tr><th class="catalog-pick"><input type="checkbox" data-catalog-select-all aria-label="选择本页全部条目" ${entries.length&&entries.every(e=>ui.catalogSelection.has(e.id))?'checked':''}></th>${columns.map(key=>`<th scope="col" aria-sort="${ui.catalogHeaderSort?.field===key?(ui.catalogHeaderSort.direction==='asc'?'ascending':'descending'):'none'}"><button type="button" data-catalog-sort="${E(key)}">${E(labels[key]||available.get(key)?.name)}${ui.catalogHeaderSort?.field===key?(ui.catalogHeaderSort.direction==='asc'?' ↑':' ↓'):''}</button></th>`).join('')}</tr></thead><tbody>${entries.map(entry=>`<tr data-library-entry="${E(entry.id)}" aria-selected="${entry.id===ui.librarySelected}" class="${entry.id===ui.librarySelected?'selected':''}"><td class="catalog-pick"><input type="checkbox" data-catalog-pick="${E(entry.id)}" aria-label="选择 ${E(entry.title)}" ${ui.catalogSelection.has(entry.id)?'checked':''}></td>${columns.map(key=>`<td class="catalog-col-${labels[key]?key:'tags'}" data-i18n-ignore>${cell(entry,key)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    return `${legacyTagFilters(ui)}${exactNote}<div class="catalog-summary" role="status"><span>${ui.libraryMatchedCount??entries.length} / ${ui.libraryTotalCount??entries.length} 篇${ui.libraryIncludeRemoved?' · 含已移除条目':''}</span>${ui.catalogSelection.size?`<button type="button" data-catalog-batch-remove>移除选中（${ui.catalogSelection.size}）</button>`:''}</div><div class="catalog-table-scroll"><table class="catalog-table"><thead><tr><th class="catalog-pick"><input type="checkbox" data-catalog-select-all aria-label="选择本页全部条目" ${entries.length&&entries.every(e=>ui.catalogSelection.has(e.id))?'checked':''}></th>${columns.map(key=>extra.includes(key)?`<th scope="col">${E(labels[key])}</th>`:`<th scope="col" aria-sort="${headerSort?.field===key?(headerSort.direction==='asc'?'ascending':'descending'):'none'}"><button type="button" data-catalog-sort="${E(key)}">${E(labels[key]||available.get(key)?.name)}${headerSort?.field===key?(headerSort.direction==='asc'?' ↑':' ↓'):''}</button></th>`).join('')}</tr></thead><tbody>${entries.map(entry=>`<tr data-library-entry="${E(entry.id)}" aria-selected="${entry.id===ui.librarySelected}" class="${entry.id===ui.librarySelected?'selected':''}"><td class="catalog-pick"><input type="checkbox" data-catalog-pick="${E(entry.id)}" aria-label="选择 ${E(entry.title)}" ${ui.catalogSelection.has(entry.id)?'checked':''}></td>${columns.map(key=>`<td class="catalog-col-${labels[key]?key:'tags'}" data-i18n-ignore>${cell(entry,key)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
   function detail(entry){
     const getURL=path=>window.chrome?.runtime?.getURL?.(path)||new URL('../'+path,location.href).href;
@@ -91,9 +129,40 @@
     });
   }
   function columnsDialog(){
-    const runtime=rt(),revision=runtime.ui.catalogRevision,options=[...Object.entries(labels),...groups().filter(g=>!g.removedAt).map(g=>[g.id,g.name])],current=runtime.ui.libraryPreferences?.columns||[];
-    runtime.modal('显示列',`<form id="catalog-columns">${options.map(([key,name])=>`<label class="catalog-check"><input type="checkbox" name="column" value="${E(key)}" ${current.includes(key)||key==='title'?'checked':''} ${key==='title'?'disabled':''}>${E(name)}</label>`).join('')}<div class="modal-actions"><button>保存显示列</button></div></form>`,dialog=>{
-      dialog.querySelector('form').onsubmit=event=>{event.preventDefault();run(async()=>{const columns=['title',...new FormData(event.target).getAll('column').filter(key=>key!=='title')];await execute({type:'preferences.set',preferences:{columns}},revision);dialog.close();await runtime.loadGlobalLibrary();});};
+    const runtime=rt(),revision=runtime.ui.catalogRevision,options=[...Object.entries(labels).filter(([key])=>!journalKeys.includes(key)||(metricsEnabled&&window.BrevessJournalMetrics)),...groups().filter(g=>!g.removedAt).map(g=>[g.id,g.name])],current=displayColumns(runtime.ui.libraryPreferences);
+    const group=(title,accept,note='')=>{
+      const rows=options.filter(([key])=>accept(key));
+      if(!rows.length)return '';
+      const boxes=rows.map(([key,name])=>`<label class="catalog-check"><input type="checkbox" name="column" value="${E(key)}" ${current.includes(key)||key==='title'?'checked':''} ${key==='title'?'disabled':''}>${E(name)}</label>`).join('');
+      return `<fieldset><legend>${E(title)}</legend><div class="catalog-column-options">${boxes}</div>${note?'<small>'+E(note)+'</small>':''}</fieldset>`;
+    };
+    const sections=[
+      group('文献信息',key=>!journalKeys.includes(key)&&Object.hasOwn(labels,key)),
+      group('引用数与期刊指标',key=>defaults.includes(key)||['wosIndex','jcrYear','jcrRanks'].includes(key)),
+      group('期刊名称与刊号',key=>extra.includes(key)&&/^(journal|print|electronic)/.test(key)),
+      group('开放获取期刊 · DOAJ',key=>extra.includes(key)&&key.startsWith('doaj'),
+        '按需下载公开目录，仅覆盖匹配的 DOAJ 期刊。费用请以期刊官网为准。'),
+      group('标签组',key=>!Object.hasOwn(labels,key))
+    ].join('');
+    runtime.modal('显示列',`<form id="catalog-columns">${sections}<div class="modal-actions"><button>保存显示列</button></div></form>`,dialog=>{
+      dialog.querySelector('form').onsubmit=event=>{
+        event.preventDefault();
+        const selected=new Set(['title',...new FormData(event.target).getAll('column')]);
+        const columns=[...selected].filter(key=>!journalKeys.includes(key));
+        const saved=runtime.ui.libraryPreferences?.columns||[];
+        const standardChanged=columns.length!==saved.length||saved.some(key=>!selected.has(key));
+        const updated=journalKeys.filter(key=>selected.has(key));
+        run(async()=>{
+          if(standardChanged)await execute({type:'preferences.set',preferences:{columns}},revision);
+          if(metricsEnabled&&window.BrevessJournalMetrics&&updated.join()!==journalColumns.join()){
+            await chrome.storage.local.set({[journalPreference]:updated});
+            journalColumns=updated;
+          }
+          dialog.close();
+          if(standardChanged)await runtime.loadGlobalLibrary();
+          else runtime.renderLibraryView();
+        });
+      };
     });
   }
   function groupsDialog(){
@@ -117,6 +186,14 @@
     event.stopImmediatePropagation();const runtime=rt(),ui=runtime.ui;ui.catalogSelection ||= new Map();
     if(target.hasAttribute('data-catalog-pick')){const id=target.dataset.catalogPick,entry=ui.libraryEntries.find(e=>e.id===id);if(target.checked&&entry)ui.catalogSelection.set(id,entry);else ui.catalogSelection.delete(id);runtime.renderLibraryView();}
     else if(target.hasAttribute('data-catalog-select-all')){for(const entry of ui.libraryEntries){if(target.checked)ui.catalogSelection.set(entry.id,entry);else ui.catalogSelection.delete(entry.id);}runtime.renderLibraryView();}
+    else if(defaults.includes(target.dataset.catalogSort)){
+      const byQuartile=target.dataset.catalogSort==='jcrQuartile';
+      const key=target.dataset.catalogSort==='citationCount'?'cites':'if';
+      const first=byQuartile?'q-asc':key+'-desc', second=byQuartile?'q-desc':key+'-asc';
+      const sort=document.getElementById('library-view-sort');
+      sort.value=sort.value===first?second:first;
+      sort.dispatchEvent(new Event('change',{bubbles:true}));
+    }
     else if(target.hasAttribute('data-catalog-sort')){const field=target.dataset.catalogSort;ui.catalogHeaderSort={field,direction:ui.catalogHeaderSort?.field===field&&ui.catalogHeaderSort.direction==='asc'?'desc':'asc'};ui.libraryPage=1;run(runtime.loadGlobalLibrary);}
     else if(!ui.catalogBatchBusy){const selected=[...ui.catalogSelection.values()];if(!selected.length||!confirm('从总库删除选中的 '+selected.length+' 个条目？原文和已有课题引用保留，可在“含已移除”中恢复。'))return;
       ui.catalogBatchBusy=true;target.disabled=true;run(async()=>{let completed=0;try{for(const entry of selected){const owner=await ensureEntry(entry);await execute({type:'entry.remove',entryId:owner.entryId},owner.revision);ui.catalogSelection.delete(entry.id);completed++;}runtime.toast('已删除 '+completed+' 个条目');}catch(error){runtime.toast('已删除 '+completed+' 个；其余保留。'+(error.code||error.message));}finally{ui.catalogBatchBusy=false;await runtime.loadGlobalLibrary();}});

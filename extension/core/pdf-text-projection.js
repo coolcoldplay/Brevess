@@ -193,6 +193,112 @@
     return leftIsOpen && rightContinues ? 'weak' : '';
   }
 
+  // Narrow prose columns need continuously clear gutters. Derive the
+  // column starts from repeated left edges, never from page quarters alone.
+  function narrowColumnLayout(items, bounds, gutter) {
+    if (items.length < 18) return null;
+    const width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    const lines = items.filter(({ rect: r, text }) => {
+      const ratio = (r.right - r.left) / width;
+      if (ratio < .115 || ratio > .235 || r.bottom - r.top > width * .03) return false;
+      const value = String(text || '').trim();
+      return (value.match(/\p{L}/gu) || []).length >= 15 &&
+        (/\p{L}\s+\p{L}.*\p{L}\s+\p{L}/u.test(value) || /\p{Script=Han}{10}/u.test(value));
+    }).sort((a, b) => a.rect.left - b.rect.left);
+    if (lines.length < 18) return null;
+    const groups = [];
+    for (const line of lines) {
+      const cluster = groups.at(-1);
+      if (!cluster || line.rect.left - cluster[0].rect.left > gutter * .6) groups.push([line]);
+      else cluster.push(line);
+    }
+    const bands = groups.filter(group => group.length >= 6);
+    if (bands.length !== 4 && bands.length !== 3) return null;
+    const three = bands.length === 3;
+    const edges = bands.map(group => ({
+      left: group[0].rect.left, right: Math.max(...group.map(s => s.rect.right)),
+      top: Math.min(...group.map(s => s.rect.top)), bottom: Math.max(...group.map(s => s.rect.bottom))
+    }));
+    const top = Math.max(...edges.map(e => e.top)), bottom = Math.min(...edges.map(e => e.bottom));
+    if (bottom - top < Math.max(gutter * 7, height * .16) ||
+        edges[0].left > bounds.left + width * .15 || edges.at(-1).right < bounds.right - width * .15) return null;
+    // Numeric grids and rows of labels do not provide multiple continuous
+    // prose lines within each band. Count different baselines, not glyphs.
+    for (const group of bands) {
+      const rows = group.filter(s => s.rect.bottom > top && s.rect.top < bottom)
+        .sort((a, b) => a.rect.top - b.rect.top);
+      const baselines = new Set(rows.map(s => Math.round(s.rect.bottom / gutter)));
+      if (baselines.size < 6 || !rows.some(s => /[.!?。！？][)\]”’]*$/u.test(s.text.trim())) ||
+          rows.filter((s, i) => i && s.rect.top >= rows[i-1].rect.bottom - gutter * .25 &&
+            s.rect.top - rows[i-1].rect.bottom <= gutter &&
+            !/[.!?。！？]$/u.test(rows[i-1].text.trim())).length < 3) return null;
+    }
+    const cuts = [];
+    for (let i = 1; i < edges.length; i++) {
+      const prev = edges[i - 1], next = edges[i];
+      const step = next.left - prev.left, gap = next.left - prev.right;
+      if (step < width * (three ? .245 : .18) || step > width * (three ? .35 : .28) ||
+          gap < gutter || gap > width * (three ? .125 : .105)) return null;
+      const cut = (next.left + prev.right) / 2;
+      if (items.some(({ rect: r }) => r.bottom > top && r.top < bottom &&
+          r.left < cut + gutter / 2 && r.right > cut - gutter / 2)) return null;
+      cuts.push(cut);
+    }
+    return { cuts, restartAt: null };
+  }
+
+  // Require three sustained, non-overlapping bands of prose. A single wide
+  // row, a numeric table, or an author list cannot establish two gutters.
+  function threeColumnLayout(items, bounds, gutter) {
+    if (items.length < 12) return null;
+    const width = bounds.right - bounds.left;
+    const bands = [[], [], []];
+    for (const { rect, text } of items) {
+      const size = (rect.right - rect.left) / width;
+      if (size < 0.215 || size > 0.30 || rect.bottom - rect.top > width * 0.035 ||
+          String(text || '').replace(/[^\p{L}]/gu, '').length < 15) continue;
+      const x = (rect.left - bounds.left) / width;
+      const band = Math.round((x - 0.075) / 0.295);
+      if (bands[band] && Math.abs(x - 0.075 - band * 0.295) < 0.07) bands[band].push(rect);
+    }
+    if (bands.some(rows => rows.length < 4)) return null;
+    const edges = bands.map(rows => ({
+      left: Math.min(...rows.map(r => r.left)), right: Math.max(...rows.map(r => r.right)),
+      top: Math.min(...rows.map(r => r.top)), bottom: Math.max(...rows.map(r => r.bottom))
+    }));
+    const top = Math.max(...edges.map(e => e.top));
+    const bottom = Math.min(...edges.map(e => e.bottom));
+    if (bottom - top < gutter * 3) return null;
+    const cuts = [];
+    for (let i = 1; i < edges.length; i++) {
+      // Citation numbers can occupy the apparent gap before a reference.
+      const prefixes = items.filter(({ text, rect: r }) => r.left > edges[i - 1].right &&
+        r.right <= edges[i].left + gutter * 0.4 && edges[i].left - r.right < gutter &&
+        /^\d{1,4}[.)]$/u.test(text?.trim()));
+      const left = prefixes.length >= 3 ? Math.min(...prefixes.map(p => p.rect.left)) : edges[i].left;
+      const gap = left - edges[i - 1].right;
+      if (gap < gutter || gap > width * 0.075) return null;
+      cuts.push((left + edges[i - 1].right) / 2);
+    }
+    // A bibliography may restart in three columns below two-column prose.
+    // Isolate it only at a clear horizontal break with wide text on both sides.
+    const wide = items.filter(({rect: r}) => r.bottom <= top && r.right - r.left > width * 0.35);
+    const middle = bounds.left + width / 2;
+    let restartAt = null;
+    if (wide.filter(({rect: r}) => r.right <= middle).length >= 3 &&
+        wide.filter(({rect: r}) => r.left >= middle).length >= 3) {
+      // A short citation may precede the first measurable long line by
+      // several rows. Find the actual empty band after the wide prose.
+      let edge = Math.max(...wide.map(item => item.rect.bottom));
+      for (const {rect: r} of items.filter(item => item.rect.top <= top)
+        .sort((a,b) => a.rect.top - b.rect.top)) {
+        if (r.top - edge > gutter * 1.5) restartAt = (r.top + edge) / 2;
+        edge = Math.max(edge, r.bottom);
+      }
+    }
+    return { cuts, restartAt };
+  }
+
   // PDF source order is not necessarily visual reading order. A confident
   // gutter lets the DOM place a complete left column before the right one,
   // which prevents a native drag in one column from selecting the other.
@@ -219,8 +325,68 @@
     const width = bounds.right - bounds.left;
     const heights = measurable.map(item => item.rect.bottom - item.rect.top).sort((a,b) => a-b);
     const gutter = Math.max(3, heights[Math.floor(heights.length / 2)] * 0.85);
+    const layout = options.columnCuts ? null :
+      threeColumnLayout(measurable, bounds, gutter) || narrowColumnLayout(measurable, bounds, gutter);
+    if (layout?.restartAt != null) {
+      const upper = source.filter(item => item.rect && item.rect.top < layout.restartAt);
+      const lower = source.filter(item => !item.rect || item.rect.top >= layout.restartAt);
+      return [
+        ...orderPdfTextSegmentsByGeometry(upper, bounds, { furnitureSeparated: true, columnCuts: [] }),
+        ...orderPdfTextSegmentsByGeometry(lower, bounds, { furnitureSeparated: true, columnCuts: layout.cuts })
+      ].map(({ sourceIndex: _sourceIndex, ...item }) => item);
+    }
+    const cuts = options.columnCuts || layout?.cuts;
+    if (layout) {
+      // A centred rubric above a new multi-column title ends *all* columns
+      // of the previous article. The running head also precedes all columns.
+      const middle = bounds.left + width / 2;
+      const starts = measurable.filter(({ rect: r, text }) =>
+        Math.abs(r.left - middle) < width * 0.12 && r.right < middle + width * 0.12 &&
+        r.bottom - r.top >= gutter && /^[A-Z ]+$/u.test(text?.trim()));
+      const separators = [];
+      for (const {rect: r} of starts) {
+        if (separators.some(row => row.includes(r))) continue;
+        const row = measurable.filter(item => Math.abs(item.rect.top - r.top) < gutter * 0.5)
+          .sort(verticalOrder);
+        if (!/^(?:RESEARCHARTICLES?|REPORTS|REVIEWS?)$/u.test(row.map(item => item.text).join('').replace(/\s/gu, '')) ||
+            Math.abs((row[0].rect.left + row.at(-1).rect.right) / 2 - middle) > width * 0.035) continue;
+        if (r.top - bounds.top < (bounds.bottom - bounds.top) * 0.08 ||
+            measurable.some(({rect: a}) => a.top > r.bottom && a.top < r.bottom + 3 * gutter &&
+              a.bottom - a.top > gutter * 1.8 && a.right - a.left > width * 0.32)) {
+          separators.push(row.map(item => item.rect));
+        }
+      }
+      if (separators.length) {
+        let remaining = source;
+        const ordered = [];
+        const sortBand = block => orderPdfTextSegmentsByGeometry(block, bounds,
+          { furnitureSeparated: true, columnCuts: cuts });
+        for (const row of separators.sort((a,b) => a[0].top - b[0].top)) {
+          const above = remaining.filter(item => item.rect && item.rect.bottom <= row[0].top);
+          ordered.push(...sortBand(above), ...remaining.filter(item => row.includes(item.rect)).sort(verticalOrder));
+          remaining = remaining.filter(item => !item.rect || item.rect.bottom > row[0].top && !row.includes(item.rect));
+        }
+        return [...ordered, ...sortBand(remaining)].map(({sourceIndex: _sourceIndex, ...item}) => item);
+      }
+    }
     const candidates = [];
     for (let ratio = 0.4; ratio <= 0.6; ratio += 0.02) candidates.push(bounds.left + width * ratio);
+    // Some journals run publication metadata down a narrow left column.
+    // A centre-only gutter search interleaves its lines with the abstract.
+    // Require several different labels and an adjacent broad prose column.
+    const metadataLabels = new Set(measurable.filter(item =>
+      item.rect.right < bounds.left + width * 0.32 && item.rect.left < bounds.left + width * 0.15 &&
+      /^(?:open access|edited by|reviewed by|authorship note|citation|editor|received|submitted|accepted|published|copyright|funding|competing interests|conflict of interest):?$/iu.test(item.text?.trim()))
+      .map(item => item.text.trim().toLowerCase()));
+    if (metadataLabels.size >= 2) {
+      const prose = measurable.filter(item => item.rect.left > bounds.left + width * 0.21 &&
+        item.rect.left < bounds.left + width * 0.39 && item.rect.right - item.rect.left > width * 0.45);
+      if (prose.length >= 4) {
+        const start = Math.min(...prose.map(item => item.rect.left));
+        const side = measurable.filter(item => item.rect.right <= start - gutter);
+        if (side.length >= 6) candidates.push((Math.max(...side.map(item => item.rect.right)) + start) / 2);
+      }
+    }
     // Journals can have a narrow, off-centre gutter. A fixed 2% scan can miss
     // it entirely and choose a split through the middle of the left column.
     // Small author/citation fragments in a full-width region can fill a real
@@ -260,7 +426,10 @@
     }
     candidates.push(...localSplits);
     let best = null;
-    for (const split of candidates) {
+    // Split a four-column page at the centre first. Each half then has
+    // one independent cut for the existing recursive column pass.
+    const splits = cuts?.length === 3 ? [cuts[1]] : cuts?.length ? cuts : candidates;
+    for (const split of splits) {
       const left = measurable.filter(item => item.rect.right <= split - gutter / 2);
       const right = measurable.filter(item => item.rect.left >= split + gutter / 2);
       const sided = new Set([...left, ...right]);
@@ -273,10 +442,10 @@
       const overlap = Math.max(0, Math.min(leftBottom, rightBottom) - Math.max(leftTop, rightTop));
       const shorterHeight = Math.max(1,
         Math.min(leftBottom - leftTop, rightBottom - rightTop));
-      if (overlap / shorterHeight < 0.35) continue;
+      if (!cuts?.length && overlap / shorterHeight < 0.35) continue;
       // Apply the spanning veto locally when a long full-width top/bottom
       // otherwise masks columns in their overlapping vertical region.
-      if (spanning.length / measurable.length > 0.45) {
+      if (!cuts?.length && spanning.length / measurable.length > 0.45) {
         const overlapsColumns = item => item.rect.bottom > Math.max(leftTop, rightTop) &&
           item.rect.top < Math.min(leftBottom, rightBottom);
         const local = measurable.filter(overlapsColumns);
@@ -287,7 +456,10 @@
       // column more votes than its complete lines. Use their horizontal mass.
       const weight = values => values.reduce((sum, item) => sum +
         Math.min(item.rect.right - item.rect.left, width * 0.4) / width, 0);
-      const score = Math.min(weight(left), weight(right)) * 5 - weight(spanning) * 2;
+      // Prefer the uninterrupted gutter. A two-column illustration or title
+      // should only divide the columns it actually covers.
+      const score = cuts?.length ? -weight(spanning) :
+        Math.min(weight(left), weight(right)) * 5 - weight(spanning) * 2;
       if (!best || score > best.score) best = { split, left, right, spanning, score };
     }
     if (!best) return Array.isArray(segments) ? segments : [];
@@ -311,12 +483,26 @@
     const pairedRows = Math.max(1, Math.min(best.left.length, best.right.length));
     const continuationRatio = rowContinuations / pairedRows;
     const strongContinuationRatio = strongRowContinuations / pairedRows;
-    if ((strongRowContinuations >= 2 && strongContinuationRatio >= 0.6) ||
-        (pairedRows <= 6 && rowContinuations >= 2 && continuationRatio >= 0.6)) {
+    if (!cuts?.length && ((strongRowContinuations >= 2 && strongContinuationRatio >= 0.6) ||
+        (pairedRows <= 6 && rowContinuations >= 2 && continuationRatio >= 0.6))) {
       return Array.isArray(segments) ? segments : [];
     }
 
     const left = new Set(best.left), right = new Set(best.right);
+    // An indented bibliography can place a whole series of right-column
+    // numbers just left of the winning split. Bind them to the adjacent
+    // full-width citation lines before emitting the two columns.
+    const prefixes = best.left.filter(item => item.rect.left > bounds.left + width * 0.47 &&
+      /^\d{1,4}[.)]$/u.test(item.text?.trim()) && best.right.some(other => {
+        const height = item.rect.bottom - item.rect.top;
+        return Math.abs(other.rect.top - item.rect.top) <= height * 0.3 &&
+          other.rect.left >= item.rect.right && other.rect.left - item.rect.right <= height * 2.5 &&
+          other.rect.right - other.rect.left >= width * 0.18;
+      }));
+    if (prefixes.length >= 3) {
+      for (const item of prefixes) { left.delete(item); right.add(item); }
+      best.right.push(...prefixes);
+    }
     // Inline font changes split a full-width caption into several PDF items.
     // Keep neighbours touching a spanning item on that same visual row; they
     // are not independent column fragments (e.g. the bold "Figure 2." label).
@@ -327,7 +513,10 @@
       const lineHeight = Math.max(a.bottom - a.top, b.bottom - b.top);
       if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) < height * 0.4) return false;
       const gap = Math.max(a.left, b.left) - Math.min(a.right, b.right);
-      return gap >= -1 && gap <= Math.max(3, Math.min(lineHeight * 0.8, 12));
+      // A combining accent printed as a separate fragment can extend back
+      // over its base letter. Keep its trailing superscript in the same run.
+      const accent = /^\p{M}/u.test(a.left < b.left ? second.text : first.text);
+      return gap >= (accent ? -height * 0.65 : -1) && gap <= Math.max(3, Math.min(lineHeight * 0.8, 12));
     };
     for (let index = 0; index < spanningItems.length; index += 1) {
       for (const candidate of [...left, ...right]) {
@@ -337,8 +526,50 @@
         spanningItems.push(candidate);
       }
     }
+    // An isolated left-aligned label can sit one line above a wide legend.
+    // Bind it before flushing either column. A legend confined to one column
+    // must not interrupt the body running alongside it in the other column.
+    for (const label of best.left) {
+      if (!left.has(label) || !/^(?:fig(?:ure)?\.?|table)\s+S?\d+[a-z]?[.:]?$/iu.test(label.text?.trim())) continue;
+      const a = label.rect, h = a.bottom - a.top;
+      const first = spanningItems.find(({ rect: b }) =>
+        Math.abs(b.left - a.left) < h && b.top >= a.bottom - h * 0.3 && b.top < a.bottom + h &&
+        b.bottom - b.top <= h * 1.3);
+      const wide = first && spanningItems.some(({ rect: b }) => b.right > best.split + gutter &&
+          Math.abs(b.top - first.rect.top) < h * 0.4);
+      // A legend can wrap down a narrow strip and continue across the bottom
+      // of a figure. Both adjacent columns must end together above the label.
+      const stopsBefore = items => items.some(({rect: b}) =>
+        b.bottom < a.top && b.bottom > a.top - 3 * h && b.right - b.left > width * 0.20);
+      const wrapped = cuts?.length && stopsBefore(best.left) && stopsBefore(best.right) &&
+        !best.right.some(({rect: b}) => b.top >= a.top - h * 0.3) &&
+        spanningItems.some(({rect: b}) => b.top > a.bottom + h * 3 && Math.abs(b.left - a.left) < h &&
+          b.right > best.split + gutter && Math.abs(b.bottom - b.top - h) < h * 0.2);
+      if (wide || wrapped) left.delete(label);
+    }
     best.left = best.left.filter(item => left.has(item));
     best.right = best.right.filter(item => right.has(item));
+    // Some journals restart both columns part-way down the page for a
+    // smaller bibliography. The title occupies just the left column. Check
+    // for an aligned gap and smaller citation rows on *both* sides before
+    // treating it as a full-width break.
+    const referenceTitle = best.left.find(item => /^(?:references|bibliography|参考文献)$/iu.test(item.text?.trim()));
+    if (referenceTitle) {
+      const { top, bottom } = referenceTitle.rect;
+      const h = bottom - top;
+      const restart = column => {
+        const rows = column.filter(item => item !== referenceTitle && item.rect.right - item.rect.left > width * 0.2);
+        const below = rows.filter(item => item.rect.top >= top - h * 0.3);
+        return rows.some(item => item.rect.bottom < top - h) &&
+          !column.some(item => item !== referenceTitle && item.rect.bottom > top - h && item.rect.top < top - h * 0.3) &&
+          below.length >= 4 && below.some(item => item.rect.top < bottom + h * 2) &&
+          below.filter(item => item.rect.bottom - item.rect.top < h * 0.8).length >= below.length * 0.8;
+      };
+      if (h > 0 && restart(best.left) && restart(best.right)) {
+        left.delete(referenceTitle);
+        best.left = best.left.filter(item => item !== referenceTitle);
+      }
+    }
     const spanning = source.filter(item => item.rect && !left.has(item) && !right.has(item))
       .sort(verticalOrder);
     const columns = source.filter(item => left.has(item) || right.has(item));
@@ -346,13 +577,20 @@
     const emitted = new Set();
     const emitColumnsBefore = boundary => {
       for (const column of [best.left, best.right]) {
-        column.filter(item => !emitted.has(item) &&
+        const block = column.filter(item => !emitted.has(item) &&
           (boundary === Infinity || (item.rect.top + item.rect.bottom) / 2 < boundary))
-          .sort(verticalOrder).forEach(item => { emitted.add(item); ordered.push(item); });
+          .sort(verticalOrder);
+        block.forEach(item => emitted.add(item));
+        const inner = cuts?.find(cut => column === best.left ? cut < best.split : cut > best.split);
+        if (inner && block.length >= 4) {
+          ordered.push(...orderPdfTextSegmentsByGeometry(block, bounds,
+            { furnitureSeparated: true, columnCuts: [inner] }));
+        } else ordered.push(...block);
       }
     };
     for (const item of spanning) {
-      emitColumnsBefore((item.rect.top + item.rect.bottom) / 2);
+      emitColumnsBefore(item === referenceTitle ? item.rect.top - 0.3 * (item.rect.bottom - item.rect.top)
+        : (item.rect.top + item.rect.bottom) / 2);
       emitted.add(item);
       ordered.push(item);
     }
@@ -637,13 +875,26 @@
       const separatedAbove = !previous || row.top - previous.bottom >= minimumGap;
       const separatedBelow = !next || next.top - row.bottom >= minimumGap;
       const scientificRow = /^(?:fig(?:ure)?|table)\s*\S*\d|\bcontinued\b|\b[pP]\s*[<>=]|\([a-z]\)/u.test(text);
-      const header = topRatio <= 0.14 && separatedBelow && text.length <= 180 &&
-        !scientificRow && (headerPattern.test(text) ||
-          /(?:https?:\/\/(?:dx\.)?doi\.org\/|\bwww\.[\w.-]+\.(?:com|org|net)\b)/iu.test(text));
+      // Short author name and DOI are often at opposite ends of the running
+      // head. Sorting the DOI as column two would insert it mid-sentence.
+      const pairedHeader = topRatio <= 0.065 && row.left < bounds.left + pageWidth * 0.2 &&
+        row.right > bounds.left + pageWidth * 0.8 && row.items.length >= 2 &&
+        (/\s10\.\d{4,9}\/\S+$/iu.test(text) || /^(?:researcharticle|originalarticle)|(?:researcharticle|originalarticle)$/iu
+          .test(text.replace(/\s+/gu, '')));
+      const spacedRubric = topRatio <= 0.08 && row.items.length > 1 && rowIndex === 0 &&
+        Math.abs(row.left + row.right - bounds.left - bounds.right) < pageWidth * 0.06 &&
+        /^(?:RESEARCHARTICLES?|REPORTS|REVIEWS?)$/u.test(text.replace(/\s/gu, '')) &&
+        next && next.top - row.bottom >= medianHeight * 0.7;
+      const header = spacedRubric || (topRatio <= 0.14 && separatedBelow && text.length <= 180 &&
+        !scientificRow && (pairedHeader || headerPattern.test(text) ||
+          /(?:https?:\/\/(?:dx\.)?doi\.org\/|\bwww\.[\w.-]+\.(?:com|org|net)\b)/iu.test(text)));
       const edgePageNumber = /^\d{1,5}$/u.test(text) && separatedAbove &&
         (row.right < bounds.left + pageWidth * 0.25 || row.left > bounds.left + pageWidth * 0.75);
+      const doiFolio = bottomRatio >= 0.93 && /https?:\/\/(?:dx\.)?doi\.org\//iu.test(text) &&
+        row.items.some(item => (item.rect.left > bounds.left + pageWidth * 0.8 || item.rect.right < bounds.left + pageWidth * 0.2) &&
+          /^\d(?:\s?\d){0,4}(?:\s*\/\s*\d{1,5})?$/u.test(String(item.text || '').trim()));
       const footer = bottomRatio >= 0.86 && separatedAbove && text.length <= 220 &&
-        (footerPattern.test(text) || edgePageNumber ||
+        (footerPattern.test(text) || edgePageNumber || doiFolio ||
           bottomRatio >= 0.94 && separatedAbove && !scientificRow &&
           (/\b(?:volume|vol\.?|issue)\s+\d+/iu.test(text) ||
             /\b\d{1,4}\s*[,;]\s*\d+\s*[-–]\s*\d+.*\b(?:19|20)\d{2}\b/u.test(text)));
@@ -718,6 +969,13 @@
     const rotation = ((Number(page?.rotate) || 0) % 360 + 360) % 360;
     if (items.length < 4 || view.length !== 4 || !view.every(Number.isFinite) ||
         view[2] <= view[0] || view[3] <= view[1] || rotation !== 0) return textContent;
+
+    // When all horizontal text is painted sideways the unrotated
+    // rectangle approximation below would scramble the native stream.
+    const textItems = items.filter(item => typeof item?.str === 'string' && item.str.trim());
+    if (textItems.length && textItems.every(({ dir, transform: m }) => dir !== 'ttb' &&
+        Array.isArray(m) && Math.abs(m[0]) < 1e-6 && Math.abs(m[3]) < 1e-6 &&
+        m[1] * m[2] < 0 && Math.sign(m[1]) === Math.sign(textItems[0].transform[1]))) return textContent;
 
     const rootScope = { children: [] };
     const stack = [rootScope];

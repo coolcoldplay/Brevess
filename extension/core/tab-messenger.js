@@ -25,6 +25,9 @@
     'core/result-validator.js',
     'core/sentence-boundary.js',
     'core/publisher-adapters.js',
+    'core/publisher-page-adaptation.js',
+    'core/figure-raster-type.js',
+    'core/publisher-skill-request.js',
     'core/literature-url.js',
     'core/reader-width-fit.js',
     'core/article-structure.js',
@@ -79,6 +82,7 @@
     'core/cross-format-view.js',
     'core/pdf-native-document.js',
     'core/reading-tools.js',
+    'core/figure-review.js',
     'core/cache-planner.js',
     'core/review-outline.js',
     'core/privacy-sanitizer.js',
@@ -124,8 +128,36 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.3-reading-tools-r49';
+    '1.0.3-reading-tools-r88';
+  // A replaced extension world leaves the old page and DOM marker behind.
+  // Only our shipped reader revisions can enter the in-place recovery path.
+  const IN_PLACE_READER_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r87',
+    '1.0.3-reading-tools-r86',
+    '1.0.3-reading-tools-r85',
+    '1.0.3-reading-tools-r84',
+    '1.0.3-reading-tools-r83',
+    '1.0.3-reading-tools-r82',
+    '1.0.3-reading-tools-r81',
+    '1.0.3-reading-tools-r80',
+    '1.0.3-reading-tools-r79',
+    '1.0.3-reading-tools-r78',
+    '1.0.3-reading-tools-r77',
+    '1.0.3-reading-tools-r76',
+    '1.0.3-reading-tools-r75',
+    '1.0.3-reading-tools-r63-history'
+  ]);
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    ...IN_PLACE_READER_PREDECESSORS,
+    '1.0.3-reading-tools-r63-reader',
+    '1.0.3-reading-tools-r63-scoped',
+    '1.0.3-reading-tools-r63-panel',
+    '1.0.3-reading-tools-r63',
+    '1.0.3-reading-tools-r61',
+    '1.0.3-reading-tools-r60',
+    '1.0.3-reading-tools-r54',
+    '1.0.3-reading-tools-r50',
+    '1.0.3-reading-tools-r49',
     '1.0.3-reading-tools-r48',
     '1.0.3-reading-tools-r46',
     '1.0.3-reading-tools-r45',
@@ -509,7 +541,7 @@
       // Reloading the extension leaves DOM attributes in existing tabs. A
       // fresh isolated world can take over without reloading the user's page.
       if (CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision) &&
-          liveRevision.startsWith('1.0.2-reading-tools-r')) {
+          (liveRevision.startsWith('1.0.2-reading-tools-r') || IN_PLACE_READER_PREDECESSORS.has(liveRevision))) {
         const [world] = await chromeApi.scripting.executeScript({
           target: options.expectedDocumentId ? {tabId, documentIds: [options.expectedDocumentId]} : {tabId},
           injectImmediately: true,

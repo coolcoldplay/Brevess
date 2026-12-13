@@ -8,14 +8,21 @@
   let u; try { u = new URL(value); } catch { return { family: '', conversation: false, saved: false }; }
   const host = u.hostname.toLowerCase(), path = u.pathname;
   let family = '', saved = false;
-  if (['chatgpt.com', 'chat.openai.com'].includes(host)) { family = 'chatgpt'; saved = /\/(?:c)\/[^/]+\/?$/.test(path); }
+  if (['chatgpt.com', 'chat.openai.com'].includes(host)) { family = 'chatgpt'; saved = /\/(?:c|share)\/[^/]+\/?$/.test(path); }
   else if (host === 'chat.deepseek.com') { family = 'deepseek'; saved = /^\/a\/chat\/s\/[^/]+\/?$/.test(path); }
   else if (host === 'yuanbao.tencent.com') { family = 'yuanbao'; saved = /^\/chat\/[A-Za-z0-9_-]+\/[0-9a-f-]{36}\/?$/i.test(path); }
   else if (['www.doubao.com', 'doubao.com'].includes(host)) { family = 'doubao'; saved = /^\/chat\/[^/]+\/?$/.test(path); }
   else if (['www.kimi.com', 'kimi.com', 'kimi.moonshot.cn'].includes(host)) { family = 'kimi'; saved = /^\/chat\/[^/]+\/?$/.test(path); }
-  else if (host === 'gemini.google.com') { family = 'gemini'; saved = /^\/app\/[^/]+\/?$/.test(path); }
+  else if (host === 'gemini.google.com') { family = 'gemini'; saved = /^\/(?:app|share)\/[^/]+\/?$/.test(path); }
   else if (host === 'grok.com') { family = 'grok'; saved = /^\/c\/[^/]+\/?$/.test(path); }
-  else if (host === 'chatglm.cn') { family = 'zhipu'; }
+  else if (['chat.mistral.ai','lechat.mistral.ai'].includes(host)) { family = 'mistral'; saved = /^\/(?:chat|c)\/[\w-]+\/?$/.test(path); }
+  else if (host === 'poe.com') { family = 'poe'; saved = /^\/(?:chat|s)\/[\w-]+\/?$/.test(path); }
+  else if (host === 'claude.ai') { family = 'claude'; saved = /^\/(?:chat|share)\/[\w-]+\/?$/.test(path); }
+  else if (['chat.qwen.ai','qwen.ai','www.qianwen.com','qianwen.com','tongyi.aliyun.com'].includes(host)) { family = 'qwen'; saved = /^\/(?:c|chat|s|share)\/[\w-]+\/?$/.test(path); }
+  else if (['www.perplexity.ai','perplexity.ai'].includes(host)) { family = 'perplexity'; saved = /^\/search\/[\w.-]+\/?$/.test(path); }
+  else if (host === 'copilot.microsoft.com') { family = 'copilot'; saved = /^\/(?:chats|shares)\/[\w-]+\/?$/.test(path); }
+  else if (['yiyan.baidu.com','yiyanapp.baidu.com','chat.baidu.com'].includes(host)) { family = 'ernie'; saved = /^\/(?:chat|conversation)\/[\w-]+\/?$/.test(path); }
+  else if (['chatglm.cn','chat.z.ai'].includes(host)) { family = 'zhipu'; saved = /^\/(?:main\/detail|c|chat)\/[\w-]+\/?$/.test(path); }
   const feed = host === 't.bilibili.com' || (host === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(path));
   return { family: family || (feed ? 'bilibili' : ''), conversation: Boolean(family), saved, feed };
 }
@@ -72,6 +79,15 @@
     for (const p of Array.from(main.querySelectorAll('p,[role="paragraph"],.Paragraph,.para')).slice(0, 160)) { if (eligible(p)) textChars += Math.min(3000, (p.textContent || '').trim().length); if (textChars > 24000) break; }
     const metaValue = name => document.querySelector('meta[name="' + name + '"]')?.content?.trim().slice(0, 600) || '';
     const meta = { title: metaValue('citation_title'), author: metaValue('citation_author'), doi: metaValue('citation_doi') || metaValue('dc.identifier'), journal: metaValue('citation_journal_title'), scholarly: false };
+    // Bibliographies publish COinS too. Match the article's heading before
+    // attributing embedded citation metadata to the current page.
+    const normalized=s=>String(s||'').normalize('NFKC').replace(/\s+/gu,' ').trim().toLowerCase();
+    for(const span of Array.from(document.querySelectorAll('.Z3988[title]')).slice(0,30)){
+      const fields=new URLSearchParams(span.title), title=fields.get('rft.atitle'), journal=fields.get('rft.jtitle');
+      if(fields.get('rft.genre')==='article' && journal && title && headings.some(h=>normalized(h.textContent)===normalized(title))){
+        meta.title ||= title;meta.journal ||= journal;meta.scholarly=true;break;
+      }
+    }
     const visit = (x, depth = 0) => {
       if (!x || typeof x !== 'object' || depth > 6) return;
       if ([].concat(x['@type'] || []).includes('ScholarlyArticle')) meta.scholarly = true;
@@ -80,7 +96,8 @@
     for (const script of Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0, 5)) { if (script.textContent.length <= 40000) try { visit(JSON.parse(script.textContent)); } catch (_) {} }
     const pageHeading = (document.querySelector('main h1,article h1,h1')?.textContent || '').trim();
     const searchPage = /^(search results?|搜索结果|检索结果)(?:\b|\s|$)/i.test(pageHeading) && !meta.title;
-    const blocked = /^(just a moment|access denied|checking your browser|verify you are human|访问被拒绝|安全验证)/i.test(document.title);
+    const blocked = /^(just a moment|access denied|checking your browser|verify you are human|访问被拒绝|安全验证)/i.test(document.title) ||
+      (!meta.title && !meta.scholarly && /^(?:(?:error\s+)?50[0234]\b|bad gateway\b|service unavailable\b|gateway time-?out\b)/i.test(document.title+' '+pageHeading));
     return { sourceUrl: location.href, readable: true, textChars, outline, meta, searchPage, blocked };
   }
   return { classify, extractPageSnapshot };

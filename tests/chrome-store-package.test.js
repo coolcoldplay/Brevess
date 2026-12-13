@@ -34,6 +34,29 @@ test('Chrome staging keeps source manifest untouched and includes every runtime 
   assert.ok(api.auditPackage(files).errors.some(e => e.includes('missing core/credential-boundary.js')));
 });
 
+test('unpacked upgrades register new worker code when an imported script changes', () => {
+  function build(importedSource) {
+    const manifest = {version:'1.0.3', version_name:'1.0.3 RC38', background: {service_worker: 'background.js'}};
+    const files = new Map([
+      ['background.js', Buffer.from("importScripts('core/reader.js');")],
+      ['core/reader.js', Buffer.from(importedSource)]
+    ]);
+    api.stageUnpackedWorker(manifest, files);
+    const entry = manifest.background.service_worker;
+    assert.equal(manifest.version, '1.0.3.38');
+    const events = new Map(), calls = [];
+    const self = {addEventListener:(name, fn) => events.set(name, fn),
+      skipWaiting() { calls.push('install'); }, clients:{claim() { calls.push('activate'); }}};
+    require('node:vm').runInNewContext(files.get(entry).toString(), {self, importScripts:name => calls.push(name)});
+    for (const event of ['install','activate']) events.get(event)({waitUntil() {}});
+    assert.deepEqual(calls, ['core/reader.js', 'install', 'activate']);
+    assert.ok(files.has('background.js'));
+    return entry;
+  }
+  assert.equal(build('const revision = 1;'), build('const revision = 1;'));
+  assert.notEqual(build('const revision = 1;'), build('const revision = 2;'));
+});
+
 test('final archive audit rejects extra test data and embedded user paths after ZIP decoding', () => {
   const root = path.join(__dirname, '..');
   const files = new Map(api.chromeFiles(root).map(f => [f.path, fs.readFileSync(path.join(root, f.source))]));

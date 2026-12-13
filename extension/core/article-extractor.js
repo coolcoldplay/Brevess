@@ -5,7 +5,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const REFERENCE_SECTION = /^(references|bibliography|literature cited)\b/i;
   const EXCLUDED_SECTION = /^(?:references|bibliography|literature cited|keywords?|abbreviations?|acknowledg(?:e)?ments?|author information|information\s*&\s*authors|authors?(?:['’]s?)?\s+contributions?|credit authorship contribution statement|generative ai statement|declaration of ai use|funding|conflicts? of interest|competing interests?|declaration of competing interest|declaration of interests?|data availability|data and code availability|supplementary materials?|supplementary data|appendix\b.*supplementary data|footnotes?|ethics approval|institutional review board statement|informed consent statement|publisher['’]s note|disclosure statement)\b/i;
-  const NAVIGABLE_ARTICLE_SECTION = /^(?:main|highlights?|summary|abstract|graphical abstract|keywords?|introduction|background|materials? and methods?|methods?|methodology|experimental procedures?|star\s*[★*]?\s*methods?|results?|findings?|discussion|conclusions?|concluding remarks?|limitations?|strengths? and limitations?|resource availability|data(?: and code)? availability(?: statement)?|code availability|references|bibliography|literature cited|appendix|extended data(?: figures?|tables?)?|supplement(?:al|ary)(?: information| materials?| data| figures?| tables?)?|acknowledg(?:e)?ments?|author information|information\s*&\s*authors|authors?(?:['’]s?)?\s+contributions?|credit authorship contribution statement|funding|conflicts? of interest(?: declaration)?|competing interests?|declaration of (?:competing )?interests?|ethics approval|institutional review board statement|informed consent statement|footnotes?)\b/i;
+  const NAVIGABLE_ARTICLE_SECTION = /^(?:main|highlights?|summary|abstract|graphical abstract|keywords?|abbreviations?|introduction|background|materials? and methods?|methods?|methodology|experimental procedures?|star\s*[★*]?\s*methods?|results?|findings?|discussion|conclusions?|concluding remarks?|limitations?|strengths? and limitations?|resource availability|data(?: and code)? availability(?: statement)?|code availability|references|bibliography|literature cited|appendix|extended data(?: figures?|tables?)?|supplement(?:al|ary)(?: information| materials?| data| figures?| tables?)?|acknowledg(?:e)?ments?|author information|information\s*&\s*authors|authors?(?:['’]s?)?\s+contributions?|credit authorship contribution statement|funding|conflicts? of interest(?: declaration)?|competing interests?|declaration of (?:competing )?interests?|ethics approval|institutional review board statement|informed consent statement|footnotes?)\b/i;
   const CONTENT_ROOT_SELECTOR = [
     'article', 'main', '[role="main"]', '#body', '#article-body', '.Body',
     '.article-body', '[data-testid="article-body"]', '[data-article-body]'
@@ -14,11 +14,11 @@
   const SUPPLEMENTAL_HEADING_SELECTOR = '.section-title,.section__title,.article-section-title';
   const CONTENT_BLOCK_SELECTOR =
     `${SEMANTIC_HEADING_SELECTOR},${SUPPLEMENTAL_HEADING_SELECTOR},p,li,caption,[role="paragraph"]`;
-  const STRUCTURAL_TEXT_SELECTOR = `${CONTENT_BLOCK_SELECTOR},figcaption`;
+  const STRUCTURAL_TEXT_SELECTOR = `${CONTENT_BLOCK_SELECTOR},figcaption,[role="list"] > [role="listitem"]`;
   const PRIMARY_CONTENT_TAGS = new Set(['P', 'LI', 'CAPTION']);
-  const EXTRACTOR_VERSION = '2.1.0-extractor-r21';
+  const EXTRACTOR_VERSION = '2.1.0-extractor-r24';
   const UNRECOGNIZED_BLOCK_TAGS = new Set(['DIV', 'SECTION', 'ARTICLE', 'BLOCKQUOTE', 'DD']);
-  const SOURCE_UI_SELECTOR = '[data-sci-plugin-ui],[data-sci-translation],[data-wfg-reading-owned]';
+  const SOURCE_UI_SELECTOR = '[data-sci-plugin-ui],[data-sci-translation],.bv-offline-translation,[data-wfg-reading-owned],.es-inline-ifqb';
   const INJECTED_TRANSLATION_SELECTOR = [
     '.immersive-translate-target-wrapper',
     '[class*="immersive-translate-target-translation" i]',
@@ -90,6 +90,7 @@
     if (/^(?:discussion)\b/.test(text)) return 'discussion';
     if (/^(?:conclusions?|concluding remarks?)\b/.test(text)) return 'conclusion';
     if (/^(?:limitations?|strengths? and limitations?)\b/.test(text)) return 'discussion';
+    if (/^abbreviations?\b/.test(text)) return 'abbreviation-list';
     if (REFERENCE_SECTION.test(text)) return 'reference';
     if (/^appendix\b/.test(text)) return 'appendix';
     if (/^extended data\b/.test(text)) return 'extended-data';
@@ -118,13 +119,22 @@
   function copernicusHeadingLevel(element) {
     const tag = element?.tagName;
     if (!(tag === 'DIV' && element.classList?.contains('h1')) && !/^H[2-5]$/.test(tag || '')) return 0;
-    if (!element.id || !/(^|\.)copernicus\.org$/i.test(element.ownerDocument?.location?.hostname || '') ||
+    if ((!element.id && !element.matches?.('.article > .sec[id] > .header-element .h1')) ||
+        !/(^|\.)copernicus\.org$/i.test(element.ownerDocument?.location?.hostname || '') ||
         !element.closest?.('.sec')) return 0;
     return tag === 'DIV' ? 2 : Math.min(6, Number(tag[1]) + 1);
   }
 
+  // JCI standalone method subheads are paragraphs. Its run-in level-4
+  // spans, on the other hand, belong to the surrounding prose.
+  function isJciSubheading(element) {
+    return element?.tagName === 'P' && element.matches?.('.article-section .content p.level-3') &&
+      /(^|\.)jci\.org$/i.test(element.ownerDocument?.location?.hostname || '');
+  }
+
   function isHeadingElement(element) {
     if (!element) return false;
+    if (isJciSubheading(element)) return true;
     if (element.matches?.('.author-list:has(a.author-affiliation)')) return false;
     // JATS renders figure names as h4 headings adjacent to the legend.
     if (element.matches?.('figure.fig > .obj_head')) return false;
@@ -143,9 +153,12 @@
   }
 
   function getHeadingLevel(element) {
+    if (isJciSubheading(element)) return 3;
     const publisherLevel = copernicusHeadingLevel(element);
     if (publisherLevel) return publisherLevel;
     const tagName = String(element?.tagName || '').toUpperCase();
+    // LaTeXML styles the top-level abstract as h6 next to h2 sections.
+    if (tagName === 'H6' && element.matches?.('article.ltx_document > .ltx_abstract > .ltx_title_abstract')) return 2;
     if (/^H[1-6]$/.test(tagName)) return Number(tagName.slice(1));
     const ariaLevel = Number(element?.getAttribute?.('aria-level'));
     return Number.isInteger(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6
@@ -250,6 +263,7 @@
   }
 
   const SCIENTIFIC_EXCLUSIONS = `${SOURCE_UI_SELECTOR},${INJECTED_TRANSLATION_SELECTOR},` +
+      '#artText ol.references > li > ul.reflinks,' +
       'figcaption button,figcaption [role="button"],.caption button,.figure-caption button,' +
       '.reference-citations .dropBlock__holder,.reference-citations .citation,' +
       '.reference-citations .citation-content';
@@ -279,6 +293,15 @@
       if (!node) return '';
       if (isScientificInlineTextExcluded(node)) return '';
       if (node.nodeType === 3) return String(node.nodeValue || '');
+      if (node.classList?.contains('mathjax-tex')) {
+        // MathJax retains the source beside its SVG and accessibility copies.
+        // Use the same TeX before and after the publisher typesets the formula.
+        const source = node.querySelector?.('script[type^="math/tex"]');
+        if (source?.textContent?.trim()) {
+          const display = /mode\s*=\s*display/i.test(source.type || '');
+          return (display ? '\\[' : '\\(') + source.textContent.trim() + (display ? '\\]' : '\\)');
+        }
+      }
       if (describeMath && node.namespaceURI === 'http://www.w3.org/1998/Math/MathML') return describeMath(node);
       const tagName = String(node.tagName || '').toUpperCase();
       const childNodes = [...(node.childNodes || [])];
@@ -324,13 +347,57 @@
     return source;
   }
 
+  // Bio-protocol puts the legend immediately after the artwork. Older issues
+  // embed both in a list item alongside instructions and video thumbnails.
+  function bioProtocolCaption(title) {
+    if (!title.matches?.('.protocol_body :is(p,li) > :is(b,strong)') ||
+        !/^(?:Figure|Fig\.?|图)\s*S?[1-9]\d{0,2}\s*[.:：、．]/iu.test(canonicalContentText(title))) return null;
+    function previousContent(node) {
+      let previous = node.previousSibling;
+      while (previous && (previous.nodeType === 8 || previous.nodeName === 'BR' ||
+        (previous.nodeType === 3 && !previous.textContent.trim()))) previous = previous.previousSibling;
+      return previous;
+    }
+    let artwork = previousContent(title);
+    const block = title.parentElement;
+    if (!artwork && block.tagName === 'P') artwork = previousContent(block);
+    const image = artwork?.matches?.('img') ? artwork :
+      artwork?.matches?.('p,picture,a,span') && !canonicalContentText(artwork) &&
+      artwork.querySelectorAll('img').length === 1 ? artwork.querySelector('img') : null;
+    if (!image || image.closest('figure,aside,nav,footer,[data-sci-translation],[data-sci-plugin-ui]') ||
+        title.closest('.protocol_body') !== image.closest('.protocol_body')) return null;
+    const nodes = [title];
+    let lineBreak = false;
+    for (let node = title.nextSibling; node; node = node.nextSibling) {
+      if (node.nodeType === 8 || (node.nodeType === 3 && !node.textContent.trim())) continue;
+      if (node.nodeName === 'BR') {
+        if (lineBreak) break;
+        lineBreak = true;
+        continue;
+      }
+      if (node.nodeType !== 3 && !node.matches?.('a,b,strong,i,em,sup,sub,span,code,u')) break;
+      if (node.querySelector?.('img,video,ol,ul,figure')) break;
+      lineBreak = false;
+      nodes.push(node);
+    }
+    const owner = block.tagName === 'P' && block.contains(image) && block.querySelectorAll('img').length === 1 ? block : image;
+    return { element: owner, titleElement: title, parts: [title],
+      text: nodes.map(canonicalContentText).filter(Boolean).join(' '),
+      displayText: nodes.map(scientificDisplayText).filter(Boolean).join(' '),
+      ownedImages: [image], panelScope: title, sourceIdentity: image.getAttribute('src') || '' };
+  }
+
   function readArticleCaptionSource(element) {
     const documentRef = element.ownerDocument;
     const locationLike = documentRef?.location;
     const nature = /(^|\.)nature\.com$/i.test(String(locationLike?.hostname || '')) &&
       /^\/articles\/[^/]+\/?$/.test(String(locationLike?.pathname || ''));
     const springer = /^link\.springer\.com$/i.test(String(locationLike?.hostname || '')) &&
-      /^\/article\/10\.\d+\/.+/.test(String(locationLike?.pathname || ''));
+      /^\/(?:article|protocol)\/10\.\d+\/.+/.test(String(locationLike?.pathname || ''));
+    if (/(^|\.)bio-protocol\.org$/i.test(String(locationLike?.hostname || '')) &&
+        /^\/(?:[a-z]{2}\/)?bpdetail\/?$/i.test(String(locationLike?.pathname || '')) && element.matches?.('strong,b')) {
+      return bioProtocolCaption(element);
+    }
     const springerOwner = springer ? closestSafely(element, 'figure') : null;
     // Only the split description layout needs this strict reconstruction.
     // Other Springer pages can carry their complete caption in figcaption.
@@ -369,22 +436,49 @@
         sourceIdentity: owner.querySelector('a.link-target[id]').id,
         panelScope: source.captionElement };
     }
+    const mdpiOwner = /(^|\.)mdpi\.com$/i.test(String(locationLike?.hostname || '')) &&
+      element.matches?.('.html-fig-wrap > .html-fig_description') && element.parentElement;
     const jciLegend = jci && element.matches?.('.figure > p') &&
       element.querySelector?.(':scope > span.figure_title');
-    if (!figcaption && !plosTitle && !jciLegend && !(nature && supplementaryTitle)) return null;
+    if (!figcaption && !plosTitle && !jciLegend && !mdpiOwner && !(nature && supplementaryTitle)) return null;
     const excluded = EXCLUDED_ANCESTOR_SELECTOR.split(',')
       .filter(selector => selector.trim() !== 'figure').join(',') +
       ',#sci-reading-panel,[data-sci-plugin-ui],.c-article-related,.c-article-recommendations-card,' +
       '[data-test*="related" i],[data-test*="recommend" i]';
     if (closestSafely(element, excluded)) return null;
     let parts = [element], focusElement = element, sourceIdentity = '', panelScope = null;
+    let ownedImages;
     const frontiersOwner = figcaption &&
       /(^|\.)frontiersin\.org$/i.test(String(locationLike?.hostname || '')) &&
       closestSafely(element, '.ArticleFigure');
     const elifeArticle = /(^|\.)elifesciences\.org$/i.test(String(locationLike?.hostname || '')) &&
-      /^\/articles\/([1-9]\d*)(?:\/figures)?\/?$/.exec(String(locationLike?.pathname || ''));
+      /^\/articles\/([1-9]\d*)(?:v\d+)?(?:\/figures)?\/?$/.exec(String(locationLike?.pathname || ''));
     const elifeOwner = figcaption && elifeArticle && closestSafely(element, '.asset-viewer-inline');
-    if (elifeOwner) {
+    if (figcaption && /(^|\.)protocols\.io$/i.test(String(locationLike?.hostname || '')) &&
+        /^\/view\//.test(String(locationLike?.pathname || '')) && element.matches?.('figure > figcaption[id*="-legend-"]')) {
+      focusElement = element.parentElement;
+      const thumbnails = new Set();
+      for (const image of queryAllSafely(focusElement, 'button > picture > img')) {
+        const next = image.closest('button').nextElementSibling;
+        const thumbnail = next?.matches('picture') && next.querySelector('img');
+        if (thumbnail && image.alt === thumbnail.alt && image.src && image.src !== thumbnail.src) thumbnails.add(thumbnail);
+      }
+      ownedImages = queryAllSafely(focusElement, 'img').filter(image =>
+        image.closest('figure') === focusElement && !image.closest('figcaption') && !thumbnails.has(image));
+      sourceIdentity = element.id;
+      panelScope = element;
+    } else if (mdpiOwner) {
+      // The media tab mirrors every figure and article text also contains inline
+      // figure links. Only the caption directly owned by the body figure is a source.
+      const label = /^(?:Figure|Fig\.?)\s+(S?)([1-9]\d*)\b/i.exec(canonicalContentText(element));
+      if (!label || mdpiOwner.id.startsWith('media_') ||
+          !closestSafely(mdpiOwner, '#article-contents,#html-body,.html-body,.art-text,article.bright,.article-content') ||
+          !mdpiOwner.querySelector(':scope > .html-fig_img img')) return null;
+      const suffix = /-(s?f)(\d+)$/i.exec(mdpiOwner.id);
+      if (suffix && (Number(suffix[2]) !== Number(label[2]) ||
+          (suffix[1].toLowerCase() === 'sf') !== Boolean(label[1]))) return null;
+      focusElement = mdpiOwner; sourceIdentity = mdpiOwner.id; panelScope = element;
+    } else if (elifeOwner) {
       const labels = queryAllSafely(elifeOwner, '.asset-viewer-inline__header_text__prominent');
       const legends = queryAllSafely(elifeOwner, 'figcaption');
       const label = /^Figure\s+([1-9]\d{0,2})(?:\s*[-\u2010-\u2015\u2212]\s*figure\s+supplement\s+([1-9]\d{0,2}))?$/i.exec(canonicalContentText(labels[0]));
@@ -398,7 +492,7 @@
               const url = new URL(image.getAttribute('src'), locationLike.href);
               return closestSafely(image, '.asset-viewer-inline') !== elifeOwner ||
                 !/^https?:$/.test(url.protocol) || url.hostname !== 'iiif.elifesciences.org' ||
-                !new RegExp(`^/lax:${elifeArticle[1]}/elife-${elifeArticle[1]}-fig${label[1]}${label[2] ? '-figsupp' + label[2] : ''}-v\\d+\\.tif/`, 'i').test(decodeURIComponent(url.pathname));
+                !new RegExp(`^/lax[:/]${elifeArticle[1]}/elife-${elifeArticle[1]}-fig${label[1]}${label[2] ? '-figsupp' + label[2] : ''}-v\\d+\\.tif/`, 'i').test(decodeURIComponent(url.pathname));
             } catch (_) { return true; }
           })) return null;
       parts = [labels[0], element]; focusElement = elifeOwner;
@@ -437,7 +531,7 @@
         } catch (_) { return true; }
       })) return null;
       parts = [labels[0], element]; focusElement = container;
-      sourceIdentity = expectedPath; panelScope = element;
+      sourceIdentity = expectedPath; panelScope = element; ownedImages = images;
     } else if (splitSpringer) {
       const container = springerOwner;
       const titles = queryAllSafely(container, 'figcaption');
@@ -453,19 +547,21 @@
           return url.origin === locationLike.origin && url.pathname.replace(/\/$/, '') === figurePath;
         } catch (_) { return false; }
       });
+      const chapter = locationLike.pathname.startsWith('/protocol/');
       const ownImage = image => {
         try {
           const url = new URL(image.getAttribute('src'), locationLike.href);
-          const doi = decodeURIComponent(locationLike.pathname.replace(/^\/article\//, '').replace(/\/$/, ''));
+          const doi = decodeURIComponent(locationLike.pathname.replace(/^\/(?:article|protocol)\//, '').replace(/\/$/, ''));
           const path = decodeURIComponent(url.pathname);
           return /^https?:$/.test(url.protocol) && url.hostname === 'media.springernature.com' &&
-            path.includes(`/art:${doi}/MediaObjects/`) &&
+            path.includes(`/${chapter ? 'chp' : 'art'}:${doi}/MediaObjects/`) &&
             new RegExp(`_Fig${Number(label[1])}_HTML\\.[a-z0-9]+$`, 'i').test(path);
         } catch (_) { return false; }
       };
+      const chapterHeading = chapter && element.querySelector(`[id="Fig${Number(label[1])}"]`)?.id;
       if (descriptions.length !== 1 || queryAllSafely(documentRef, `[id="${id}"]`).length !== 1 ||
           closestSafely(descriptions[0], 'figure') !== container || !ownLink || !images.length ||
-          images.some(image => !ownImage(image) || image.getAttribute('aria-describedby') !== id ||
+          images.some(image => !ownImage(image) || ![id, chapterHeading].includes(image.getAttribute('aria-describedby')) ||
             !new RegExp(`^(?:Fig\\.?|Figure)\\s*${Number(label[1])}$`, 'i').test(image.getAttribute('alt') || ''))) return null;
       const prose = queryAllSafely(descriptions[0], 'p').filter(node =>
         !closestSafely(node, excluded) && canonicalContentText(node));
@@ -565,15 +661,24 @@
     const rawDisplayText = parts.map(scientificInlineText).filter(Boolean).join(' ');
     const displayText = parts.map(scientificDisplayText).filter(Boolean).join(' ');
     const text = rawDisplayText.replace(/<\/?(?:sup|sub)>/gi, '').replace(/\s+/g, ' ').trim();
-    return text ? { element: focusElement, titleElement: element, parts, text, displayText, sourceIdentity, panelScope } : null;
+    return text ? { element: focusElement, titleElement: element, parts, text, displayText, sourceIdentity, panelScope,
+      ...(ownedImages ? { ownedImages } : {}) } : null;
   }
 
   function collectArticleCaptionSources(documentRef) {
-    return queryAllSafely(documentRef, 'figcaption,h3.c-article-supplementary__title,#artText .figure > .figcaption,.figure > p,#artText .supplementary-material > h3.siTitle,.Statement__Supplementarymaterial .SupplementaryMaterial > strong.label')
+    const location = documentRef?.location || documentRef?.ownerDocument?.location;
+    const bioTitles = /(^|\.)bio-protocol\.org$/i.test(location?.hostname || '') ? ',.protocol_body :is(p,li) > :is(b,strong)' : '';
+    return queryAllSafely(documentRef, 'figcaption,.html-fig-wrap > .html-fig_description,h3.c-article-supplementary__title,#artText .figure > .figcaption,.figure > p,#artText .supplementary-material > h3.siTitle,.Statement__Supplementarymaterial .SupplementaryMaterial > strong.label' + bioTitles)
       .map(articleCaptionSource).filter(Boolean);
   }
 
   function blocksWithCaptionSource(element, block) {
+    // The caption remains a source record, without consuming a prose row in the outline.
+    if (element?.tagName === 'P' && element.matches?.('.article .fig > .caption > p,.article .table-wrap > .caption > p') &&
+        element.querySelector?.('strong.caption-number') &&
+        /(^|\.)copernicus\.org$/i.test(element.ownerDocument?.location?.hostname || '')) {
+      return [{ ...block, kind: element.matches('.fig > .caption > p') ? 'figure-caption' : 'table-caption' }];
+    }
     const caption = articleCaptionSource(element);
     if (!caption) return block.kind === 'figure-caption' ? [] : [block];
     const captionBlock = { ...block, kind: 'figure-caption', level: 0,
@@ -677,7 +782,7 @@
     };
   }
 
-  function buildParagraphRecords(blocks) {
+  function buildParagraphRecords(blocks, headingSources = null) {
     const records = [];
     const seenCanonicalRecords = new Set();
     let sectionTitle = 'Article';
@@ -716,6 +821,9 @@
           sectionId = `sec-${sectionSlug}${occurrence > 1 ? `-${occurrence}` : ''}`;
           while (headingStack.length && headingStack[headingStack.length - 1].level >= level) {
             headingStack.pop();
+          }
+          if (headingSources && Number.isInteger(block.sourceIndex)) {
+            headingSources.set(sectionId, block.sourceIndex);
           }
           headingStack.push({
             level,
@@ -828,8 +936,11 @@
         !element.querySelector?.(SEMANTIC_HEADING_SELECTOR);
       const heading = semanticHeading || adapterHeading;
       if (heading) return !isEphemeralHeadingTitle(canonicalContentText(element));
+      // PLOS reference text lives on the parent li. The nested list contains
+      // only service links, which are excluded from the text and anchor map.
       if (element.tagName === 'LI' &&
-          element.querySelector?.('p,li,[role="paragraph"]')) return false;
+          element.querySelector?.('p,li,[role="paragraph"],[role="listitem"]') &&
+          !element.matches?.('#artText ol.references > li:has(> ul.reflinks)')) return false;
       if (PRIMARY_CONTENT_TAGS.has(element.tagName)) {
         return !isSupplementalMediaParagraphText(canonicalContentText(element));
       }
@@ -872,6 +983,8 @@
     if (isHeadingElement(element)) return 'heading';
     if (element.tagName === 'FIGCAPTION') return 'figure-caption';
     if (element.tagName === 'CAPTION') return 'table-caption';
+    if (element.tagName === 'DIV' && element.matches?.('.html-table-wrap:has(> .html-table_wrap_discription)') &&
+        /(^|\.)mdpi\.com$/i.test(element.ownerDocument?.location?.hostname || '')) return 'table-caption';
     return 'paragraph';
   }
 
@@ -929,8 +1042,36 @@
     }
   }
 
+  // Older Frontiers papers may carry both the author's statement in the
+  // article and a generated, unanchored copy in the Statements panel. Keep
+  // the panel if it has an anchor, more text, or a distinct declaration.
+  function isMirroredFrontiersStatement(element) {
+    const panel = element.parentElement;
+    if (panel?.id || !panel?.matches?.('.ArticleContent > .Statement__Conflictofinterest') ||
+        panel.children?.length !== 2 || !panel.lastElementChild.matches('h3 + p') ||
+        panel.querySelector('[id]:not([id=""])')) return false;
+    const text = canonicalContentText(panel.lastElementChild);
+    return queryAllSafely(panel.parentElement, ':scope > div[id]:not([id=""]) > h3 + p')
+      .some(source => !closestSafely(source, EXCLUDED_ANCESTOR_SELECTOR) &&
+        /^conflicts? of interest(?: statement)?$/i.test(canonicalContentText(source.previousElementSibling)) &&
+        canonicalContentText(source) === text);
+  }
+
   function isExcludedContentElement(element, adapter = null) {
     const tagName = String(element?.tagName || '').toUpperCase();
+    if (adapter?.family === 'frontiers' && isMirroredFrontiersStatement(element)) return true;
+    // A file-type badge is not a separate reading paragraph. Keep the DOI
+    // when it is the only link/content below a supplementary heading.
+    if (adapter?.family === 'plos' && tagName === 'P' &&
+        element.matches?.('#artText .supplementary-material > :is(.postSiDOI,.siDoi)')) {
+      const text = canonicalContentText(element);
+      if (element.classList.contains('postSiDOI') &&
+          /^\((?:PDF|TIFF?|PNG|JPE?G|ZIP|XLSX?|DOCX?|PPTX?|CSV|TXT)\)$/i.test(text)) return true;
+      if (element.classList.contains('siDoi') && /^https?:\/\/doi\.org\/10\.1371\/\S+$/i.test(text) &&
+          canonicalContentText(element.parentElement.querySelector(':scope > .preSiDOI'))) return true;
+    }
+    if (adapter?.family === 'mdpi' && element.matches?.('.html-fn_group,.html-fn_group .html-p') &&
+        /^Disclaimer\s*\/\s*Publisher[’']s Note\s*:/i.test(canonicalContentText(element))) return true;
     if (tagName === 'FIGCAPTION') {
       const captionExcludedSelector = EXCLUDED_ANCESTOR_SELECTOR
         .split(',').filter(selector => selector.trim() !== 'figure').join(',');
@@ -1025,7 +1166,7 @@
     });
   }
 
-  function buildRecordsFromElements(elements) {
+  function buildRecordsFromElements(elements, headingSources) {
     const blocks = elements.flatMap((element, sourceIndex) => blocksWithCaptionSource(element, {
       kind: getBlockKind(element),
       level: isHeadingElement(element) ? getHeadingLevel(element) : 0,
@@ -1035,8 +1176,6 @@
         : scientificDisplayText(element),
       sourceIndex,
       domId: String(element.id || ''),
-      dataSelector: element.dataset?.sciLlmParagraphId
-        ? `[data-sci-llm-paragraph-id="${element.dataset.sciLlmParagraphId}"]` : '',
       sourceKey: String(
         element.dataset?.sciLlmSourceKey ||
         element.getAttribute?.('data-section-id') ||
@@ -1045,7 +1184,7 @@
       ),
       blockFingerprint: String(element.id || '')
     }));
-    return buildParagraphRecords(blocks);
+    return buildParagraphRecords(blocks, headingSources);
   }
 
   function outlineTargetId(link) {
@@ -1112,8 +1251,35 @@
     });
   }
 
+  // LaTeXML shortens appendix labels and omits unnumbered sections in
+  // its TOC. MDPI mixes section links with media and citation links. Both
+  // layouts have stable, ordered section wrappers around the real headings.
+  function structuredHeadingEntries(documentRef, adapter) {
+    const mdpi = adapter?.family === 'mdpi';
+    const selector = mdpi
+      ? '#article-contents div[id] > section > h2,#article-contents section[id] > :is(h3,h4,h5,h6)'
+      : 'article.ltx_document :is(section[id],.ltx_abstract[id]) > .ltx_title';
+    const entries = [];
+    const seen = new Set();
+    for (const heading of queryAllSafely(documentRef, selector)) {
+      const target = mdpi && heading.tagName === 'H2'
+        ? heading.parentElement?.parentElement : heading.parentElement;
+      if (!target?.id || !isHeadingElement(heading) || isExcludedContentElement(heading, adapter)) continue;
+      // A container with multiple headings cannot act as a unique anchor.
+      if (seen.has(target) || documentRef.getElementById(target.id) !== target) return [];
+      seen.add(target);
+      const title = canonicalContentText(heading);
+      if (!title || title.length > 500) continue;
+      entries.push({ targetId: target.id, target, root: target, title,
+        displayTitle: bilingualHeadingDisplayText(heading, title) || title });
+    }
+    return entries;
+  }
+
   function collectOutlineEntries(documentRef, adapter = null) {
     if (!documentRef?.querySelectorAll || !documentRef?.getElementById) return [];
+    const structured = structuredHeadingEntries(documentRef, adapter);
+    if (structured.length >= 3) return structured;
     const links = [];
     const seenLinks = new Set();
     function appendLinks(items) {
@@ -1176,9 +1342,22 @@
       ? options.entries : collectOutlineEntries(documentRef, adapter);
     if (entries.length < 3) return [];
 
+    const mark = (element, key, value) => {
+      if (options.pendingMarkers) options.pendingMarkers.push({ element, key, value });
+      else element.dataset[key] = value;
+    };
     const boundaryTargets = new Set(entries.flatMap(entry => [entry.target, entry.root]));
     const scientificEntries = entries.filter(entry =>
       !isReviewUtilitySectionTitle(entry.title));
+    // Sibling headings in a flat article share the same container. Walking it
+    // once per TOC link would repeatedly assign the whole text to each title.
+    // Use the normal DOM walk, which also sees unlisted subsection headings.
+    const flatRoots = new Set();
+    for (const entry of scientificEntries) {
+      if (!isHeadingElement(entry.target) || entry.target === entry.root) continue;
+      if (flatRoots.has(entry.root)) return [];
+      flatRoots.add(entry.root);
+    }
     const blocks = [];
     const sourceElements = [];
 
@@ -1219,7 +1398,7 @@
       if (matchingHeading?.dataset && options.markElements !== false) {
         const headingMarker =
           `outline-${slugifyHeading(entry.title)}-${entryIndex + 1}`;
-        matchingHeading.dataset.sciLlmHeadingId = headingMarker;
+        mark(matchingHeading, 'sciLlmHeadingId', headingMarker);
         headingDataSelector =
           `[data-sci-llm-heading-id="${headingMarker}"]`;
       }
@@ -1234,9 +1413,18 @@
         dataSelector: headingDataSelector,
         blockFingerprint: String(entry.targetId || matchingHeading?.id || '')
       });
-      content.forEach(element => {
+      content.forEach((element, contentIndex) => {
         if (isHeadingElement(element)) {
+          // A publisher TOC often stops at top-level headings. Keep a direct
+          // jump to each real subheading even when it has no publisher ID.
+          let dataSelector = '';
+          if (!element.id && element.dataset && options.markElements !== false) {
+            const marker = `outline-${entryIndex + 1}-${contentIndex + 1}-child`;
+            mark(element, 'sciLlmHeadingId', marker);
+            dataSelector = `[data-sci-llm-heading-id="${marker}"]`;
+          }
           blocks.push(...blocksWithCaptionSource(element, {
+            dataSelector,
             kind: 'heading',
             level: getHeadingLevel(element),
             text: canonicalContentText(element),
@@ -1276,7 +1464,7 @@
       records.forEach(record => {
         if (record.recordType !== 'body') return;
         const element = sourceElements[record.sourceIndex];
-        if (element?.dataset) element.dataset.sciLlmParagraphId = record.paragraphId;
+        if (element?.dataset) mark(element, 'sciLlmParagraphId', record.paragraphId);
       });
     }
     return records;
@@ -1559,26 +1747,52 @@
     const elementsByRoot = new Map();
     const root = selectContentRoot(documentRef, adapter, { elementsByRoot });
     const elements = elementsByRoot.get(root) || collectContentElements(root, adapter);
+    const headingSources = new Map();
     const records = stripArticleTitleHeading(
-      buildRecordsFromElements(elements),
+      buildRecordsFromElements(elements, headingSources),
       documentRef?.title || ''
     );
-    if (options.markElements !== false) {
-      records.forEach(record => {
-        if (record.recordType !== 'body') return;
-        const element = elements[record.sourceIndex];
-        if (element?.dataset) element.dataset.sciLlmParagraphId = record.paragraphId;
-      });
-    }
-    return { root, elements, records };
+    const extraction = { root, elements, records, headingSources };
+    if (options.markElements !== false) markRootExtraction(extraction);
+    return extraction;
   }
 
-  function markRootExtraction(extraction) {
-    extraction.records.forEach(record => {
-      if (record.recordType !== 'body') return;
-      const element = extraction.elements[record.sourceIndex];
-      if (element?.dataset) element.dataset.sciLlmParagraphId = record.paragraphId;
-    });
+  function markRootExtraction({ elements, records, headingSources }) {
+    // Use the final DOM walk's indices, not markers from a rejected TOC
+    // or a previous read. Even identically named siblings have distinct targets.
+    const selectors = new Map();
+    for (const record of records) {
+      for (const heading of record.headingPath) {
+        const index = headingSources.get(heading.sectionId);
+        if (!elements[index]?.dataset) continue;
+        if (!selectors.has(index)) {
+          const marker = `root-heading-${index}`;
+          elements[index].dataset.sciLlmHeadingId = marker;
+          selectors.set(index, `[data-sci-llm-heading-id="${marker}"]`);
+        }
+        heading.dataSelector = selectors.get(index);
+      }
+      if (record.recordType !== 'body') continue;
+      const element = elements[record.sourceIndex];
+      if (!element?.dataset) continue;
+      element.dataset.sciLlmParagraphId = record.paragraphId;
+      record.dataSelector = `[data-sci-llm-paragraph-id="${record.paragraphId}"]`;
+    }
+  }
+
+  // A candidate TOC can miss sections or wrap only a teaser. Publish its
+  // markers only after comparing it against the article body. Rejected
+  // candidates must not leave a second target for a paragraph jump.
+  function selectArticleRecords(documentRef, adapter, entries) {
+    const pendingMarkers = [];
+    const outlined = extractArticleFromOutline(documentRef, { adapter, entries, pendingMarkers });
+    const root = extractArticleFromRoot(documentRef, adapter, { markElements: false });
+    if (outlineRecordsAreReliable(outlined, root.records)) {
+      for (const { element, key, value } of pendingMarkers) element.dataset[key] = value;
+      return { records: outlined, useOutline: true };
+    }
+    markRootExtraction(root);
+    return { records: root.records, useOutline: false };
   }
 
   function buildArticleStructureFromRecords(documentRef, records, options = {}) {
@@ -1635,19 +1849,7 @@
       });
     }
     const outlineEntries = collectOutlineEntries(documentRef, adapter);
-    const outlinedRecords = extractArticleFromOutline(documentRef, {
-      adapter,
-      entries: outlineEntries
-    });
-    const rootExtraction = extractArticleFromRoot(documentRef, adapter, {
-      markElements: false
-    });
-    const useOutline = outlineRecordsAreReliable(
-      outlinedRecords,
-      rootExtraction.records
-    );
-    if (!useOutline) markRootExtraction(rootExtraction);
-    const records = useOutline ? outlinedRecords : rootExtraction.records;
+    const { records, useOutline } = selectArticleRecords(documentRef, adapter, outlineEntries);
     const outlineCoverage = outlineCoverageForRecords(
       outlineEntries,
       records
@@ -2107,19 +2309,9 @@
         ? shared.selectPublisherAdapter(documentRef?.location || {})
         : null
     );
-    const outlinedRecords = extractArticleFromOutline(documentRef, { adapter });
-    const rootExtraction = extractArticleFromRoot(documentRef, adapter, {
-      markElements: false
-    });
-    if (outlineRecordsAreReliable(outlinedRecords, rootExtraction.records)) {
-      return options.includeTyped === true
-        ? outlinedRecords
-        : outlinedRecords.filter(record => record.recordType === 'body');
-    }
-    markRootExtraction(rootExtraction);
+    const { records } = selectArticleRecords(documentRef, adapter);
     return options.includeTyped === true
-      ? rootExtraction.records
-      : rootExtraction.records.filter(record => record.recordType === 'body');
+      ? records : records.filter(record => record.recordType === 'body');
   }
 
   function isArticleExtractionCacheReusable(records) {

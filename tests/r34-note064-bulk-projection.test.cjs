@@ -39,6 +39,7 @@ function harness() {
         normalizeArticleNavigatorText: value => String(value || '').replace(/\s+/gu, ' ').trim(),
         buildArticleWorkspaceSnapshot: () => ({ paragraphNotes: [...notes.values()] }),
         ensureCurrentArticleWorkspace: async () => context.currentArticleWorkspace,
+        admitArticleWorkspacePersistence: async () => context.currentArticleWorkspace,
         getWorkspaceAssetCheckpoint: async () => asset ? JSON.parse(JSON.stringify(asset)) : null,
         persistWorkspaceAssetCheckpoint: async (relativePath, payload, options) => {
             options.commitGuard?.();

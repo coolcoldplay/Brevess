@@ -1,0 +1,415 @@
+(function (root) {
+  'use strict';
+  const val = (v) => (typeof v === 'string' ? v : typeof v?.value === 'string' ? v.value : '');
+  const kinds = { paper: '文献', figure: '整图', block: '证据块', panel: 'Panel' };
+  const stance = (v) => (v === 'neutral' || !v ? 'pending' : v);
+  const props = (obj, keys) =>
+    Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined).map((k) => [k, obj[k]]));
+  const nodeFields = ['sizeMode', 'locked', 'layoutPinned'];
+  const edgeFields = [
+    'endMarker',
+    'lineStyle',
+    'labelFraction',
+    'routing',
+    'polarity',
+    'sourcePort',
+    'targetPort'
+  ];
+  const layoutFields = ['routeOrder', 'refineRoutes', 'labelWidths'];
+  function bibliography(entry) {
+    const authors = (Array.isArray(entry.authors) ? entry.authors : [entry.authorText || entry.authors])
+      .map((a) => (typeof a === 'string' ? a : a?.name || a?.literal || ''))
+      .filter(Boolean)
+      .join(', ');
+    return {
+      id: entry.stableId || entry.id || entry.paperId,
+      title: entry.title || entry.displayTitle || '未命名文献',
+      authors,
+      year: String(entry.year || entry.publicationDate || '').slice(0, 4),
+      journal: entry.journal || '',
+      doi: entry.doi || '',
+      url: entry.url || entry.canonicalUrl || ''
+    };
+  }
+  function sourceFromRow(row, doc, figureLabel = '') {
+    const d = row.data || {},
+      kind = row.type === 'evidence-block' ? 'block' : row.type;
+    let num =
+      String(figureLabel || row.figureId || '')
+        .match(/^(?:(?:fig(?:ure)?\.?|图)[\s-]*)?(S?\d+)\b/i)?.[1]
+        ?.toUpperCase() || '';
+    if (row.supplemental && !/^S/i.test(num) && num) num = 'S' + num;
+    const panelIds = (d.panelIds || row.panelIds || (row.panelId ? [row.panelId] : [])).map(String);
+    const panels = panelIds.map((p) => num + p);
+    const locator =
+      kind === 'paper'
+        ? '整篇文献'
+        : kind === 'figure'
+          ? num
+            ? 'Fig ' + num
+            : figureLabel || row.title
+          : kind === 'panel'
+            ? panels[0] || row.title
+            : d.panelLabel ||
+              row.panelLabel ||
+              (panels.length < 2
+                ? panels[0]
+                : panels.every(
+                      (p, i) =>
+                        i === 0 ||
+                        (/^[A-Z]$/.test(panelIds[i]) &&
+                          panelIds[i].charCodeAt(0) === panelIds[i - 1].charCodeAt(0) + 1)
+                    )
+                  ? panels[0] + '-' + panels.at(-1)
+                  : panels.join('、')) ||
+              row.title;
+    const overview = Array.isArray(d.overview)
+      ? Object.fromEntries(d.overview.map((v) => [v.key, v.value]))
+      : d.overview || {};
+    const summary =
+      kind === 'figure'
+        ? val(overview.coreConclusion) ||
+          val(overview.figureQuestion) ||
+          val(d.summary) ||
+          val(row.sourceSnapshot?.inventory?.caption)
+        : kind === 'block'
+          ? val(d.groupConclusion) || val(d.conclusion) || val(d.established)
+          : kind === 'panel'
+            ? val(d.localInference) || val(d.directObservation)
+            : val(doc.title);
+    const title =
+      kind === 'paper'
+        ? doc.title
+        : val(d.displayName) || val(d.title) || val(d.purpose) || summary || row.title || locator;
+    return {
+      id: row.id,
+      docId: doc.id,
+      kind,
+      title,
+      locator: locator || kinds[kind],
+      figureId: row.figureId || '',
+      blockId: row.blockId || '',
+      panelIds,
+      summary,
+      hints: [],
+      method: val(d.method) || val(d.experimentalMethods),
+      observations: [
+        {
+          id: 'finding',
+          condition: val(d.comparison),
+          text: val(d.observation) || val(d.directObservation) || summary,
+          inference: summary
+        }
+      ],
+      origin: props(row, [
+        'type',
+        'source',
+        'availability',
+        'sourceKind',
+        'figureId',
+        'panelId',
+        'blockId',
+        'parentResourceId',
+        'sourceMismatch',
+        'pdfPanelHash'
+      ]),
+      sourceKind: row.sourceKind || 'library'
+    };
+  }
+  function projection(project, id) {
+    const h = project.hypotheses.find((v) => v.id === id);
+    if (!h) throw Error('假说已切换或移除');
+    const sources = new Map(),
+      docs = new Map(),
+      links = project.materialLinks?.filter((l) => l.hypothesisId === id) || [];
+    const resources = new Map((project.resources || []).map((r) => [r.id, r]));
+    const plans = new Map();
+    for (const pl of project.plans || [])
+      for (const f of pl.figures || []) {
+        for (const q of [
+          ...(f.panels || []).map((x) => ({ ...x, type: 'panel', panelId: x.id })),
+          ...(f.evidenceBlocks || []).map((x) => ({ ...x, type: 'block', blockId: x.id }))
+        ])
+          plans.set(q.id, { ...q, data: q, figureId: f.id, subtitle: pl.name, sourceKind: 'plan' });
+      }
+    function resolve(key, link = {}) {
+      if (sources.has(key)) return sources.get(key);
+      const resource = resources.get(key) ||
+        plans.get(key) || {
+          id: key,
+          type: link.materialType || 'panel',
+          title: link.sourceSnapshot?.resourceId || key,
+          availability: 'unavailable',
+          source: link.sourceSnapshot
+        };
+      const doc = resource.bibliography || {
+        id:
+          resource.paperId ||
+          resource.source?.workspaceId ||
+          (resource.sourceKind === 'plan' ? 'plan-materials' : 'saved-materials'),
+        title: resource.subtitle || '已关联材料'
+      };
+      docs.set(doc.id, doc);
+      const src = resource.mechanismSource || sourceFromRow(resource, doc, resource.figureId);
+      sources.set(key, src);
+      return src;
+    }
+    for (const key of h.recordedSources || []) resolve(key);
+    const bindings = [],
+      nodeMaterials = [];
+    for (const l of links) {
+      const src = resolve(l.resourceId, l);
+      if (l.targetType === 'edge')
+        bindings.push({
+          id: l.id,
+          edgeId: l.targetId,
+          sourceId: src.id,
+          obsId: l.observationId || 'finding',
+          stance: stance(l.stance),
+          note: l.note || ''
+        });
+      else
+        nodeMaterials.push({
+          id: l.id,
+          nodeId: l.targetId,
+          sourceId: src.id,
+          docId: src.docId,
+          role: l.materialRole || 'background',
+          note: l.note || ''
+        });
+    }
+    for (const e of h.edges)
+      for (const [i, b] of (e.bindings || []).entries()) {
+        const src = resolve(b.resourceId);
+        bindings.push({
+          id: 'legacy:' + e.id + ':' + i,
+          edgeId: e.id,
+          sourceId: src.id,
+          obsId: 'finding',
+          stance: stance(b.stance),
+          note: b.judgement || b.note || '',
+          legacyIndex: i
+        });
+      }
+    const router = root.Workbench,
+      byNode = new Map(h.nodes.map((n) => [n.id, n]));
+    function edgeView(e) {
+      const out = {
+        id: e.id,
+        from: e.source,
+        to: e.target,
+        claim: e.condition || '',
+        polarity: 'neutral',
+        ...(e.claim ? { name: e.claim } : { hideName: true }),
+        ...props(e, edgeFields)
+      };
+      const from = byNode.get(e.source),
+        to = byNode.get(e.target);
+      if (!router?.autoPorts || !from || !to || out.routing || (!e.waypoints?.length && !e.labelPosition))
+        return out;
+      const defaults = router.autoPorts(from, to),
+        a = router.port(from, e.sourcePort, defaults.source),
+        b = router.port(to, e.targetPort, defaults.target);
+      const port = ({ side, offset }) => ({ side, offset }),
+        xy = ({ x, y }) => ({ x, y });
+      let pts;
+      if (e.waypoints?.length) {
+        pts = [xy(a), ...e.waypoints, xy(b)];
+        out.routing = { sourcePort: port(a), targetPort: port(b), points: pts, preserveOffsets: true };
+      }
+      if (e.labelPosition && out.labelFraction === undefined) {
+        pts ||= router.route(e, h.nodes).points;
+        let total = 0,
+          best = Infinity,
+          along = 0;
+        for (let i = 1; i < pts.length; i++) {
+          const p = pts[i - 1],
+            q = pts[i],
+            dx = q.x - p.x,
+            dy = q.y - p.y,
+            len = Math.hypot(dx, dy);
+          if (!len) continue;
+          const t = Math.max(
+            0,
+            Math.min(1, ((e.labelPosition.x - p.x) * dx + (e.labelPosition.y - p.y) * dy) / (len * len))
+          );
+          const d = Math.hypot(e.labelPosition.x - p.x - dx * t, e.labelPosition.y - p.y - dy * t);
+          if (d < best) {
+            best = d;
+            along = total + t * len;
+          }
+          total += len;
+        }
+        if (total) out.labelFraction = along / total;
+      }
+      return out;
+    }
+    return {
+      version: 1,
+      title: h.name,
+      documents: [...docs.values()],
+      sources: [...sources.values()],
+      bindings,
+      nodeMaterials,
+      ...props(h.mechanismLayout, layoutFields),
+      nodes: h.nodes.map((n) => ({
+        id: n.id,
+        label: n.label || '节点',
+        caption: n.condition || '',
+        x: n.x ?? 0,
+        y: n.y ?? 0,
+        width: n.w ?? n.width ?? 146,
+        height: n.h ?? n.height ?? 66,
+        ...props(n, nodeFields)
+      })),
+      edges: h.edges.map(edgeView)
+    };
+  }
+  function apply(project, id, graph) {
+    const h = project.hypotheses.find((v) => v.id === id);
+    if (!h) throw Error('假说已移除');
+    const nodes = new Map(h.nodes.map((n) => [n.id, n])),
+      edges = new Map(h.edges.map((e) => [e.id, e]));
+    const docs = new Map(graph.documents.map((d) => [d.id, d])),
+      sources = new Map(graph.sources.map((s) => [s.id, s]));
+    const oldLinks = new Map(
+      (project.materialLinks || []).filter((l) => l.hypothesisId === id).map((l) => [l.id, l])
+    );
+    const refs = new Map((project.resources ||= []).map((r) => [r.id, r]));
+    function capture(s) {
+      const doc = docs.get(s.docId);
+      if (!refs.has(s.id)) {
+        const row = {
+          ...s.origin,
+          id: s.id,
+          type: s.kind,
+          title: s.title,
+          subtitle: doc?.title || '',
+          docId: s.docId,
+          bibliography: doc,
+          mechanismSource: s,
+          detail: s.summary || '',
+          availability: s.origin?.availability || 'local'
+        };
+        project.resources.push(row);
+        refs.set(s.id, row);
+      }
+    }
+    h.nodes = graph.nodes.map((n) => {
+      const v = {
+        ...nodes.get(n.id),
+        id: n.id,
+        kind: nodes.get(n.id)?.kind || 'bio',
+        label: n.label,
+        condition: n.caption || '',
+        x: n.x,
+        y: n.y,
+        w: n.width,
+        h: n.height
+      };
+      for (const k of nodeFields) delete v[k];
+      return Object.assign(v, props(n, nodeFields));
+    });
+    h.edges = graph.edges.map((e) => {
+      const prior = edges.get(e.id),
+        v = {
+          ...prior,
+          id: e.id,
+          source: e.from,
+          target: e.to,
+          claim: e.hideName
+            ? ''
+            : e.name || { positive: '促进', negative: '抑制', neutral: '关联' }[e.polarity],
+          condition: e.claim || '',
+          status: prior?.status || 'pending',
+          kind: prior?.kind || 'main'
+        };
+      for (const k of edgeFields) delete v[k];
+      if (e.routing?.points) {
+        v.waypoints = e.routing.points.slice(1, -1);
+        v.sourcePort = e.routing.sourcePort;
+        v.targetPort = e.routing.targetPort;
+      } else if (prior?.routing || prior?.waypoints) {
+        delete v.route;
+        delete v.waypoints;
+      }
+      if (!Number.isFinite(e.labelFraction)) delete v.labelPosition;
+      v.bindings = graph.bindings
+        .filter((b) => b.edgeId === e.id && b.legacyIndex !== undefined)
+        .map((b) => {
+          const original = prior?.bindings?.[b.legacyIndex] || {},
+            kept = { ...original, resourceId: b.sourceId };
+          if (b.note !== (original.judgement || original.note || '')) kept.judgement = b.note;
+          if (b.stance !== stance(original.stance))
+            kept.stance = b.stance === 'pending' ? 'neutral' : b.stance;
+          return kept;
+        });
+      return Object.assign(v, props(e, edgeFields));
+    });
+    const layout = props(graph, layoutFields);
+    if (Object.keys(layout).length) h.mechanismLayout = layout;
+    else delete h.mechanismLayout;
+    const recorded = graph.sources.filter((s) => s.recorded);
+    if (recorded.length) {
+      h.recordedSources = recorded.map((s) => s.id);
+      for (const s of recorded) {
+        capture(s);
+        refs.get(s.id).mechanismSource = s;
+      }
+    }
+    const links = (project.materialLinks || []).filter((l) => l.hypothesisId !== id);
+    for (const b of [
+      ...graph.bindings.filter((b) => b.legacyIndex === undefined),
+      ...(graph.nodeMaterials || [])
+    ]) {
+      const prior = oldLinks.get(b.id);
+      let s = sources.get(b.sourceId);
+      if (!s && b.docId) {
+        const doc = docs.get(b.docId),
+          fig = doc?.figures?.find((f) => f.id === b.figureId);
+        if (fig)
+          s = {
+            ...sourceFromRow(
+              { id: fig.id, type: 'figure', figureId: fig.id, title: fig.title || fig.locator },
+              doc,
+              fig.locator
+            ),
+            locator: fig.locator
+          };
+        else if (doc) s = sourceFromRow({ id: 'paper:' + doc.id, type: 'paper' }, doc);
+      }
+      if (!s) throw Error('材料来源已变更，请重新选择');
+      capture(s);
+      links.push({
+        ...prior,
+        id: b.id,
+        hypothesisId: id,
+        targetType: b.nodeId ? 'node' : 'edge',
+        targetId: b.nodeId || b.edgeId,
+        resourceId: s.id,
+        materialType:
+          s.kind === 'block'
+            ? 'evidence-block'
+            : ['paper', 'figure', 'panel'].includes(s.kind)
+              ? s.kind
+              : 'paper',
+        sourceKind: s.sourceKind || 'library',
+        sourceSnapshot: prior?.sourceSnapshot || s.origin?.source || null,
+        stance: b.nodeId ? prior?.stance || 'neutral' : b.stance === 'pending' ? 'neutral' : b.stance,
+        note: b.note || '',
+        ...(b.nodeId ? { materialRole: b.role } : { observationId: b.obsId })
+      });
+    }
+    project.materialLinks = links;
+    for (const pl of project.plans || [])
+      for (const fig of pl.figures || [])
+        for (const panel of fig.panels || [])
+          for (const link of panel.links || [])
+            if (link.hypothesisId === id && link.edgeId && !h.edges.some((e) => e.id === link.edgeId))
+              link.needsReview = true;
+    return h;
+  }
+  const api = { projection, apply, sourceFromRow, bibliography };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.BrevessProjectMechanism = api;
+})(globalThis);

@@ -575,14 +575,15 @@ test('save guard always releases and test action handles a guarded save result',
   const persistEnd = script.indexOf('\nasync function testProvider', persistStart);
   const persistSource = script.slice(persistStart, persistEnd);
   assert.match(persistSource, /finally\s*\{[\s\S]*endProfileAction\(['"]save['"]\)/);
-  assert.match(persistSource, /previousDisabledStates\s*=\s*new Map/);
-  assert.match(persistSource, /previousDisabledStates\.get\(button\)/);
+  assert.match(persistSource, /const wasDisabled = save\.disabled/);
+  assert.match(persistSource, /save\.disabled = wasDisabled/);
   const testStart = script.indexOf('async function testProvider(');
   const testEnd = script.indexOf('\nfunction friendlyError', testStart);
   const testSource = script.slice(testStart, testEnd);
   assert.match(testSource, /persistForm\(true\)/);
   assert.match(testSource, /if\s*\(!saved\)/);
-  assert.match(testSource, /#providerSettings input/);
+  assert.match(testSource, /getElementById\('apiProfilesSettings'\)/);
+  assert.match(testSource, /section\.querySelectorAll\('input, select, textarea, button'\)/);
   assert.match(testSource, /previousDisabledStates\s*=\s*new Map/);
   assert.match(testSource, /testButton\?\.setAttribute\(['"]aria-busy['"], ['"]true['"]\)/);
   assert.match(testSource, /testButton\?\.removeAttribute\(['"]aria-busy['"]\)/);
@@ -716,7 +717,8 @@ test('provider test localizes progress from all three actual probe selections', 
       providerSettings: section,
       testProvider: testButton,
       testReasoningStructured: { checked: includeReasoning },
-      globalLanguage: { value: 'en' }
+      globalLanguage: { value: 'en' },
+      apiProfilesSettings: { querySelectorAll: () => [], setAttribute() {}, removeAttribute() {} }
     };
     const context = {
       beginProfileAction: () => true,

@@ -730,3 +730,11 @@ test('token telemetry accepts only task IDs allowed by the current message branc
     { type: 'LLM_UNKNOWN' }, { featureId: 'legacy_alias' }
   ), null);
 });
+
+test('a partially translated paper reports confirmed counts and the actionable cause', () => {
+  const {createTaskTelemetry, formatTaskTelemetry} = require('../extension/core/task-telemetry.js');
+  const task = createTaskTelemetry({label:'全文翻译', status:'failed', engine:'浏览器本地翻译',
+    translationProgress:{completed:412, total:421, cause:'save'}});
+  assert.match(formatTaskTelemetry(task), /已完成 412\/421 段，9 段未完成（译文保存失败）/);
+  assert.equal(createTaskTelemetry({label:'全文翻译', translationProgress:{completed:2,total:1}}).translationProgress, undefined);
+});

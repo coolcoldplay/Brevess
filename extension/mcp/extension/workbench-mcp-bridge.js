@@ -312,8 +312,8 @@
     try {
       let result;
       if (!root.document) {
-        result = await hostApi.execute(job.name, job.args, {signal:controller.signal});
-      } else if (['ppt.prepare', 'ppt.status', 'ppt.get_manifest', 'ppt.read_chunk', 'ppt.cancel', 'mechanism.read_context', 'mechanism.list_evidence', 'mechanism.apply_commands', 'mechanism.read_receipt',
+        result = await hostApi.execute(job.name, job.args, {signal:controller.signal, hostOptions:job.hostOptions});
+      } else if (['ppt.prepare', 'ppt.status', 'ppt.get_manifest', 'ppt.read_chunk', 'ppt.cancel', 'mechanism.read_context', 'mechanism.list_evidence', 'mechanism.preview_plan', 'mechanism.apply_commands', 'mechanism.read_receipt',
         'brevess.request_document_write_scope', 'brevess.revoke_document_write_scope'].includes(job.name)) {
         const response = await chrome.runtime.sendMessage({ type: 'BREVESS_DOCUMENT_AGENT_CALL', name: job.name,
           args: job.args || {}, meta: job.hostOptions || {} });

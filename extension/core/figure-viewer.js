@@ -30,6 +30,10 @@
     'data-url'
   ]);
   const IMAGE_EXTENSIONS = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)(?:$|[?#])/i;
+  const JCI_IMAGE_HOSTS = new Map([
+    ['https://dm5migu4zj3pb.cloudfront.net', {site: /^(?:www\.)?jci\.org$/, prefix: 'jci'}],
+    ['https://df6sxcketz7bb.cloudfront.net', {site: /^insight\.jci\.org$/, prefix: 'jci.insight.'}]
+  ]);
   const RESIZE_QUERY_KEYS = new Set([
     'w', 'width', 'h', 'height', 'dpr', 'fit', 'crop', 'rect', 'q', 'quality',
     'fm', 'format', 'auto', 'maxwidth', 'maxheight', 'wid', 'hei', 'resizemode'
@@ -283,6 +287,60 @@
     }
   }
 
+  // Only race two sizes of the same declared artwork. In particular, never
+  // treat a link to another panel or a publisher's tiny index icon as a backup.
+  function springerNatureAnalysisPair(candidates, displayed, doc) {
+    if (!displayed || !candidates.includes(displayed) || !/^https:\/\/media\.springernature\.com\//i.test(displayed)) return null;
+    const full = springerNatureFullImageSource(displayed);
+    if (!full || full === displayed) return null;
+    const preferred = candidates[0];
+    if (!preferred || springerNatureFullImageSource(preferred) !== preferred) return null;
+    const original = new URL(preferred), smaller = new URL(full);
+    if (original.searchParams.get('as') === 'webp') original.searchParams.delete('as');
+    if (smaller.searchParams.get('as') === 'webp') smaller.searchParams.delete('as');
+    if (original.href !== smaller.href) return null;
+    const width = /^\/lw(\d+)\//.exec(new URL(displayed).pathname);
+    if (width && Number(width[1]) >= 600) return [preferred, displayed];
+    // Some Nature pages use m312 in <picture> but declare a readable
+    // lw1200 copy in the article metadata. Only use that exact same file.
+    const medium = smaller.href.replace('/full/springer-static/', '/lw1200/springer-static/');
+    const declared = Array.from(doc?.querySelectorAll?.('script[type="application/ld+json"]') || [])
+      .some(script => script.textContent.includes(JSON.stringify(medium)));
+    return declared ? [preferred, medium] : null;
+  }
+
+  function readFigureWithAlternate([primary, alternate], read, deadline, release, delay = 1800) {
+    const controller = new AbortController();
+    return new Promise((resolve, reject) => {
+      let started = false, finished = false, failures = 0, timer;
+      const finish = (callback, value) => {
+        finished = true;
+        clearTimeout(timer);
+        controller.abort();
+        callback(value);
+      };
+      const start = async url => {
+        try {
+          const value = await read(url, deadline, controller.signal);
+          if (finished) release(value);
+          else finish(resolve, value);
+        } catch (error) {
+          if (finished) return;
+          if (error?.code === 'CANCELLED' || error?.code === 'FIGURE_IMAGE_SOURCE_CHANGED' ||
+              ++failures === 2 || Date.now() >= deadline) finish(reject, error);
+          else startAlternate();
+        }
+      };
+      const startAlternate = () => {
+        if (started || finished) return;
+        started = true;
+        void start(alternate);
+      };
+      timer = setTimeout(startAlternate, Math.min(delay, Math.max(0, (deadline - Date.now()) / 4)));
+      void start(primary);
+    });
+  }
+
   function iiifOriginalImageSource(value, baseUrl = '') {
     const safe = safeFigureSource(value, baseUrl);
     if (!safe) return '';
@@ -372,6 +430,19 @@
     if (cellPressLarge) return cellPressLarge;
     try {
       const url = new URL(safe);
+      // JCI's numbered viewer displays the medium JPEG. Its zoom control
+      // serves the same artwork in the large directory.
+      const jciJournal = JCI_IMAGE_HOSTS.get(url.origin);
+      if (jciJournal) {
+        const owner = new URL(baseUrl);
+        const article = /^\/articles\/view\/(\d+)(?:\/figure\/(\d+))?\/?$/.exec(owner.pathname);
+        const asset = /^\/manuscripts\/\d+\/(\d+)\/medium\/(jci|jci\.insight\.)(\d+)\.f(\d+)\.jpg$/i.exec(url.pathname);
+        if (jciJournal.site.test(owner.hostname) && article && asset && asset[2].toLowerCase() === jciJournal.prefix &&
+            asset[1] === article[1] && asset[3] === article[1] && (!article[2] || article[2] === asset[4])) {
+          url.pathname = url.pathname.replace('/medium/', '/large/');
+          return url.href;
+        }
+      }
       let nextPath = url.pathname;
       if (/-[ms](?=\.(?:gif|jpe?g|png|webp)$)/i.test(nextPath)) {
         nextPath = nextPath.replace(/-[ms](?=\.(?:gif|jpe?g|png|webp)$)/i, '-l');
@@ -390,6 +461,22 @@
     } catch (_) {
       return '';
     }
+  }
+
+  function plosLargeFigureSource(value, baseUrl) {
+    if (!/^https:\/\/journals\.plos\.org\//i.test(baseUrl)) return '';
+    try {
+      const page = new URL(baseUrl), image = new URL(value, page);
+      if (page.origin !== 'https://journals.plos.org' || image.origin !== page.origin ||
+          !/^\/[a-z]+\/article$/.test(page.pathname) || image.pathname !== page.pathname + '/figure/image' ||
+          !['small','inline','medium','large'].includes(image.searchParams.get('size'))) return '';
+      const articleDoi = page.searchParams.get('id') || '', figureDoi = image.searchParams.get('id') || '';
+      if (!/^10\.1371\/journal\.[a-z]+\.\d+$/i.test(articleDoi) || !figureDoi.startsWith(articleDoi + '.') ||
+          !/^g\d+$/.test(figureDoi.slice(articleDoi.length + 1))) return '';
+      image.search = '?download&size=large&id=' + figureDoi;
+      image.hash = '';
+      return image.href;
+    } catch (_) { return ''; }
   }
 
   function cloudinaryOriginalImageSource(value, baseUrl = '') {
@@ -443,6 +530,7 @@
       wordpressOriginalImageSource(value, baseUrl),
       cloudinaryOriginalImageSource(value, baseUrl),
       publisherLargeSuffixSource(value, baseUrl),
+      plosLargeFigureSource(value, baseUrl),
       unscaledQueryImageSource(value, baseUrl)
     ].forEach(push);
     return variants;
@@ -495,6 +583,13 @@
       'figure, [role="figure"], .figure, .fig, .image, .figure-container'
     );
     if (container?.querySelectorAll) {
+      // IOP places a numbered download link beside the legend. Equations in
+      // that legend have their own images and are never alternative Figures.
+      const toolbar = container.closest?.('figure[data-toolbar-type="figure"][data-toolbar-link]');
+      if (toolbar && toolbar.id === toolbar.getAttribute('data-toolbar-link') &&
+          container.querySelector('img.panzoom') === imageElement) {
+        push(elementAttribute(container.querySelector('figcaption a.fig-dwnld-hi-img[href]'), 'href'));
+      }
       Array.from(container.querySelectorAll('a[href]'))
         .filter(looksLikeFigureViewerAnchor)
         .filter(anchor => {
@@ -530,17 +625,23 @@
       ...LAZY_IMAGE_ATTRIBUTES.map(name => elementAttribute(imageElement, name))
     ].filter(Boolean);
     const pictureSources = collectPictureSources(imageElement);
+    const viewerLinks = collectFigureViewerLinks(imageElement, baseUrl);
+    // PeerJ links to a display-sized JPEG and to the full raster of the same
+    // numbered artwork. Prefer the publisher's actual original download.
+    const peerImage=String(imageElement?.currentSrc || imageElement?.src || elementAttribute(imageElement,'src') || '');
+    const peerBase=peerImage.match(/^(https:\/\/dfzljdn9uc3pi\.cloudfront\.net\/\d{4}\/(?:cs-)?\d+\/\d+\/fig-\d+)-(?:\d+x|small)\.(?:png|jpe?g)(?:[?#].*)?$/i);
+    if(peerBase)for(const link of viewerLinks)if(link.split(/[?#]/)[0]===peerBase[1]+'-full.png')push(link);
 
     // Publisher-declared originals are authoritative; inferred URL variants
     // are optional upgrades and must not preempt these observed sources.
     push(elementAttribute(imageElement, 'data-viewer-src'));
-    collectFigureViewerLinks(imageElement, baseUrl).filter(value => IMAGE_EXTENSIONS.test(value)).forEach(push);
+    viewerLinks.filter(value => IMAGE_EXTENSIONS.test(value)).forEach(push);
     [...explicitOriginals, ...srcset, ...pictureSources, ...displayed]
       .forEach(value => collectOriginalUrlVariants(value, baseUrl).forEach(push));
     explicitOriginals.forEach(push);
     srcset.forEach(push);
     pictureSources.forEach(push);
-    collectFigureViewerLinks(imageElement, baseUrl).forEach(push);
+    viewerLinks.forEach(push);
     displayed.forEach(push);
     return candidates;
   }
@@ -570,13 +671,24 @@
     const known = new Set(sources.flatMap(value => [value, ...collectOriginalUrlVariants(value, baseUrl)]));
     const labelNumber = number(figureLabel);
     const expected = new Set(labelNumber ? [labelNumber] : sources.map(value => number(filename(value))).filter(Boolean));
-    const safe = [...new Set(candidates.map(value => safeFigureSource(value, baseUrl)).filter(Boolean))];
+    const jciArtwork = name => /^(jci(?:\.insight\.)?\d+\.f\d+)\.(?:gif|jpe?g|png)$/i.exec(name)?.[1].toLowerCase();
+    const ownedArtwork = new Set(sources.map(value => jciArtwork(filename(value))).filter(Boolean));
+    const safe = [...new Set(candidates.map(value => safeFigureSource(value, baseUrl)).filter(value =>
+      value && (!ownedArtwork.size || ownedArtwork.has(jciArtwork(filename(value))))))];
     const matched = safe.filter(value => known.has(value) || expected.has(number(filename(value))));
     if (matched.length) return matched;
     // A wrapper with several unrelated/opaque images is not evidence that the
     // biggest one belongs to this Figure. Keep the article's direct fallback.
     const unknown = safe.filter(value => !number(filename(value)));
     return safe.length === 1 && unknown.length === 1 ? unknown : [];
+  }
+
+  function isFigureViewerChallenge(html) {
+    const markup = String(html || '').slice(0, 500000);
+    // Search forms can use reCAPTCHA on every article. The document itself
+    // must be a challenge, rather than merely loading a widget or SDK.
+    return /<(?:title|h1)\b[^>]*>\s*(?:just a moment\b|client challenge\b|access denied\b|security (?:check|verification)\b|verify (?:that )?you are (?:a )?human\b|making sure you(?:'|&#39;)re not a bot\b|captcha\b)/i.test(markup) ||
+      /<form\b[^>]*\bid\s*=\s*["'](?:challenge-form|cf-challenge-form)["']/i.test(markup);
   }
 
   function extractFigureImageCandidatesFromHtml(html, baseUrl = '') {
@@ -693,6 +805,24 @@
       view.scrollTo({ ...scroll, behavior: 'instant' });
       if (focus?.isConnected) focus.focus({ preventScroll: true });
     };
+  }
+
+  // A lazy image changes src from a tiny placeholder to the declared artwork
+  // while it is loading. Treat that one transition as the same request.
+  function figureImageRequestIdentity(image) {
+    const attr = name => image?.getAttribute?.(name) || '';
+    const base = image?.ownerDocument?.baseURI || '';
+    const resolve = value => value && (safeFigureSource(value, base) || value);
+    const lazy = resolve(attr('data-supp-info-image') || attr('data-src') || attr('data-lazy-src'));
+    const normalize = value => {
+      const url = resolve(value);
+      return lazy && (!url || /^data:image\//i.test(url) || /(?:^|[/_.-])(?:blank|spacer|placeholder|transparent|loading)(?:[./_?#-]|$)/i.test(url)) ? lazy : url;
+    };
+    const current = normalize(image?.currentSrc || image?.src || attr('src'));
+    const source = normalize(image?.src || attr('src'));
+    return JSON.stringify([current,source,lazy === source ? '' : lazy,
+      attr('srcset'),attr('data-srcset'),attr('data-original'),attr('data-viewer-src'),
+      image?.closest?.('a[href]')?.getAttribute?.('href') || '']);
   }
 
   function figureOriginalDisplaySourceIdentity(image) {
@@ -869,7 +999,9 @@
   }
 
   return {
+    isFigureViewerChallenge,
     matchFigureViewerCandidates,
+    figureImageRequestIdentity,
     figureOriginalDisplaySourceIdentity,
     createFigureOriginalAsset,
     matchFigureOriginalAsset,
@@ -882,10 +1014,13 @@
     parseNcbiFigureTileshopManifest,
     validateNcbiFigureTileshopTiles,
     springerNatureFullImageSource,
+    springerNatureAnalysisPair,
+    readFigureWithAlternate,
     wikimediaOriginalImageSource,
     iiifOriginalImageSource,
     wordpressOriginalImageSource,
     cellPressLargeImageSource,
+    plosLargeFigureSource,
     unscaledQueryImageSource,
     collectOriginalUrlVariants,
     collectFigureViewerLinks,

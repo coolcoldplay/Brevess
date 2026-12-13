@@ -246,7 +246,28 @@
     return candidates.length ? candidates[0].node : undefined;
   }
 
+  function createIntegratedMechanismUi(opts) {
+    const doc=opts.mount.ownerDocument, outer=doc.createElement('div');
+    outer.className='md-studio-shell';
+    const frame=doc.createElement('iframe');
+    frame.title='图表梳理机制图编辑器';
+    frame.src=opts.studioUrl+'#'+encodeURIComponent(opts.studioSessionId);
+    outer.append(frame);opts.mount.append(outer);
+    let native=null,latest=null;
+    const back=doc.createElement('button');back.type='button';back.className='md-studio-return';
+    back.textContent='返回机制图绘制';
+    function returnToStudio(){native?.destroy();native=null;back.remove();outer.hidden=false;frame.contentWindow?.postMessage('brevess:refresh-mechanism',new URL(opts.studioUrl).origin);}
+    back.onclick=returnToStudio;
+    function onMessage(event){
+      if(event.source!==frame.contentWindow||event.origin!==new URL(opts.studioUrl).origin||event.data!=='brevess:mechanism-tools'||native)return;
+      outer.hidden=true;native=createMechanismDrawingUi({...opts,studioUrl:null});native.open(latest);opts.mount.append(back);
+    }
+    doc.defaultView.addEventListener('message',onMessage);
+    return {open(v){latest=v;},update(v){latest=v;native?.update(v);frame.contentWindow?.postMessage('brevess:refresh-mechanism',new URL(opts.studioUrl).origin);},
+      destroy(){doc.defaultView.removeEventListener('message',onMessage);native?.destroy();back.remove();outer.remove();}};
+  }
   function createMechanismDrawingUi(options) {
+    if(options?.studioUrl && options.studioSessionId) return createIntegratedMechanismUi(options);
     const opts = options || {};
     const mount = opts.mount;
     if (!mount || !mount.ownerDocument || typeof mount.appendChild !== 'function') throw new TypeError('A DOM mount is required.');

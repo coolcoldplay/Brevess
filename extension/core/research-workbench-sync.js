@@ -49,15 +49,31 @@
   async function syncResearchWorkbenchOutbox({store,adapter,locks=store?.locks,projectId}={}) {
     if(!store||!adapter)throw s.wbError('WORKBENCH_SYNC_ADAPTER_UNAVAILABLE');if(!locks?.request)throw s.wbError('WORKBENCH_SYNC_LOCK_UNAVAILABLE');
     return locks.request('brevess-workbench-directory',{mode:'exclusive'},async()=>{
-      const results=[];const items=(await store.listOutbox()).filter(q=>['pending','failed'].includes(q.state)&&(!projectId||q.projectId===projectId));
-      for(const item of items) await store.withProjectLock(item.projectId,async()=>{
+      const results=[], history=await store.listOutbox();
+      const items=history.filter(q=>['pending','failed'].includes(q.state)&&(!projectId||q.projectId===projectId));
+      // The directory lock serializes publishers. Never hold the local editor's
+      // project lock across file I/O; a slow drive must not stall IndexedDB.
+      for(const item of items) {
+        const isCurrent=async()=>{
+          const row=await store.getProject(item.projectId,{includeDeleted:true});
+          return row?.revision===item.revision && row.deleted===item.deleted;
+        };
         let state='failed';let error=null;
         try {
-          const latest=await store.getProject(item.projectId,{includeDeleted:true});
-          if(!latest||latest.revision!==item.revision||latest.deleted!==item.deleted){state='obsolete';return;}
+          if(!await isCurrent()){state='obsolete';continue;}
           const base=`${ROOT}/projects/${item.projectId}`;const manifestPath=`${base}/manifest.json`;const payload=s.wbJson(item.snapshot);const hash=await s.wbSha256(payload);
           const mirrorPath=`${base}/project.json`;const mirror=await adapter.read(mirrorPath);const mirrorHash=mirror===null?null:await s.wbSha256(mirror);
-          if(mirrorHash&&mirrorHash!==hash){let localMirror=false;for(const queued of await store.listOutbox())if(queued.projectId===item.projectId&&queued.revision<=item.revision&&await s.wbSha256(s.wbJson(queued.snapshot))===mirrorHash){localMirror=true;break;}if(!localMirror){await writeVerified(adapter,`${base}/conflicts/external-mirror-${mirrorHash}.json`,mirror);throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');}}
+          if(mirrorHash&&mirrorHash!==hash){
+            // Use the mirror's revision only as a lookup hint. Require an exact
+            // hash match against that immutable local snapshot before replacing it.
+            let revision;
+            try { revision=JSON.parse(new TextDecoder().decode(mirror)).revision; } catch {}
+            const queued=history.find(q=>q.projectId===item.projectId&&q.revision===revision&&revision<=item.revision);
+            if(!queued||await s.wbSha256(s.wbJson(queued.snapshot))!==mirrorHash){
+              await writeVerified(adapter,base+'/conflicts/external-mirror-'+mirrorHash+'.json',mirror);
+              throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');
+            }
+          }
           const previous=await readJson(adapter,manifestPath);
           if(previous){manifestValid(previous,item.projectId);if(previous.revision>item.revision||(previous.revision===item.revision&&previous.contentHash!==hash)){
             await writeVerified(adapter,`${base}/conflicts/${item.revision}-${hash}.json`,payload);throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');
@@ -79,21 +95,23 @@
           }
           const path=`${base}/revisions/${item.revision}-${hash}/project.json`;await writeVerified(adapter,path,payload);
           // Convenience mirror can be interrupted; readers always follow immutable manifest.projectPath.
-          const currentMirror=await adapter.read(mirrorPath);if((currentMirror===null?null:await s.wbSha256(currentMirror))!==mirrorHash){if(currentMirror!==null)await writeVerified(adapter,`${base}/conflicts/external-mirror-${await s.wbSha256(currentMirror)}.json`,currentMirror);throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');}await writeVerified(adapter,mirrorPath,payload);
-          const current=await store.getProject(item.projectId,{includeDeleted:true});if(current?.revision!==item.revision||current.deleted!==item.deleted){state='obsolete';return;}
+          const currentMirror=await adapter.read(mirrorPath);if((currentMirror===null?null:await s.wbSha256(currentMirror))!==mirrorHash){if(currentMirror!==null)await writeVerified(adapter,base+'/conflicts/external-mirror-'+await s.wbSha256(currentMirror)+'.json',currentMirror);throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');}
+          if(!await isCurrent()){state='obsolete';continue;}
+          await writeVerified(adapter,mirrorPath,payload);
           const beforePublish=await readJson(adapter,manifestPath);if(s.wbJson(beforePublish)!==s.wbJson(previous)){
             await writeVerified(adapter,`${base}/conflicts/${item.revision}-${hash}.json`,payload);throw s.wbError('WORKBENCH_DIRECTORY_CONFLICT');
           }
           const manifest={kind:'brevess-research-workbench-project',schemaVersion:1,projectId:item.projectId,revision:item.revision,deleted:item.deleted,contentHash:hash,projectPath:path,assets};
+          if(!await isCurrent()){state='obsolete';continue;}
           await writeVerified(adapter,manifestPath,s.wbJson(manifest));
           await readResearchWorkbenchDirectoryProject(adapter,item.projectId);
           const indexPath=`${ROOT}/index.json`;const index=await readJson(adapter,indexPath) || {kind:'brevess-research-workbench-index',schemaVersion:1,projects:[]};
           if(index.kind!=='brevess-research-workbench-index'||index.schemaVersion!==1||!Array.isArray(index.projects))throw s.wbError('WORKBENCH_DIRECTORY_INVALID_INDEX');
           index.projects=index.projects.filter(p=>p.projectId!==item.projectId);index.projects.push({projectId:item.projectId,revision:item.revision,deleted:item.deleted,contentHash:hash,manifestPath});
-          await writeVerified(adapter,indexPath,s.wbJson(index));state='synced';
+          await writeVerified(adapter,indexPath,s.wbJson(index));state=await isCurrent()?'synced':'obsolete';
         }catch(e){error={code:e.code||'WORKBENCH_DIRECTORY_WRITE_FAILED'};state=e.code==='WORKBENCH_DIRECTORY_PERMISSION'?'pending':'failed';}
         finally {await store.settleOutbox(item,state,error);results.push({projectId:item.projectId,revision:item.revision,state,error});}
-      });return results;
+      }return results;
     });
   }
   return {createResearchWorkbenchDirectoryAdapter,readResearchWorkbenchDirectoryProject,syncResearchWorkbenchOutbox};

@@ -1,6 +1,14 @@
 (function(root) {
   const api = root.SciLLM || (typeof module === 'object' ? require('./i18n.js') : {});
   const entries = Object.fromEntries(`
+删除全部解图结果（可先用 Ctrl / ⌘ 或 Shift 选择部分图）	Delete all figure analyses (Ctrl / ⌘ or Shift to select figures first)
+请先结束当前解图任务或完成编辑。	Finish editing or stop the current figure analysis first.
+图表已变化，请重新选择。	The figures have changed. Select them again.
+本地文件夹需要确认读写权限，请重试并允许访问。	Try again and allow read and write access to the local folder.
+浏览器已拒绝文件夹访问，请在设置中检查本地保存位置。	The browser denied access. Check the folder in settings.
+等待文件夹响应超时，请稍后重试同步。	The folder did not respond in time. Try syncing again later.
+暂时无法确认文件夹状态，请稍后重试。	Could not verify the folder status. Try again later.
+⌘ / Ctrl 点击多选，Shift 点击选择连续范围，直接点击展开或收起	⌘ / Ctrl-click to select multiple figures, Shift-click for a range, click to expand or collapse
 长按查看原图	Hold to view original
 保存 PDF 到文献附件	Save PDF to paper attachments
 当前 PDF 已切换，请重新保存	The PDF changed. Open the intended PDF and save again.
@@ -407,6 +415,10 @@ Panel 名称	Panel name
 带图提问	Ask about this image
 保存框选	Save selection
 核对原图	Check original figure
+图片标注	Annotate image
+图片笔记	Image notes
+标注整图	Annotate full figure
+整图笔记	Full figure notes
 提取 Panel	Extract panels
 返回论文	Back to paper
 网页 Panel 原图与裁片	Original web figures and panel crops
@@ -452,6 +464,9 @@ Panel 追问失败：	Panel follow-up failed:
 原组小结	Original group summary
 原推断	Original inference
 承上	Connection to preceding evidence
+承接上文	Connection to preceding evidence
+未提取到	Not extracted
+当前材料没有可用依据，或模型未返回此项。其他字段已保留。	The source lacks evidence or the model omitted this field. Other results are preserved.
 证据小结	Evidence summary
 分别修订来源字段	Edit source fields separately
 图注中没有稳定的 Panel 标签；可双击 Fig 色块解图，或按 Shift+Enter。	No stable Panel labels were found in the caption. Double-click the Fig badge or press Shift+Enter to analyze the figure.

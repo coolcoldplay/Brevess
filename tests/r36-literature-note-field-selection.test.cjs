@@ -183,6 +183,10 @@ function autofillHarness({ template, builtinTemplate = template }) {
     literatureNoteButtonFeedbackSequence: 0,
     literatureNoteViewRevision: 0,
     literatureNoteDocumentState: state,
+    activePanelTabContext: { activated: true },
+    literatureNoteLoadedContextId: undefined,
+    literatureNoteTemplateChangeSequence: 0,
+    hasUsableLlm: () => true,
     literatureNoteFieldEditVersions: new Map(),
     literatureNoteTemplateSelectionRevision: 0,
     literatureNoteTemplateSelectionBase: { templateId: '', updatedAt: 0 },
@@ -293,6 +297,38 @@ test('single-field and selected batch requests carry their exact field scopes', 
   assert.equal(Object.hasOwn(customRequest, 'requestedFieldIds'), false);
 });
 
+test('web analysis waits for the same article to settle and never admits a replacement article', async () => {
+  const owner = { tabId: 2, browserDocumentId: 'tab-document' };
+  const article = { url: 'https://example.test/article', documentId: 'article-1', title: 'Paper' };
+  const settled = { ...article, documentHash: 'saved-hash' };
+  let writes = 0, reads = 0;
+  const context = vm.createContext({
+    activePanelTabContext: owner,
+    articleInitializationState: null,
+    isCurrentPanelContext: () => true,
+    awaitArticlePreparationOperation: promise => promise,
+    setTimeout: callback => callback(),
+    sendTabMessage: async () => ++writes === 1
+      ? { success: false, code: 'ARTICLE_WORKSPACE_LIFECYCLE_CHANGED' }
+      : { success: true },
+    refreshArticleWorkspace: async () => {
+      if (++reads === 1) throw Object.assign(new Error('Page is loading'), { code: 'ARTICLE_PAGE_LOADING' });
+      return settled;
+    }
+  });
+  vm.runInContext(functionSource(popup, 'prepareWebAnalysisWorkspace'), context);
+  assert.equal(await context.prepareWebAnalysisWorkspace(owner, article), settled);
+  assert.equal(writes, 2);
+  assert.equal(reads, 2);
+  context.refreshArticleWorkspace = async () => ({ ...settled, documentId: 'replacement' });
+  await assert.rejects(context.prepareWebAnalysisWorkspace(owner, article), { code: 'ANALYSIS_DOCUMENT_CHANGED' });
+  context.sendTabMessage = async () => {
+    context.activePanelTabContext = { ...owner, browserDocumentId: 'other-tab-document' };
+    return { success: true };
+  };
+  await assert.rejects(context.prepareWebAnalysisWorkspace(owner, article), { code: 'CANCELLED' });
+});
+
 test('note field UI removes legacy AI buttons and uses one shared outline animation', () => {
   assert.match(html, /core\/literature-note-field-selection\.js/u);
   assert.match(popup, /data-literature-note-field-selector/u);
@@ -306,4 +342,31 @@ test('note field UI removes legacy AI buttons and uses one shared outline animat
   assert.match(css, /@keyframes navigation-title-work/u);
   assert.match(css, /literature-note-field-selector\.is-running/u);
   assert.match(css, /conic-gradient\(from var\(--navigation-title-angle\)/u);
+});
+
+test('floating field save closes on acknowledgement only, retaining edits made during saves or failures', async () => {
+  const button = {disabled:false, setAttribute(){},removeAttribute(){}};
+  const editor = {rich:true,commit:()=>true,element:{querySelector:()=>button,dataset:{active:'true'},contains:()=>false}};
+  const field = {isConnected:true,dataset:{literatureNoteField:'question'}};
+  const versions = new Map([['a\0question',1]]);
+  let resolveWrite, rejectWrite;
+  const ctx = vm.createContext({
+    literatureNoteEditors:new Map([[field,editor]]),literatureNoteDocumentState:{templateId:'a'},
+    literatureNoteFieldEditVersions:versions,literatureNoteDirtyRevisions:new Map(),
+    captureLiteratureNoteContext:()=>({}),isCurrentLiteratureNoteContext:()=>true,
+    persistLiteratureNoteDocumentState:()=>new Promise((resolve,reject)=>{resolveWrite=resolve;rejectWrite=reject;}),
+    document:{getElementById:()=>({})},clearTimeout,literatureNoteSaveTimer:null,t:v=>v,showStatus:()=>{}
+  });
+  vm.runInContext(functionSource(popup,'saveActiveLiteratureNoteField'),ctx);
+  const save=()=>ctx.saveActiveLiteratureNoteField(field);
+  const first=save();
+  assert.equal(button.disabled,true);
+  versions.set('a\0question',2);
+  resolveWrite({stale:false});await first;
+  assert.equal(editor.element.dataset.active,'true');
+  const failed=save();rejectWrite(new Error('write failed'));await failed;
+  assert.equal(editor.element.dataset.active,'true');
+  const final=save();resolveWrite({stale:false});await final;
+  assert.equal(editor.element.dataset.active,'false');
+  assert.equal(button.disabled,false);
 });

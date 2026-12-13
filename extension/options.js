@@ -20,18 +20,19 @@ const TRANSLATION_TASK_POLICY_IDS = new Set(['full_text_translation', 'navigatio
 // Old paper-level extraction controls were replaced by literature-note autofill.
 // Keep their persisted IDs and policies for existing data, but omit them from editing.
 const RETIRED_TASK_POLICY_IDS = new Set(['paper_research_logic', 'paper_innovations', 'paper_limitations']);
-const TASK_POLICY_MODULES = Object.freeze([
-  { id: 'general', label: '全局与通用', tasks: ['full_text_translation', 'abbreviation_translation', 'literature_radar_query'] },
-  { id: 'navigation', label: '导航', tasks: ['navigation_title_translation', 'article_outline_summary'] },
-  { id: 'reading', label: '摘句与高亮', tasks: ['document_highlight', 'semantic_find', 'paragraph_summary', 'evidence_ledger_review'] },
-  { id: 'figure', label: '图表', tasks: ['figure_walkthrough', 'figure_panel_interpretation', 'figure_panel_followup', 'cross_figure_mechanism'] },
-  { id: 'chat', label: '问答', tasks: ['article_chat', 'selection_chat'] },
-  { id: 'paper_review', label: '笔记', tasks: ['literature_note_autofill'] }
-]);
-const COMMON_TASK_POLICY_IDS = new Set([
-  'article_chat', 'selection_chat', 'figure_walkthrough',
-  'figure_panel_interpretation', 'literature_note_autofill', 'semantic_find'
-]);
+const ROUTING_GROUPS = [
+  {id: 'text', label: '文本阅读与写作', description: '问答、笔记、大纲、释义、高亮与跨图总结。'},
+  {id: 'vision', label: '看图与解图', description: '整图解读、Panel 解读与看图追问。'},
+  {id: 'translation', label: '正文与大纲翻译', description: '支持浏览器本机翻译，也可选用模型。'},
+  {id: 'semantic', label: '语义查找', description: '匹配候选原文，需要支持此类判定的连接。'}
+];
+function routingGroupFor(definition) {
+  if (RETIRED_TASK_POLICY_IDS.has(definition.id) || definition.id === 'literature_radar_query') return '';
+  if (definition.requirements.vision) return 'vision';
+  if (definition.requirements.translation) return 'translation';
+  if (definition.requirements.typedDecisions) return 'semantic';
+  return 'text';
+}
 const TOKEN_RULE_FIELD_SPECS = Object.freeze({
   safetyRatio: Object.freeze({ section: 'input', minimum: 0.5, maximum: 1 }),
   reservedTokens: Object.freeze({ section: 'input', minimum: 0, maximum: 2000000, integer: true }),
@@ -149,6 +150,7 @@ let profileMutationInFlight = false;
 let profileMutationDisabledStates = null;
 let profileMutationOwnerId = '';
 const taskPolicyDrafts = new Map();
+let routingBase = null;
 let activeTaskTokenRuleId = '';
 let pdfMineruSettingsState = SciLLM.normalizeMineruPdfSettings();
 const categoryEditor = {
@@ -210,64 +212,7 @@ const codexAuthUi = {
 };
 const harnessAuthUi = { pending: false, generation: 0, binding: '' };
 let pendingMigrationBundle = null;
-const SETTINGS_PAGE_ORDER = [
-  'quick-setup', 'overview', 'storage', 'models', 'workbench', 'modes',
-  'categories', 'reading-preferences', 'reading', 'shortcuts', 'data', 'about', 'voice', 'notes', 'privacy'
-];
-const SETTINGS_PAGE_COPY = Object.freeze({
-  'quick-setup': { eyebrow: '', title: '快速配置', subtitle: '' },
-  'reading-preferences': {eyebrow:'Brevess · 网页滤镜',title:'更适合你的阅读方式',subtitle:'管理自动应用的排版与大纲模块。'},
-  workbench: {
-    eyebrow: 'Brevess · 课题工作台',
-    title: '假说梳理与组图规划',
-    subtitle: '课题独立保存在本机；授权目录后可同步项目与素材。'
-  },
-  overview: {
-    eyebrow: 'Brevess · 设置中心',
-    title: '先确认关键能力，再按需要细调',
-    subtitle: '基础阅读无需 AI；模型、本地保存和正文发送许可都可以独立配置。'
-  },
-  categories: {
-    eyebrow: 'Brevess · 规则工作区',
-    title: '让每一种证据都有清楚的判定边界',
-    subtitle: '新增、修改或删除类别，并分别维护 AI 提示词和离线正则规则。'
-  },
-  modes: {
-    eyebrow: 'Reading scenarios · 阅读场景',
-    title: '按阅读目的组织全局类别规则',
-    subtitle: '新增、复制、重命名或删除场景，并自由勾选每个场景参与分析的类别。'
-  },
-  models: {
-    eyebrow: 'Model Routing · 模型与连接',
-    title: '先连接模型，再按任务设置',
-    subtitle: '配置服务商、验证实际连接，并为常用任务选择模型。'
-  },
-  storage: {
-    eyebrow: 'Local storage · 本地保存',
-    title: '选择可选的本地镜像目录',
-    subtitle: '用于离线阅读与手动备份；不配置目录也会继续保存在浏览器本地。'
-  },
-  reading: {
-    eyebrow: 'Reading tools · 阅读体验',
-    title: '管理 PDF、提示词与文献笔记',
-    subtitle: '把阅读过程中常用的解析、问答、选区动作和离线正文设置集中到一页。'
-  },
-  shortcuts: {
-    eyebrow: 'Keyboard · 快捷操作',
-    title: '用顺手的按键控制论文阅读流程',
-    subtitle: '统一设置导航、亮文、摘句、解图和问答等高频动作。'
-  },
-  data: {
-    eyebrow: 'Local First · 本地数据',
-    title: '阅读资料与本地数据',
-    subtitle: '查看本机文献概况与缩略词，管理工作区维护、目录同步与迁移。'
-  },
-  about: {
-    eyebrow: 'Project · 关于与反馈',
-    title: '开源许可与问题反馈',
-    subtitle: '查看源代码、第三方许可，并向维护者反馈问题或建议。'
-  }
-});
+const SETTINGS_PAGE_ORDER = [...globalThis.BrevessSettingsUI.sections.map(section => section.id), 'storage'];
 let activeSettingsPage = 'overview';
 const USER_DATA_ACTION_IDS = [
   'chooseUserDataDirectory', 'reauthorizeUserDataDirectory',
@@ -281,8 +226,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (['#quick-setup', '#onboarding'].includes(location.hash)) replaceHash('#page=quick-setup');
   initializeTtsSettings();
   initializeLiteratureUrlSettings();
-  organizeSettingsContent();
-  globalThis.BrevessSettingsUI?.mount({ navigate: activateSettingsPage, savePreferences: () => persistForm(false) });
+  globalThis.BrevessSettingsUI.mount({
+    navigate: activateSettingsPage, savePreference: saveScopedPreferences,
+    discardRouting: discardTaskRouting,
+    openGroup: id => {
+      const group = document.getElementById('route-' + id);
+      globalThis.BrevessSettingsUI.reveal(group);
+      group?.querySelector('select')?.focus();
+    }
+  });
   void globalThis.BrevessQuickSetup?.maybeOpen().catch(() => {});
   if (location.hash === '#onboarding') enterOnboardingLayout();
   bindEvents();
@@ -291,9 +243,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   focusTaskPolicyFromHash({ behavior: 'auto' });
   const requestedTemplate = new URLSearchParams(location.hash.slice(1)).get('template');
   if (requestedTemplate) openResearcherTemplateEditor(requestedTemplate);
-  if (new URLSearchParams(location.hash.slice(1)).get('focus') === 'selectionLlmActionSettings') {
-    document.getElementById('selectionLlmActionSettings')?.scrollIntoView({block:'start'});
-  }
+  globalThis.BrevessSettingsUI.openRequestedSection();
   const requestedHighlight = new URLSearchParams(location.hash.slice(1)).get('highlight');
   if (requestedHighlight) openResearcherHighlightEditor(requestedHighlight);
   if (new URLSearchParams(location.hash.slice(1)).get('connect') === 'apps') document.getElementById('externalAgentManage')?.click();
@@ -301,15 +251,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadCategoryFromHash();
   await refreshCorpusStatus();
   updateDirectoryFeatureSupport();
-  await preloadUserDataDirectoryHandle();
+  const refreshDirectory = () => {
+    if (!userDataUi.pendingAction) void refreshUserDataStatus();
+  };
+  window.addEventListener('brevess-directory-changed', refreshDirectory);
+  window.addEventListener('focus', refreshDirectory);
   await refreshUserDataStatus();
   await refreshArticleWorkspaceOverview();
   await initializeOnboarding();
   configurePdfReaderReturn();
-  if (location.hash === '#pdf-mineru') {
-    document.getElementById('pdfMineruSettings')
-      ?.scrollIntoView({ block: 'start', behavior: 'auto' });
-  }
+
 });
 
 let researcherIdentityEditor;
@@ -322,6 +273,11 @@ function bindEvents() {
     });
   });
   document.getElementById('settingsMobilePage').addEventListener('change', event => {
+    if (event.currentTarget.value === 'workbench') {
+      event.currentTarget.value = activeSettingsPage;
+      document.querySelector('.focus-nav-footer a').click();
+      return;
+    }
     activateSettingsPage(event.currentTarget.value);
   });
   document.getElementById('overviewConfigureStorage')
@@ -394,13 +350,28 @@ function bindEvents() {
   ['jsonMode', 'supportsVision'].forEach(id => {
     document.getElementById(id).addEventListener('change', markCompatiblePresetCustom);
   });
-  document.getElementById('saveSettings').addEventListener('click', () => persistForm(false));
-  document.getElementById('saveTaskRouting')?.addEventListener('click', async () => {
-    const status = document.getElementById('taskRoutingStatus');
+  document.getElementById('saveSettings').addEventListener('click', () => { void persistForm(false).catch(() => {}); });
+  document.getElementById('saveTaskRouting').addEventListener('click', async event => {
+    const button = event.currentTarget, status = document.getElementById('taskRoutingStatus');
+    const snapshot = snapshotSettingsDrafts();
+    snapshot.fields = new Set([...snapshot.fields].filter(id => settingsDraftScope(id) === 'routing'));
+    const form = document.getElementById('taskRoutingSettings');
+    const cancel = document.getElementById('discardTaskRouting');
+    form.inert = true;
+    cancel.disabled = true;
+    button.disabled = true;
+    status.textContent = '';
     try {
-      const result = await persistForm(false);
-      if (status) status.textContent = interfaceText(result ? '功能设置已保存。' : '请完成连接设置后重试。');
-    } catch (_) { if (status) status.textContent = interfaceText('保存失败，请检查连接设置。'); }
+      if (snapshot.fields.size) {
+        const change = collectRoutingChanges();
+        const updated = Object.keys(change.taskPolicyEdits).length || change.globalProfileId !== undefined
+          ? await callBackground(change) : state;
+        acknowledgeSettingsDrafts(snapshot);
+        applyState(updated, {replaceTaskPolicyDrafts: settingsDraftScopeUnchanged(snapshot, 'routing')});
+      }
+      status.textContent = interfaceText('功能设置已保存。');
+    } catch (error) { status.textContent = friendlyError(error); }
+    finally { form.inert = false; cancel.disabled = false; button.disabled = false; }
   });
   document.getElementById('typesafeTaskRoutingLink')
     ?.addEventListener('click', revealTypesafeTaskRouting);
@@ -488,6 +459,30 @@ function bindEvents() {
   });
   document.getElementById('addPanelFollowupPreset')
     .addEventListener('click', addPanelFollowupPreset);
+  const extraction = document.getElementById('figureExtractionFields');
+  const extractionChanged = () => {
+    markProfileEditorDirty('figureExtraction');
+    const status = document.querySelector('#figureExtractionSettings [role=status]');
+    if (status) status.textContent = '';
+  };
+  extraction.addEventListener('input', extractionChanged);
+  extraction.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const group = button?.closest('[data-extraction-scope]');
+    if (!group) return;
+    if (button.matches('[data-add-field]')) {
+      appendFigureExtractionField(group)?.focus();
+    } else {
+      button.closest('.extraction-custom').remove();
+      group.querySelector('[data-add-field]').disabled = false;
+      group.querySelector('[data-add-field]').focus();
+    }
+    extractionChanged();
+  });
+  document.getElementById('restoreFigureExtraction').addEventListener('click', () => {
+    renderFigureExtraction();
+    extractionChanged();
+  });
   document.getElementById('panelFollowupPresetList').addEventListener('input', () => {
     markProfileEditorDirty('panelFollowupPresetList');
   });
@@ -625,14 +620,6 @@ function bindEvents() {
   document.getElementById('literatureNoteTemplateSelector').addEventListener('change', event => {
     activateLiteratureNoteTemplate(event.target.value, { focus: true });
   });
-  document.querySelector('.reading-settings-nav')?.addEventListener('click', event => {
-    const button = event.target.closest('[data-reading-settings-target]');
-    const target = button && document.getElementById(button.dataset.readingSettingsTarget);
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    target.setAttribute('tabindex', '-1');
-    target.focus({ preventScroll: true });
-  });
   document.getElementById('addSelectionLlmAction')
     .addEventListener('click', addSelectionLlmAction);
   document.getElementById('resetSelectionLlmActions').addEventListener('click', () => {
@@ -657,13 +644,11 @@ function bindEvents() {
   researcherIdentityEditor = SciLLM.mountResearcherIdentityEditor(
     document.getElementById('readerIdentityFields'), 'readerPrompt', {
       onChange: () => markProfileEditorDirty('readerPromptContext'),
-      editTemplate: openResearcherTemplateEditor,
-      editHighlight: openResearcherHighlightEditor
+      editTemplate: openResearcherTemplateEditor
     });
   chrome.storage.onChanged.addListener((changes, area) => {
     const saved = changes.sciLlmSettingsV2?.newValue;
-    if (area === 'local' && saved?.analysisModes) {
-      researcherIdentityEditor.setHighlights(saved);
+    if (area === 'local' && saved?.literatureNoteTemplates) {
       researcherIdentityEditor.setTemplates(saved.literatureNoteTemplates);
     }
   });
@@ -786,12 +771,8 @@ function bindEvents() {
   document.getElementById('onboardingContinue')
     .addEventListener('click', continueOnboarding);
   document.getElementById('onboardingFinish').addEventListener('click', finishOnboarding);
-  document.getElementById('saveStoragePreferences').addEventListener('click', () => {
-    saveScopedPreferences('storagePreferencesStatus', '本地存储设置已保存。');
-  });
-  document.getElementById('saveReadingSettings').addEventListener('click', () => {
-    saveScopedPreferences('readingSettingsStatus', '阅读工具设置已保存。');
-  });
+  document.getElementById('saveStoragePreferences').addEventListener('click', event =>
+    saveScopedPreferences('storage', event.currentTarget, document.getElementById('storagePreferencesStatus')));
   document.getElementById('categorySearch').addEventListener('input', event => {
     categoryEditor.search = event.target.value.trim().toLocaleLowerCase();
     renderCategoryList();
@@ -841,7 +822,8 @@ function bindEvents() {
   });
   window.addEventListener('hashchange', loadCategoryFromHash);
   window.addEventListener('hashchange', () => {
-    focusTaskPolicyFromHash({ behavior: 'smooth' });
+    focusTaskPolicyFromHash({ behavior: 'auto' });
+    globalThis.BrevessSettingsUI.openRequestedSection();
   });
   window.addEventListener('beforeunload', handleSettingsBeforeUnload);
 }
@@ -849,12 +831,8 @@ function bindEvents() {
 function revealTypesafeTaskRouting(event) {
   event.preventDefault();
   if (onboardingUi.active) leaveOnboardingLayout();
-  const routing = document.getElementById('taskRoutingSettings');
-  if (!routing) return;
-  const row = routing.querySelector('[data-task-policy-id="semantic_find"]');
-  (row || routing).scrollIntoView({ behavior: 'smooth', block: 'center' });
-  row?.querySelector('[data-task-policy-profile="semantic_find"]')
-    ?.focus({ preventScroll: true });
+  document.getElementById('focus-connection-dialog')?.close();
+  revealTaskPolicy('semantic_find', {behavior: 'auto'});
 }
 
 function handleSettingsBeforeUnload(event) {
@@ -879,55 +857,118 @@ function configurePdfReaderReturn() {
   document.body.classList.toggle('has-pdf-reader-return', visible);
 }
 
-function organizeSettingsContent() {
-  const storageBody = document.getElementById('storageSettingsBody');
-  const readingBody = document.getElementById('readingSettingsBody');
-  const directorySettings = document.getElementById('directorySyncSettings');
-  const figureOriginalSettings = document.getElementById('figureOriginalSettings');
-  if (storageBody && directorySettings) storageBody.append(directorySettings);
-  if (storageBody && figureOriginalSettings) storageBody.append(figureOriginalSettings);
-  [
-    'pdfMineruSettings',
-    'articleChatPromptSettings',
-    'displayPromptSettings',
-    'literatureNoteTemplateSettings',
-    'selectionLlmActionSettings',
-    'panelFollowupSettings'
-  ].forEach(id => {
-    const section = document.getElementById(id);
-    if (readingBody && section) readingBody.append(section);
-  });
-}
-
-async function saveScopedPreferences(statusId, successMessage) {
-  const status = document.getElementById(statusId);
+async function saveScopedPreferences(scope, button, status) {
+  const snapshot = snapshotSettingsDrafts();
+  const fields = scope === 'analysis' ? ['analysisMode', 'autoAnalyze'] :
+    scope === 'storage' ? ['autoCacheFigureImages', 'saveArticleWebSnapshot'] : [scope];
+  snapshot.fields = new Set(fields.filter(field => snapshot.fields.has(field)));
+  button.disabled = true;
   try {
-    if (statusId === 'readingSettingsStatus' && ttsEditorDirty) await saveTtsPreferences();
-    if (statusId === 'readingSettingsStatus' && literatureUrlDirty) await saveLiteratureUrlPreferences();
-    const snapshot = snapshotSettingsDrafts();
-    const editedPrompts = quickPromptEditors.filter(editor => snapshot.fields.has(editor.list));
-    if (statusId === 'readingSettingsStatus' && editedPrompts.length && editedPrompts.length === snapshot.fields.size) {
-      const preferences = Object.fromEntries(editedPrompts.map(editor => [editor.key, collectArticleChatQuickPrompts(false, editor)]));
-      const quickPromptBases = Object.fromEntries(editedPrompts.map(editor => [editor.key, editor.base]));
-      const updated = await callBackground({ type: 'LLM_UPDATE_PREFERENCES', preferences, quickPromptBases });
+    const preferences = {}, quickPromptBases = {};
+    for (const field of snapshot.fields) {
+      const editor = quickPromptEditors.find(item => item.list === field);
+      if (editor) {
+        preferences[editor.key] = collectArticleChatQuickPrompts(false, editor);
+        quickPromptBases[editor.key] = editor.base;
+      } else if (field === 'selectionLlmActionList') {
+        preferences.selectionLlmActions = collectSelectionLlmActions();
+      } else if (field === 'figureExtraction') {
+        preferences.figureExtraction = collectFigureExtraction();
+      } else if (field === 'panelFollowupPresetList') {
+        preferences.figurePanelFollowupPresets = collectPanelFollowupPresets();
+        preferences.figurePanelFollowupPrompts = panelFollowupPromptMap(preferences.figurePanelFollowupPresets);
+      } else if (field === 'analysisMode') {
+        preferences.mode = document.getElementById(field).value;
+      } else {
+        preferences[field] = document.getElementById(field).checked;
+      }
+    }
+    if (snapshot.fields.size) {
+      const updated = await callBackground({type: 'LLM_UPDATE_PREFERENCES', preferences, quickPromptBases});
       acknowledgeSettingsDrafts(snapshot);
       applyState(updated);
-    } else if (!await persistForm(false)) {
-      throw new Error(document.getElementById('status')?.textContent || '设置尚未保存');
     }
     status.dataset.state = 'success';
-    status.textContent = successMessage;
-    if (statusId === 'readingSettingsStatus') {
-      setLiteratureNoteTemplateEditState('已保存', 'saved');
-    }
-    renderSettingsOverview();
+    status.textContent = interfaceText('已保存');
   } catch (error) {
     status.dataset.state = 'error';
-    status.textContent = `保存失败：${friendlyError(error)}`;
-    if (statusId === 'readingSettingsStatus') {
-      setLiteratureNoteTemplateEditState('保存失败', 'failed');
+    status.textContent = friendlyError(error);
+  } finally { button.disabled = false; }
+}
+
+function appendFigureExtractionField(group, field = {}) {
+  const add = group.querySelector('[data-add-field]');
+  const count = group.querySelectorAll('.extraction-custom').length;
+  if (count >= SciLLM.FIGURE_CUSTOM_LIMIT) return;
+  const row = document.createElement('div');
+  row.className = 'extraction-custom';
+  for (const [key, name, limit] of [['label', '字段名称', 32], ['instruction', '提取要求（选填）', 180]]) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.dataset.field = key;
+    input.maxLength = limit;
+    input.placeholder = interfaceText(name);
+    input.setAttribute('aria-label', input.placeholder);
+    input.value = field[key] || '';
+    row.append(input);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'button quiet compact-button';
+  remove.textContent = interfaceText('删除字段');
+  row.append(remove);
+  add.before(row);
+  add.disabled = count + 1 >= SciLLM.FIGURE_CUSTOM_LIMIT;
+  return row.firstElementChild;
+}
+
+function renderFigureExtraction(value) {
+  const root = document.getElementById('figureExtractionFields');
+  root.replaceChildren();
+  for (const [scope, config] of Object.entries(SciLLM.normalizeFigureExtraction(value))) {
+    const group = document.createElement('fieldset');
+    group.dataset.extractionScope = scope;
+    const title = document.createElement('legend');
+    title.textContent = interfaceText(scope === 'overview' ? '整图概览' : '每个 Panel');
+    const choices = document.createElement('div');
+    choices.className = 'extraction-choices';
+    for (const [key, label] of Object.entries(SciLLM.FIGURE_EXTRACTION_FIELDS[scope])) {
+      const option = document.createElement('label');
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.value = key;
+      check.checked = config.selected.includes(key);
+      option.append(check, document.createTextNode(interfaceText(label)));
+      choices.append(option);
+    }
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.dataset.addField = '';
+    add.className = 'button secondary compact-button';
+    add.textContent = interfaceText('新增字段');
+    group.append(title, choices, add);
+    for (const field of config.custom) appendFigureExtractionField(group, field);
+    root.append(group);
+  }
+}
+
+function collectFigureExtraction() {
+  const profile = {};
+  for (const group of document.querySelectorAll('[data-extraction-scope]')) {
+    const scope = group.dataset.extractionScope;
+    const selected = [...group.querySelectorAll('input:checked')].map(input => input.value);
+    const custom = [];
+    profile[scope] = { selected, custom };
+    for (const row of group.querySelectorAll('.extraction-custom')) {
+      const label = row.querySelector('[data-field=label]');
+      custom.push({label: label.value, instruction: row.querySelector('[data-field=instruction]').value});
+      if (SciLLM.normalizeFigureExtraction(profile)[scope].custom.length !== custom.length) {
+        label.focus();
+        throw Object.assign(new Error(), {code:'INVALID_EXTRACTION_FIELD'});
+      }
     }
   }
+  return SciLLM.normalizeFigureExtraction(profile);
 }
 
 function setTtsStatus(message, kind = 'info') {
@@ -1250,9 +1291,9 @@ function settingsPageFromHash() {
     readingSettings: 'reading',
     openSource: 'about',
     support: 'about',
-    'pdf-mineru': 'reading'
+    'pdf-mineru': 'figures'
   };
-  return legacyPages[legacy] || 'models';
+  return legacyPages[legacy] || 'overview';
 }
 
 function settingsPageHash(page) {
@@ -1275,7 +1316,7 @@ function syncSettingsPageVisibility({ animate = false } = {}) {
 
 function activateSettingsPage(page, { updateHash = true, animate = true } = {}) {
   if (page === 'storage') page = 'data';
-  const nextPage = SETTINGS_PAGE_ORDER.includes(page) ? page : 'models';
+  const nextPage = SETTINGS_PAGE_ORDER.includes(page) ? page : 'overview';
   const previousIndex = SETTINGS_PAGE_ORDER.indexOf(activeSettingsPage);
   const nextIndex = SETTINGS_PAGE_ORDER.indexOf(nextPage);
   document.body.dataset.settingsDirection =
@@ -1293,15 +1334,7 @@ function activateSettingsPage(page, { updateHash = true, animate = true } = {}) 
   });
   const mobilePage = document.getElementById('settingsMobilePage');
   if (mobilePage) mobilePage.value = nextPage;
-  const mobileNumber = document.getElementById('settingsMobileNumber');
-  if (mobileNumber) mobileNumber.textContent = String(nextIndex + 1).padStart(2, '0');
   document.body.dataset.activeSettingsPage = nextPage;
-  const copy = SETTINGS_PAGE_COPY[nextPage];
-  if (copy) {
-    document.getElementById('settingsPageEyebrow').textContent = copy.eyebrow;
-    document.getElementById('settingsPageTitle').textContent = copy.title;
-    document.getElementById('settingsPageSubtitle').textContent = copy.subtitle;
-  }
   window.dispatchEvent(new CustomEvent('brevess-settings-pagechange', { detail: { page: nextPage } }));
   if (updateHash && location.hash !== settingsPageHash(nextPage)) {
     replaceHash(settingsPageHash(nextPage));
@@ -1537,7 +1570,7 @@ function hasConfiguredApiProfile() {
 
 function isOverviewProfileConfigured(profile) {
   return Boolean(String(profile?.config?.model || '').trim() &&
-    (['codex-local', 'deepseek-harness'].includes(profile.providerId) || profile.config.hasApiKey === true));
+    (['codex-local', 'deepseek-harness'].includes(profile.providerId) || profile.config?.hasApiKey === true));
 }
 
 function hasUsableApiConfiguration() {
@@ -1578,7 +1611,7 @@ function renderSettingsOverview() {
     : (!directoryConfigured && onboardingSteps.storage === 'skipped' ? 'skipped' : 'pending');
 
   document.getElementById('overviewConsentState').textContent = consentGranted
-    ? '已同意' : '未启用 LLM';
+    ? '已允许发送' : '未允许发送';
   document.getElementById('setupApiState').textContent = apiConfigured
     ? '已配置' : (apiState === 'skipped' ? '已跳过' : '待配置');
   document.getElementById('setupStorageState').textContent = directoryConfigured
@@ -1616,11 +1649,12 @@ function renderSettingsOverview() {
 
   document.getElementById('overviewSkipApi').hidden = apiState !== 'pending';
   document.getElementById('overviewSkipStorage').hidden = storageState !== 'pending';
-  document.getElementById('overviewConfigureApi').textContent = apiConfigured ? '查看配置' : '去配置';
+  document.getElementById('overviewConfigureApi').textContent = apiConfigured ? '查看配置' : '配置连接';
   document.getElementById('overviewConfigureStorage').textContent = directoryConfigured
     ? '查看目录' : '选择目录';
-  document.getElementById('overviewModelState').textContent = currentProfile
-    ? (apiConfigured ? '已配置 · ' : '已选择 · ') + (currentProfile.name || currentProfile.providerId) + ' · ' + (currentProfile.config?.model || '未选模型') : '仅本地功能';
+  document.getElementById('overviewModelState').textContent = apiConfigured
+    ? (isOverviewProfileConfigured(currentProfile || {}) ? currentProfile.name || currentProfile.providerId : '已配置')
+    : '待配置';
   document.getElementById('overviewStorageState').textContent = directoryConfigured
     ? [directory.directoryName, directoryReady ? '' : permissionLabel(directory.permission)].filter(Boolean).join(' · ')
     : '浏览器本地';
@@ -1629,7 +1663,7 @@ function renderSettingsOverview() {
   document.getElementById('setupConsentRow').hidden = consentGranted && !onboardingUi.active;
   const pendingRows = ['setupApiRow','setupStorageRow','setupConsentRow'].some(id=>!document.getElementById(id).hidden);
   document.getElementById('onboardingGuide').hidden = !pendingRows && !onboardingUi.active;
-  for(const [id,page] of [['overviewModelCard','models'],['overviewStorageCard','storage'],['overviewConsentCard','models']]){
+  for(const [id,page] of [['overviewModelCard','models'],['overviewStorageCard','data'],['overviewConsentCard','privacy']]){
     const card=document.getElementById(id);card.setAttribute('role','button');card.tabIndex=0;
     card.onclick=()=>activateSettingsPage(page);
     card.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();activateSettingsPage(page);}};
@@ -1709,7 +1743,7 @@ function renderOnboarding() {
   const status = steps[step] || 'pending';
   const focusBar = document.getElementById('setupFocusBar');
   const focusVisible = onboardingUi.active && activeSettingsPage ===
-    (step === 'storage' ? 'storage' : 'models');
+    (step === 'storage' ? 'data' : 'models');
   focusBar.hidden = !focusVisible;
   const finish = document.getElementById('onboardingFinish');
   if (!onboardingUi.active) {
@@ -1925,18 +1959,6 @@ async function performNativeDirectoryAction(bind) {
 async function bindNativeDirectory() { return performNativeDirectoryAction(true); }
 async function refreshNativeDirectoryStatus() { return performNativeDirectoryAction(false); }
 // Native directory binding UI: end.
-
-async function preloadUserDataDirectoryHandle() {
-  try {
-    userDataUi.directoryHandle = await SciLLM.loadDirectoryHandle(indexedDB);
-  } catch (_) {
-    userDataUi.directoryHandle = null;
-  } finally {
-    userDataUi.handleLoaded = true;
-    renderDirectorySupportMessage();
-    updateUserDataActionButtons();
-  }
-}
 
 function showUserDataStatus(message, type = 'info') {
   const status = document.getElementById('userDataStatus');
@@ -2400,8 +2422,14 @@ function renderUserDataStatus(status) {
 async function refreshUserDataStatus({ rethrow = false } = {}) {
   const requestToken = startUserDataStatusRequest();
   try {
-    const status = await callBackground({ type: 'USER_DATA_SYNC_STATUS' });
+    const [status, handle] = await Promise.all([
+      callBackground({ type: 'USER_DATA_SYNC_STATUS' }),
+      SciLLM.loadDirectoryHandle(indexedDB).catch(() => null)
+    ]);
     if (!isCurrentUserDataStatus(requestToken)) return false;
+    // Keep the manual authorization button bound to the current selection.
+    userDataUi.directoryHandle = handle;
+    userDataUi.handleLoaded = true;
     renderUserDataStatus(status);
     if (status?.lastError) showUserDataStatus(`上次同步未完成：${status.lastError}`, 'error');
     return true;
@@ -4144,7 +4172,7 @@ function renderDeletedBuiltInCategories() {
     const restore = document.createElement('button');
     restore.type = 'button';
     restore.className = 'category-restore';
-    restore.textContent = '恢复';
+    restore.textContent = '恢复到当前阅读情境';
     restore.addEventListener('click', () =>
       restoreBuiltInCategory(category.categoryId)
     );
@@ -4324,11 +4352,11 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
       selectedProfileId = state.settings?.globalProfileId || entries[0]?.[0] || '';
     }
   }
-  if (!settingsDraftIsDirty('reading')) {
-    document.getElementById('analysisMode').value = state.settings?.mode || 'regex';
-    document.getElementById('autoAnalyze').checked = state.settings?.autoAnalyze === true;
-    document.getElementById('consentGranted').checked = state.settings?.consentGranted === true;
-    researcherIdentityEditor?.load(state.settings?.readerPrompt, state.settings?.literatureNoteTemplates, state.settings, state.availableCategories);
+  if (!profileDirtyFields.has('analysisMode')) document.getElementById('analysisMode').value = state.settings?.mode || 'regex';
+  if (!profileDirtyFields.has('autoAnalyze')) document.getElementById('autoAnalyze').checked = state.settings?.autoAnalyze === true;
+  if (!profileDirtyFields.has('consentGranted')) document.getElementById('consentGranted').checked = state.settings?.consentGranted === true;
+  if (!profileDirtyFields.has('readerPromptContext') && !profileDirtyFields.has('readerPromptMode')) {
+    researcherIdentityEditor?.load(state.settings?.readerPrompt, state.settings?.literatureNoteTemplates);
   }
   const language = state.settings?.language || 'zh-CN';
   if (typeof renderTtsSettings === 'function') renderTtsSettings(state.settings?.tts);
@@ -4343,6 +4371,7 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
     document.getElementById('saveArticleWebSnapshot').checked =
       state.settings?.saveArticleWebSnapshot !== false;
   }
+  if (!settingsDraftIsDirty('figureExtraction')) renderFigureExtraction(state.settings?.figureExtraction);
   if (!settingsDraftIsDirty('panelFollowupPresetList')) {
     renderPanelFollowupPresets(state.settings?.figurePanelFollowupPresets || []);
   }
@@ -4377,7 +4406,7 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
   document.getElementById('effectiveMode').textContent = state.llmReady === true
     ? `${highlightModeLabel} · LLM 已配置`
     : `${highlightModeLabel} · LLM 功能未就绪`;
-  if (replaceTaskPolicyDrafts || !hasTaskPolicyDrafts) syncTaskPolicyDraftsFromState();
+  if (replaceTaskPolicyDrafts || !hasTaskPolicyDrafts || !settingsDraftIsDirty('routing')) syncTaskPolicyDraftsFromState();
   if (!settingsDraftIsDirty('routing') || replaceTaskPolicyDrafts) {
     document.getElementById('globalProfileId').value = state.settings?.globalProfileId || '';
   }
@@ -4723,6 +4752,10 @@ function focusTaskPolicyFromHash({ behavior = 'auto' } = {}) {
   const taskId = taskPolicyIdFromHash();
   if (!taskId) return false;
   activateSettingsPage('models', { updateHash: false, animate: false });
+  return revealTaskPolicy(taskId, {behavior});
+}
+
+function revealTaskPolicy(taskId, {behavior}) {
   const row = document.querySelector(`[data-task-policy-id="${taskId}"]`);
   if (!row) return false;
   globalThis.BrevessSettingsUI?.reveal(row);
@@ -6205,6 +6238,11 @@ async function persistProfileName() {
 }
 
 function friendlyError(error) {
+  if (error.code === 'INVALID_EXTRACTION_FIELD') return interfaceText('请输入不重复的字段名称。');
+  if (error.code === 'INVALID_SETTINGS' && error.fields?.includes('routingRevision')) {
+    return interfaceText(error.fields.includes('globalProfileId') ? '默认连接已在其他页面更改，请重新载入设置。'
+      : '此项模型分配已在其他页面更改，请重新载入设置。');
+  }
   if (error.code === 'INVALID_SETTINGS' && Array.isArray(error.fields) &&
       error.fields.length === 1 && error.fields[0] === 'apiKey') {
     return interfaceText('当前配置没有可用的 API Key。请在本配置中填写并保存密钥；手填模型 ID 不受候选列表限制。');
@@ -6401,7 +6439,7 @@ function updateProviderBindingsForState(nextState) {
 function settingsDraftScope(fieldId) {
   if (['analysisMode', 'autoAnalyze', 'consentGranted', 'readerPromptMode', 'readerPromptContext'].includes(fieldId)) return 'reading';
   if (['autoCacheFigureImages', 'saveArticleWebSnapshot'].includes(fieldId)) return 'storage';
-  if (['panelFollowupPresetList', 'articleChatQuickPromptList', 'displayQuickPromptList',
+  if (['figureExtraction', 'panelFollowupPresetList', 'articleChatQuickPromptList', 'displayQuickPromptList',
     'literatureNoteTemplateList', 'selectionLlmActionList'].includes(fieldId)) return fieldId;
   if (['globalProfileId', 'taskPolicyModules', 'llmTaskPolicyTableBody', 'llmAdvancedTaskPolicyTableBody',
     'copyTaskTokenRule', 'taskTokenRuleDialog'].includes(fieldId)) return 'routing';
@@ -6703,7 +6741,7 @@ function syncTaskPolicyDraftsFromState() {
   SciLLM.LLM_TASK_IDS.forEach(taskId => {
     const saved = state?.settings?.taskPolicies?.[taskId] || {};
     const translation = TRANSLATION_TASK_POLICY_IDS.has(taskId);
-    const validProfile = saved.mode === 'profile' && (translation || profileById(saved.profileId));
+    const validProfile = saved.mode === 'profile' && Boolean(saved.profileId);
     taskPolicyDrafts.set(taskId, {
       mode: validProfile ? 'profile' : translation && saved.mode !== 'global' ? 'local' : 'global',
       profileId: validProfile ? saved.profileId : null,
@@ -6719,6 +6757,8 @@ function syncTaskPolicyDraftsFromState() {
       ...(typeof saved.webSearchEnabled === 'boolean' ? { webSearchEnabled: saved.webSearchEnabled } : {})
     });
   });
+  routingBase = {global: state.settings.globalProfileId, saved: structuredClone(state.settings.taskPolicies),
+    drafts: structuredClone(taskPolicyDrafts)};
 }
 
 function taskPolicyDraft(taskId) {
@@ -6750,24 +6790,7 @@ function taskPolicyUiText(definition) {
 }
 
 function profileForTaskPolicy(profileId) {
-  const profile = profileById(profileId);
-  if (!profile || profileId !== selectedProfileId) return profile;
-  const selection = document.getElementById('providerId')?.value;
-  if (!selection) return profile;
-  const descriptor = providerSelectionDescriptor(selection);
-  const config = {
-    ...(profile.config || {}),
-    model: document.getElementById('model')?.value.trim() || ''
-  };
-  if (descriptor.providerId === 'openai-compatible') {
-    config.presetId = descriptor.presetId;
-    config.baseUrl = document.getElementById('baseUrl')?.value.trim() || '';
-    config.supportsVision = document.getElementById('supportsVision')?.checked === true;
-  } else {
-    delete config.presetId;
-    if (descriptor.providerId !== profile.providerId) delete config.baseUrl;
-  }
-  return { ...profile, providerId: descriptor.providerId, config };
+  return profileById(profileId);
 }
 
 function compatibleSemanticProfile(definition,globalProfile){
@@ -6900,14 +6923,85 @@ function taskModelCandidates(profileId, profile) {
     .filter(Boolean))];
 }
 
+function buildRouteGroup(group, members, profiles, globalId) {
+  const card = document.createElement('section'); card.className = 'route-group'; card.id = 'route-' + group.id;
+  const heading = document.createElement('div'); heading.className = 'route-group-heading';
+  const title = document.createElement('h3'); title.textContent = interfaceText(group.label);
+  const description = document.createElement('p'); description.textContent = interfaceText(group.description);
+  heading.append(title, description);
+  const controls = document.createElement('div'); controls.className = 'route-group-controls';
+  const select = document.createElement('select'); select.dataset.routeGroup = group.id;
+  select.setAttribute('aria-label', interfaceText(group.label) + ' · ' + interfaceText('连接'));
+  const local = '__local_translation__', mixed = '__mixed__';
+  const drafts = members.map(d => taskPolicyDraft(d.id));
+  const sources = drafts.map(policy => policy.mode === 'local' ? local : policy.mode === 'profile' ? policy.profileId : '');
+  const override = members.map((member, index) => {
+    const {profileId, profile} = effectiveTaskProfile(drafts[index], member);
+    return SciLLM.taskModelForProfile(drafts[index], profile, profileId) || '';
+  });
+  const different = new Set(sources).size > 1 || new Set(override).size > 1;
+  if (different) { const option = new Option(interfaceText('已按功能分别设置'), mixed); option.disabled = true; select.add(option); }
+  if (group.id === 'translation') select.add(new Option(interfaceText('浏览器本机翻译'), local));
+  const globalProfile = profileById(globalId);
+  const auto = compatibleSemanticProfile(members[0], globalProfile);
+  const effectiveDefault = auto?.profile || globalProfile;
+  const compatibleDefault = members.every(member => profileSupportsTaskDefinition(effectiveDefault, member));
+  const defaultLabel = !compatibleDefault && group.id === 'semantic' ? interfaceText('暂无兼容连接')
+    : [interfaceText(auto ? '自动匹配' : '跟随默认'), effectiveDefault && profileOptionLabel(effectiveDefault)].filter(Boolean).join(' · ');
+  select.add(new Option(defaultLabel, ''));
+  for (const [id, profile] of profiles) {
+    const option = new Option(profileOptionLabel(profile), id);
+    option.disabled = !members.every(member => profileSupportsTaskDefinition(profile, member));
+    select.add(option);
+  }
+  if (!different && ![...select.options].some(o => o.value === sources[0])) {
+    const unavailable = new Option(interfaceText('原连接已不可用'), sources[0]); unavailable.disabled = true; select.add(unavailable);
+  }
+  select.value = different ? mixed : sources[0];
+
+  const input = document.createElement('input'); input.type = 'text'; input.maxLength = 256; input.autocomplete = 'off';
+  input.setAttribute('aria-label', interfaceText(group.label) + ' · ' + interfaceText('模型 ID'));
+  input.dataset.routeModel = group.id; input.value = different ? '' : override[0];
+  const binding = effectiveTaskProfile(drafts[0], members[0]);
+  input.placeholder = binding.profile ? interfaceText('连接默认') + ' · ' + (binding.profile.config?.model || '—') : interfaceText('模型 ID');
+  const models = document.createElement('datalist'); models.id = 'group-models-' + group.id; input.setAttribute('list', models.id);
+  for (const model of taskModelCandidates(binding.profileId, binding.profile)) models.append(new Option(model));
+  const modelEditable = select.value !== local && (!different || new Set(sources).size === 1 && sources[0] !== local)
+    && (select.value !== '' || group.id !== 'semantic' || compatibleDefault);
+  input.hidden = !modelEditable; input.disabled = !modelEditable;
+  select.addEventListener('change', () => {
+    for (const policy of drafts) {
+      policy.mode = select.value === local ? 'local' : select.value ? 'profile' : 'global';
+      policy.profileId = policy.mode === 'profile' ? select.value : null;
+      for (const key of ['model', 'modelProfileId', 'modelProviderId', 'modelPresetId']) delete policy[key];
+    }
+    markProfileEditorDirty('taskPolicyModules'); renderTaskPolicyTable();
+    document.getElementById(card.id)?.querySelector('select')?.focus({preventScroll:true});
+  });
+  input.addEventListener('input', () => {
+    for (const member of members) updateTaskModelDraft({dataset:{taskPolicyModel:member.id}, value:input.value});
+    markProfileEditorDirty('taskPolicyModules');
+  });
+  input.addEventListener('change', () => renderTaskPolicyTable());
+  const connectionLabel = document.createElement('label');
+  const sourceLabel = document.createElement('span'); sourceLabel.textContent = interfaceText('连接');
+  connectionLabel.append(sourceLabel, select);
+  const modelLabel = document.createElement('label');
+  const modelTitle = document.createElement('span'); modelTitle.textContent = interfaceText('模型 ID');
+  modelLabel.append(modelTitle, input); modelLabel.hidden = !modelEditable;
+  controls.append(connectionLabel, modelLabel, models); card.append(heading, controls);
+  if (different) {
+    const message = document.createElement('p'); message.className = 'route-group-notice';
+    message.textContent = interfaceText('已保留逐项配置。选择组连接会统一本组的连接和模型。'); card.append(message);
+  }
+  return card;
+}
+
 function renderTaskPolicyTable() {
-  const body = document.getElementById('llmTaskPolicyTableBody');
-  const advancedBody = document.getElementById('llmAdvancedTaskPolicyTableBody');
+  const moduleHost = document.getElementById('taskPolicyModules');
   const globalSelect = document.getElementById('globalProfileId');
-  if (!body || !globalSelect || !state?.settings) return;
+  if (!moduleHost || !globalSelect || !state?.settings) return;
   const entries = profileEntries();
-  const owner = document.getElementById('connectionModelOwner');
-  if (owner) owner.textContent = `${interfaceText('当前连接')}：${profileOptionLabel(profileForTaskPolicy(selectedProfileId))}`;
   const currentGlobal = globalSelect.value || state.settings.globalProfileId || entries[0]?.[0] || '';
   globalSelect.replaceChildren();
   entries.forEach(([profileId, profile]) => {
@@ -6925,36 +7019,27 @@ function renderTaskPolicyTable() {
   globalSelect.value = entries.some(([profileId]) => profileId === currentGlobal)
     ? currentGlobal : entries[0]?.[0] || '';
 
-  body.replaceChildren();
-  advancedBody?.replaceChildren();
-  const moduleHost = document.getElementById('taskPolicyModules');
+  const opened = new Set([...moduleHost.querySelectorAll('details[open]')].map(item => item.dataset.taskModule));
+  moduleHost.replaceChildren();
   const moduleBodies = new Map();
-  if (moduleHost) {
-    const closed = new Set([...moduleHost.querySelectorAll('details')].filter(item => !item.open).map(item => item.dataset.taskModule));
-    if (document.body.classList.contains('settings-focus') && !moduleHost.childElementCount) TASK_POLICY_MODULES.forEach(module => closed.add(module.id));
-    moduleHost.replaceChildren();
-    TASK_POLICY_MODULES.forEach(module => {
-      const section = document.createElement('details');
-      section.className = 'settings-disclosure task-policy-module';
-      section.dataset.taskModule = module.id;
-      section.open = !closed.has(module.id);
-      const heading = document.createElement('summary');
-      heading.textContent = interfaceText(module.label);
-      const wrap = document.createElement('div');
-      wrap.className = 'task-policy-table-wrap'; wrap.tabIndex = 0;
-      wrap.setAttribute('aria-label', interfaceText(module.label));
-      const table = document.createElement('table'); table.className = 'task-policy-table';
-      const head = document.createElement('thead'); const headerRow = document.createElement('tr');
-      ['功能', '连接与模型', '思考', '推理强度', '联网', 'Token 规则'].forEach(label => {
-        const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = interfaceText(label); headerRow.appendChild(cell);
-      });
-      head.appendChild(headerRow);
-      const moduleBody = document.createElement('tbody');
-      module.tasks.forEach(id => moduleBodies.set(id, moduleBody));
-      table.append(head, moduleBody); wrap.appendChild(table); section.append(heading, wrap); moduleHost.appendChild(section);
-    });
+  for (const group of ROUTING_GROUPS) {
+    const members = SciLLM.TASK_DEFINITIONS.filter(definition => routingGroupFor(definition) === group.id);
+    const card = buildRouteGroup(group, members, entries, globalSelect.value);
+    const details = document.createElement('details'); details.className = 'task-policy-module';
+    details.dataset.taskModule = group.id; details.open = opened.has(group.id);
+    const summary = document.createElement('summary'); summary.textContent = interfaceText('逐项调整');
+    const wrap = document.createElement('div'); wrap.className = 'task-policy-table-wrap'; wrap.tabIndex = 0;
+    wrap.setAttribute('aria-label', interfaceText(group.label));
+    const table = document.createElement('table'); table.className = 'task-policy-table';
+    const head = table.createTHead().insertRow();
+    for (const label of ['功能', '连接与模型', '思考', '推理强度', '联网', 'Token 规则']) {
+      const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = interfaceText(label); head.append(cell);
+    }
+    const body = table.createTBody();
+    for (const member of members) moduleBodies.set(member.id, body);
+    wrap.append(table); details.append(summary, wrap); card.append(details); moduleHost.append(card);
   }
-  SciLLM.TASK_DEFINITIONS.filter(definition => !RETIRED_TASK_POLICY_IDS.has(definition.id)).forEach(definition => {
+  SciLLM.TASK_DEFINITIONS.filter(definition => moduleBodies.has(definition.id)).forEach(definition => {
     const copy = taskPolicyUiText(definition);
     const policy = taskPolicyDraft(definition.id);
     const row = document.createElement('tr');
@@ -6993,7 +7078,7 @@ function renderTaskPolicyTable() {
       profileSelect, definition, profileId,
       profileForTaskPolicy(profileId) || profile
     ));
-    if (translation && policy.mode === 'profile' && !profileById(policy.profileId)) {
+    if (policy.mode === 'profile' && !profileById(policy.profileId)) {
       const missing = document.createElement('option'); missing.value = policy.profileId || '__missing_translation_profile__';
       missing.textContent = interfaceText('专用配置已失效；请选择配置'); profileSelect.appendChild(missing);
     }
@@ -7082,13 +7167,7 @@ function renderTaskPolicyTable() {
     const labels = ['功能', '连接与模型', '思考', '推理强度', '联网', 'Token 规则'];
     cells.forEach((cell, index) => { cell.dataset.label = interfaceText(labels[index]); });
     row.append(...cells);
-    if (moduleBodies.has(definition.id)) {
-      moduleBodies.get(definition.id).appendChild(row);
-    } else if (advancedBody && !COMMON_TASK_POLICY_IDS.has(definition.id)) {
-      advancedBody.appendChild(row);
-    } else {
-      body.appendChild(row);
-    }
+    moduleBodies.get(definition.id).append(row);
   });
   if (profileMutationInFlight) setProfileMutationPending(true);
 }
@@ -7344,24 +7423,6 @@ function clearActiveTaskTokenRuleId() {
   activeTaskTokenRuleId = '';
 }
 
-function snapshotTaskPolicyDrafts() {
-  return new Map([...taskPolicyDrafts].map(([taskId, policy]) => [taskId, {
-    ...policy,
-    tokenRule: cloneTaskTokenRule(policy.tokenRule)
-  }]));
-}
-
-function restoreTaskPolicyDrafts(snapshot) {
-  if (!(snapshot instanceof Map)) return;
-  taskPolicyDrafts.clear();
-  snapshot.forEach((policy, taskId) => {
-    taskPolicyDrafts.set(taskId, {
-      ...policy,
-      tokenRule: cloneTaskTokenRule(policy.tokenRule)
-    });
-  });
-}
-
 function collectProfile() {
   const current = profileById(selectedProfileId);
   if (!current) throw new Error(MISSING_PROFILE_DRAFT_MESSAGE);
@@ -7428,38 +7489,31 @@ function collectProfile() {
   };
 }
 
-function collectTaskPolicies() {
-  return Object.fromEntries(SciLLM.LLM_TASK_IDS.map(taskId => {
-    if (RETIRED_TASK_POLICY_IDS.has(taskId)) {
-      const saved = state?.settings?.taskPolicies?.[taskId];
-      return [taskId, JSON.parse(JSON.stringify(saved || taskPolicyDraft(taskId)))];
+function discardTaskRouting() {
+  if (!state?.settings || document.getElementById('saveTaskRouting').disabled) return;
+  clearProfileEditorDirty(['routing']);
+  document.getElementById('globalProfileId').value = state.settings.globalProfileId;
+  syncTaskPolicyDraftsFromState();
+  renderTaskPolicyTable();
+  document.getElementById('taskRoutingStatus').textContent = '';
+}
+
+function collectRoutingChanges() {
+  const change = {type: 'LLM_UPDATE_PROFILE_ROUTING', taskPolicyEdits: {}};
+  const global = document.getElementById('globalProfileId').value;
+  if (global !== routingBase.global) { change.globalProfileId = global; change.expectedGlobalProfileId = routingBase.global; }
+  for (const [task, draft] of taskPolicyDrafts) {
+    const before = routingBase.drafts.get(task);
+    if (!before || JSON.stringify(before) === JSON.stringify(draft)) continue;
+    const original = routingBase.saved[task];
+    const next = {...original};
+    for (const field of new Set([...Object.keys(before), ...Object.keys(draft)])) {
+      if (JSON.stringify(draft[field]) === JSON.stringify(before[field])) continue;
+      if (draft[field] === undefined) delete next[field]; else next[field] = draft[field];
     }
-    const policy = taskPolicyDraft(taskId);
-    const { profile } = effectiveTaskProfile(policy);
-    const capability = profile && typeof SciLLM.getProviderReasoningCapabilities === 'function'
-      ? SciLLM.getProviderReasoningCapabilities(profile.providerId, profile.config || {})
-      : { supported: false };
-    const normalizedReasoning = profile &&
-      typeof SciLLM.normalizeReasoningForProvider === 'function'
-      ? SciLLM.normalizeReasoningForProvider(profile.providerId, profile.config || {}, {
-        enabled: capability.supported === true && policy.reasoningEnabled === true,
-        effort: policy.reasoningEffort
-      })
-      : { enabled: false, effort: 'auto' };
-    return [taskId, {
-      mode: TRANSLATION_TASK_POLICY_IDS.has(taskId) && policy.mode === 'local' ? 'local' : policy.mode === 'profile' ? 'profile' : 'global',
-      profileId: policy.mode === 'profile' ? policy.profileId : null,
-      reasoningEnabled: normalizedReasoning.enabled === true,
-      reasoningEffort: validReasoningEffort(normalizedReasoning.effort)
-        ? normalizedReasoning.effort : 'auto',
-      tokenRule: cloneTaskTokenRule(policy.tokenRule),
-      allowTextFallback: SciLLM.getLlmTaskDefinition(taskId).requirements?.vision === true &&
-        policy.allowTextFallback === true,
-      ...(policy.model && policy.modelProfileId ? { model: policy.model, modelProfileId: policy.modelProfileId,
-        modelProviderId: policy.modelProviderId, modelPresetId: policy.modelPresetId } : {}),
-      ...(typeof policy.webSearchEnabled === 'boolean' ? { webSearchEnabled: policy.webSearchEnabled } : {})
-    }];
-  }));
+    change.taskPolicyEdits[task] = {before: original, after: next};
+  }
+  return change;
 }
 
 async function addApiProfile() {
@@ -7535,58 +7589,19 @@ async function persistForm(silent) {
   if (!beginProfileAction('save')) return null;
   if (typeof retireProviderModelDiscovery === 'function') retireProviderModelDiscovery(new Set([selectedProfileId]));
   const draftSnapshot = snapshotSettingsDrafts();
-  const taskPolicyDraftSnapshot = snapshotTaskPolicyDrafts();
-  let globalProfileIdSnapshot = '';
-  const buttons = [...document.querySelectorAll('.button')];
-  const previousDisabledStates = new Map(
-    buttons.map(button => [button, button.disabled === true])
-  );
-  buttons.forEach(button => { button.disabled = true; });
+  draftSnapshot.fields = new Set([...draftSnapshot.fields].filter(id => settingsDraftScope(id) === 'profile'));
+  const save = document.getElementById('saveSettings');
+  const wasDisabled = save.disabled;
+  save.disabled = true;
   try {
     const profile = collectProfile();
     const previous = profileById(profile.id);
     const firstConfiguration = ['codex-local', 'deepseek-harness'].includes(profile.providerId)
       ? previous?.providerId !== profile.providerId
       : !previous?.config?.hasApiKey && Boolean(profile.config.apiKey);
-    const consentGranted = document.getElementById('consentGranted').checked;
-    const preferredMode = firstConfiguration && consentGranted
-      ? 'llm' : document.getElementById('analysisMode').value;
-    let globalProfileId = document.getElementById('globalProfileId').value;
-    const globalProfile = profileById(globalProfileId);
-    const globalConfigured = globalProfile &&
-      (['codex-local', 'deepseek-harness'].includes(globalProfile.providerId) || globalProfile.config?.hasApiKey === true) &&
-      String(globalProfile.config?.model || '').trim();
-    if (firstConfiguration && !globalConfigured && profile.config.model) {
-      globalProfileId = profile.id;
-      document.getElementById('globalProfileId').value = profile.id;
-    }
-    globalProfileIdSnapshot = globalProfileId;
-    const taskPolicies = collectTaskPolicies();
-    const figurePanelFollowupPresets = collectPanelFollowupPresets();
-    const figurePanelFollowupPrompts =
-      panelFollowupPromptMap(figurePanelFollowupPresets);
-    const editedPrompts = quickPromptEditors.filter(editor => draftSnapshot.fields.has(editor.list));
-    const quickPromptBases = Object.fromEntries(editedPrompts.map(editor => [editor.key, editor.base]));
-    const literatureNoteTemplates = collectLiteratureNoteTemplates();
-    const selectionLlmActions = collectSelectionLlmActions();
-    // Freeze every user-edited value before the first asynchronous save.
-    // applyState() re-renders the form after saving the Profile and must not
-    // replace a preference changed in the same click with its previous value.
-    const noteTemplateBase = noteTemplateEditorBase;
-    const preferences = {
-      mode: preferredMode,
-      ...(draftSnapshot.fields.has('readerPromptMode') || draftSnapshot.fields.has('readerPromptContext')
-        ? { readerPrompt: researcherIdentityEditor.patch() } : {}),
-      autoAnalyze: document.getElementById('autoAnalyze').checked,
-      autoCacheFigureImages: document.getElementById('autoCacheFigureImages').checked,
-      saveArticleWebSnapshot: document.getElementById('saveArticleWebSnapshot').checked,
-      consentGranted,
-      figurePanelFollowupPrompts,
-      figurePanelFollowupPresets,
-      ...Object.fromEntries(editedPrompts.map(editor => [editor.key, collectArticleChatQuickPrompts(false, editor)])),
-      ...(draftSnapshot.fields.has('literatureNoteTemplateList') ? {literatureNoteTemplates} : {}),
-      selectionLlmActions
-    };
+    const globalProfile = profileById(state.settings.globalProfileId);
+    const selectFirst = firstConfiguration && profile.config.model && !isOverviewProfileConfigured(globalProfile || {});
+    const enableFirst = firstConfiguration && state.settings.consentGranted === true && state.settings.mode !== 'llm';
     await requestEndpointPermission(profile.providerId, profile.config);
     if (!profileById(profile.id)) {
       showStatus(MISSING_PROFILE_DRAFT_MESSAGE, 'error');
@@ -7594,48 +7609,27 @@ async function persistForm(silent) {
     }
     const saved = await callBackground({ type: 'LLM_SAVE_PROFILE', profile });
     if (selectedProfileId === profile.id) selectedProfileId = saved.profile?.id || profile.id;
-    applyState(saved);
-    const routed = await callBackground({
-      type: 'LLM_UPDATE_PROFILE_ROUTING',
-      globalProfileId,
-      taskPolicies
-    });
-    applyState(routed);
-    const updated = await callBackground({
-      type: 'LLM_UPDATE_PREFERENCES',
-      quickPromptBases,
-      noteTemplateBase,
-      preferences
-    });
-    const routingUnchanged = settingsDraftScopeUnchanged(draftSnapshot, 'routing');
+    let updated = saved;
+    if (selectFirst && saved.settings.globalProfileId !== profile.id) {
+      updated = await callBackground({type: 'LLM_UPDATE_PROFILE_ROUTING', globalProfileId: profile.id});
+    }
+    if (enableFirst && updated.settings.consentGranted && updated.settings.mode !== 'llm') {
+      updated = await callBackground({type: 'LLM_UPDATE_PREFERENCES', preferences: {mode: 'llm'}});
+    }
     acknowledgeSettingsDrafts(draftSnapshot);
-    applyState(updated, { replaceTaskPolicyDrafts: routingUnchanged });
+    applyState(updated);
     if (typeof renderProviderWorkflow === 'function') renderProviderWorkflow();
     if (onboardingUi.active && hasUsableApiConfiguration()) {
       await setOnboardingStepState('api', 'completed');
     }
-    if (!silent) showStatus(profileEditorDirty
-      ? '已保存提交的设置；当前仍有未保存修改。'
-      : (hasUsableApiConfiguration()
-        ? '模型与路由设置已保存。'
-        : '配置已保存；请确认正文发送许可和模型连接状态。'),
-    !profileEditorDirty && hasUsableApiConfiguration() ? 'success' : 'info');
+    if (!silent) showStatus('连接已保存。', 'success');
     return { profileId: saved.profile?.id || profile.id };
   } catch (error) {
-    if (settingsDraftScopeUnchanged(draftSnapshot, 'routing')) {
-      restoreTaskPolicyDrafts(taskPolicyDraftSnapshot);
-      const globalSelect = document.getElementById('globalProfileId');
-      if (globalSelect && globalProfileIdSnapshot) globalSelect.value = globalProfileIdSnapshot;
-    }
-    markProfileEditorDirty('llmTaskPolicyTableBody');
-    renderTaskPolicyTable();
     showStatus(`保存失败：${friendlyError(error)}`, 'error');
     throw error;
   } finally {
     endProfileAction('save');
-    buttons.forEach(button => {
-      button.disabled = previousDisabledStates.get(button) === true;
-    });
+    save.disabled = wasDisabled;
     updateUserDataActionButtons();
     renderOnboarding();
   }
@@ -7662,14 +7656,11 @@ async function testProvider() {
       progressFeedback.element.textContent === progressFeedback.text &&
       progressFeedback.element.className === progressFeedback.className;
   };
-  const controls = [...document.querySelectorAll(
-    '#providerSettings input, #providerSettings select, ' +
-    '#providerSettings textarea, #providerSettings button'
-  )];
+  const section = document.getElementById('apiProfilesSettings');
+  const controls = [...section.querySelectorAll('input, select, textarea, button')];
   const previousDisabledStates = new Map(
     controls.map(control => [control, control.disabled === true])
   );
-  const section = document.getElementById('providerSettings');
   const testButton = document.getElementById('testProvider');
   controls.forEach(control => { control.disabled = true; });
   section?.setAttribute('aria-busy', 'true');

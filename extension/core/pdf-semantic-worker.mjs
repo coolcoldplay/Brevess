@@ -1,5 +1,6 @@
 import './pdf-heading-extractor.js';
 import './pdf-text-projection.js';
+import './paper-reading.js';
 import './pdf-semantic-index.js';
 
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,79}$/u;

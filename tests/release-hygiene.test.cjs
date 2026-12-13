@@ -68,3 +68,21 @@ test('developer recoloring examples in shipped filters block the build, generic 
     assert.deepEqual(api.auditReleaseFile(file, Buffer.from('replaceColor(operation.from, operation.to)')), []);
   }
 });
+
+test('portable and store releases reject PubMed color presets, CSS and bootstrap scripts anywhere in the payload', () => {
+  const cases = [
+    ['core/defaults.json', JSON.stringify({type:'replaceColor',from:[32,85,138,1],to:[255,192,203,1]})],
+    ['adapters/pubmed-search.css','.search-btn { background-color: rgb(255 192 203); }'],
+    ['core/startup.js',"if(location.hostname==='pubmed.ncbi.nlm.nih.gov')document.body.style.backgroundColor='pink';"],
+    ['assets/pubmed-reader.user.js',"box.style.setProperty('color', '#ff69b4');"],
+    ['assets/presets/pink-pubmed.js','start();'],
+    ['options.html','<option>把 PubMed 搜索页改成粉色</option>']
+  ];
+  for(const [file,body] of cases) assert.ok(api.auditReleaseFile(file,Buffer.from(body))
+    .some(f=>f.rule==='PERSONAL_DISPLAY_EXAMPLE'),file);
+  for(const [file,body] of [
+    ['icons/legend.css','.highlight-pink { background-color: pink }'],
+    ['adapters/pubmed.js',"useAbstracts('pubmed.ncbi.nlm.nih.gov')"],
+    ['vendor/color-map.js','const colors = {pink:"#ffc0cb",blue:"#20558a"};']
+  ]) assert.deepEqual(api.auditReleaseFile(file,Buffer.from(body)),[],file);
+});

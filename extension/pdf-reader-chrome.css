@@ -191,15 +191,90 @@ body[data-ui-surface="pdf"] .pdf-figure-page-review button:hover { background: v
   body[data-ui-surface="pdf"] .pdf-reader-toolbar #pdfReaderStudy { width: 32px; padding: 6px; }
   body[data-ui-surface="pdf"] #pdfReaderStudy span { display: none; }
 }
-@media (max-width: 600px) {
-  body.brevess-pdf-reader[data-ui-surface="pdf"] .pdf-reader-toolbar { grid-template-columns: 1fr auto; gap: 7px 10px; min-height: 50px; padding: 8px 10px; }
-  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-brand { display: none; }
-  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-navigation { display: contents; }
-  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-page-controls { grid-row: 1; grid-column: 1; justify-content: flex-start; }
-  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-toolbar-actions { grid-row: 1; grid-column: 2; justify-content: flex-end; }
-  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-search-controls { grid-row: 2; grid-column: 1 / -1; min-width: 0; width: 100%; }
+/* The Panel action shares the row with zoom. Leave page navigation and
+   search on their own row so none of the controls overlap on narrow windows. */
+@media (max-width: 680px) {
+  body.brevess-pdf-reader[data-ui-surface="pdf"] .pdf-reader-toolbar {
+    grid-template-columns:auto minmax(0,1fr); gap:7px 10px;
+    min-height:0; padding:8px 10px;
+  }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-brand { display:none; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-navigation { display:contents; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-page-controls { grid-area:1/1; justify-content:flex-start; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-search-controls { grid-area:1/2; min-width:0; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-toolbar-actions {
+    grid-row:2; grid-column:1/-1; justify-content:space-between; gap:2px; width:100%;
+  }
+  body[data-ui-surface="pdf"] #pdfLocalFileFallback .pdf-reader-remote-source-row { flex-direction:row; }
+}
+@media (max-width: 375px) {
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-page-controls { grid-column:1/-1; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-search-controls { grid-row:2; grid-column:1/-1; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar .pdf-reader-toolbar-actions { grid-row:3; flex-wrap:wrap; }
+  body[data-ui-surface="pdf"] .pdf-reader-toolbar #pdfReaderMoreMenu { max-height:calc(100dvh - 162px); }
 }
 @media (prefers-reduced-motion: reduce) {
   body[data-ui-surface="pdf"] .pdf-reader-toolbar button { transition: none; }
   body.brevess-pdf-reader[data-pdf-toolbar-autohide] .pdf-reader-toolbar { transition: none; }
 }
+
+/* The source chooser has distinct file-upload, URL and writable-handle
+   paths. The placeholder beneath it is empty until a document is loaded. */
+body.brevess-pdf-reader[data-ui-surface="pdf"] {
+  --pdf-ink:var(--bv-ink,var(--bv-text,#202020));
+  --pdf-muted:var(--bv-muted,#646464);
+  --pdf-line:var(--bv-line,#e4e4e6);
+  --pdf-accent:var(--bv-accent,var(--bv-blue,#225473));
+  --pdf-soft:var(--bv-soft,var(--bv-raised,#f6f6f7));
+  --pdf-active:var(--bv-active,var(--bv-blue-bg,#e5eff5));
+}
+body[data-ui-surface="pdf"]:not([data-pdf-view="original"]):not([data-pdf-surface-readable]):has(> #pdfLocalFileFallback:not([hidden])) { display:flow-root; }
+body[data-ui-surface="pdf"] #pdfLocalFileFallback {
+  gap:18px; padding:clamp(18px,4vw,28px);
+  margin:clamp(24px,12vh,124px) auto 24px;
+  border:1px solid var(--pdf-line); border-radius:12px;
+  color:var(--pdf-ink); background:var(--bv-surface,#fff);
+  box-shadow:0 8px 28px #0000000b;
+}
+#pdfLocalFileFallback > strong { font-size:17px; line-height:1.45; font-weight:620; }
+#pdfLocalFileFallback label { min-width:0; color:var(--pdf-ink); font-size:13px; font-weight:550; gap:8px; }
+#pdfLocalFileFallback .pdf-reader-remote-source { margin:0; gap:8px; min-width:0; }
+#pdfLocalFileFallback :is(#pdfLocalFile,#pdfRemoteUrl) {
+  width:100%; min-width:0; min-height:36px; padding:7px 10px;
+  background:var(--bv-surface,#fff); color:var(--pdf-ink);
+  border:1px solid var(--pdf-line); border-radius:7px; font-size:14px;
+}
+#pdfLocalFileFallback #pdfRemoteUrl[aria-invalid=true] { border-color:var(--bv-red,#a43a38); }
+#pdfLocalFileFallback #pdfLocalFile { padding:4px; color:var(--pdf-muted); }
+#pdfLocalFile::file-selector-button {
+  min-height:30px; padding:5px 12px; margin-right:10px;
+  border:0; border-radius:5px; font-size:13px; font-weight:550;
+  background:var(--bv-primary,var(--bv-selected,#242424));
+  color:var(--bv-on-primary,var(--bv-on-selected,#fff)); cursor:pointer;
+}
+#pdfLocalFileFallback :is(#pdfLocalFilePicker,#pdfRemoteUrlOpen) {
+  border:1px solid var(--pdf-line); border-radius:7px; min-height:36px;
+  background:var(--pdf-soft); color:var(--pdf-accent); font-size:13px; font-weight:550;
+}
+#pdfLocalFileFallback :is(#pdfLocalFilePicker,#pdfRemoteUrlOpen):hover { background:var(--pdf-active); }
+#pdfLocalFileFallback:not([hidden]) ~ #pdfReaderWorkspace:has(#pdfReaderArticle:empty) #pdfReaderPage {
+  padding:0; min-height:0; border:0; box-shadow:none; background:transparent;
+}
+body[data-ui-surface="pdf"] .pdf-reader-toolbar :is(#pdfReaderPageNumber,.pdf-reader-search-controls) {
+  background:var(--pdf-soft); border-radius:7px; box-shadow:inset 0 0 0 1px var(--pdf-line);
+}
+body[data-ui-surface="pdf"] .pdf-reader-toolbar :is(#pdfReaderPageNumber,#pdfReaderFind,#pdfReaderStudy,#pdfReaderPanels) { font-size:13px; }
+body[data-ui-surface="pdf"] .pdf-reader-toolbar :is(#pdfReaderStudy,#pdfReaderMoreToggle[aria-expanded=true],button[aria-pressed=true]) {
+  border-radius:7px; background:var(--pdf-active); color:var(--pdf-accent);
+}
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu { max-height:calc(100dvh - 122px); overflow-y:auto; overscroll-behavior:contain; }
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu :is(button,a) { min-height:36px; border-radius:7px; font-size:13px; color:var(--pdf-ink); }
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu :is(button,a):hover { background:var(--pdf-soft); }
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu [aria-pressed=true] { background:var(--pdf-active); color:var(--pdf-accent); }
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu :is(#pdfReaderSaveAnnotated,#pdfReaderSettingsToggle) {
+  margin-top:6px; position:relative;
+}
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu :is(#pdfReaderSaveAnnotated,#pdfReaderSettingsToggle)::before {
+  content:""; position:absolute; inset:-5px 10px auto; height:1px; background:var(--pdf-line);
+}
+body[data-ui-surface="pdf"] #pdfReaderMoreMenu #pdfReaderOverwriteAnnotated { color:var(--bv-red,#a43a38); }

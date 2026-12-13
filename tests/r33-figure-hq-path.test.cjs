@@ -33,9 +33,12 @@ async function fixture(options = {}) {
   const resource = { bytes: jpeg, contentType: 'image/jpeg', dataUrl: jpegDataUrl(1441, 1600),
     pixelWidth: 1441, pixelHeight: 1600, cacheStored: true,
     cacheReceipt: { cacheKey: hqUrl, sourceUrl: hqUrl, byteLength: jpeg.length, sha256: digest(jpeg) } };
-  const view = { crypto: webcrypto, Blob, Image: class { decode() { return Promise.resolve(); } },
+  const view = { crypto: webcrypto, Blob, Image: class {
+    naturalWidth = 1441; naturalHeight = 1600; async decode() {}
+  },
     URL: { createObjectURL: () => 'blob:verified-display', revokeObjectURL() {} }, requestAnimationFrame: fn => fn(),
-    getComputedStyle: () => ({ objectFit: 'contain', objectPosition: '50% 50%' }),
+    getComputedStyle: () => ({ objectFit: 'contain', objectPosition: image.style.getPropertyValue('object-position') || '50% 50%',
+      backgroundImage: image.style.getPropertyValue('background-image') || 'none' }),
     addEventListener() {}, removeEventListener() {}, MutationObserver: class { observe() {} disconnect() {} } };
   const manager = viewer.createFigureOriginalDisplayManager({ windowRef: view, documentRef: { documentElement: {} }, getPageIdentity: () => pageIdentity });
   const metadata = { figureId: figure.figureId, imageIndex: 0, documentHash, pageUrl,

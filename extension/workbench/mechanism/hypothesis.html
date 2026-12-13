@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN" data-brevess-ui>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>机制图绘制 · BREVESS 课题工作台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="../focus.css">
+<link rel="stylesheet" href="../../ui-focus.css">
+<link rel="stylesheet" href="../../ui-theme.css">
+<link rel="stylesheet" href="studio.css">
+
+<link rel="stylesheet" href="host.css">
+<link rel="stylesheet" href="surface.css">
+</head>
+<body class="mechanism-demo">
+<div id="host-warning" hidden role="alert"></div><main id="workbench">
+  <aside id="directory"><div class="pane-title"><strong>课题目录</strong><button data-cmd="toggle-directory" aria-expanded="true" aria-label="收起课题目录" title="收起课题目录">«</button></div><div id="tree"></div></aside>
+  <div id="left-split" class="split" role="separator" aria-label="调整目录宽度" aria-orientation="vertical" tabindex="0"></div>
+  <section id="center">
+    <div id="contextbar"><strong id="view-title"></strong><span class="relation-legend" id="stance-key" aria-label="证据判断图例"><span class="support">+ 支持</span><span class="oppose">− 相反</span><span class="pending">? 待判断</span></span><span class="spacer"></span><label id="alignment-control" title="拖动时显示参考线并吸附，按住 Option / Alt 可暂时自由拖动"><input id="alignment-toggle" type="checkbox" checked>辅助对齐</label><div id="context-actions">
+      <div id="layout-actions" role="group" aria-label="排布操作">
+        <button type="button" data-cmd="route" title="保留所有节点的位置，重新布线">自动布线</button>
+        <button type="button" data-cmd="arrange" title="根据当前布局微调或重排，保留固定节点的位置">自动排布</button>
+      </div><button type="button" id="all-sources" data-cmd="library" hidden>显示全部来源</button><button class="return-to-graph" data-cmd="board" hidden>返回机制图</button>
+      <details class="menu file-menu graph-menu"><summary>图选项</summary><div>
+        <button data-cmd="undo">撤销</button><button data-cmd="redo">重做</button>
+        <button data-cmd="fit-default-nodes">默认尺寸节点适应名称</button>
+        <button data-cmd="svg-export">导出机制图 SVG</button><button data-cmd="json-export">导出图与证据 JSON</button>
+        <button id="host-tools" type="button">课题工具</button><button data-cmd="help">操作说明</button>
+      </div></details><span id="save-status" class="studio-save" role="status">正在读取</span></div></div>
+    <section id="canvas-shell" aria-label="机制图编辑区">
+      <nav id="tool-rail" aria-label="画布工具">
+        <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V)"></button>
+        <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，点选或拖动框选"></button>
+        <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H)"></button><hr>
+        <button data-cmd="new-node" data-icon="node" aria-label="添加节点" title="添加节点"></button>
+        <button data-cmd="connect" data-icon="connect" aria-label="创建关系" title="创建关系，依次选择起点和终点"></button>
+      </nav>
+      <div id="stage"><svg id="board-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" aria-label="机制图画布，按 Tab 选择节点或关系" role="group"></svg></div>
+      <div id="group-tools" role="toolbar" aria-label="节点对齐与分布" hidden></div>
+      <div id="node-description" role="tooltip" hidden></div>
+      <div id="canvas-hint" hidden></div>
+      <div id="viewport-controls">
+        <button data-cmd="zoom-out" data-icon="minus" aria-label="缩小" title="缩小"></button><span id="zoom-label">100%</span><button data-cmd="zoom-in" data-icon="plus" aria-label="放大" title="放大"></button><button data-cmd="fit" data-icon="fit" aria-label="适应画布" title="适应画布"></button>
+      </div>
+    </section>
+    <section id="source-catalog" aria-label="课题证据" hidden>
+      <div class="catalog-toolbar"><input type="search" id="catalog-query" placeholder="搜索论文、图号或观察" aria-label="搜索解图证据"><select id="catalog-type" aria-label="证据类型"></select><a hidden id="figure-demo-link" class="source-link" href="#" target="_blank" rel="noopener">图表梳理</a><button class="primary" data-cmd="new-source">录入证据</button></div>
+      <div id="catalog-rows"></div>
+    </section>
+  </section>
+  <div id="right-split" class="split" role="separator" aria-label="调整属性栏宽度" aria-orientation="vertical" tabindex="0"></div>
+  <aside id="right">
+    <section id="library"><div class="pane-title"><button class="pane-toggle" data-cmd="toggle-material" aria-controls="library-content" aria-expanded="true"><svg class="pane-chevron" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><strong>材料库</strong></button><button data-cmd="library" class="pane-link">查看证据</button></div><div id="library-content" class="pane-content"></div></section>
+    <div class="split horizontal" id="property-split" role="separator" aria-label="调整材料库高度" aria-orientation="horizontal" tabindex="0"></div>
+    <section id="inspector">
+      <div class="pane-title">
+        <button type="button" class="pane-toggle" data-cmd="toggle-properties" aria-controls="properties inspector-actions" aria-expanded="true">
+          <svg class="pane-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><strong id="inspector-heading">属性</strong>
+        </button>
+        <span id="selection-count"></span>
+      </div>
+      <div id="properties"></div><div id="inspector-actions" hidden></div>
+    </section>
+  </aside>
+</main>
+<footer><span id="context-status"></span><button data-cmd="help">操作说明</button></footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="modal" aria-labelledby="dialog-title"></dialog>
+<script src="../../ui-focus.js"></script>
+<script src="../../core/research-workbench-canvas-interaction.js"></script>
+<script src="../../core/mechanism-drawing-layout.js"></script>
+<script src="../controls.js"></script>
+<script src="../model.js"></script>
+<script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="paper-library.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="app.js"></script>
+</body></html>

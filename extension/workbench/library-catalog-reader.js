@@ -5,7 +5,7 @@
   const localId=paper=>key('local:',paper.paperId||paper.id||paper.workspaceId);
   const textScopes=new Set(['notes','fulltext','abstract','method','caption']);
   const tagKey=value=>value.normalize('NFKC').trim().toLowerCase();
-  function resolveTagFilters(result,options,allMatches) {
+  async function resolveTagFilters(result,options,allMatches,refineRows) {
     const selected=(options.tagFilters||[]).map(tagKey), choices=new Map(), matched=[];
     for(const row of result.items){
       const names=new Map([...row.legacyTags,...row.tagGroups.flatMap(group=>group.tags.map(tag=>tag.name))].map(name=>[tagKey(name),name]));
@@ -16,9 +16,11 @@
         if(matches)choices.get(key).count++;
       }
     }
-    const pageCount=Math.max(1,Math.ceil(matched.length/result.pageSize));
+    // Refine the entire candidate set before slicing a page or exporting all hits.
+    const visible = refineRows ? await refineRows(matched,decorateRow,allMatches) : matched;
+    const pageCount=Math.max(1,Math.ceil(visible.length/result.pageSize));
     const page=Math.min(result.page,pageCount),start=(page-1)*result.pageSize;
-    return {...result,items:allMatches?matched:matched.slice(start,start+result.pageSize),page,pageCount,matchedCount:matched.length,
+    return {...result,items:allMatches?visible:visible.slice(start,start+result.pageSize),page,pageCount,matchedCount:visible.length,
       tagOptions:[...choices.values()].filter(t=>t.count||selected.includes(t.key)).sort((a,b)=>a.name.localeCompare(b.name))};
   }
   function queueSources(projects,state) {
@@ -91,12 +93,12 @@
       const records=[...local.map(paper=>sourceRecord(paper,'local')),...legacy.radarReadPapers(includeRadarRead?state:null).map(paper=>sourceRecord(paper,'radar')),...imported.map(paper=>sourceRecord(paper,'import')),...queueSources(projects,state)];
       return {records,catalog,warnings};
     }
-    async function query(options={}, {allMatches=false}={}){
+    async function query(options={}, {allMatches=false, sourceSnapshot, metadataOnly=false, refineRows}={}){
       const activeProjectIds=Array.isArray(options.activeProjectIds)?new Set(options.activeProjectIds):null;
       if(options.tagFilters!==undefined&&(!Array.isArray(options.tagFilters)||options.tagFilters.some(t=>typeof t!=='string')))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
       if(options.scope&&!/^project:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(options.scope)&&!['all','unclassified','literature','web','research-session','local','radar','metadata-only','complete','partial','missing','unknown'].includes(options.scope))throw fail('LIBRARY_CATALOG_SCOPE_INVALID');
       if(options.tags!==undefined&&(!Array.isArray(options.tags)||options.tags.some(tag=>typeof tag!=='string'))||options.tagMode&&!['any','all'].includes(options.tagMode))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
-      const {records,catalog,warnings}=await snapshot(options),conditions=options.conditions?structuredClone(options.conditions):[];
+      const {records,catalog,warnings}=sourceSnapshot || await snapshot(options),conditions=options.conditions?structuredClone(options.conditions):[];
       const queryText=String(options.query||'').trim(),field=options.field||'all',operator=options.operator||'contains';
       if(queryText)conditions.push({field,operator,value:queryText,...(options.groupId?{groupId:options.groupId}:{})});
       // Validate before issuing any auxiliary content query. External matches never
@@ -108,18 +110,18 @@
         options.tagMode==='all'?options.tags.every(tag=>source.legacyTags.includes(tag)):options.tags.some(tag=>source.legacyTags.includes(tag)));
       const external=new Map(),contentHits=new Map();
       for(const condition of conditions){
-        if(condition.operator!=='contains'||!(condition.field==='all'||textScopes.has(condition.field)))continue;
+        if(metadataOnly||condition.operator!=='contains'||!(condition.field==='all'||textScopes.has(condition.field)))continue;
         const hits=await scanLocal(condition.value,condition.field==='all'?'all':condition.field,tagFilters);
         external.set(condition,new Set(hits.map(localId).filter(Boolean)));
         for(const hit of hits){const id=localId(hit);if(id)contentHits.set(id,hit);}
       }
-      const result=resolveTagFilters(catalogModel.queryLibraryCatalog(records,{catalog,conditions,allMatches:true,match:options.match||'all',
+      const result=await resolveTagFilters(catalogModel.queryLibraryCatalog(records,{catalog,conditions,allMatches:true,match:options.match||'all',
         sort:options.sort||catalog.preferences.sort,page:Math.max(1,Math.floor(Number(options.page)||1)),pageSize:Math.max(1,Math.min(100,Math.floor(Number(options.pageSize)||40))),includeRemoved:options.includeRemoved===true,
         includeRow:row=>inScope(row,options.scope,activeProjectIds)&&matchesLegacyTags(row),
         evaluateCondition:(row,condition,defaultMatch)=>{
           const hits=external.get(condition),sourceMatch=hits&&row.sourceRecords.some(source=>hits.has(source.sourceId));
           return defaultMatch||Boolean(sourceMatch);
-        }}),options,allMatches);
+        }}),options,allMatches,refineRows);
       const allRows=catalogModel.buildLibraryCatalogRows(records,catalog).rows.filter(row=>options.includeRemoved===true||!row.removedAt);
       const legacyTagOptions=[...new Set(allRows.flatMap(row=>row.legacyTags))].sort((a,b)=>a.localeCompare(b));
       const scopeCounts=Object.fromEntries(['all','unclassified','literature','web','research-session','local','radar','metadata-only','partial','missing'].map(scope=>[scope,allRows.filter(row=>inScope(row,scope,activeProjectIds)).length]));

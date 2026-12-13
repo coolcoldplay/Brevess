@@ -199,3 +199,49 @@ body.logic-map-focus-mode .logic-map-canvas-scroll { padding-left: 34px; padding
   .logic-map-inspector { position: absolute; inset: 58px auto 0 0; width: min(90vw, 340px); z-index: 10; box-shadow: 8px 0 30px rgba(30,60,70,.18); }
   .logic-map-shell.is-editor-collapsed .logic-map-inspector { display: none; }
 }
+
+/* Keep the original map and evidence palette. The logo is shared with
+   the toolbar popover instead of a second handcrafted letter mark. */
+.logic-map-app .logic-map-topbar {font-family:var(--bv-font);box-shadow:0 1px 4px #0002;}
+.logic-map-brand div {min-width:0;}
+.logic-map-brand .logic-map-brand-mark {
+  background: #fff url("icons/icon48.png") center / 28px 28px no-repeat;
+  border-radius: 7px; border:0; font-size:0;
+}
+.logic-map-brand span:last-child {font-size:12px;}
+.logic-map-app .logic-map-top-actions button {border-radius:var(--bv-control-radius);font-size:13px;}
+.logic-map-app .logic-map-top-actions button:disabled {opacity:.55;}
+.logic-map-inspector {font-family:var(--bv-font);}
+.logic-map-panel-heading h2 {font-size:17px;}
+.logic-map-zoom-value {font-variant-numeric:tabular-nums;}
+@media(max-width:1050px) {
+  .logic-map-app .logic-map-topbar {padding-inline:10px;gap:8px;}
+  .logic-map-app .logic-map-brand {min-width:0;flex:1;}
+  .logic-map-app .logic-map-top-actions {max-width:72%;}
+}
+@media(max-width:760px) {
+  .logic-map-app .logic-map-topbar {flex-wrap:wrap;}
+  .logic-map-app .logic-map-brand {min-width:100%;}
+  .logic-map-app .logic-map-top-actions {justify-content:flex-start;max-width:100%;flex-wrap:nowrap;overflow-x:auto;}
+  .logic-map-app .logic-map-top-actions > button:nth-of-type(n+6) {display:inline-flex;}
+  .logic-map-app .logic-map-top-actions > button {flex:none;white-space:nowrap;}
+  .logic-map-app .logic-map-shell {position:relative;}
+  .logic-map-app .logic-map-inspector {top:0;}
+}
+
+
+/* Local line icons for controls missing from the packaged font subset. */
+.logic-map-app .ph.ph-sidebar::before,
+.logic-map-app .ph.ph-arrows-in-line-vertical::before,
+.logic-map-app .ph.ph-arrows-out::before,
+.logic-map-app .ph.ph-arrows-in::before,
+.logic-map-app .ph.ph-minus::before,
+.logic-map-app .ph.ph-plus::before,
+.logic-map-app .ph.ph-caret-left::before {content:"";display:inline-block;width:17px;height:17px;vertical-align:middle;background:currentColor;mask:var(--control-symbol) center / contain no-repeat;}
+.logic-map-app .ph.ph-sidebar {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M3%204h18v16H3zM9%204v16%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-arrows-in-line-vertical {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M4%2012h16M12%202v6m-3-3%203%203%203-3M12%2022v-6m-3%203%203-3%203%203%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-arrows-out {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M4%209V4h5M15%204h5v5M4%2015v5h5M20%2015v5h-5%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-arrows-in {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M9%204v5H4M15%204v5h5M9%2020v-5H4m11%205v-5h5%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-minus {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M5%2012h14%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-plus {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22M5%2012h14M12%205v14%22/%3E%3C/svg%3E");}
+.logic-map-app .ph.ph-caret-left {--control-symbol:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.7%22%3E%3Cpath%20d%3D%22m15%205-7%207%207%207%22/%3E%3C/svg%3E");}

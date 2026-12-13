@@ -204,7 +204,7 @@
   }
   async function waitForFigure(owner,id) {
     let entry = prepare(owner);
-    if (entry?.ended && entry.status?.phase === 'partial') {
+    if (entry?.ended && entry.status?.phase === 'partial' && !entry.finished.has(id)) {
       dispose();
       entry = prepare(owner);
     }
@@ -227,9 +227,11 @@
   }
   async function lookupArtwork(owner, figureId, select, extract = true) {
     current(owner);
+    const entry = session;
+    if (extract && entry && matches(owner) && !entry.finished.has(figureId)) entry.preferred = figureId;
     let catalog = await store.read(owner.hash);
     let found = select(catalog);
-    if (!catalog.complete && extract && (!found || (session && !session.ended && !session.finished.has(figureId)))) {
+    if (!catalog.complete && extract && !found) {
       await waitForFigure(owner,figureId);
       catalog = await store.read(owner.hash);
       found = select(catalog);
@@ -315,7 +317,8 @@
         label:panel.label, rect:store.relative(panel.rect,rect), mask:panel.mask
       }))});
     }
-    return {name:rows[0].name, caption:rows[0].title, pages:[...new Set(rows.map(row => row.page))], images};
+    const figure=globalThis.__brevessNativePdfFigures?.figures?.find(item=>item.figureId===figureId);
+    return {name:rows[0].name, caption:figure?.caption || rows[0].title, pages:[...new Set(rows.map(row => row.page))], images};
   }
   async function picture(figureId,label,edge,index) {
     const owner = identity();
@@ -378,9 +381,9 @@
       let row=await rowFor(id,index);
       const [width,height]=row.pageSize;
       if (edit) {
-        const {label,rect,cuts=[]}=edit, frame=edit.target==='figure';
+        const {label,rect,cuts=[],polygon,additions}=edit, frame=edit.target==='figure';
         if (fingerprint(row)!==edit.fingerprint) throw Error('校正记录已更新，请重新打开原图。');
-        if ((!frame && !/^[A-Z]$/.test(label)) || !store.validCuts([rect]) || !store.validCuts(cuts) ||
+        if ((!frame && !/^[A-Z]$/.test(label)) || !store.validCuts([rect]) || !store.validCuts(cuts) || !store.validOutline(polygon,additions) ||
             rect.width*width<4 || rect.height*height<4) throw Error('请在 PDF 原页重新框选。');
         const next=frame || row.unlocated ? rect : union(fullRect(row),rect);
         const figureBox=[next.x*width,next.y*height,(next.x+next.width)*width,(next.y+next.height)*height];
@@ -397,7 +400,7 @@
           const previous=row.panels.find(p=>p.label.toUpperCase()===label);
           const keep=edit.preserveMask && store.sameRect(previous?.rect,rect);
           const panels=row.panels.filter(p=>p!==previous).concat({...previous,label,rect,
-            mask:{...(keep ? previous.mask : null),cuts},method:'manual',needsReview:false,ambiguous:false});
+            mask:{...(keep ? previous.mask : null),cuts,polygon,additions},method:'manual',needsReview:false,ambiguous:false});
           for (let i=0;i<panels.length;i++) {
             const p=panels[i], box=p.rect;
             panels[i]={...p,pixelBox:[(box.x-next.x)/next.width*sourcePixels[0],(box.y-next.y)/next.height*sourcePixels[1],

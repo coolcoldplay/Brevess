@@ -51,6 +51,7 @@ function createMemoryStorage() {
 }
 
 function createFakeIndexedDb({ version = 0, initialStores = {}, blockedOnce = false } = {}) {
+  const assetReads = [];
   let currentVersion = version;
   let shouldBlock = blockedOnce;
   const stores = new Map(Object.entries(initialStores).map(([name, records]) => [
@@ -125,10 +126,15 @@ function createFakeIndexedDb({ version = 0, initialStores = {}, blockedOnce = fa
         if (!names.includes(name) || !stores.has(name)) throw new Error(`Missing store ${name}`);
         return {
           get(key) {
+            if (name === 'workspaceAssets') assetReads.push({ key });
             return request(transaction, () => stores.get(name).has(key)
               ? structuredClone(stores.get(name).get(key)) : undefined);
           },
+          getAllKeys() {
+            return request(transaction, () => [...stores.get(name).keys()]);
+          },
           getAll(range) {
+            if (name === 'workspaceAssets') assetReads.push({ range });
             return request(transaction, () => [...stores.get(name).entries()]
               .filter(([key]) => !range || range.includes(key))
               .map(([, value]) => structuredClone(value)));
@@ -212,7 +218,7 @@ function createFakeIndexedDb({ version = 0, initialStores = {}, blockedOnce = fa
     }
   };
   return {
-    indexedDb, stores, openCalls, database,
+    indexedDb, stores, openCalls, database, assetReads,
     failNextPutFor(name) { failPutStore = name; },
     failNextDeleteFor(name) { failDeleteStore = name; }
   };
@@ -373,12 +379,12 @@ test('PDF checkpoints retrieve reading data and remember the presence of omitted
   const checkpoint = await store.readNativePdfCheckpointAssets(id);
   assert.equal(checkpoint.hasSavedResults, true);
   assert.deepEqual(checkpoint.assets.map(asset => asset.relativePath), ['article/structure.json']);
-  for (const path of ['annotations/highlights.json', 'figures/supplemental/example.json', 'chat/index.json']) {
+  for (const path of ['annotations/highlights.json', 'figures/supplemental/example.json', 'translations/body.json', 'chat/index.json']) {
     await store.putAsset(id, path, {data:'reading record'});
   }
   assert.deepEqual((await store.readNativePdfCheckpointAssets(id)).assets.map(asset => asset.relativePath).sort(),
-    ['annotations/highlights.json', 'article/structure.json', 'chat/index.json', 'figures/supplemental/example.json']);
-  assert.equal((await store.listAssets(id)).length, 5);
+    ['annotations/highlights.json', 'article/structure.json', 'chat/index.json', 'figures/supplemental/example.json', 'translations/body.json']);
+  assert.equal((await store.listAssets(id)).length, 6);
 });
 
 test('workspace staging assets are deleted only through exact revision and hash CAS', async () => {
@@ -801,6 +807,40 @@ test('Figure retry finalize removes every older target stage behind the promoted
   });
   assert.deepEqual((await store.listAssets(owner.workspaceId))
     .map(asset => asset.relativePath), [mainPath]);
+});
+
+test('saving outline translations verifies the main revision without reading the whole library', async () => {
+  const fake = createFakeIndexedDb();
+  const store = createIndexedDbArticleWorkspaceStore(fake.indexedDb);
+  const { workspaceId: id } = await store.ensureWorkspace(workspace());
+  const { workspaceId: other } = await store.ensureWorkspace(workspace({
+    workspaceId: 'workspace:' + 'b'.repeat(64), directoryName: 'Other--' + 'b'.repeat(12),
+    canonicalUrl: 'https://example.org/other', aliases: []
+  }));
+  const path = 'ui/state.json', stage = 'internal/figure-retry-staging/figure-retry-guard-outline1234.json';
+  const saved = await store.putAsset(id, path, {sidePanel:{outlineTitleTranslations:[['html','r','Results','结果']]}});
+  const candidate = {kind:'figure_retry_candidate', status:'pending_confirmation', target:{relativePath:path}};
+  const pending = await store.putAsset(id, stage, candidate);
+  await store.putAsset(other, stage, candidate);
+  await store.putAsset(id, 'pdf/document.json', {unrelated:true});
+  const finalize = {
+    expectedRevision:pending.revision, expectedContentHash:pending.contentHash,
+    refreshSummaryPath:path, deleteRelatedStagingForPath:path,
+    relatedAssetExpectedRevision:saved.revision, relatedAssetExpectedContentHash:saved.contentHash
+  };
+  fake.assetReads.length = 0;
+  await assert.rejects(store.deleteAsset(id, stage, {...finalize,relatedAssetExpectedContentHash:'stale'}),
+    {code:'ASSET_HASH_CONFLICT'});
+  assert.equal((await store.deleteAsset(id, stage, finalize)).deleted, true);
+  const ranges = fake.assetReads.filter(entry => !entry.key);
+  assert.ok(ranges.length && ranges.every(({range}) => range?.includes(id+'\0'+stage) &&
+    !range.includes(other+'\0'+stage) && !range.includes(id+'\0pdf/document.json')));
+  assert.equal(fake.assetReads.some(({key}) => key?.includes('pdf/document.json')), false);
+  assert.deepEqual((await store.getAsset(other, stage)).content, candidate);
+  assert.deepEqual((await store.getAsset(id, path)).content, saved.content);
+  fake.assetReads.length = 0;
+  await store.sweepExpiredFigureRetryStaging();
+  assert.ok(fake.assetReads.every(({key}) => key?.startsWith(other+'\0')));
 });
 
 test('Figure retry finalize treats an already-missing staged asset as a CAS conflict', async () => {
@@ -1540,4 +1580,32 @@ test('workspace updates enforce content revisions and deletion uses a durable to
   await assert.rejects(() => store.ensureWorkspace(workspace()), /WORKSPACE_GENERATION_CONFLICT/);
   const statistics = await store.getStorageStatistics();
   assert.equal(statistics.workspaceCount, 0);
+});
+
+test('scoped removal keeps the other module records and their counters intact', async () => {
+  for (const scope of ['annotations', 'turns', 'notes', 'figures']) {
+    const fake = createFakeIndexedDb();
+    const store = createIndexedDbArticleWorkspaceStore(fake.indexedDb);
+    const {workspaceId:id, workspaceGeneration} = await store.ensureWorkspace(workspace());
+    const documentId = 'sha256:example';
+    fake.stores.get('documents').set(documentId, {documentId, revision: 4, annotations:[{id:'keep-me'}]});
+    const turn = await store.appendTurn(id, {turnId:'example', role:'user', content:'Saved discussion'});
+    const note = 'annotations/literature-note.json', figure = 'figures/inventory.json';
+    const paths = {annotations:'annotations/highlights.json', turns:'chat/index.json', notes:note, figures:figure};
+    for (const path of Object.values(paths)) await store.putAsset(id, path, {value:'fixture'});
+    const owner = await store.getWorkspace(id);
+    const options = {workspaceGeneration, expectedStorageRevision:owner.storageRevision,
+      paths:[paths[scope]], deleteTurns:scope==='turns', deleteAnnotations:scope==='annotations',
+      documentId, documentRevision:4, turnRevisions:[[turn.turnId,turn.revision]]};
+    const result = await store.deleteSelectedData(id,options);
+    assert.equal(result.deletedAssets,1);
+    assert.equal(result.deletedTurns, Number(scope==='turns'));
+    assert.equal((await store.getWorkspace(id)).summary.turnCount, Number(scope!=='turns'));
+    assert.equal((await store.pageTurns(id,{})).items.length, Number(scope!=='turns'));
+    assert.equal(fake.stores.get('documents').get(documentId).annotations.length, Number(scope!=='annotations'));
+    for (const [key, path] of Object.entries(paths)) {
+      assert.equal(Boolean(await store.getAsset(id,path)), scope!==key);
+    }
+    await assert.rejects(store.deleteSelectedData(id, options), /WORKSPACE_DELETION_CONFLICT/);
+  }
 });

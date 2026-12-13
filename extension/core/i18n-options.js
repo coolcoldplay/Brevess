@@ -3,6 +3,10 @@
   // Interface-only literals. Dynamic captures remain verbatim, including names,
   // paper titles, paths and errors supplied by the user or an external service.
   const entries = Object.fromEntries(`
+保存位置已更改，请核对当前文件夹。	The save location has changed. Check the selected folder.
+暂时无法检查文件夹，请重试。	Could not check the folder. Try again.
+文件夹已选择，尚未确认读写权限。	Folder selected. Read and write access has not yet been confirmed.
+文件夹同步尚未完成，请稍后重试。	Folder sync is incomplete. Try again later.
 手动填写服务地址、模型名称和鉴权方式。	Enter the service URL, model name and authentication settings manually.
 Kimi 官方 OpenAI Chat Completions 接口。	Kimi's official OpenAI Chat Completions API.
 智谱开放平台通用 API。	General API for the Zhipu open platform.
@@ -282,6 +286,7 @@ PDF 解析设置保存失败：{0}	Could not save PDF parsing settings: {0}
 可新建或恢复	Create or restore a category
 请新建类别，或在页面下方恢复已删除的内置类别	Create a category or restore a deleted built-in category below
 内置识别类别已恢复。	Built-in detection category restored.
+恢复到当前阅读情境	Restore to current reading scenario
 恢复类别失败：{0}	Could not restore category: {0}
 请填写 Base URL	Enter a Base URL
 Base URL 格式不正确	Invalid Base URL format

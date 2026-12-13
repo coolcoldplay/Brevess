@@ -103,7 +103,7 @@
         let bytes;if(data.bytes)bytes=await s.wbBytes(data.bytes);else {const match=/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(data.dataUrl || '');if(!match)throw s.wbError('WORKBENCH_SOURCE_IMAGE_INVALID');bytes=Uint8Array.from(atob(match[1]),n=>n.charCodeAt(0));}
         if(data.sha256!==sha256||await s.wbSha256(bytes)!==sha256)throw s.wbError('WORKBENCH_SOURCE_IMAGE_HASH_MISMATCH');await validateReference(source);return {availability:'local',bytes,sha256,mimeType,source:s.wbClone(source)};
       },
-      async readSavedFigureOriginal(source,snapshot){
+      async readSavedFigureOriginal(source,snapshot,{singlePlate=false}={}){
         const figureId=source.resourceId.split('::')[0];
         const view=snapshot||await readWorkspace(source);
         const structure=view.assets.find(asset=>asset.relativePath==='article/structure.json')?.content;
@@ -116,13 +116,15 @@
           return result.asset.content;
         };
         const index=await asset('figures/originals/index.json');
-        const entry=index?.entries?.find(item=>item.figureId===figureId&&item.imageIndex===0&&item.documentHash===structure.documentHash);
+        const entries=index?.entries?.filter(item=>item.figureId===figureId&&item.documentHash===structure.documentHash);
+        if(singlePlate && entries?.length!==1)return null;
+        const entry=entries?.find(item=>item.imageIndex===0);
         if(!entry||!/^figures\/originals\/[a-f0-9]{64}\.json$/.test(entry.assetPath))return null;
         const record=await asset(entry.assetPath);
         if(!record)return null;
         const api=globalThis.SciLLM?.readFigureOriginalAsset?globalThis.SciLLM:require('./figure-viewer.js');
         const original=await api.readFigureOriginalAsset(record,entry);
-        return {availability:'local',bytes:original.bytes,mimeType:original.contentType,sha256:entry.sha256};
+        return {availability:'local',bytes:original.bytes,mimeType:original.contentType,sha256:entry.sha256,pageUrl:entry.pageUrl};
       },
       async readInlineImage({source,dataUrl,sha256}){
         const asset=await validateReference(source);if(typeof dataUrl!=='string'||!/^data:image\/(?:png|jpeg|webp|svg\+xml);/i.test(dataUrl))return {availability:'unavailable',reason:'LOCAL_IMAGE_UNAVAILABLE'};

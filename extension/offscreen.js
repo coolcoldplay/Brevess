@@ -1,4 +1,11 @@
-function isBackgroundNetworkSender(sender) { return sender?.id === chrome.runtime.id && !sender.tab && (!sender.url || sender.url === chrome.runtime.getURL('background.js')); }
+// Chromium exposes only a subset of runtime APIs in an offscreen document.
+const backgroundWorkerUrl = new URL(
+  document.querySelector('meta[name="brevess-background-worker"]').content, location.href
+).href;
+function isBackgroundNetworkSender(sender) {
+  return sender?.id === chrome.runtime.id && !sender.tab &&
+    (!sender.url || sender.url === backgroundWorkerUrl);
+}
 const pendingResponses = new Map();
 const pendingStreams = new Map();
 const networkWorker = new Worker('offscreen-network-worker.js');

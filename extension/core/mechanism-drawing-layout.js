@@ -216,6 +216,14 @@
   function edgeText(edge) { return typeof edge.label === 'string' ? edge.label : edge.label && typeof edge.label.value === 'string' ? edge.label.value : ''; }
 
   function placeLabel(route, edge, boxes, occupied, routes) {
+    if (edge.omitLabel === true) {
+      if (!route.points.length) return;
+      const a = route.points[0], b = route.points[1] || a;
+      const center = point((a.x + b.x) / 2, (a.y + b.y) / 2);
+      route.label = { ...center, width: 0, height: 0 };
+      route.labelBox = { ...route.label }; route.labelAnchor = center; route.labelDetached = false;
+      return;
+    }
     const evidenceCount = (Array.isArray(edge.evidence) ? edge.evidence : Array.isArray(edge.panelEvidence) ? edge.panelEvidence : []).length;
     const width = finite(edge.labelWidth) && edge.labelWidth > 0 ? edge.labelWidth : Math.min(228, Math.max(88, Array.from(edgeText(edge)).reduce((sum, c) => sum + (c.charCodeAt(0) > 255 ? 13 : 7), 20)));
     const height = finite(edge.labelHeight) && edge.labelHeight > 0 ? edge.labelHeight : 26 + (evidenceCount ? Math.min(3, Math.ceil(evidenceCount / 3)) * 22 : 0);
@@ -288,7 +296,7 @@
       const segment = route.points.slice(1).map((p,i)=>[route.points[i],p]).sort((a,b)=>distance(...b)-distance(...a))[0];
       if (segment) { const [a,b]=segment; chosen.center=point((a.x+b.x)/2,(a.y+b.y)/2);chosen.anchor=chosen.center;chosen.box={x:chosen.center.x-width/2,y:chosen.center.y-height/2,width,height};chosen.detached=false; }
     }
-    if (!route.blocked && !route.manual && distance(chosen.center, chosen.anchor) > .001) {
+    if (!edge.keepEdgePath && !route.blocked && !route.manual && distance(chosen.center, chosen.anchor) > .001) {
       const start = route.points[0], end = route.points[route.points.length - 1];
       const offsets = { left: [-PAD, 0], right: [PAD, 0], top: [0, -PAD], bottom: [0, PAD] };
       const outward = (p, side) => point(p.x + offsets[side][0], p.y + offsets[side][1]);
@@ -365,7 +373,8 @@
       }
       else
       startPorts.forEach(start => endPorts.forEach(end => {
-        if (from === to && (start.side !== 'right' || end.side !== 'top')) return;
+        // Unpinned loop ends default to a right-side exit and a top-side return.
+        if (from === to && ((!edge.sourcePort && start.side !== 'right') || (!edge.targetPort && end.side !== 'top'))) return;
         portPairs.push({ start, end, score: distance(start.out, end.out) });
         const p = start.out, q = end.out, mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
         [[p, point(q.x, p.y), q], [p, point(p.x, q.y), q],

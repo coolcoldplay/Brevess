@@ -153,8 +153,8 @@ test('R34 both renderers append the marker before the edit card and remove legac
 test('R34 paragraph marker uses the compact Figure/Panel badge language instead of a standalone amber bar', () => {
   const css = fs.readFileSync(projectFile('popup.css'), 'utf8');
   const block = css.match(/^\.workspace-paragraph-marker\s*\{([^}]*)\}/m)?.[1] || '';
-  assert.match(block, /background:\s*#dfedf8/i);
-  assert.match(block, /color:\s*#183a57/i);
+  assert.match(block, /background:\s*var\(--bv-blue-bg,\s*#dfedf8\)/i);
+  assert.match(block, /color:\s*var\(--bv-blue,\s*#183a57\)/i);
   assert.match(block, /border-radius:\s*3px/i);
   assert.match(block, /min-width:\s*32px/i);
   assert.match(block, /height:\s*18px/i);
@@ -162,7 +162,7 @@ test('R34 paragraph marker uses the compact Figure/Panel badge language instead 
   assert.doesNotMatch(block, /linear-gradient/i);
   assert.match(css, /^\.workspace-paragraph-text\s*\{\s*display:\s*inline/m);
   const source = functionSource(popup, 'renderArticleNavigationTree');
-  assert.match(source, /`段\$\{index \+ 1\}`/);
+  assert.match(source, /'workspace-paragraph-marker', `P\$\{index \+ 1\}`/);
   const swiss = fs.readFileSync(projectFile('ui-swiss.css'), 'utf8');
   assert.match(swiss, /#articleNavigationTree :is\(\.workspace-paragraph-row, \.workspace-pdf-paragraph-row\)\s*\{\s*display:\s*block/);
 });

@@ -4,8 +4,32 @@ const assert = require('node:assert/strict');
 const {
   capturePanelContext,
   isCurrentPanelContext,
+  selectedWebFigureIdentity,
   guardPanelMutation
 } = require('../extension/core/panel-context-guard.js');
+
+test('an explicit web Figure choice survives lazy text only while paper identity and selected sources agree', () => {
+  const paper = { documentId: 'paper', title: 'Paper', url: 'https://journal.test/paper', documentHash: 'before',
+    figures: { figures: [{ figureId: 'f1', figureLabel: 'Fig 1', caption: 'First caption.', panelHints: ['A', 'B'] }] } };
+  const identify = record => selectedWebFigureIdentity(record, ['f1']);
+  const expected = identify(paper);
+  assert.ok(expected);
+  paper.documentHash = 'after';
+  paper.figures.figures.push({figureId: 'f2', caption: 'Lazy figure'});
+  assert.equal(identify(paper), expected);
+  for (const change of [
+    record => { record.documentId = 'another'; }, record => { record.url += '/different'; },
+    record => { record.title = 'New article'; }, record => { record.documentGeneration = 1; },
+    record => { record.figures.figures[0].caption += ' Changed.'; },
+    record => { record.figures.figures[0].panelHints.pop(); },
+    record => { record.figures.figures.shift(); },
+    record => { record.figures.figures.push(record.figures.figures[0]); }
+  ]) {
+    const changed = structuredClone(paper);
+    change(changed);
+    assert.notEqual(identify(changed), expected);
+  }
+});
 
 function context(tabId, key, sequence) {
   return { tabId, key, tabContextSequence: sequence, activated: true };

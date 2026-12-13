@@ -54,21 +54,42 @@
       `provider-${Date.now().toString(36)}-${(requestSequence += 1).toString(36)}`
     );
 
-    async function ensureOffscreenDocument() {
-      const documentUrl = chromeApi.runtime.getURL(OFFSCREEN_PATH);
-      const contexts = await chromeApi.runtime.getContexts({
-        contextTypes: ['OFFSCREEN_DOCUMENT'],
-        documentUrls: [documentUrl]
-      });
-      if (contexts.length) return;
+    // Share discovery as well as creation. Two stale getContexts() replies
+    // must never race to create the only available offscreen document.
+    async function ensureOffscreenDocument(signal) {
+      if (signal?.aborted) throw createAbortError();
       if (!creating) {
-        creating = chromeApi.offscreen.createDocument({
-          url: OFFSCREEN_PATH,
-          reasons: ['WORKERS'],
-          justification: 'Run long provider network requests in a dedicated worker.'
-        }).finally(() => { creating = null; });
+        const locate = () => chromeApi.runtime.getContexts({
+          contextTypes: ['OFFSCREEN_DOCUMENT'],
+          documentUrls: [chromeApi.runtime.getURL(OFFSCREEN_PATH)]
+        });
+        let timer;
+        const open = async () => {
+          if ((await locate()).length) return;
+          try {
+            await chromeApi.offscreen.createDocument({
+              url: OFFSCREEN_PATH,
+              reasons: ['WORKERS'],
+              justification: 'Run long provider network requests in a dedicated worker.'
+            });
+          } catch (error) {
+            if (!(await locate()).length) throw error;
+          }
+        };
+        creating = Promise.race([open(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Offscreen document startup timed out')),
+            options.startupTimeoutMs || 12000);
+        })]).finally(() => { clearTimeout(timer); creating = null; });
       }
-      await creating;
+      if (!signal) return creating;
+      let onAbort;
+      try {
+        await Promise.race([creating, new Promise((_, reject) => {
+          onAbort = () => reject(createAbortError());
+          signal.addEventListener('abort', onAbort, {once:true});
+          if (signal.aborted) onAbort();
+        })]);
+      } finally { signal.removeEventListener('abort', onAbort); }
     }
 
     function observeWithoutWaiting(value) {
@@ -117,8 +138,8 @@
     }
 
     async function offscreenFetch(url, fetchOptions = {}) {
-      await ensureOffscreenDocument();
       const { signal, ...serializableOptions } = fetchOptions || {};
+      await ensureOffscreenDocument(signal);
       const result = await sendWithAbort({
         type: 'SCI_OFFSCREEN_FETCH',
         target: OFFSCREEN_TARGET,
@@ -130,8 +151,8 @@
     }
 
     offscreenFetch.stream = async function* offscreenStream(url, fetchOptions = {}) {
-      await ensureOffscreenDocument();
       const { signal, ...serializableOptions } = fetchOptions || {};
+      await ensureOffscreenDocument(signal);
       const requestId = requestIdFactory();
       if (signal?.aborted) {
         yield { requestId, type: 'cancelled' };

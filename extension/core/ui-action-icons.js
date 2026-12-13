@@ -1,5 +1,5 @@
 (function(root,factory){
-  if(root.SciLLM?.ACTION_ICONS_REVISION==='r19'&&!(typeof module==='object'&&module.exports))return;
+  if(root.SciLLM?.ACTION_ICONS_REVISION==='r20'&&!(typeof module==='object'&&module.exports))return;
   const api=factory(root);if(typeof module==='object'&&module.exports)module.exports=api;
   Object.assign(root.SciLLM ||= {},api);
 })(globalThis,function(root){
@@ -104,7 +104,7 @@
       box-sizing:border-box!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;
       width:32px!important;min-width:32px!important;max-width:none!important;height:32px!important;min-height:32px!important;
       padding:6px!important;gap:0!important;flex:0 0 auto!important;vertical-align:middle;
-      font-size:0!important;line-height:0!important;border-radius:0!important;box-shadow:none!important;
+      font-size:0!important;line-height:0!important;border-radius:var(--bv-control-radius,7px)!important;box-shadow:none!important;
     }
     button[${marker}] > * {display:none!important}
     button[${marker}]::before {display:none!important}
@@ -125,7 +125,7 @@
     [data-brevess-action-row] > button:not([hidden]) {
       box-sizing:border-box!important;min-height:32px!important;height:32px!important;
       margin-block:0!important;padding:6px 10px;line-height:18px;vertical-align:middle;
-      border-radius:0!important;align-self:center;
+      border-radius:var(--bv-control-radius,7px)!important;align-self:center;
     }
     button[${marker}="busy"]::after {animation:brevess-action-spin .9s linear infinite}
     [data-brevess-dialog] { --brevess-dialog-edge:12px }
@@ -133,7 +133,7 @@
     [data-brevess-dialog] [data-brevess-dialog-close],button[data-brevess-dialog-close][data-brevess-dialog-close] {
       position:absolute!important;inset:var(--brevess-dialog-edge,12px) var(--brevess-dialog-edge,12px) auto auto!important;
       display:grid!important;place-items:center!important;width:26px!important;height:26px!important;min-width:0!important;min-height:0!important;
-      padding:3px!important;margin:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;
+      padding:3px!important;margin:0!important;border:0!important;border-radius:var(--bv-control-radius,7px)!important;box-shadow:none!important;
       color:var(--bv-text,#202020)!important;background:transparent!important;font-size:0!important;line-height:1!important;z-index:2;
     }
     button[data-brevess-dialog-close] > * {display:none!important}
@@ -144,7 +144,7 @@
     }
     button[data-brevess-dialog-close][data-brevess-dialog-close]:hover {color:var(--bv-red,#bd2927)!important}
     [data-brevess-dialog-footer] {display:flex;align-items:center;justify-content:flex-end;gap:8px}
-    [data-brevess-dialog-save] {order:5;margin-inline-start:auto!important}
+    [data-brevess-dialog-save] {order:5}
     @supports (anchor-name:--brevess-save) and (anchor-scope:--brevess-save) {
       [data-brevess-dialog]{anchor-scope:--brevess-save}
       [data-brevess-dialog-save]{anchor-name:--brevess-save}
@@ -152,7 +152,6 @@
         right:anchor(--brevess-save right,var(--brevess-dialog-edge,12px))!important;
       }
     }
-    [data-brevess-dialog] [data-brevess-extra-cancel] {display:none!important}
     @keyframes brevess-action-spin {to{rotate:360deg}}
     @media(prefers-reduced-motion:reduce){button[${marker}="busy"]::after{animation:none}}
   `;
@@ -165,7 +164,7 @@
     // and extension surfaces retain the scoped runtime stylesheet.
     const external=parent.querySelector?.('link[rel="stylesheet"][data-brevess-action-icons]');
     if(external){styles.set(parent,external);return;}
-    const style=doc.createElement('style');style.dataset.brevessActionIcons='r18';style.textContent=css;parent.appendChild(style);styles.set(parent,style);
+    const style=doc.createElement('style');style.dataset.brevessActionIcons='r20';style.textContent=css;parent.appendChild(style);styles.set(parent,style);
   }
   function setOwnedAttribute(button,state,name,value){
     const current=button.getAttribute(name);
@@ -180,11 +179,22 @@
     for(const name of ['title','aria-label'])if(state?.[name]===button.getAttribute(name))button.removeAttribute(name);
     owned.delete(button);
   }
+  // Only compact tools need masks. In decision rows the original localized
+  // text and the original button stay in place, including while translating.
+  const decisionRow='footer,.form-actions,.modal-actions,.dialog-actions,.confirmation-dialog-actions,.commit-row,.batch-foot,.form-foot,.approval-actions,[class$="-footer"]';
+  function keepActionText(button,label){
+    if(!label||/^[×✕✖️]+$/u.test(label))return false;
+    if(button.matches('[data-document-approval],#openPdfReader,#savePdfMineruSettings'))return true;
+    if(button.closest('.settings-actions,.portable-config-actions,.setup-focus-actions'))return true;
+    if(!button.closest(dialogSelector))return false;
+    return !!button.closest(decisionRow)||button.matches('.btn-primary,.primary,.btn-danger,[type="submit"]');
+  }
   function decorateButton(button){
     if(!button?.matches?.('button'))return;
     const state=owned.get(button)||{};
     if(button.closest(excluded)||button.matches('[role="tab"],[role="switch"],[aria-selected],[data-filter],[data-settings-nav],[data-reading-settings-target]')||button.closest('[data-i18n-user-content]')&&!button.hasAttribute('data-i18n-interface-text')){if(owned.has(button))clear(button,state);return;}
     let label=(button.textContent||'').trim().replace(/\s+/gu,' ');
+    if(keepActionText(button,label)){if(owned.has(button))clear(button,state);return;}
     let icon=actionIconForLabel(label);
     // Existing pictographic controls keep their established icon vocabulary.
     // All dismissal controls use this shared cross, including old glyphs.
@@ -213,7 +223,7 @@
     scope.addEventListener('keydown',event=>{
       if(event.key!=='Escape'||event.isComposing||event.defaultPrevented)return;
       const native=scope.querySelector('dialog:modal');
-      const buttons=[...scope.querySelectorAll('[data-brevess-dialog-close]')].reverse();
+      const buttons=[...scope.querySelectorAll('[data-brevess-dialog-close],[data-brevess-inline-cancel]')].reverse();
       const close=buttons.find(button=>{
         const owner=button.closest(dialogSelector);
         return dismissals.has(button)&&owner&&owner.localName!=='dialog'&&(!native||native.contains(owner))&&button.getClientRects().length;
@@ -229,9 +239,10 @@
     const controls=[...dialog.querySelectorAll('button')].filter(b=>b.closest(dialogSelector)===dialog);
     const label=b=>(b.textContent||'').trim();
     const cancel=b=>/^(取消|Cancel)$/i.test(label(b));
+    const inlineCancel=b=>cancel(b)&&!!b.closest(decisionRow);
     const close=controls.find(b=>!b.hasAttribute('data-brevess-auto-close')&&
       (b.matches('[data-close],[data-dialog-dismiss],#focusCollapse')||/^(?:[×✕✖]|关闭|Close)$/iu.test(label(b))||/^(关闭|Close\b)/i.test(b.getAttribute('aria-label')||'')))||
-      controls.find(cancel)||controls.find(b=>b.hasAttribute('data-brevess-auto-close'));
+      controls.find(b=>cancel(b)&&!inlineCancel(b))||controls.find(b=>b.hasAttribute('data-brevess-auto-close'))||controls.find(inlineCancel);
     let dismiss=close;
     if(!dismiss&&dialog.localName==='dialog'){
       dismiss=doc.createElement('button');dismiss.type='button';dismiss.textContent='×';
@@ -248,17 +259,22 @@
     for(const old of controls.filter(b=>b!==dismiss&&b.hasAttribute('data-brevess-dialog-close'))){
       if(old.hasAttribute('data-brevess-auto-close'))old.remove();else old.removeAttribute('data-brevess-dialog-close');
     }
-    if(!dismiss.hasAttribute('data-brevess-dialog-close')){
+    // Retain the original dismissal callback for Escape in custom dialogs.
+    // Inline cancel is a named command, not an icon pinned to the header.
+    if(inlineCancel(dismiss)) {
+      dismiss.removeAttribute('data-brevess-dialog-close');
+      dismiss.dataset.brevessInlineCancel='';
+      dismissals.add(dismiss);registerEscape(scope);
+    }else if(!dismiss.hasAttribute('data-brevess-dialog-close')){
       dismiss.dataset.brevessDialogClose='';dismissals.add(dismiss);
       const cross='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="'+paths.close+'"/></svg>';
       dismiss.style.setProperty('--brevess-close-mask','url("data:image/svg+xml,'+encodeURIComponent(cross)+'")');
       ensureStyle(dismiss);registerEscape(scope);
     }
     for(const b of controls){
-      const footer=b.closest('footer,.form-actions,.modal-actions,.dialog-actions,[class$="-footer"],.confirmation-dialog-actions,.batch-foot,.form-foot');
+      const footer=b.closest(decisionRow);
       if(!footer||footer.closest(dialogSelector)!==dialog)continue;
-      // Some forms have an independent cancel for an edit inside the dialog.
-      if(cancel(b)&&b!==dismiss&&/^cancel-(?:editor|history)$/.test(b.id))b.dataset.brevessExtraCancel='';
+      if(b!==dismiss)b.removeAttribute('data-brevess-inline-cancel');
       if((b.getAttribute(marker)==='save'||/^(保存|Save\b)/i.test(label(b)))&&!b.hasAttribute('data-brevess-dialog-save')){
         b.dataset.brevessDialogSave='';footer.dataset.brevessDialogFooter='';
       }
@@ -280,5 +296,5 @@
       if(event.target?.matches?.('dialog[open]'))prepareDialog(event.target);
     },true);
   }
-  return{ACTION_ICONS_REVISION:'r19',createGlossaryIcon,actionIconForLabel,decorateActionIcons,invalidateActionIconTranslations};
+  return{ACTION_ICONS_REVISION:'r20',createGlossaryIcon,actionIconForLabel,decorateActionIcons,invalidateActionIconTranslations};
 });

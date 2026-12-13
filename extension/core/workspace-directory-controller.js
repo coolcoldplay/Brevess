@@ -53,7 +53,7 @@
       .every(key => left[key] === right[key]);
   }
   function createWorkspaceDirectoryController({ directorySync, nativeClient, articleWorkspaceStore,
-    runtimeExtensionId }) {
+    runtimeExtensionId, resolvePaperDirectory = async workspace => workspace }) {
     let mutationActive = false;
     function assertSender(sender) {
       let valid = false;
@@ -94,8 +94,9 @@
     }
     async function open(message) {
       if (typeof message.workspaceId !== 'string' || !/^workspace:[a-f0-9]{12,64}$/u.test(message.workspaceId)) fail('INVALID_REQUEST');
-      const workspace = await articleWorkspaceStore.getWorkspace(message.workspaceId);
-      if (!workspace || workspace.deletionPending) fail('MISSING');
+      const source = await articleWorkspaceStore.getWorkspace(message.workspaceId);
+      if (!source || source.deletionPending) fail('MISSING');
+      const workspace = await resolvePaperDirectory(source);
       const first = await directorySync.getWorkspaceDirectoryOpenTarget(workspace);
       const latest = await articleWorkspaceStore.getWorkspace(workspace.workspaceId);
       if (!sameWorkspace(workspace, latest)) fail('IDENTITY_MISMATCH');
@@ -104,6 +105,11 @@
       if (JSON.stringify(targetValue(first)) !== JSON.stringify(targetValue(target))) fail('IDENTITY_MISMATCH');
       const finalWorkspace = await articleWorkspaceStore.getWorkspace(workspace.workspaceId);
       if (!sameWorkspace(latest, finalWorkspace)) fail('IDENTITY_MISMATCH');
+      if (source.workspaceId !== workspace.workspaceId) {
+        const currentSource = await articleWorkspaceStore.getWorkspace(source.workspaceId);
+        if (!sameWorkspace(source, currentSource) ||
+            !sameWorkspace(workspace, await resolvePaperDirectory(currentSource))) fail('IDENTITY_MISMATCH');
+      }
       const input = targetValue(target);
       const result = await nativeClient.open(input);
       if (result?.opened !== true || result.rootId !== input.rootId || result.workspaceId !== input.workspaceId) fail('PROTOCOL_INVALID');

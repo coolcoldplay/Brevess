@@ -1,6 +1,6 @@
 (function (root) {
   'use strict';
-  function mountResearcherIdentityEditor(host, prefix, {onChange, editTemplate, editHighlight}) {
+  function mountResearcherIdentityEditor(host, prefix, {onChange, editTemplate}) {
     const api = root.SciLLM;
     function picker(kind, title, edit) {
       return `<div class="researcher-picker"><label class="field qs-field">${title}<select data-researcher-${kind} aria-label="${title}"></select></label>
@@ -13,7 +13,6 @@
       <label class="field qs-field" data-prompt-editor>编辑哪个领域的提示词<select id="${prefix}Mode"></select></label>
       <label class="field qs-field"><span data-prompt-label>身份提示词</span><textarea id="${prefix}Context" rows="3" maxlength="4000" placeholder="填写你的研究领域、方法和关注点"></textarea></label>
       <div class="researcher-identity-actions"><button type="button" class="button quiet qs-text" data-restore-identity>恢复此领域的预设提示词</button></div>
-      ${picker('highlights','高亮类别模板','编辑高亮模板')}
       ${picker('template','笔记模板','编辑笔记模板')}`;
     const q = s => host.querySelector(s);
     // Separate labels so the interface translator can switch each built-in
@@ -41,46 +40,44 @@
     for (const name of groups.keys()) jump.add(new Option(name,name));
     jump.onchange=()=>{const field=groups.get(jump.value)?.querySelector('input'); if(field) {field.scrollIntoView({block:'nearest'});field.focus({preventScroll:true});} jump.value='';};
     const promptSelect = q('[data-prompt-editor] select'), area = q('textarea'), restore = q('[data-restore-identity]');
-    const pickers = Object.fromEntries(['highlights','template'].map(kind => [kind, {
+    const pickers = Object.fromEntries(['template'].map(kind => [kind, {
       select:q('[data-researcher-'+kind+']'), others:q('[data-others="'+kind+'"]'), more:q('[data-other="'+kind+'"]'),
       preview:q('[data-preview="'+kind+'"]'), edit:q('[data-edit="'+kind+'"]')
     }]));
     let original = {}, edits = {}, combinations = {}, active = ['general'], editing = 'general';
     let implicitGeneral = true;
-    let customContext = '', modes = [], templates = [], categoryNames = new Map(), deleted = new Set();
+    let customContext = '', templates = [];
     const view = () => ({mode:active[0], modes:active, edits, combinations});
     function prompt(id) { return id === 'custom' ? customContext : edits[id]?.prompt ?? api.readerIdentity(id).prompt; }
     function selected(kind) {
       const assignment = api.researcherAssignment(view());
-      return kind === 'highlights' ? assignment.highlightTemplateId : assignment.templateId;
+      return assignment.templateId;
     }
     function choose(kind, value) {
       const multi = active.length > 1, target = multi ? combinations : edits;
       const key = multi ? api.researcherSelectionKey(view()) : active[0];
-      target[key] = {...target[key], [kind === 'highlights' ? 'highlightTemplateId' : 'templateId']:value};
+      target[key] = {...target[key], templateId:value};
       renderPickers(); onChange?.();
     }
     function resolved(kind) {
-      if (kind === 'highlights') return api.suggestedResearcherHighlight(view(), modes);
       const id = api.suggestedResearcherTemplate(view(), '', [], templates);
       return templates.find(t => t.id === id) || templates[0];
     }
     function renderPickers() {
       for (const [kind, control] of Object.entries(pickers)) {
-        const highlight = kind === 'highlights';
-        const choices = highlight ? [...new Map([...api.RESEARCHER_HIGHLIGHT_TEMPLATES,...modes].map(m => [m.id,m])).values()] : templates;
-        const related = highlight ? api.researcherHighlightIds(view()) : api.researcherNoteIds(view());
+        const choices = templates;
+        const related = api.researcherNoteIds(view());
         const current = choices.find(t => t.id === selected(kind));
         const preferred = choices.filter(t => related.has(t.id) || t === current);
         const more = choices.filter(t => !related.has(t.id) && t !== current);
-        const auto = highlight ? '自动（按首选领域）' : '自动（按所选领域和论文结构）';
+        const auto = '自动（按所选领域和论文结构）';
         control.select.replaceChildren(new Option(auto,''), ...preferred.map(t => new Option(t.name,t.id)));
         control.select.value = current?.id || '';
         control.others.hidden = !more.length;
         control.more.replaceChildren(new Option('选择其他模板…',''), ...more.map(t => new Option(t.name,t.id)));
         const row = resolved(kind);
         control.edit.disabled = !row;
-        const labels = row && (highlight ? row.categoryIds.filter(id => !deleted.has(id)).map(id => categoryNames.get(id) || id) : row.fields.map(f => f.label));
+        const labels = row?.fields.map(f => f.label);
         control.preview.replaceChildren(...(row ? labelParts(row.name, ' · ', ...labels.flatMap((label, i) => i ? [' / ', label] : [label])) : []));
       }
     }
@@ -126,14 +123,7 @@
         choose(kind,control.more.value);
         control.others.open = false; control.select.focus();
       });
-      control.edit.addEventListener('click', () => (kind === 'highlights' ? editHighlight : editTemplate)(resolved(kind)?.id));
-    }
-    function setHighlights(settings, categories) {
-      modes = settings?.analysisModes || []; deleted = new Set(settings?.deletedBuiltInCategoryIds || []);
-      if (categories) categoryNames = new Map(categories.map(rule => [rule.categoryId, rule.name]));
-      for (const [id,category] of Object.entries(api.createUnifiedCategoryCatalog(settings?.categoryOverrides))) if (category?.name) categoryNames.set(id,category.name);
-      for (const category of settings?.customCategories || []) categoryNames.set(category.categoryId,category.name);
-      renderPickers();
+      control.edit.addEventListener('click', () => editTemplate(resolved(kind)?.id));
     }
     function setTemplates(rows) {templates = rows || []; renderPickers();}
     // Only send changed keys so a save from another settings page keeps its unrelated edits.
@@ -149,11 +139,11 @@
       }
       return changed;
     }
-    return {setHighlights, setTemplates,
-      load(value, rows, settings, categories) {
+    return {setTemplates,
+      load(value, rows) {
         original = api.normalizeReaderPrompt(value); active = api.researcherModes(original); editing = active[0]; implicitGeneral = active.length === 1 && active[0] === 'general';
         edits = {...original.edits}; combinations = {...original.combinations}; customContext = original.context;
-        templates = rows || []; setHighlights(settings,categories); renderSelection();
+        templates = rows || []; renderSelection();
       },
       patch() { return {mode:active[0], modes:[...active], followIdentity:true,
         ...(customContext !== original.context || active.includes('custom') ? {context:customContext} : {}),

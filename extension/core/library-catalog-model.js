@@ -468,7 +468,15 @@
       }
       return result;
     });
-    return { aliases, fields, authorNames: Array.isArray(record.authorNames) ? record.authorNames.filter(name => typeof name === 'string' && name.trim()) : [], sourceId: record.sourceId || null, sourceKind: record.sourceKind || 'unknown',
+    // Keep venue identifiers on their own read-only source, so a manual journal
+    // correction never inherits a different publication's serial numbers.
+    const issns = unique([record.issn, record.eissn, ...(Array.isArray(record.issns) ? record.issns.slice(0, 8) : [])]
+      .filter(id => typeof id === 'string' && /^\d{4}-?\d{3}[\dx]$/i.test(id))).slice(0, 8);
+    const {count,provider,at} = record.citation || {};
+    const cited = Number.isSafeInteger(count) && count >= 0 && Number.isSafeInteger(at) && at >= 0 &&
+      ['Europe PMC','Crossref','Web of Science','Scopus'].includes(provider);
+    return { aliases, fields, ...(cited ? {citation:{count,provider,at}} : {}), authorNames: Array.isArray(record.authorNames) ? record.authorNames.filter(name => typeof name === 'string' && name.trim()) : [], sourceId: record.sourceId || null, sourceKind: record.sourceKind || 'unknown',
+      ...(issns.length ? { issns } : {}), ...(record.preprint === true ? { preprint:true } : {}),
       addedAt: iso(record.addedAt) ? record.addedAt : null, inventoryOnly: record.inventoryOnly === true,
       legacyTags: unique((Array.isArray(record.tags) ? record.tags : []).filter(tag => boundedString(tag, 4096))), searchText, attachments, sourceDocuments,
       ...(record.sourceKind==='reading-queue' && validProjectId(record.queueProjectId) ? {queueProjectId:record.queueProjectId}:{}),

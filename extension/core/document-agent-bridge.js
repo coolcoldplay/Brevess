@@ -1,7 +1,7 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;Object.assign(root.SciLLM ||= {},api);})(globalThis,function(){
   'use strict';
   const PORT='BREVESS_DOCUMENT_AGENT',MESSAGE='BREVESS_DOCUMENT_AGENT_CALL';
-  const allowed=new Set(['ppt.prepare','ppt.status','ppt.get_manifest','ppt.read_chunk','ppt.cancel','mechanism.read_context','mechanism.list_evidence','mechanism.apply_commands','mechanism.read_receipt','brevess.request_document_write_scope','brevess.revoke_document_write_scope']);
+  const allowed=new Set(['ppt.prepare','ppt.status','ppt.get_manifest','ppt.read_chunk','ppt.cancel','mechanism.read_context','mechanism.list_evidence','mechanism.preview_plan','mechanism.apply_commands','mechanism.read_receipt','brevess.request_document_write_scope','brevess.revoke_document_write_scope']);
   const fault=(code,details)=>Object.assign(new Error(code),{code,...(details?{details}:{})});
   function createDocumentAgentBroker(options){
     const entries=new Set();
@@ -30,9 +30,9 @@
       });
     }
     function send(entry,name,args,meta){return new Promise((resolve,reject)=>{const id=crypto.randomUUID(),timer=setTimeout(()=>{entry.requests.delete(id);reject(fault('DOCUMENT_HOST_TIMEOUT'));},20000);entry.requests.set(id,{resolve,reject,timer});try{entry.port.postMessage({kind:'call',id,name,args,meta});}catch(error){clearTimeout(timer);entry.requests.delete(id);reject(error);}});}
-    async function handle(message,sender){
+    async function dispatch(message,authorize){
       if(message?.type!==MESSAGE||!allowed.has(message.name))throw fault('DOCUMENT_TOOL_NOT_FOUND');
-      await options.authorizeWorkbench(sender);
+      await authorize();
       const live=[];let rejectedOwner=false;
       for(const entry of entries){if(!entry.owner||entry.closed)continue;try{await authorizeEntry(entry);if(!entry.closed)live.push(entry);}catch(_){rejectedOwner=true;}}
       if(live.length!==1)throw fault(live.length?'DOCUMENT_CONTEXT_AMBIGUOUS':'DOCUMENT_CONTEXT_UNAVAILABLE',
@@ -40,15 +40,21 @@
       const entry=live[0],inspection=await send(entry,'inspect',{},{}),sourceKey=JSON.stringify([inspection.context.target,inspection.sourceTarget]);
       if(entry.sourceKey!==sourceKey){entry.sourceKey=sourceKey;entry.authority=options.sourceAuthority(entry.port.sender,entry.binding);}
       try{await entry.authority(inspection.sourceTarget);}catch(error){try{entry.port.postMessage({kind:'revoke'});}catch(_){}throw error;}
-      await options.authorizeWorkbench(sender);
+      await authorize();
       let result,failure;
       try{result=await send(entry,message.name,message.args||{},message.meta||{});}catch(error){failure=error;}
-      try{await entry.authority(inspection.sourceTarget);await authorizeEntry(entry);await options.authorizeWorkbench(sender);}
+      try{await entry.authority(inspection.sourceTarget);await authorizeEntry(entry);await authorize();}
       catch(error){try{entry.port.postMessage({kind:'revoke'});}catch(_){}throw error;}
       if(failure)throw failure;
       return result;
     }
-    return{connect,handle};
+    return {connect,
+      handle:(message,sender)=>dispatch(message,()=>options.authorizeWorkbench(sender)),
+      // For the authenticated MCP poller in this worker only. No incoming
+      // runtime message can select this entry point or bypass sender checks.
+      fromLibrary:(name,args,meta,signal)=>dispatch({type:MESSAGE,name,args,meta},()=>{
+        if(signal?.aborted)throw fault('CANCELLED');
+      })};
   }
   async function connectDocumentAgentHost(options){
     const binding=await options.captureOwner();
@@ -116,7 +122,13 @@
     let deleteOption=null;
     if(request.kind==='delete')for(const object of request.objects)add('p',`${{node:'节点',edge:'联系',binding:'证据绑定'}[object.kind]||'对象'} · ${object.label||object.id}`);
     else for(const permission of request.operations){if(permission==='delete'){const label=add('label',''),checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.dataset.documentAllowDelete='true';label.append(checkbox,document.createTextNode(labels[permission]));deleteOption=checkbox;}else add('p',labels[permission]);}
-    const accept=add('button',request.kind==='delete'?'确认本次删除':'允许本篇文献'),cancel=add('button','取消');for(const button of [accept,cancel])Object.assign(button.style,{padding:'8px 12px',margin:'12px 8px 0 0',border:'1px solid #bdc9cd',borderRadius:'6px',background:'#fff',font:'inherit'});accept.dataset.documentApproval='allow';cancel.dataset.documentApproval='deny';let settled=false;
+    const actions=add('footer','');actions.className='approval-actions';
+    const cancel=document.createElement('button'),accept=document.createElement('button');
+    cancel.textContent='取消';cancel.dataset.documentApproval='deny';
+    accept.textContent=request.kind==='delete'?'确认本次删除':'允许本篇文献';
+    accept.dataset.documentApproval='allow';
+    if(request.kind==='delete'){accept.dataset.danger='';cancel.autofocus=true;}
+    actions.append(cancel,accept);let settled=false;
     const finish=value=>{if(settled)return;settled=true;const result=value&&request.kind==='scope'?{approved:true,operations:request.operations.filter(op=>op!=='delete'||deleteOption?.checked)}:value;dialog.close();dialog.remove();decide(result);};accept.onclick=()=>finish(true);cancel.onclick=()=>finish(false);dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});document.body.append(dialog);dialog.showModal();return()=>finish(false);
   }
   return{createDocumentAgentBroker,connectDocumentAgentHost,createDocumentAgentConnection,showDocumentAgentApproval,DOCUMENT_AGENT_MESSAGE:MESSAGE};

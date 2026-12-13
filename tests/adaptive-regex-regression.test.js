@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { highlights } = require('./helpers/offline-highlights.js');
 const assert = require('node:assert/strict');
 
 const {
@@ -19,6 +20,10 @@ const adaptiveCategoryIds = Object.keys(createAdaptiveCategoryCatalog())
   ].includes(categoryId));
 
 const CASES = {
+  scientific_question: {
+    positive: 'We asked whether group assignment predicts recovery.',
+    negative: 'We measured recovery at two time points.'
+  },
   known_background: {
     positive: 'Previous studies have shown that microglia remodel synapses.',
     negative: 'We found that microglia remodeled synapses after treatment.'
@@ -161,9 +166,50 @@ const CASES = {
   }
 };
 
-test('all 35 adaptive categories ship executable and safe built-in regex', () => {
-  assert.equal(adaptiveCategoryIds.length, 35);
-  assert.deepEqual(adaptiveCategoryIds.sort(), Object.keys(CASES).sort());
+const FIELD_CUES = {
+  algorithm_design:['Our encoder combines the two inputs.','编码器采用两层注意力。'],
+  benchmark_baseline:['We compared against the baseline under equal compute.','该方法优于基线。'],
+  ablation:['Removing the module decreased accuracy.','移除该模块后误差上升。'],
+  resource_cost:['Training required 56 GPU-hours.','训练耗时为三小时。'],
+  proof_claim:['Theorem 4 establishes existence.','定理二给出了存在条件。'],
+  proof_step:['It follows from Lemma 2 that the map is injective.','由引理三可得这个映射为单射。'],
+  identification:['A synthetic control was used to estimate the counterfactual.','作者采用断点回归估计政策效应。'],
+  identification_check:['We report a joint test of pre-trends.','研究报告了事前系数联合检验的结果。'],
+  instrument_calibration:['We applied a flat-field correction.','我们进行了平场校正。'],
+  observation_signal:['We estimated transit depths for both bands.','两个波段的凌星深度存在差异。'],
+  structural_comparison:['We report backbone RMSD for each prediction.','我们与晶体结构比较并报告误差。'],
+  clinical_endpoint:['We recorded serious adverse reactions during follow-up.','随访期间记录了严重不良事件。'],
+  material_characterization:['The Raman spectra distinguish the two phases.','晶格间距由测量确定。'],
+  field_sampling:['The sites were sampled each month.','各站点每月采样一次。'],
+  engineering_tradeoff:['Throughput increased at the expense of reliability.','降低延迟但增加了功耗。'],
+  measurement_construct:['Factor loadings supported the two-dimensional scale.','研究报告了量表信度。'],
+  qualitative_material:['Two researchers coded the transcripts independently.','两位研究者对访谈逐字稿编码。'],
+  policy_context:['The pilot cities became eligible in 2014.','政策实施时点因地区而异。'],
+  legal_authority:['The court decided the case pursuant to article 12.','法院依据该法第三条审理案件。'],
+  normative_argument:['The majority reasoned that the statute protects reliance.','少数意见认为该解释过宽。'],
+  source_provenance:['A contemporaneous account places the event in May.','档案馆藏号可以追溯副本来源。'],
+  textual_evidence:['The variant reading changes the subject of the passage.','此处异文改变了叙述视角。'],
+  language_corpus:['The corpus contains 12000 annotated tokens.','统计基于对齐的平行语料。'],
+  design_evaluation:['Task completion rate improved in the second prototype.','参与者试用原型后任务完成率提高。'],
+  assumption_sensitivity:['Varying the prior changed the estimated amplitude.','更换先验后参数区间变宽。'],
+  implementation_artifact:['We fixed the compiler version for both builds.','复现时需固定编译器版本。'],
+  learning_transfer:['Scores on the delayed post-test were higher.','两组的延迟后测成绩不同。']
+};
+
+for (const [categoryId, samples] of Object.entries(FIELD_CUES)) {
+  test(categoryId + ' distinguishes reported evidence from planned work in English and Chinese', () => {
+    for (const mode of ['word', 'sentence']) {
+      for (const sample of samples) {
+        const future = /[一-鿿]/u.test(sample) ? '未来研究将' + sample : 'Future work: ' + sample;
+        assert.ok(highlights(catalog[categoryId], sample, mode).length, sample);
+        assert.equal(highlights(catalog[categoryId], future, mode).length, 0, future);
+      }
+    }
+  });
+}
+
+test('all adaptive categories ship executable and safe built-in regex', () => {
+  assert.deepEqual(adaptiveCategoryIds.sort(), [...Object.keys(CASES), ...Object.keys(FIELD_CUES)].sort());
   adaptiveCategoryIds.forEach(categoryId => {
     const category = catalog[categoryId];
     assert.ok(category.regex.phrases.length + category.regex.expressions.length > 0,
@@ -240,32 +286,5 @@ test('concise Nature-style abstracts retain their gap, method, result, evidence,
 });
 
 function matches(category, text) {
-  const flags = category.regex.caseSensitive ? '' : 'i';
-  const phraseMatch = category.regex.phrases.some(phrase => {
-    const searchable = category.regex.caseSensitive ? text : text.toLowerCase();
-    const needle = category.regex.caseSensitive ? phrase : phrase.toLowerCase();
-    let index = searchable.indexOf(needle);
-    while (index >= 0) {
-      if (!category.regex.wholeWord ||
-          (!isWordCharacter(text[index - 1]) &&
-            !isWordCharacter(text[index + phrase.length]))) {
-        return true;
-      }
-      index = searchable.indexOf(needle, index + Math.max(1, needle.length));
-    }
-    return false;
-  });
-  if (phraseMatch) return true;
-  return category.regex.expressions.some(expression => {
-    const match = text.match(new RegExp(expression, flags));
-    if (!match) return false;
-    if (!category.regex.wholeWord) return true;
-    const index = match.index;
-    return !isWordCharacter(text[index - 1]) &&
-      !isWordCharacter(text[index + match[0].length]);
-  });
-}
-
-function isWordCharacter(value) {
-  return Boolean(value) && /[\p{L}\p{N}_]/u.test(value);
+  return highlights(category, text).length > 0;
 }
