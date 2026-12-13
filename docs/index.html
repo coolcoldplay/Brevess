@@ -8,22 +8,22 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="BREVESS 布理维思 — 科研论文精读与课题工作台 · 开源 Research Harness">
   <meta property="og:description" content="浏览器原生开源 Research Harness（Chrome / Edge）。逐 Panel 拆解实验证据链、直连本机 Agent @模块协同、离线生成逐 Panel 可编辑组会 PPT，并直通假说图与组图规划。">
-  <meta property="og:image" content="https://coolcoldplay.github.io/Brevess/assets/site/r27-figures-after.webp">
+  <meta property="og:image" content="https://coolcoldplay.github.io/Brevess/assets/site/rc88-alphafold/figures-zh-CN.webp">
   <meta property="og:url" content="https://coolcoldplay.github.io/Brevess/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="BREVESS — The Open-Source Research Harness for Your Browser">
   <meta name="twitter:description" content="Browser-native open-source Research Harness for Chrome &amp; Edge: panel-level visual breakdown, local Agent collaboration, offline per-panel .pptx, and hypothesis &amp; figure planning.">
-  <meta name="twitter:image" content="https://coolcoldplay.github.io/Brevess/assets/site/r27-figures-after.webp">
+  <meta name="twitter:image" content="https://coolcoldplay.github.io/Brevess/assets/site/rc88-alphafold/figures-zh-CN.webp">
   <title>BREVESS 布理维思 — 科研论文精读与课题工作台 · 开源 Research Harness</title>
   <link rel="canonical" href="https://coolcoldplay.github.io/Brevess/">
   <link rel="icon" href="assets/site/favicon.png">
   <link rel="stylesheet" href="assets/site/homepage.css?v=20261211-v4">
-  <link rel="stylesheet" href="assets/site/installed-gallery.css?v=20261210-v2">
+  <link rel="stylesheet" href="assets/site/installed-gallery.css?v=20261214-rc88">
   <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261211-v10">
-  <script defer src="assets/site/installed-gallery.js?v=20261210-v2"></script>
+  <script defer src="assets/site/installed-gallery.js?v=20261214-rc88"></script>
   <script defer src="assets/site/site.js?v=20261211-v3"></script>
   <script defer src="assets/site/scroll-story.js?v=20261211-v10"></script>
-  <script defer src="assets/site/demo-loader.js?v=20261210-v2"></script>
+  <script defer src="assets/site/demo-loader.js?v=20261214-rc88"></script>
 </head>
 <body>
 <svg class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -336,23 +336,23 @@
   </section>
   <section class="shell installed-gallery" id="installed" aria-labelledby="installed-heading">
     <div class="installed-heading"><div><h2 id="installed-heading" data-en="Inside BREVESS">实际运行画面</h2>
-      <p data-en="Real Chrome &amp; Edge captures on the Nature AlphaFold paper.">基于 Nature AlphaFold 原论文的真实浏览器侧栏与课题工作台实拍。</p></div>
+      <p data-en="BREVESS 1.0.3 · RC88 in Chrome and Edge, from the original AlphaFold paper to a figure plan.">BREVESS 1.0.3 · RC88 实测。从阅读 AlphaFold 原文到规划组图，查看 Chrome 和 Edge 中的八个操作。</p></div>
       <button id="installed-language" type="button" lang="en" hidden>English</button></div>
     <div class="installed-stage"><div class="installed-choices" aria-label="截图 / Screenshots">
-      <a href="assets/site/r27-figures-after.webp" data-shot="figures-ai" data-src-zh="assets/site/r27-figures-after.webp" data-src-en="assets/site/r23-19-9-alphafold/figures-en.webp" data-browser="Chrome · DeepSeek" data-caption-zh="原图与侧栏解读并排，按 Panel 1A/1B 拆出实验目的、证据类型与模块小结，支持追问与手动修订。" data-caption-en="Original figures alongside structured sidebar breakdowns. Selecting Fig. 1 jumps to the structure comparison with published captions preserved." aria-current="true" data-en="Figure analysis">智能逐图拆解</a>
-      <a href="assets/site/r27-chat-citation.webp" data-shot="chat" data-src-zh="assets/site/r27-chat-citation.webp" data-src-en="assets/site/r27-chat-citation.webp" data-browser="Chrome · DeepSeek" data-caption-zh="围绕论文细节追问模型，回答附带可点击的原文编号引用（如 [9][10]），一键跳回正文核对。" data-caption-en="Ask follow-up questions grounded in the full article; numbered inline citations jump straight back to the source passage for verification." data-en="Full-text Q&amp;A">全文问答与引用</a>
-      <a href="assets/site/real-navigation-after.webp" data-shot="outline" data-src-zh="assets/site/real-navigation-after.webp" data-src-en="assets/site/r23-19-9-alphafold/outline-en.webp" data-browser="Microsoft Edge / Chrome" data-caption-zh="自动提取分层标题树，按需生成每段核心摘要，点击段号直接定位原文对应段落。" data-caption-en="Extract the full heading tree locally, generate optional section summaries, and jump directly back to each paragraph." data-en="Article outline">大纲与段落摘要</a>
-      <a href="assets/site/real-highlights-after.webp" data-shot="highlights" data-src-zh="assets/site/real-highlights-after.webp" data-src-en="assets/site/r23-19-9-alphafold/manual-highlight-en.webp" data-browser="Microsoft Edge" data-caption-zh="按已知背景、科学问题、创新点、方法与结果自动分层高亮，并与手动荧光笔标注清晰区分。" data-caption-en="Combine local regex or semantic LLM highlighting with manual notes — distinct styles keep automatic and manual marks readable." data-en="Smart highlights">语义高亮与标注</a>
-      <a href="assets/site/real-notes-after.webp" data-shot="notes" data-src-zh="assets/site/real-notes-after.webp" data-src-en="assets/site/r23-19-9-alphafold/notes-en.webp" data-browser="Microsoft Edge / Chrome" data-caption-zh="围绕研究背景、科学问题与主要发现沉淀笔记，每条结论都保留可回溯的原文定位编号。" data-caption-en="Build structured notes around background, scientific questions, and key findings with traceable links back to the paper." data-en="Reading notes">结构化文献笔记</a>
-      <a href="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" data-shot="pdf" data-src-zh="assets/site/r23-19-9-alphafold/figures-zh-CN.webp" data-src-en="assets/site/r23-19-9-alphafold/figures-en.webp" data-browser="Microsoft Edge PDF" data-caption-zh="直接在浏览器打开论文 PDF 也能激活侧栏图目录，点击 Fig.1 跳转原页并保留图注。" data-caption-en="Open paper PDFs directly in Chrome or Edge to browse the figure index, jump to pages, and keep captions alongside." data-en="PDF figures">PDF 原图目录</a>
-      <a href="assets/site/wb-hypothesis-poster.webp" data-shot="hypothesis" data-src-zh="assets/site/wb-hypothesis-poster.webp" data-src-en="assets/site/r23-19-9-alphafold/hypothesis-en.webp" data-browser="BREVESS Workbench" data-caption-zh="用主线、条件分支与反向反馈连线梳理科学假说，并从右侧材料库拖入文献与图表作为依据。" data-caption-en="Map main pathways, conditional branches, and feedback loops on an interactive canvas backed by saved paper evidence." data-en="Hypothesis canvas">假说梳理画布</a>
-      <a href="assets/site/wb-figures-poster.webp" data-shot="plan" data-src-zh="assets/site/wb-figures-poster.webp" data-src-en="assets/site/r23-19-9-alphafold/plan-en.webp" data-browser="BREVESS Workbench" data-caption-zh="按 Figure 与 Panel 规划实验论证顺序和逻辑目标，支持多套方案与组会 PPT 草稿导出。" data-caption-en="Plan manuscript figures panel-by-panel with clear argumentative goals, multiple drafts, and PowerPoint export." data-en="Figure planning">组图规划工作台</a>
+      <a href="assets/site/rc88-alphafold/figures-zh-CN.webp" data-shot="figures" data-src-zh="assets/site/rc88-alphafold/figures-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/figures-en.webp" data-browser="Chrome for Testing" data-caption-zh="对照图 1a 的误差分布，查看参赛组、评价指标与统计方法。" data-caption-en="Read the chart in Fig. 1a alongside the comparison groups, error metric and statistical method." aria-current="true" data-en="Figure analysis">逐图解读</a>
+      <a href="assets/site/rc88-alphafold/chat-zh-CN.webp" data-shot="chat" data-src-zh="assets/site/rc88-alphafold/chat-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/chat-en.webp" data-browser="Chrome for Testing" data-caption-zh="点击回答中的引用，回到作者讨论序列比对深度的原句。" data-caption-en="Follow a citation back to the sentence about alignment depth and prediction accuracy." data-en="Q&A citations">问答溯源</a>
+      <a href="assets/site/rc88-alphafold/outline-zh-CN.webp" data-shot="outline" data-src-zh="assets/site/rc88-alphafold/outline-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/outline-en.webp" data-browser="Chrome for Testing" data-caption-zh="在大纲中展开 AlphaFold 网络这一节，从目录跳到对应段落。" data-caption-en="Expand the AlphaFold network section and jump to its text from the outline." data-en="Outline">章节导航</a>
+      <a href="assets/site/rc88-alphafold/highlights-zh-CN.webp" data-shot="highlights" data-src-zh="assets/site/rc88-alphafold/highlights-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/highlights-en.webp" data-browser="Microsoft Edge" data-caption-zh="在正文标记三处关键句，侧栏按章节和类别统计。" data-caption-en="Mark three passages and review the counts by section and category." data-en="Highlights">高亮摘句</a>
+      <a href="assets/site/rc88-alphafold/notes-zh-CN.webp" data-shot="notes" data-src-zh="assets/site/rc88-alphafold/notes-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/notes-en.webp" data-browser="Chrome for Testing" data-caption-zh="在论文摘要旁，按算法论文模板整理问题、方法和评测依据。" data-caption-en="Keep the abstract in view while taking notes on the question, model and evaluation." data-en="Reading notes">模板笔记</a>
+      <a href="assets/site/rc88-alphafold/pdf-zh-CN.webp" data-shot="pdf" data-src-zh="assets/site/rc88-alphafold/pdf-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/pdf-en.webp" data-browser="Microsoft Edge" data-caption-zh="打开本地 PDF，从侧栏图表目录跳到图 1 所在页。" data-caption-en="Open a local PDF and use the figure index to find Fig. 1 on the page." data-en="PDF figures">PDF 图表定位</a>
+      <a href="assets/site/rc88-alphafold/hypothesis-zh-CN.webp" data-shot="hypothesis" data-src-zh="assets/site/rc88-alphafold/hypothesis-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/hypothesis-en.webp" data-browser="Chrome for Testing" data-caption-zh="把「低比对深度是否影响局部准确度」记为待验证的联系，关联论文证据。" data-caption-en="Link the question about alignment depth and local accuracy to the source panels for review." data-en="Hypotheses">假说梳理</a>
+      <a href="assets/site/rc88-alphafold/plan-zh-CN.webp" data-shot="plan" data-src-zh="assets/site/rc88-alphafold/plan-zh-CN.webp" data-src-en="assets/site/rc88-alphafold/plan-en.webp" data-browser="Microsoft Edge" data-caption-zh="在组图画布上并排安排两个分析，保留图 2c 和图 5a 的参考缩略图。" data-caption-en="Arrange two analyses on the board with reference thumbnails from Figs. 2c and 5a." data-en="Figure planning">组图规划</a>
     </div><figure class="installed-figure">
-      <a class="installed-image" href="assets/site/r27-figures-after.webp"><img src="assets/site/r27-figures-after.webp" alt="AlphaFold 图 1 与侧栏逐 Panel 解图" width="1600" height="1050" loading="lazy" decoding="async"><span class="installed-zoom-hint" data-en="Click to zoom">点击放大查看</span></a>
-      <figcaption><span id="installed-caption" aria-live="polite">原图与侧栏解读并排，按 Panel 1A/1B 拆出实验目的、证据类型与模块小结，支持追问与手动修订。</span><span id="installed-browser">Chrome · DeepSeek</span></figcaption>
+      <a class="installed-image" href="assets/site/rc88-alphafold/figures-zh-CN.webp"><img src="assets/site/rc88-alphafold/figures-zh-CN.webp" alt="AlphaFold 图 1 与侧栏逐 Panel 解图" width="2720" height="1720" loading="lazy" decoding="async"><span class="installed-zoom-hint" data-en="Click to zoom">点击放大查看</span></a>
+      <figcaption><span id="installed-caption" aria-live="polite">对照图 1a 的误差分布，查看参赛组、评价指标与统计方法。</span><span id="installed-browser">Chrome for Testing</span></figcaption>
     </figure></div>
-    <p class="installed-source"><span data-en="Paper and Fig. 1 by">原文及图 1 出处</span> Jumper, J., Evans, R., Pritzel, A. et al., <cite>Highly accurate protein structure prediction with AlphaFold</cite>, <i>Nature</i> 596, 583–589 (2021). <a href="https://doi.org/10.1038/s41586-021-03819-2">DOI 10.1038/s41586-021-03819-2</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-      <span data-en="Screenshots are cropped and resized. Reading notes, hypotheses and plans are BREVESS examples.">截图经裁切、缩放。笔记、假说及组图计划为 BREVESS 阅读示例。</span></p>
+    <p class="installed-source"><span data-en="Paper and figures by">原文与图表出处</span> Jumper, J., Evans, R., Pritzel, A. et al., <cite>Highly accurate protein structure prediction with AlphaFold</cite>, <i>Nature</i> 596, 583–589 (2021). <a href="https://doi.org/10.1038/s41586-021-03819-2">DOI 10.1038/s41586-021-03819-2</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+      <span data-en="Captured from the installed extension with a cached paper and local PDF. Article and sidebar views are paired. Figure notes and Q&amp;A use saved results in Chinese and edited examples in English. Projects are illustrative.">实装插件打开缓存网页和本地 PDF，网页与侧栏同步截取后并排展示。解图和问答使用已保存的中文结果及整理的英文示例。笔记与课题为演示数据。</span></p>
   </section>
   <dialog id="gallery-lightbox" class="gallery-lightbox" aria-labelledby="lightbox-caption">
     <div class="lightbox-bar">
@@ -360,7 +360,7 @@
       <div class="lightbox-actions">
         <button type="button" id="lightbox-prev" class="icon-button" aria-label="上一张"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
         <button type="button" id="lightbox-next" class="icon-button" aria-label="下一张"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-        <a id="lightbox-raw" class="lightbox-raw" href="assets/site/r27-figures-after.webp" target="_blank" rel="noopener" data-en="Open original ↗">打开原图 ↗</a>
+        <a id="lightbox-raw" class="lightbox-raw" href="assets/site/rc88-alphafold/figures-zh-CN.webp" target="_blank" rel="noopener" data-en="Open original ↗">打开原图 ↗</a>
         <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </div>
@@ -368,13 +368,13 @@
     <p id="lightbox-caption" class="lightbox-caption"></p>
   </dialog>
   <section class="shell reading-showcase" id="features" aria-labelledby="reading-title">
-    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="HANDS ON">亲手试试</p><h2 id="reading-title" data-en="Your paper. Your workspace.">论文旁，就是你的工作区。</h2></div><p data-en="Select a sentence. Follow a figure. Ask a question.">划一句重点，读一张图，追问一个问题。</p></div>
+    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="HANDS ON">亲手试试</p><h2 id="reading-title" data-en="Your paper. Your workspace.">论文旁，就是你的工作区。</h2><button type="button" class="gallery-shortcut" data-open-shot="figures" aria-haspopup="dialog" data-en="See RC88 figure analysis ↗">查看 RC88 解图实测 ↗</button></div><p data-en="Try highlighting, figures and Q&amp;A with preloaded examples.">用预置示例试试划句、解图与问答。</p></div>
     <div id="reading-demo" class="bv-demo"><p class="demo-fallback" data-en="Loading the interactive demo…">正在准备交互体验…</p></div>
     <noscript><p>请开启 JavaScript 体验划句、解图和问答。 / Enable JavaScript to try the interactive demo.</p></noscript>
   </section>
 
   <section class="shell workbench-showcase" id="workbench" aria-labelledby="workbench-title">
-    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="CONNECTED RESEARCH">让阅读积累起来</p><h2 id="workbench-title" data-en="From evidence to your next question.">同一份证据，走向下一个问题。</h2></div><p data-en="Save above. Reuse below. Build your own research path.">从侧栏保存，在工作台复用。手动整理，也可让 AI 帮忙。</p></div>
+    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="CONNECTED RESEARCH">让阅读积累起来</p><h2 id="workbench-title" data-en="From evidence to your next question.">同一份证据，走向下一个问题。</h2><button type="button" class="gallery-shortcut" data-open-shot="plan" aria-haspopup="dialog" data-en="See RC88 figure planning ↗">查看 RC88 组图实测 ↗</button></div><p data-en="Save above. Reuse below. Build your own research path.">从侧栏保存，在工作台复用。手动整理，也可让 AI 帮忙。</p></div>
     <div id="workbench-demo" class="bv-workbench"><p class="demo-fallback" data-en="Loading the workbench…">正在准备工作台…</p></div>
   </section>
 

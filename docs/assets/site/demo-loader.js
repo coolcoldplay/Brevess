@@ -44,7 +44,7 @@
     'assets/demo/interactive-demo.js?v=20261124-r18',
     'assets/demo/filter-demo.js?v=20261119-ui9',
     'assets/demo/mobile-demo.js?v=20261119-ui9',
-    'assets/demo/demo-deck.js?v=20261210-v2',
+    'assets/demo/demo-deck.js?v=20261214-rc88',
     'assets/demo/demo-feature-links.js?v=20261210-v2',
     'assets/demo/web-section.js?v=20261119-ui9'
   ];

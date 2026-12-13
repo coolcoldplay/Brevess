@@ -9,7 +9,7 @@
 
 **大部分功能可纯手动完成，AI 按需开启。** 大纲导航、缩写表、离线正则、手动标注、笔记编辑和课题工作台都不需要 API Key；需要 AI 辅助时，可以填自己的模型 API，也可以连接电脑上已有的本机 Agent。
 
-> [查看 r23.19.9 实装截图](https://coolcoldplay.github.io/Brevess/#installed)。想试操作，可直接打开 **[官网交互体验](https://coolcoldplay.github.io/Brevess/#features)**：基于真实侧栏与工作台界面，可试划句、翻译备注、展开 Figure / Panel、问答、编辑笔记并把材料拖入课题。无需登录或填 Key，AI 结果为预置示例。
+> [查看 1.0.3 RC88 实装截图](https://coolcoldplay.github.io/Brevess/#installed)。想试操作，可直接打开 **[官网交互体验](https://coolcoldplay.github.io/Brevess/#features)**：基于真实侧栏与工作台界面，可试划句、翻译备注、展开 Figure / Panel、问答、编辑笔记并把材料拖入课题。无需登录或填 Key，AI 结果为预置示例。
 
 ---
 
@@ -19,13 +19,13 @@
 
 打开论文网页后点击扩展图标，右侧会呼出侧栏。五个模块按读一篇论文的自然顺序排列，所有摘要、高亮和问答引用都保留到原文的跳转锚点。
 
-下图截自 **r23.19.9** 在 macOS 上的 Chrome for Testing 和 Microsoft Edge。网页侧栏与 PDF 阅读器打开的是同一篇 AlphaFold 原论文，工作台展示围绕这篇论文整理的课题。点击图片可看原尺寸，官网也可切换[六组中英文实装画面](https://coolcoldplay.github.io/Brevess/#installed)。
+下图截自 **1.0.3 RC88** 在 macOS 上的 Chrome for Testing 和 Microsoft Edge。网页侧栏与 PDF 阅读器打开的是同一篇 AlphaFold 原论文，工作台展示围绕这篇论文整理的课题。点击图片可看原尺寸，官网也可切换[八组中英文实装画面](https://coolcoldplay.github.io/Brevess/#installed)。
 
 ### 1. 大纲：先看清结构，再决定精读哪段
 
 自动提取论文的分层标题树和全文缩写表（纯本地解析，不消耗 Token），点击标题或缩写直接跳转原文。需要快速过内容时，可按整篇或单段调用 AI 生成概述，点一下概述即可回到对应段落。
 
-[![在 Chrome 侧栏展开 Nature 上 AlphaFold 原论文的大纲](docs/assets/site/r23-19-9-alphafold/outline-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/outline-zh-CN.webp)
+[![在 Chrome 侧栏展开 Nature 上 AlphaFold 原论文的大纲](docs/assets/site/rc88-alphafold/outline-zh-CN.webp)](docs/assets/site/rc88-alphafold/outline-zh-CN.webp)
 
 [亲手体验大纲](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -33,7 +33,7 @@
 
 自动高亮支持**离线正则**和 **LLM 精确模式**，内置快速主线、机制证据链、批判性审读、综述脉络等分析视角；分析完成后可直接在本地调整置信度筛选，不会重复请求接口。手动划句可自定义类别并写备注。自动识别用粗下划线，手动标注用荧光笔背景，重叠时也能区分清楚。
 
-[![在 Edge 中保存手工高亮，侧栏显示摘句](docs/assets/site/r23-19-9-alphafold/manual-highlight-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/manual-highlight-zh-CN.webp)
+[![在 Edge 中保存手工高亮，侧栏显示摘句](docs/assets/site/rc88-alphafold/highlights-zh-CN.webp)](docs/assets/site/rc88-alphafold/highlights-zh-CN.webp)
 
 [亲手体验高亮](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -41,7 +41,11 @@
 
 先在本地从网页结构和图注中生成 Figure / Panel 目录，支持高清原图缩放查看。接入视觉模型后，可以逐个 Panel 拆看实验目的、设计、观察与结论，也支持整图深度审读或把多张主图串成论证链。对解读有疑问可以继续追问，或者直接手动修订；若模型不支持视觉或图片受权限限制，会明确回退到图注和正文，不把纯文本分析伪装成看图。
 
-[![在 Edge 的 PDF 图目录点击图 1，跳到 AlphaFold 预测结构与实验结构的比较图](docs/assets/site/r23-19-9-alphafold/figures-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/figures-zh-CN.webp)
+[![在 Chrome 侧栏逐项对照图 1a 的结果与评价指标](docs/assets/site/rc88-alphafold/figures-zh-CN.webp)](docs/assets/site/rc88-alphafold/figures-zh-CN.webp)
+
+本地 PDF 也有图表目录。点击图 1，阅读器就会定位到预测结构与实验结构的对比图。
+
+[![Edge 中的 PDF 阅读器和图表目录](docs/assets/site/rc88-alphafold/pdf-zh-CN.webp)](docs/assets/site/rc88-alphafold/pdf-zh-CN.webp)
 
 [亲手体验解图](https://coolcoldplay.github.io/Brevess/#features)
 
@@ -49,19 +53,21 @@
 
 在侧栏结合论文内容向大模型追问方法细节与结论边界：输入 `@` 可限定章节，输入 `/` 可调用自定义快捷提示词，回答里的引用点一下就能跳回正文核实。也支持用自然语言直接让模型在正文中“查找并高亮”。每轮对话都可以随时切换不同的模型或本机 Agent。
 
-早期 r27 留有一组基于 AlphaFold 原论文生成的问答，可查看[原始 DeepSeek 回答与引用](docs/assets/site/r27-chat-citation.webp)。
+点击回答中的引用编号，查看比对深度与模型精度之间的关系。下图高亮了原文提到的约 30 条序列这一条件。
 
-[亲手体验问答](https://coolcoldplay.github.io/Brevess/#features) · [查看宽表格展开示例](docs/assets/site/r27-chat-table.webp)
+[![点击问答引用后，浏览器在原文高亮相关句子](docs/assets/site/rc88-alphafold/chat-zh-CN.webp)](docs/assets/site/rc88-alphafold/chat-zh-CN.webp)
+
+[亲手体验问答](https://coolcoldplay.github.io/Brevess/#features)
 
 ### 5. 笔记：把阅读所得整理成结构化记录
 
 围绕研究背景、科学问题、关键证据和主要发现沉淀单篇笔记。编辑区支持表格、插图、原文划句编号，输入 `@F1A` 或 `@FS1A` 可直接引用已识别的主图或补图 Panel。可以完全自己写，也可以让 AI 先按正文起草，再手动调整。
 
-[![在 Chrome 中一边读原文，一边写下研究背景与问题](docs/assets/site/r23-19-9-alphafold/notes-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/notes-zh-CN.webp)
+[![在 Chrome 中一边读原文，一边写下研究背景与问题](docs/assets/site/rc88-alphafold/notes-zh-CN.webp)](docs/assets/site/rc88-alphafold/notes-zh-CN.webp)
 
 [亲手体验笔记](https://coolcoldplay.github.io/Brevess/#features)
 
-<sub>原文及图 1 出处：Jumper, J., Evans, R., Pritzel, A. et al. <i>Highly accurate protein structure prediction with AlphaFold</i>. Nature 596, 583–589 (2021)。[DOI 10.1038/s41586-021-03819-2](https://doi.org/10.1038/s41586-021-03819-2) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。截图经裁切、缩放，笔记和课题计划为 BREVESS 阅读示例。[历史问答素材记录](docs/media/alphafold-r27.md)</sub>
+<sub>原文与图表来自 Jumper, J., Evans, R., Pritzel, A. et al. <i>Highly accurate protein structure prediction with AlphaFold</i>. Nature 596, 583–589 (2021)。[DOI 10.1038/s41586-021-03819-2](https://doi.org/10.1038/s41586-021-03819-2) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。实装插件打开缓存网页与本地 PDF，正文与侧栏同步截取后并排展示。中文解图和问答复用已保存的结果，笔记与课题为示例。[截图说明](docs/assets/site/README.md)</sub>
 
 ---
 
@@ -77,11 +83,11 @@
 
 **组图规划**　在材料库中展开论文、Figure 和证据块，拖动单个 Panel 进入画布。已保存的本地 Panel 图片可直接显示，缺少图片时用实验目的提示内容。
 
-下面两张图来自 r23.19.9 中打开的 AlphaFold 阅读课题，记录的是读者提出的假说与后续检验计划。
+下面两张图来自 1.0.3 RC88 中打开的 AlphaFold 阅读课题，记录的是读者提出的假说与后续检验计划。
 
 | 假说梳理 | 组图规划 |
 | --- | --- |
-| [![Chrome 中的 AlphaFold 置信度校准阅读假说](docs/assets/site/r23-19-9-alphafold/hypothesis-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/hypothesis-zh-CN.webp) | [![Edge 中的 AlphaFold 对照分析组图计划](docs/assets/site/r23-19-9-alphafold/plan-zh-CN.webp)](docs/assets/site/r23-19-9-alphafold/plan-zh-CN.webp) |
+| [![Chrome 中的 AlphaFold 置信度校准阅读假说](docs/assets/site/rc88-alphafold/hypothesis-zh-CN.webp)](docs/assets/site/rc88-alphafold/hypothesis-zh-CN.webp) | [![Edge 中的 AlphaFold 对照分析组图计划](docs/assets/site/rc88-alphafold/plan-zh-CN.webp)](docs/assets/site/rc88-alphafold/plan-zh-CN.webp) |
 | 用节点和连线记录假说与分支。 | 按 Figure 与 Panel 安排实验依据。 |
 
 工作台同样可以从手动整理开始，按需让 AI 辅助补充思路；支持多套方案、本机保存、撤销重做与导入导出。

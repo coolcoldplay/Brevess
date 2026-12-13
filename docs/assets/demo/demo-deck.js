@@ -36,6 +36,7 @@
   installCta.href = '#install';
   nav.append(navTabs, installCta);
 
+  const shortcuts = panels.map(panel => panel.querySelector('[data-open-shot]'));
   const hintBar = document.createElement('p');
   hintBar.className = 'deck-hint';
 
@@ -122,6 +123,11 @@
     nav.setAttribute('aria-label', en() ? 'Switch interactive demo' : '切换交互演示');
     installCta.textContent = en() ? 'Install extension →' : '免费装到浏览器 →';
     hintBar.textContent = h[current] || h[0];
+    if (shortcuts[current]) {
+      const note = en() ? 'Preloaded demo' : '预置示例';
+      hintBar.prepend(note + ' · ');
+      hintBar.append(' ', shortcuts[current]);
+    }
     count.textContent = String(current + 1).padStart(2, '0') + ' / 03';
     next.querySelector('span').textContent = current < 2 ? n[current + 1] : (en() ? 'Download & install' : '下载安装插件');
   }

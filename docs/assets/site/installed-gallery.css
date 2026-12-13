@@ -43,3 +43,6 @@
   .lightbox-stage { height: 64dvh; padding: 6px; }
   .lightbox-raw { display: none; }
 }
+
+.gallery-shortcut { margin-inline-start: 4px; white-space: nowrap; color: var(--ink); font-size: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #dfb300; }
+.gallery-shortcut:hover, .gallery-shortcut:focus-visible { text-decoration-thickness: 3px; }

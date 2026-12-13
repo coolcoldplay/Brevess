@@ -79,6 +79,16 @@
     renderLightbox();
   });
 
+  for (const button of document.querySelectorAll('[data-open-shot]')) {
+    button.addEventListener('click', () => {
+      const choice = choices.find(item => item.dataset.shot === button.dataset.openShot);
+      if (!choice) return;
+      current = choice;
+      render();
+      preview.click();
+    });
+  }
+
   lbPrev?.addEventListener('click', () => step(-1));
   lbNext?.addEventListener('click', () => step(1));
   lightbox?.addEventListener('keydown', event => {
