@@ -22,7 +22,7 @@
   Object.assign(panel.style,{position:'fixed',right:'auto',bottom:'auto',left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',maxHeight:rect.maxHeight+'px',overflowY:'auto'});
   panel.dataset.placement=rect.placement;return rect;
  }
- function createFigureGesture({onLocate,onAnalyze,onInspect,onFeedback,isCurrent=()=>true,setTimer=setTimeout,clearTimer=clearTimeout,singleDelay=500,longDelay=500,immediateLocate=false}){
+ function createFigureGesture({onLocate,onAnalyze,onInspect,onFeedback,isCurrent=()=>true,setTimer=setTimeout,clearTimer=clearTimeout,singleDelay=500,longDelay=500,immediateLocate=false,inspectOnHold=true}){
   let press=null,longTimer=null,singleTimer=null,suppress=false,disposed=false;
   const clear=()=>{clearTimer(longTimer);clearTimer(singleTimer);longTimer=singleTimer=null;};
   const feedback=state=>{if(!disposed)onFeedback?.(state);};
@@ -32,7 +32,7 @@
    pointerDown(event){if(disposed||event.button!==0||event.isPrimary===false)return;clear();suppress=false;
     press={id:event.pointerId,x:event.clientX,y:event.clientY};
     feedback('pressing');
-    longTimer=setTimer(()=>{longTimer=null;if(press&&!disposed&&isCurrent()){suppress=true;fire(onInspect,'inspect');}else feedback('idle');},longDelay);
+    if(inspectOnHold)longTimer=setTimer(()=>{longTimer=null;if(press&&!disposed&&isCurrent()){suppress=true;fire(onInspect,'inspect');}else feedback('idle');},longDelay);
    },
    pointerMove(event){if(press&&event.pointerId===press.id&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>8)cancel();},
    pointerUp(event){if(!press||event.pointerId!==press.id)return;clearTimer(longTimer);longTimer=null;press=null;if(!suppress)feedback('idle');},

@@ -70,6 +70,7 @@
       const path = decodeURIComponent(url.pathname || '');
       if (/\.pdf$/i.test(path)) return true;
       if (/(?:^|\/)pdf(?:\/|$)/i.test(path)) return true;
+      if (/(?:^|\/)action\/showpdf\/?$/i.test(path)) return true;
       const candidates = [
         url.searchParams.get('file'),
         url.searchParams.get('url'),
@@ -82,6 +83,24 @@
       return false;
     }
     return /\.pdf(?:\s*[-–—|]\s*.+)?$/i.test(String(title || '').trim());
+  }
+
+  async function isBrowserPdfTab(chromeApi, tab, documentId) {
+    const url = tab?.url || tab?.pendingUrl || '';
+    const source = normalizePdfSourceUrl(url);
+    if (!source || isPdfReaderUrl(url)) return false;
+    // Ask only the top document. A paper may contain an embedded PDF preview.
+    try {
+      const target = documentId ? {tabId:tab.id, documentIds:[documentId]} : {tabId:tab.id, frameIds:[0]};
+      const [frame] = await chromeApi.scripting.executeScript({target, injectImmediately:true,
+        func: () => ({url:location.href, type:document.contentType})
+      });
+      if (frame?.frameId === 0 && frame.result?.type) {
+        return normalizePdfSourceUrl(frame.result.url) === source &&
+          /^application\/(?:x-)?pdf$/i.test(frame.result.type.split(';', 1)[0].trim());
+      }
+    } catch { /* Some native viewers and file permission settings hide the document. */ }
+    return isLikelyPdfUrl(source, tab.title);
   }
 
   function createPdfReaderUrl(runtimeGetUrl, sourceUrl, title = '') {
@@ -1664,7 +1683,44 @@
     return -1;
   }
 
-  async function inflateZipEntry(bytes, method) {
+  // Count decoded bytes while they arrive, before retaining an oversized chunk.
+  async function readBoundedBytes(response, maximum, code) {
+    const fail = () => Object.assign(new Error(code), { code });
+    const length = Number(response.headers?.get?.('content-length'));
+    if (length > maximum) { await response.body?.cancel?.().catch(() => {}); throw fail(); }
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+      if (!(length > 0 && length <= maximum)) throw fail();
+      const data = new Uint8Array(await response.arrayBuffer());
+      if (data.byteLength > maximum) throw fail();
+      return data;
+    }
+    const chunks = []; let total = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maximum) { await reader.cancel().catch(() => {}); throw fail(); }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    if (chunks.length === 1) return chunks[0];
+    const result = new Uint8Array(total); let offset = 0;
+    for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
+    return result;
+  }
+
+  function isMineruUploadUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        (url.hostname === 'mineru.oss-cn-shanghai.aliyuncs.com' || url.hostname === 'mineru.net' || url.hostname.endsWith('.mineru.net'));
+    } catch { return false; }
+  }
+
+  async function inflateZipEntry(bytes, method, maximum) {
+    if (method === 0 && bytes.length > maximum) throw new Error('PDF_ZIP_TOO_LARGE');
     if (method === 0) return bytes.slice();
     if (method !== 8 || typeof DecompressionStream !== 'function') {
       throw new Error(method === 8
@@ -1673,7 +1729,7 @@
     }
     const stream = new Blob([bytes]).stream()
       .pipeThrough(new DecompressionStream('deflate-raw'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    return readBoundedBytes(new Response(stream), maximum, 'PDF_ZIP_TOO_LARGE');
   }
 
   async function extractZipEntries(input, { maxEntries = 800, maxBytes = 180000000 } = {}) {
@@ -1683,7 +1739,8 @@
     const view = new DataView(buffer);
     const endOffset = findZipEndRecord(view);
     if (endOffset < 0) throw new Error('PDF_ZIP_END_RECORD_MISSING');
-    const entryCount = Math.min(maxEntries, view.getUint16(endOffset + 10, true));
+    const entryCount = view.getUint16(endOffset + 10, true);
+    if (entryCount > maxEntries) throw new Error('PDF_ZIP_TOO_LARGE');
     let cursor = view.getUint32(endOffset + 16, true);
     const decoder = new TextDecoder('utf-8');
     const entries = new Map();
@@ -1714,7 +1771,8 @@
       const localExtraLength = view.getUint16(localOffset + 28, true);
       const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
       const compressed = new Uint8Array(buffer, dataOffset, compressedSize);
-      const bytes = await inflateZipEntry(compressed, method);
+      const bytes = await inflateZipEntry(compressed, method, Math.min(uncompressedSize, maxBytes - extractedBytes));
+      if (bytes.length !== uncompressedSize) throw new Error('PDF_ZIP_ENTRY_SIZE_MISMATCH');
       extractedBytes += bytes.byteLength;
       entries.set(name, bytes);
     }
@@ -1925,6 +1983,7 @@
     withLocalPdfWorkspaceSource,
     isPdfReaderUrl,
     isLikelyPdfUrl,
+    isBrowserPdfTab,
     createPdfReaderUrl,
     normalizeMineruPdfSettings,
     planOriginalPdfTextEnhancement,
@@ -1953,6 +2012,8 @@
     cleanPdfReflowBlocks,
     buildPdfFigureGroups,
     pdfDocumentTitle,
+    readBoundedBytes,
+    isMineruUploadUrl,
     normalizeZipPath,
     findZipEndRecord,
     extractZipEntries,

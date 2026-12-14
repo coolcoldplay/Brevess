@@ -3,7 +3,8 @@
   root.BrevessRadarUI={create({store,adapter,service,refresh,notice}){
     const R=root.BrevessRadar,$=id=>document.getElementById(id),client=R.createRadarRuntimeClient();
     const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
-    let selected=null,revision=null,viewKey='',activeRun=null,queryEpoch=0,queryJob=null,scoring=null,hover=null,altTarget=null;
+    let selected=null,revision=null,viewKey='',activeRun=null,queryEpoch=0,queryJob=null,scoring=null,altTarget=null;
+    const targets=new WeakMap();
     const opened=new Set(),hiddenTranslations=new Set(),translationJobs=new Map();
     const status=(id,text)=>{$(id).textContent=text;};
     const errorText=e=>e?.message||'操作未完成，请稍后重试。';
@@ -17,11 +18,11 @@
       status('score-count',`所选范围 ${candidates.length} 篇 · 可评分 ${available} 篇 · 摘要待补齐或无摘要 ${candidates.length-available} 篇${unknown?` · ${unknown} 篇入库日期未知，未纳入`:''}。仅对本版本已扫描文献评分。`);
       $('score-papers').disabled=!!scoring||!available;
     }
-    async function rememberView(){if(!selected||!revision)return;const id=selected.id,version=revision.number,spec={description:$('score-description').value,startDay:$('score-start').value,endDay:$('score-end').value,key:activeRun,sort:$('paper-sort').value};await store.transact(s=>{const v=store.find(s,id).revisions.find(v=>v.number===version);if(v)v.scoreView=spec;});}
+    async function rememberView(){if(!selected||!revision)return;const id=selected.id,version=revision.number,spec={description:$('score-description').value,startDay:$('score-start').value,endDay:$('score-end').value,key:activeRun,sort:$('paper-sort').value==='relevance'?'relevance':'time'};await store.transact(s=>{const v=store.find(s,id).revisions.find(v=>v.number===version);if(v)v.scoreView=spec;});}
     function prepare(radar,version,state){
       selected=radar;revision=version;const key=`${radar.id}:${version.number}`;
       if(key!==viewKey){
-        if(scoring)stopScoring();for(const job of translationJobs.values())job.provider.destroy();translationJobs.clear();
+        if(scoring)stopScoring();for(const job of translationJobs.values())job.provider?.destroy();translationJobs.clear();
         viewKey=key;const view=version.scoreView||{},days=version.articles.map(p=>p.createdDay).filter(Boolean).sort();
         $('score-description').value=view.description||'';$('score-start').value=view.startDay||days[0]||R.radarDay(Date.now()-29*R.DAY);
         $('score-end').value=view.endDay||days.at(-1)||R.radarDay(Date.now());activeRun=view.key||null;$('paper-sort').value=view.sort||'time';
@@ -37,15 +38,85 @@
       $('backfill-abstracts').disabled=!!(state.active?.expiresAt>Date.now())||!count;status('backfill-abstracts',count?`补齐摘要（${count}）`:'摘要已补齐');
       updateCount();
     }
+    // Use the same offsets as radarAbstractText, including section prefixes
+    // and blank lines. Matching is local and runs only for expanded abstracts.
+    function pairAbstract(block,source,translation){
+      const api=root.BrevessTranslationSource;
+      if(!api || block.dataset.aligned) return;
+      const matches=api.alignSentences(source,translation);
+      const pairs=api.hoverSentenceMatches(source,translation,matches);
+      const groups=new Map(), originals=new Map();
+      for(const pair of pairs) originals.set(pair.sourceStart,pair);
+      function wrap(paragraphs,ranges){
+        let offset=0, index=0;
+        for(const p of paragraphs){
+          const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);
+          const nodes=[];
+          while(walker.nextNode()) nodes.push(walker.currentNode);
+          for(const text of nodes){
+            const end=offset+text.length, fragment=document.createDocumentFragment();
+            let cursor=offset;
+            while(index<ranges.length && ranges[index].start<end){
+              const {start,end:stop,id}=ranges[index];
+              if(stop>cursor){
+                if(start>cursor) fragment.append(text.data.slice(cursor-offset,start-offset));
+                const span=node('span','radar-sentence',text.data.slice(Math.max(start,cursor)-offset,stop-offset));
+                span.dataset.pair=id;
+                if(!groups.has(id)) groups.set(id,[]);
+                groups.get(id).push(span);
+                fragment.append(span);
+                cursor=Math.min(stop,end);
+              }
+              if(stop>end) break;
+              index++;
+            }
+            if(cursor<end) fragment.append(text.data.slice(cursor-offset));
+            text.replaceWith(fragment);
+            offset=end;
+          }
+          offset+=2;
+        }
+      }
+      wrap(block.querySelectorAll('.abstract-original p'),[...originals.values()].map(p=>({
+        start:p.sourceStart,end:p.sourceEnd,id:p.sourceStart
+      })).sort((a,b)=>a.start-b.start));
+      wrap(block.querySelectorAll('.translation-zh p'),pairs.map(p=>({start:p.start,end:p.end,id:p.sourceStart})));
+      let active;
+      function highlight(id){
+        if(active===id)return;
+        for(const span of groups.get(active)||[])span.classList.remove('is-paired');
+        active=id;
+        for(const span of groups.get(active)||[])span.classList.add('is-paired');
+      }
+      block.addEventListener('pointerover',event=>{
+        if(event.pointerType!=='touch')highlight(Number(event.target.dataset.pair));
+      });
+      block.addEventListener('pointerleave',()=>highlight());
+      block.dataset.aligned='true';
+    }
     function bilingual(original,paper,part){
       const key=`${viewKey}:${paper.id}:${part}`,source=part==='title'?paper.title:R.radarAbstractText(paper);
       const block=node('div','bilingual-block');block.dataset.translationPart=part;block.dataset.pmid=paper.id;block.tabIndex=0;
-      block.title='鼠标指向或聚焦本块，按下并松开 Alt 显示/隐藏中文对照';original.setAttribute('translate','no');block.append(original);
+      const hint='按 Alt / Option 显示或隐藏中文对照';
+      block.setAttribute('aria-label',root.SciLLM?.translateInterfaceText?.(hint)||hint);
+      block.setAttribute('translate','no');
+      block.append(original);
       const saved=paper.translations?.[part];
-      if(saved?.sourceText===source&&!hiddenTranslations.has(key)){const zh=node('div','translation-zh'), translated=node('p','',saved.translatedText);translated.setAttribute('translate','no');zh.append(node('small','','中文对照'),translated);block.append(zh);block.classList.add('has-translation');}
-      const target={key,source,paper:{...paper,source:paper.source||selected.source},part,id:selected.id,revision:revision.number};
-      block.addEventListener('mouseenter',()=>{hover=target;});block.addEventListener('mouseleave',()=>{if(hover?.key===key)hover=null;});
-      block.addEventListener('focus',()=>{hover=target;});block.addEventListener('blur',()=>{if(hover?.key===key)hover=null;});
+      let toggle;
+      if(saved?.sourceText===source && typeof saved?.translatedText==='string' && saved.translatedText.trim()){
+        const zh=node('div','translation-zh');
+        zh.lang='zh-CN';
+        zh.append(node('p','',saved.translatedText));
+        block.append(zh);
+        toggle=()=>{
+          const visible=!hiddenTranslations.has(key);
+          block.classList.toggle('has-translation',visible);
+          zh.hidden=!visible;
+          if(part==='abstract' && visible && block.closest('details')?.open)pairAbstract(block,source,saved.translatedText);
+        };
+        toggle();
+      }
+      targets.set(block,{key,source,paper:{...paper,source:paper.source||selected.source},part,id:selected.id,revision:revision.number,toggle});
       return block;
     }
     function decorate(article,paper){
@@ -55,8 +126,14 @@
       const labels={ready:'摘要',missing:'来源未提供摘要',error:'摘要获取失败 · 可补齐重试'};
       abstract.append(node('summary','',labels[paper.abstractStatus]||'摘要待补齐'));
       if(paper.abstractStatus==='ready'){
-        const original=node('div','abstract-original');for(const s of paper.abstractSections||[]){const p=node('p');if(s.label)p.append(node('strong','',s.label+' '));p.append(document.createTextNode(s.text));original.append(p);}
-        abstract.append(bilingual(original,paper,'abstract'));
+        const original=node('div','abstract-original');for(const s of paper.abstractSections||[]){const p=node('p');if(s.label)p.append(node('strong','',s.label+': '));p.append(document.createTextNode(s.text));original.append(p);}
+        const block=bilingual(original,paper,'abstract');
+        abstract.append(block);
+        const update=targets.get(block).toggle;
+        if(update){
+          if(abstract.open)update();
+          abstract.addEventListener('toggle',()=>{if(abstract.open)update();});
+        }
         if(paper.abstractCopyright)abstract.append(node('small','copyright',paper.abstractCopyright));
       }else abstract.append(node('p','hint',paper.abstractStatus==='missing'?'来源记录没有摘要，未生成替代内容。':'点击“补齐摘要”获取 PubMed 原文；此操作不调用 AI。'));
       abstract.addEventListener('toggle',()=>{if(abstract.open)opened.add(key);else opened.delete(key);});article.insertBefore(abstract,article.querySelector('.paper-footer'));
@@ -70,34 +147,74 @@
       return R.radarPaperTime(b)-R.radarPaperTime(a)||b.id.localeCompare(a.id,'en',{numeric:true});
     }
     async function translate(target){
-      if(translationJobs.has(target.key))return;
+      if(!target.source || translationJobs.has(target.key))return;
+      if(target.toggle){
+        if(hiddenTranslations.has(target.key))hiddenTranslations.delete(target.key);else hiddenTranslations.add(target.key);
+        target.toggle();
+        return;
+      }
+      const job={};
+      translationJobs.set(target.key,job);
       let provider;
       try {
       const binding=await R.radarTranslationBinding(target.id,target.revision,target.paper,target.part);
+      if(translationJobs.get(target.key)!==job)return;
       const wrap=request=>client.request({type:'RADAR_TRANSLATION',request});
       const bridge={getRoute:(taskId,documentBinding)=>wrap({type:'TRANSLATION_TASK_ROUTE_GET',taskId,documentBinding}),translate:wrap,
         getReceipt:request=>wrap({...request,type:'TRANSLATION_RECEIPT_GET'}),cancel:(operationId,documentBinding,taskId)=>wrap({type:'LLM_CONTROL_OPERATION',operationId,documentBinding,taskId,command:'cancel'})};
       const T=root.BrevessLocalTranslator;if(!T){notice('翻译组件尚未载入。');return;}
       provider=T.createTaskProvider({taskId:'full_text_translation',localProvider:T.createProvider(),bridge,captureIdentity:()=>binding,isCurrent:()=>viewKey===`${target.id}:${target.revision}`});
-      translationJobs.set(target.key,{provider});notice('正在检查当前原文翻译配置…');
+      job.provider=provider;notice('正在检查当前原文翻译配置…');
         const available=await provider.availability(),signature=provider.getState().engineSignature;
         const paper=(await store.get(target.id)).revisions.find(v=>v.number===target.revision)?.articles.find(p=>p.id===target.paper.id),saved=paper?.translations?.[target.part];
         if(saved?.sourceText===target.source&&saved.engineSignature===signature){
-          if(hiddenTranslations.has(target.key))hiddenTranslations.delete(target.key);else hiddenTranslations.add(target.key);
+          hiddenTranslations.delete(target.key);
           notice('已切换缓存的中文对照。');await refresh(true);return;
         }
         if(available==='unavailable')throw new Error('当前配置为浏览器本地翻译，但本浏览器暂不可用；可在模型设置中选择原文翻译服务。');
         await provider.initialize();notice('正在翻译所指向的'+(target.part==='title'?'标题':'摘要')+'…');
         const translatedText=await provider.translate(target.source,{sourceKey:`radar:${target.part}`});
+        if(typeof translatedText!=='string'||!translatedText.trim())throw Error('翻译未返回内容，请重试。');
         await store.transact(state=>{const p=store.find(state,target.id).revisions.find(v=>v.number===target.revision)?.articles.find(p=>p.id===target.paper.id);
           if(!p||(target.part==='title'?p.title:R.radarAbstractText(p))!==target.source)throw R.radarError('RADAR_AI_STALE');
           p.translations||={};p.translations[target.part]={sourceText:target.source,translatedText,engineSignature:signature,at:Date.now()};});
         hiddenTranslations.delete(target.key);notice('中文对照已保存。');await refresh(true);
-      }catch(e){notice(errorText(e));}finally{provider?.destroy();translationJobs.delete(target.key);}
+      }catch(e){if(translationJobs.get(target.key)===job)notice(errorText(e));}
+      finally{provider?.destroy();if(translationJobs.get(target.key)===job)translationJobs.delete(target.key);}
     }
     const typing=e=>e.target?.closest?.('input,textarea,select,[contenteditable="true"]');
-    document.addEventListener('keydown',e=>{if(e.key==='Alt'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.repeat&&!typing(e)){altTarget=hover;if(altTarget)e.preventDefault();}else if(e.key!=='Alt')altTarget=null;});
-    document.addEventListener('keyup',e=>{if(e.key==='Alt'){const target=altTarget;altTarget=null;if(target&&hover?.key===target.key&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!typing(e)){e.preventDefault();void translate(target);}}});
+    // A hover in the embedded radar does not transfer keyboard focus out
+    // of the workbench. Handle the same shortcut in either focused document.
+    function shortcutTarget(e){
+      if(e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing || e.getModifierState?.('AltGraph') || typing(e))return null;
+      if(e.currentTarget!==document && !window.frameElement?.matches(':hover'))return null;
+      const block=document.querySelector('.bilingual-block:hover') ||
+        (e.currentTarget===document && document.activeElement?.closest('.bilingual-block'));
+      return targets.get(block);
+    }
+    function down(e){
+      if(e.key!=='Alt'){altTarget=null;return;}
+      if(!e.repeat)altTarget=shortcutTarget(e);
+      if(altTarget)e.preventDefault();
+    }
+    function up(e){
+      if(e.key!=='Alt')return;
+      const target=altTarget;altTarget=null;
+      if(target && shortcutTarget(e)===target){e.preventDefault();void translate(target);}
+    }
+    const host=window.frameElement?.id==='literature-radar-frame'?window.parent.document:null;
+    function bindShortcuts(){
+      for(const doc of [document,host]){
+        doc?.addEventListener('keydown',down);
+        doc?.addEventListener('keyup',up);
+      }
+    }
+    bindShortcuts();
+    window.addEventListener('pageshow',bindShortcuts);
+    window.addEventListener('pagehide',()=>{
+      host?.removeEventListener('keydown',down);host?.removeEventListener('keyup',up);
+      altTarget=null;
+    });
     window.addEventListener('blur',()=>{altTarget=null;});
     function editorOpened(query){queryEpoch++;cancelQuery();$('query-need').value=query||'';$('query-candidate').value='';$('query-candidate-area').hidden=true;status('query-ai-status','');}
     function cancelQuery(){if(queryJob){void client.request({type:'RADAR_AI_CANCEL',operationId:queryJob}).catch(()=>{});queryJob=null;}$('generate-query').disabled=false;}
@@ -129,7 +246,10 @@
       try{const result=await service.backfillAbstracts(id,version,{onProgress:p=>notice(`摘要补齐 ${p.completed}/${p.total}，失败 ${p.errors} 篇。`)});notice(`摘要补齐完成：处理 ${result.completed} 篇，失败 ${result.errors} 篇。未改变新增计数。`);}catch(e){notice(errorText(e));}finally{await refresh(true);}
     });
     for(const id of ['score-description','score-start','score-end'])$(id).addEventListener('input',()=>{activeRun=null;updateCount();void refresh(true);});
-    $('paper-sort').addEventListener('change',()=>{void rememberView().then(()=>refresh(true));});
+    $('paper-sort').addEventListener('change',()=>{
+      if(window.BrevessJournalMetrics?.isOrder($('paper-sort').value))void refresh(true);
+      else void rememberView().then(()=>refresh(true));
+    });
     $('score-history').addEventListener('change',()=>{activeRun=$('score-history').value||null;const run=currentRun();if(run){$('score-description').value=run.description;$('score-start').value=run.startDay;$('score-end').value=run.endDay;}void rememberView().then(()=>refresh(true));});
     function scoringControls(busy){for(const id of ['score-description','score-start','score-end','score-history'])$(id).disabled=busy;$('stop-scoring').disabled=!busy;updateCount();}
     function stopScoring(){if(!scoring)return;scoring.stopped=true;if(scoring.operationId)void client.request({type:'RADAR_AI_CANCEL',operationId:scoring.operationId}).catch(()=>{});status('score-status','已请求停止；正在收尾，已完成结果保留。');}
@@ -156,7 +276,7 @@
       }catch(e){if(viewKey===`${job.id}:${job.revision}`)status('score-status',errorText(e));}
       finally{if(scoring===job){scoring=null;scoringControls(false);}await refresh(true);}
     });
-    window.addEventListener('pagehide',()=>{cancelQuery();stopScoring();for(const job of translationJobs.values())job.provider.destroy();});
+    window.addEventListener('pagehide',()=>{cancelQuery();stopScoring();for(const job of translationJobs.values())job.provider?.destroy();translationJobs.clear();});
     return {prepare,decorate,compare,scoreFor,editorOpened,isRelevanceSort:()=>$('paper-sort').value==='relevance'};
   }};
 })(globalThis);

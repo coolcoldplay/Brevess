@@ -13,6 +13,24 @@
   const MAX_MECHANISM_GENERATION_LENGTH = 750000;
   const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
+  // Preserve the conclusion of the abstract, often the only explicit
+  // statement of the proposed order. Keep the existing 36 x 560 character
+  // ceiling and never cross the caller's selected paragraph scope.
+  function mechanismBriefParagraphs(rows) {
+    let remaining = 36 * 560;
+    const selected = [];
+    for (const row of rows || []) {
+      if (selected.length >= 36 || remaining <= 65) break;
+      if (typeof row?.text !== 'string' || row.text.length <= 65) continue;
+      const abstract = /abstract|summary|摘要/i.test(row.sectionKind || row.sectionTitle || '');
+      const limit = Math.min(remaining, abstract || selected.length < 3 ? 2200 : 560);
+      const text = row.text.slice(0, limit);
+      selected.push({ paragraphId: row.paragraphId, text });
+      remaining -= text.length;
+    }
+    return selected;
+  }
+
   function ownDataProperty(value, key) {
     if (!value || typeof value !== 'object') {
       return { readable: false, present: false, value: undefined };
@@ -2230,6 +2248,7 @@
     mechanismNetworkFocusSet,
     createMechanismNetworkLayout,
     createMechanismLayoutCache,
+    mechanismBriefParagraphs,
     mechanismEdgeAccessibleName,
     createMechanismFrameScheduler,
     createMechanismNetworkJson,

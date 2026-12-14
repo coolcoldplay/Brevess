@@ -43,6 +43,7 @@
   }
 
   function friendlyError(error) {
+    if (error?.code === 'LLM_NOT_READY') return '已禁止向模型发送正文。请在设置中启用 LLM 并确认正文发送许可。';
     if (error?.code === 'NO_USABLE_PROFILE') {
       return '未配置可用的 TypeSafe Jev。请打开模型设置并为语义查找指定 Profile。';
     }
@@ -93,6 +94,8 @@
     let pendingAdditional = false;
     let collectingAdditional = null;
     let additionalStopped = false;
+    let includeNewText = false;
+    let userQuery = '';
     let additionalFailure = '';
     let seenParagraphs = new Map();
     const timerHost = typeof windowRef.setTimeout === 'function' ? windowRef : globalThis;
@@ -144,7 +147,7 @@
     }
 
     function scheduleAdditional() {
-      if (!pendingAdditional || additionalStopped || !openState || destroyed || !submittedQuery ||
+      if (!includeNewText || !pendingAdditional || additionalStopped || !openState || destroyed || !submittedQuery ||
           activeOperation || transportOperation || collectingAdditional ||
           typeof adapter.collectAdditionalCorpus !== 'function') return;
       if (additionalTimer !== null) timerHost.clearTimeout(additionalTimer);
@@ -155,7 +158,7 @@
     }
 
     function queueAdditionalSearch() {
-      if (!openState || destroyed || !submittedQuery || additionalStopped ||
+      if (!includeNewText || !openState || destroyed || !submittedQuery || additionalStopped ||
           typeof adapter.collectAdditionalCorpus !== 'function') return false;
       pendingAdditional = true;
       updateSourceNotice('检测到新增内容，已排队补充检索。');
@@ -169,7 +172,7 @@
       if (operation.revision !== revision || !openState || destroyed || !submittedQuery) return;
       // The final progress callback can precede the service's response. Never
       // start another request until that response has settled (one owner/flight).
-      if (!operation.additional && operation.completed && typeof adapter.collectAdditionalCorpus === 'function') {
+      if (includeNewText && !operation.additional && operation.completed && typeof adapter.collectAdditionalCorpus === 'function') {
         pendingAdditional = true;
       }
       scheduleAdditional();
@@ -261,7 +264,7 @@
 
     async function collectAdditional() {
       if (!pendingAdditional || activeOperation || transportOperation || collectingAdditional ||
-          additionalStopped || !openState || destroyed || !submittedQuery || !currentCorpusIsValid()) return;
+          !includeNewText || additionalStopped || !openState || destroyed || !submittedQuery || !currentCorpusIsValid()) return;
       const token = { revision, corpus, query: submittedQuery };
       collectingAdditional = token;
       pendingAdditional = false;
@@ -276,6 +279,10 @@
           if (!pendingAdditional) updateSourceNotice('');
           return;
         }
+        if (options.mayContinue && !await options.mayContinue()) {
+          stopAdditionalQueue(); updateSourceNotice('发送许可已到期或接收者已变更，请重新提交查找。');return;
+        }
+        if (!current() || !includeNewText) return;
         activeOperation = transportOperation = operation;
         updateSourceNotice('正在补充检索新加载内容；已有结果保留。');
         updateReadout();
@@ -583,7 +590,7 @@
 
     async function startSearch(force = false) {
       if (!openState || destroyed) return false;
-      const query = normalizedQuery(refs.query?.value);
+      const query = normalizedQuery(userQuery);
       if (!query) {
         setStatus('请输入要查找的语义描述。', 'error');
         refs.query?.focus?.();
@@ -605,6 +612,10 @@
         if (!currentCorpusIsValid()) return false;
         operation.sourceKey = corpus.sourceKey;
         total = corpus.sentences.length;
+        if (options.authorize && !await options.authorize(includeNewText ? 'continuous' : 'snapshot', total)) {
+          submittedQuery='';setStatus('本次未获发送许可，未调用模型。','error');return false;
+        }
+        if (!openState || activeOperation !== operation || operation.revision !== revision) return false;
         updateReadout([]);
         setStatus('正在检查当前索引中的文本…', 'working');
         transportOperation = operation;
@@ -745,14 +756,35 @@
       status.setAttribute('role', 'status');
       status.setAttribute('aria-live', 'polite');
 
-      panel.append(header, searchRow, navigation, thresholdRow, legend, scope, progress, status);
+      const incrementalLabel = make('label');
+      const incremental = make('input'); incremental.type = 'checkbox';
+      incremental.addEventListener('change', async event => {
+        if (!event.isTrusted) { incremental.checked = includeNewText; return; }
+        if (incremental.checked && submittedQuery && options.authorize &&
+            !await options.authorize('continuous',total)) { incremental.checked=false; return; }
+        if (!openState) return;
+        includeNewText = incremental.checked;
+        if (includeNewText) queueAdditionalSearch();
+        else { stopAdditionalQueue(); if (transportOperation?.additional) cancelActive(); }
+      });
+      incrementalLabel.append(incremental, documentRef.createTextNode(t('继续将本页新增文字发送给模型')));
+      panel.append(header, searchRow, incrementalLabel, navigation, thresholdRow, legend, scope, progress, status);
       refs = {
-        query, submit, previous, next, close, settings, thresholdRange,
+        query, submit, previous, next, close, settings, incremental, thresholdRange,
         thresholdNumber, status, position, progress, score, legend, scope
       };
       updateScope();
-      query.addEventListener('input', handleQueryInput);
-      submit.addEventListener('click', () => { void startSearch(true); });
+      query.addEventListener('input', event => {
+        if (!event.isTrusted) return;
+        userQuery = query.value;
+        handleQueryInput();
+      });
+      query.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'Enter' && !event.isComposing && !event.repeat) {
+          event.preventDefault(); event.stopPropagation(); void startSearch(false);
+        }
+      });
+      submit.addEventListener('click', event => { if (event.isTrusted) void startSearch(true); });
       previous.addEventListener('click', () => navigate(-1));
       next.addEventListener('click', () => navigate(1));
       close.addEventListener('click', closeController);
@@ -783,6 +815,8 @@
     function closeController() {
       if (!openState && !rootNode) return false;
       openState = false;
+      includeNewText = false;
+      if (refs.incremental) refs.incremental.checked = false;
       cancelActive();
       clearResults({ cancel: false });
       resetCorpus();
@@ -823,7 +857,7 @@
     }
 
     function handleKeydown(event) {
-      if(globalThis.BrevessInputTools?.isEditingEvent(event))return;
+      if (!event?.isTrusted || globalThis.BrevessInputTools?.isEditingEvent(event)) return;
       if (!openState || destroyed || event?.defaultPrevented || event?.isComposing ||
           event?.repeat ||
           event?.key === 'Process') return false;
@@ -838,7 +872,7 @@
           editableTarget(target)) return false;
       event.preventDefault?.();
       event.stopPropagation?.();
-      const query = normalizedQuery(refs.query?.value);
+      const query = normalizedQuery(userQuery);
       if (query && query === submittedQuery) navigate(event.shiftKey ? -1 : 1);
       else void startSearch(false);
       return true;

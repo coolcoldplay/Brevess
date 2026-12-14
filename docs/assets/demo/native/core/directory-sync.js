@@ -244,6 +244,23 @@
     };
   }
 
+  // A stored handle identifies a directory, never a lasting permission.
+  // Background checks pass no request callback and therefore cannot prompt.
+  async function directoryHandlePermission(handle, request) {
+    if (!handle) return 'unconfigured';
+    const query = () => handle.queryPermission({ mode: 'readwrite' });
+    try {
+      const state = await query();
+      if (state !== 'prompt' || !request || typeof handle.requestPermission !== 'function') return state;
+      try { return await request(); }
+      catch (_) {
+        // Another window can have granted access while a prompt was pending.
+        const current = await query();
+        return current === 'prompt' ? 'unknown' : current;
+      }
+    } catch (_) { return 'unknown'; }
+  }
+
   function createIndexedDbDirectoryHandleStore(indexedDbRef) {
     const openDatabase = createDatabaseOpener(indexedDbRef);
     async function load() {
@@ -473,10 +490,38 @@
     return directory;
   }
 
-  async function readText(root, relativePath) {
+  const offlineSnapshotFile = path => /^workspaces\/[^/]+\/article\/offline-snapshot\.html$/u.test(path);
+  const diskSnapshotMarker = /^(<!doctype html>)<!--BREVESS-WORKSPACE-V1:([^>]{1,32768})-->/iu;
+
+  function readableSnapshotFile(json) {
+    const envelope = JSON.parse(json);
+    if (envelope.kind !== 'sci-logic-highlighter-workspace-asset' ||
+        envelope.relativePath !== 'article/offline-snapshot.html' ||
+        typeof envelope.data !== 'string' || !/^<!doctype html>/iu.test(envelope.data)) return json;
+    const { data, ...header } = envelope;
+    const receipt = encodeURIComponent(JSON.stringify({ header, htmlHash: contentHash(data) })).replace(/-/gu, '%2D');
+    return data.replace(/^<!doctype html>/iu, tag => tag + '<!--BREVESS-WORKSPACE-V1:' + receipt + '-->');
+  }
+
+  function snapshotEnvelopeFromDisk(text) {
+    if (!/^<!doctype html>/iu.test(text)) return text; // Older releases wrote the JSON envelope directly.
+    const found = diskSnapshotMarker.exec(text);
+    if (!found) fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+    let receipt;
+    try { receipt = JSON.parse(decodeURIComponent(found[2])); } catch (_) { fail('WORKSPACE_ASSET_IDENTITY_CONFLICT'); }
+    const data = found[1] + text.slice(found[0].length);
+    if (receipt?.header?.kind !== 'sci-logic-highlighter-workspace-asset' ||
+        receipt.header.relativePath !== 'article/offline-snapshot.html' || receipt.htmlHash !== contentHash(data)) {
+      fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+    }
+    return JSON.stringify(stableValue({ ...receipt.header, data }), null, 2) + '\n';
+  }
+
+  async function readText(root, relativePath, raw = false) {
     try {
       const handle = await getFileHandle(root, relativePath, false);
-      return await (await handle.getFile()).text();
+      const text = await (await handle.getFile()).text();
+      return !raw && offlineSnapshotFile(relativePath) ? snapshotEnvelopeFromDisk(text) : text;
     } catch (error) {
       if (error?.name === 'NotFoundError') return null;
       throw error;
@@ -488,13 +533,14 @@
       'AbortError', 'InvalidStateError', 'NoModificationAllowedError',
       'OperationError', 'UnknownError', 'NotFoundError', 'NotReadableError'
     ]);
+    const stored = offlineSnapshotFile(relativePath) ? readableSnapshotFile(content) : String(content);
     let lastError = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       let writable = null;
       try {
         const handle = await getFileHandle(root, relativePath, true);
         writable = await handle.createWritable();
-        await writable.write(String(content));
+        await writable.write(stored);
         await writable.close();
         return;
       } catch (error) {
@@ -669,6 +715,7 @@
   function createDirectorySync({
     handleStore = createMemoryDirectoryHandleStore(),
     queueStore = createMemorySyncQueue(),
+    workspaceAssetStore,
     sourceId = 'extension',
     assetImporter = async () => ({ imported: false, reason: 'unsupported' }),
     bundleExporter = async () => ({ schemaVersion: 1 }),
@@ -990,14 +1037,7 @@
       });
     }
 
-    async function permissionState(handle) {
-      if (!handle) return 'unconfigured';
-      try {
-        return await handle.queryPermission({ mode: 'readwrite' });
-      } catch (_) {
-        return 'unknown';
-      }
-    }
+    const permissionState = directoryHandlePermission;
 
     async function saveDirectoryHandleMethod(handle) {
       if (!handle || typeof handle.getDirectoryHandle !== 'function') fail('INVALID_DIRECTORY_HANDLE');
@@ -1012,14 +1052,8 @@
     async function requestDirectoryPermission() {
       const handle = await handleStore.load();
       if (!handle) return { permission: 'unconfigured', granted: false };
-      let permission = await permissionState(handle);
-      if (permission !== 'granted' && typeof handle.requestPermission === 'function') {
-        try {
-          permission = await handle.requestPermission({ mode: 'readwrite' });
-        } catch (_) {
-          permission = await permissionState(handle);
-        }
-      }
+      const permission = await directoryHandlePermission(handle,
+        () => handle.requestPermission({ mode: 'readwrite' }));
       return { permission, granted: permission === 'granted' };
     }
 
@@ -1098,6 +1132,39 @@
         sourceId: String(metadata.sourceId || sourceId),
         contentHash: declaredHash
       });
+    }
+
+    // A PDF original may exceed the image queue size. Stream its verified Blob
+    // into a content-addressed file and commit the writable only for the same paper.
+    async function writeWorkspacePdfAttachment(workspace, attachment, getBlob, checkCurrent) {
+      const hash = attachment.sha256;
+      if (!/^[a-f0-9]{64}$/u.test(hash) || attachment.kind !== 'pdf') fail('INVALID_BINARY_HASH');
+      const stem = Array.from(attachment.name.normalize('NFKC').replace(/\.pdf$/iu, '')
+        .replace(/[\x00-\x1f\x7f<>:"/\\|?*]/gu,'_')).slice(0,40).join('').trim() || 'article';
+      const path = 'attachments/' + stem + '-' + hash + '.pdf';
+      const location = workspaceAssetPath(workspace, path);
+      const handle = await handleStore.load();
+      if (await permissionState(handle) !== 'granted') fail('DIRECTORY_PERMISSION_REQUIRED');
+      const root = await getRootDirectory(handle, true);
+      const write = async () => {
+        await checkCurrent();
+        const fileHandle = await getFileHandle(root, location.fullPath, true);
+        const existing = await fileHandle.getFile();
+        if (existing.size) {
+          if (existing.size !== attachment.size) fail('PDF_ATTACHMENT_FILE_CONFLICT');
+          const digest = await cryptoRef.subtle.digest('SHA-256', await existing.arrayBuffer());
+          if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,'0')).join('') !== hash)
+            fail('PDF_ATTACHMENT_FILE_CONFLICT');
+          return { relativePath:path, unchanged:true };
+        }
+        const bytes = await getBlob();
+        await checkCurrent();
+        const writable = await fileHandle.createWritable();
+        try { await writable.write(bytes); await checkCurrent(); await writable.close(); }
+        catch (error) { await writable.abort().catch(() => {}); throw error; }
+        return { relativePath:path, saved:true };
+      };
+      return globalThis.navigator?.locks ? navigator.locks.request('brevess:pdf-attachment:'+location.fullPath, write) : write();
     }
 
     async function readWorkspaceBinary(workspaceInput, relativePath) {
@@ -1285,6 +1352,53 @@
         enqueueWorkspaceAssetNow(workspaceInput, relativePath, input, metadata));
     }
 
+    // Record the source reference without touching the optional filesystem.
+    // A worker restart, missing permission or failed disk read leaves it pending.
+    async function deferWorkspaceAsset(workspace, relativePath, { turnId } = {}) {
+      const location = workspaceAssetPath(workspace, relativePath);
+      if (!workspaceAssetStore?.getWorkspace || !(turnId ? workspaceAssetStore.getTurn : workspaceAssetStore.getAsset)) fail('WORKSPACE_STORE_UNAVAILABLE');
+      if (turnId && relativePath !== 'chat/turns/' + encodeURIComponent(turnId).slice(0,240) + '.json') fail('INVALID_TURN_ID');
+      await queueStore.put({
+        type: 'workspace-mirror',
+        ...(turnId ? {turnId} : {}),
+        relativePath: location.rootPath + '/.pending-mirror/' + location.assetPath,
+        workspaceId: location.manifest.workspaceId,
+        workspaceGeneration: location.manifest.workspaceGeneration,
+        assetPath: location.assetPath
+      });
+    }
+
+    function materializeWorkspaceMirror(item) {
+      return serializeWorkspaceMutation(async () => {
+        if ((await queueStore.get(item.relativePath))?.queueRevision !== item.queueRevision) return;
+        const workspace = await workspaceAssetStore.getWorkspace(item.workspaceId);
+        if (workspace && !workspace.deletionPending && workspace.workspaceGeneration === item.workspaceGeneration) {
+          let asset;
+          if (item.assetPath === 'ui/state.json' && workspaceAssetStore.readPublicAssetCandidates) {
+            // A new title save can be staged while an earlier sync is waiting.
+            // Read the target and stages atomically. Keep the queue entry until
+            // the newer write has been confirmed or rolled back.
+            const records = await workspaceAssetStore.readPublicAssetCandidates(workspace.workspaceId,
+              {relativePath: item.assetPath});
+            if (records.some(row => row.content?.kind === 'figure_retry_candidate' &&
+                row.content.target?.relativePath === item.assetPath)) return;
+            asset = records.find(row => row.relativePath === item.assetPath);
+          } else {
+            asset = item.turnId
+              ? await workspaceAssetStore.getTurn(workspace.workspaceId, item.turnId)
+              : await workspaceAssetStore.getAsset(workspace.workspaceId, item.assetPath);
+          }
+          if (asset && asset.workspaceGeneration === workspace.workspaceGeneration) {
+            await enqueueWorkspaceAssetNow(workspace, item.assetPath, item.turnId ? asset : asset.content, {
+              revision: asset.revision, contentHash: asset.contentHash, updatedAt: asset.updatedAt,
+              advanceFromDirectory: true, workspaceGeneration: workspace.workspaceGeneration
+            });
+          }
+        }
+        await queueStore.remove(item.relativePath, item.queueRevision);
+      });
+    }
+
     async function readWorkspaceAsset(workspaceInput, relativePath) {
       const location = workspaceAssetPath(workspaceInput, relativePath);
       const result = await readJson(location.fullPath);
@@ -1297,6 +1411,21 @@
         fail('WORKSPACE_ASSET_IDENTITY_MISMATCH');
       }
       return result;
+    }
+
+    async function snapshotFileNeedsRewrite(workspace) {
+      const location = workspaceAssetPath(workspace, 'article/offline-snapshot.html');
+      const directory = await handleStore.load();
+      if (!directory || await permissionState(directory) !== 'granted') return false;
+      try {
+        const root = await getRootDirectory(directory, false);
+        const file = await (await getFileHandle(root, location.fullPath, false)).getFile();
+        const prefix = typeof file.slice === 'function' ? await file.slice(0, 32).text() : (await file.text()).slice(0, 32);
+        return !/^<!doctype html>/iu.test(prefix);
+      } catch (error) {
+        if (error.name === 'NotFoundError') return true;
+        throw error;
+      }
     }
 
     async function listWorkspaceChatAssets(workspaceInput) {
@@ -1496,6 +1625,67 @@
       }
     }
 
+    // A paper can have two generation-bound workspaces, but needs only one
+    // entry in the folder a reader browses. Link only files present on disk.
+    async function writeLocalPaperShelf(root) {
+      const render = async () => {
+        const index = await loadWorkspaceIndexForRead(root);
+        const groups = new Map();
+        let sourceRoot;
+        try { sourceRoot = await root.getDirectoryHandle(WORKSPACE_ROOT_PATH); }
+        catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        for (const source of sourceRoot ? index.workspaces : []) {
+          let directory;
+          try { directory = await sourceRoot.getDirectoryHandle(source.directoryName); }
+          catch (error) { if (error.name === 'NotFoundError') continue; throw error; }
+          const aliases = (source.aliases || []).filter(alias => alias.type === 'doi');
+          const doi = aliases.length === 1 ? aliases[0].value.toLowerCase() : '';
+          const key = doi || source.workspaceId;
+          const group = groups.get(key) || { title: source.title, doi, links: new Map() };
+          const folder = 'workspaces/' + encodeURIComponent(source.directoryName) + '/';
+          let hasWebSnapshot = false;
+          try {
+            const article = await directory.getDirectoryHandle('article');
+            await article.getFileHandle('offline-snapshot.html');
+            group.links.set('html', { url: folder + 'article/offline-snapshot.html', label: '离线网页' });
+            group.title = source.title;
+            hasWebSnapshot = true;
+          } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+          try {
+            const attachments = await directory.getDirectoryHandle('attachments');
+            for await (const [name, handle] of attachments.entries()) {
+              const match = /-([a-f0-9]{64})\.pdf$/u.exec(name);
+              if (handle.kind !== 'file' || !match || (!hasWebSnapshot && group.links.has(match[1]))) continue;
+              group.links.set(match[1], { url: folder + 'attachments/' + encodeURIComponent(name), label: 'PDF 原件' });
+              const fileName = name.slice(0, match.index) + '.pdf';
+              const source = shared.buildLocalPdfWorkspaceUrl?.(fileName, match[1]);
+              const reader = globalThis.chrome?.runtime?.getURL?.('pdf-reader.html');
+              const url = source && reader && shared.withLocalPdfWorkspaceSource?.(reader, source);
+              if (url) group.links.set(match[1] + ':reader', { url, label: 'PDF 侧栏阅读' });
+            }
+          } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+          if (group.links.size) groups.set(key, group);
+        }
+        const escape = value => String(value || '').replace(/[&<>"']/gu,
+          char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+        const rows = [...groups.values()].sort((a, b) => String(a.title).localeCompare(String(b.title)))
+          .map(paper => '<li><strong>' + escape(paper.title || paper.doi) + '</strong> <small>' + escape(paper.doi) +
+            '</small><div>' + [...paper.links.values()].map(link =>
+              '<a href="' + escape(link.url) + '">' + link.label + '</a>').join(' · ') + '</div></li>');
+        const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+          '<title>BREVESS 文献总库</title><style>body{max-width:54rem;margin:2rem auto;padding:0 1rem;font:16px/1.5 system-ui;color:#222}ul{padding:0;list-style:none}li{padding:.8rem 0;border-bottom:1px solid #ddd}small{color:#555}a{color:#185884}</style>' +
+          '<h1>文献总库</h1><ul>' + rows.join('') + '</ul></html>';
+        await writeText(root, '文献总库.html', html);
+      };
+      return globalThis.navigator?.locks ? navigator.locks.request('brevess:local-paper-shelf', render) : render();
+    }
+
+    async function refreshLocalPaperShelf() {
+      const handle = await handleStore.load();
+      if (!handle || await permissionState(handle) !== 'granted') fail('DIRECTORY_PERMISSION_REQUIRED');
+      return writeLocalPaperShelf(await getRootDirectory(handle, true));
+    }
+
     async function listWorkspaceManifests(identity = {}) {
       const handle = await handleStore.load();
       const permission = await permissionState(handle);
@@ -1663,12 +1853,43 @@
         for(const path of paths)if(path.startsWith(location.rootPath+'/')){const raw=await readText(root,path);if(raw){const v=JSON.parse(raw);if(v.kind!=='sci-logic-highlighter-workspace-asset'||v.workspaceId!==location.manifest.workspaceId||v.workspaceGeneration!==location.manifest.workspaceGeneration||v.relativePath!==path.slice(location.rootPath.length+1))fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');}}
         // Legacy flat archives have weaker filenames: validate their older copies too.
         for(const path of external)for(const copy of copyPaths.get(path)||[]){const raw=await readText(root,copy);if(raw){const v=JSON.parse(raw);if(String(v.documentId||v.documentRecord?.documentId||'')!==options.documentId||canonical(v.canonicalUrl||v.documentRecord?.canonicalUrl||'')!==canonical(location.manifest.canonicalUrl))fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');}}
+        // A flat archive can be the only copy of other modules. Redact
+        // selected fields in place, including recovery copies, after validating
+        // all identities. Never remove the whole archive for a partial choice.
+        let archiveIndexItem;
+        if (options.archivePath) {
+          const primary = normalizeRelativePath(options.archivePath);
+          if (!/^articles\/[^/]+\.json$/.test(primary) || paths.has(primary) || await queueStore.get(primary)) {
+            fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+          }
+          const changes = [];
+          for (const path of [primary, ...await copies(primary)]) {
+            const raw = await readText(root, path);
+            if (!raw) continue;
+            const value = JSON.parse(raw);
+            if ((value.documentId || value.documentRecord?.documentId) !== options.documentId ||
+                canonical(value.canonicalUrl || value.documentRecord?.canonicalUrl) !== canonical(location.manifest.canonicalUrl)) {
+              fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+            }
+            const next = options.redactArchive(value);
+            if (stableStringify(value) === stableStringify(next)) continue;
+            next.revision = Number(next.revision || 0) + 1;
+            next.savedAt = new Date().toISOString();
+            changes.push({path, next});
+            if (path === primary) archiveIndexItem = {relativePath: primary, revision: next.revision, type:'json',
+              sourceId: next.sourceId || sourceId, contentHash: contentHash(stableStringify(next))};
+          }
+          for (const {path, next} of changes) await writeText(root, path, JSON.stringify(stableValue(next), null, 2) + '\n');
+        }
         for(const path of paths){const queued=await queueStore.get(path);if(queued)await queueStore.remove(path,queued.queueRevision);await remove(path);}
         for(const list of copyPaths.values())for(const path of list)await remove(path);
         manifest=shared.validateWorkspaceManifest({...manifest,revision:manifest.revision+1,updatedAt:new Date().toISOString(),assets:manifest.assets.filter(a=>!paths.has(location.rootPath+'/'+a.path))});
         await writeText(root,location.manifestPath,JSON.stringify(manifest,null,2)+'\n');
-        const index=await loadIndex(root);await writeText(root,'index.json',JSON.stringify({...index,revision:index.revision+1,assets:index.assets.filter(a=>!paths.has(a.path))},null,2)+'\n');
+        let index = await loadIndex(root);
+        if (archiveIndexItem) index = indexWithAsset(index, archiveIndexItem);
+        await writeText(root,'index.json',JSON.stringify({...index,revision:index.revision+1,assets:index.assets.filter(a=>!paths.has(a.path))},null,2)+'\n');
         const wi=await loadWorkspaceIndexForRead(root);await writeText(root,WORKSPACE_INDEX_PATH,JSON.stringify(workspaceIndexWithManifest(wi,manifest,manifest.revision),null,2)+'\n');
+        await writeLocalPaperShelf(root);
         return{removed:true,permission,count:paths.size};
       });
     }
@@ -1720,8 +1941,25 @@
         result.pendingCount = (await queueStore.getAll()).length;
         return result;
       }
-      const items = await queueStore.getAll();
+      let items = await queueStore.getAll();
+      const mirrors = items.filter(item => item.type === 'workspace-mirror');
+      for (const item of mirrors) {
+        try {
+          await materializeWorkspaceMirror(item);
+        } catch (error) {
+          result.failed = 1;
+          Object.assign(result, await recordFailure(error, item.assetPath));
+          result.errorCode = result.code;
+          result.errorName = result.name;
+          result.pendingCount = (await queueStore.getAll()).length;
+          return result;
+        }
+      }
+      // Include the asset, manifest and index enqueued during materialization.
+      // A newer intent belongs to the next pass and must never be written as a file.
+      if (mirrors.length) items = await queueStore.getAll();
       for (const item of items) {
+        if (item.type === 'workspace-mirror') continue;
         try {
           const guardedArchive = typeof queueStore.withCurrentArchive === 'function' && queuedArticleArchive(item);
           const preserveArchiveConflict = async () => {
@@ -1760,7 +1998,9 @@
               await queueStore.remove(item.relativePath, item.queueRevision);
               return;
             }
-            const existingContent = await readText(root, item.relativePath);
+            const snapshotFile = offlineSnapshotFile(item.relativePath);
+            const diskText = await readText(root, item.relativePath, true);
+            const existingContent = snapshotFile && diskText !== null ? snapshotEnvelopeFromDisk(diskText) : diskText;
             if (item.type === 'json' && existingContent) {
               const existing = parseValidJson(existingContent);
               if (!existing) fail('INVALID_PRIMARY_JSON');
@@ -1889,6 +2129,10 @@
                       } catch (_) {}
                     }
                   }
+                } else if (snapshotFile && !diskSnapshotMarker.test(diskText) &&
+                    /^<!doctype html>/iu.test(existing.data)) {
+                  await writeText(root, item.relativePath, existingContent);
+                  result.written += 1;
                 }
                 index = indexWithAsset(index, {
                   ...item,
@@ -2069,6 +2313,7 @@
         updatedAt: new Date().toISOString()
       });
       await writeText(root, WORKSPACE_INDEX_PATH, `${JSON.stringify(index, null, 2)}\n`);
+      await writeLocalPaperShelf(root);
       return {
         permission,
         workspaceCount: manifests.length,
@@ -2166,6 +2411,7 @@
               item.workspaceId !== location.manifest.workspaceId)
           });
           await writeText(root, WORKSPACE_INDEX_PATH, `${JSON.stringify(next, null, 2)}\n`);
+          await writeLocalPaperShelf(root);
         } catch (_) {
           await rebuildWorkspaceIndex();
         }
@@ -2198,19 +2444,25 @@
       compareAndSwapJson,
       flush,
       status,
+      conflictCount: async () => Number((await queueStore.getMeta()).conflictCount) || 0,
       readJson,
+      // An article archive can be committed to the local queue even when the
+      // reader has not selected a directory for its optional disk copy.
+      readCommittedArticleArchive: identity => readQueuedOrDiskJson(shared.articleArchiveRelativePath(identity)),
       enqueueWorkspaceAsset,
+      snapshotFileNeedsRewrite,
+      deferWorkspaceAsset,
       clearWebReadingBackup,
       removeSelectedWorkspaceFiles,
       enqueueWorkspaceBinary,
       readWorkspaceAsset,
-      readWorkspaceBinary,
+      readWorkspaceBinary, writeWorkspacePdfAttachment, refreshLocalPaperShelf,
       listWorkspaceChatAssets,
       listWorkspaceSupplementalAssets,
       listWorkspaceManifests,
       rebuildIndex,
       rebuildWorkspaceIndex,
-      cancelWorkspaceQueue,
+      cancelWorkspaceQueue: workspace => serializeWorkspaceMutation(() => cancelWorkspaceQueue(workspace)),
       removeWorkspaceTree,
       exportBundle
     };
@@ -2226,6 +2478,7 @@
     WORKSPACE_INDEX_PATH,
     createMemoryDirectoryHandleStore,
     createMemorySyncQueue,
+    directoryHandlePermission,
     createIndexedDbDirectoryHandleStore,
     createIndexedDbSyncQueue,
     saveDirectoryHandle,

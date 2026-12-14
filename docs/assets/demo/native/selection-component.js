@@ -19,14 +19,60 @@ window.BVCreateSelectionUI = function(env) {
  const scheduleCurrentArticleArchiveSave=()=>{},releaseSelectionAfterManualAction=()=>closeManualSelectionToolbar();
  /* production:showManualSelectionToolbar:start */
 function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) {
-    const translateUi = value => SciLLM.translateInterfaceText?.(String(value || ''),
-        SciLLM.getInterfaceLanguage?.() || (typeof llmPresentationState === 'undefined' ? 'zh-CN' : llmPresentationState.language || 'zh-CN')) || String(value || '');
+    if (currentManualSelectionUi?.dismissPending) {
+        currentManualSelectionUi.nextSelection = {descriptor, event:selectionEvent};
+        return;
+    }
+    const selectionInterfaceLanguage=SciLLM.getInterfaceLanguage?.() ||
+        (typeof llmPresentationState === 'undefined' ? 'zh-CN' : llmPresentationState.language || 'zh-CN');
+    const translateUi = value => selectionInterfaceLanguage === 'en' ?
+        SciLLM.translateInterfaceText?.(String(value || ''),selectionInterfaceLanguage) || String(value || '') : String(value || '');
+    const previousPin = currentManualSelectionUi?.pinnedLayout?.();
     closeManualSelectionToolbar();
     const toolbarDescriptor = { ...descriptor,
-        manualAnalysisModeId: descriptor.manualAnalysisModeId || currentManualAnalysisModeId || '' };
+        manualAnalysisModeId: currentManualAnalysisModeId || descriptor.manualAnalysisModeId || '' };
     currentManualSelection = toolbarDescriptor;
+    stageArticleChatReadingSelection(toolbarDescriptor);
     manualUiLifecycle.retain({ selection: toolbarDescriptor });
+    const ranges = descriptor.sourceRanges || (descriptor.selectionRange ? [descriptor.selectionRange] : []);
+    const selectionMark = ranges.length && globalThis.Highlight && globalThis.CSS?.highlights
+        ? new Highlight(...ranges) : null;
+    const retainedLayers = new Set();
+    for (const range of ranges) {
+        for (const node of [range.startContainer,range.endContainer]) {
+            const layer=pdfPickerLayer(node);
+            if (layer) { layer.classList.add('brevess-pdf-toolbar-source'); retainedLayers.add(layer); }
+        }
+    }
+    const markName = 'brevess-active-selection';
+    if (selectionMark) {
+        selectionMark.priority = -2;
+        CSS.highlights.set(markName, selectionMark);
+        if (retainedLayers.size) refreshPdfSelectionPaint();
+    }
+    // Chromium exposes a single native range even when PDF text runs across
+    // columns in the DOM. Copy the full logical selection while that range owns focus.
+    const copyProjectedSelection = event => {
+        if (event.defaultPrevented || !event.clipboardData || !descriptor.sourceCurrent?.() ||
+            event.target?.closest?.('input,textarea,[contenteditable="true"]')) return;
+        const selection = document.getSelection();
+        const native = selection?.rangeCount === 1 && selection.getRangeAt(0);
+        if (!native || native.compareBoundaryPoints(Range.START_TO_START, ranges[0]) !== 0 ||
+            native.compareBoundaryPoints(Range.END_TO_END, ranges[0]) !== 0) return;
+        event.clipboardData.setData('text/plain', descriptor.text);
+        event.preventDefault();
+    };
+    if (ranges.length > 1) document.addEventListener('copy', copyProjectedSelection);
+    const clearSelectionMark = () => {
+        for (const layer of retainedLayers) layer.classList.remove('brevess-pdf-toolbar-source');
+        if (selectionMark && CSS.highlights.get(markName) === selectionMark) {
+            CSS.highlights.delete(markName);
+            if (retainedLayers.size) refreshPdfSelectionPaint();
+        }
+        if (ranges.length > 1) document.removeEventListener('copy', copyProjectedSelection);
+    };
     const toolbar = document.createElement('div');
+    toolbar.addEventListener('click', event => { if (!event.isTrusted) event.stopImmediatePropagation(); }, true);
     toolbar.id = 'sci-manual-toolbar';
     toolbar.className = 'sci-selection-surface';
     toolbar.dataset.sciPluginUi = 'true';
@@ -34,21 +80,37 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     toolbar.setAttribute('aria-label', translateUi('选区阅读工具'));
     const navigationIdentity = contentNavigationIdentity();
     const workspaceLifecycle = articleWorkspaceLifecycleGeneration;
-    let epoch = 0, translationController = null, operationId = '', saving = false, speechController = null;
-    let cancelAfterPaint = () => {}, disposeDrag = () => {}, annotationPreparation = null;
+    const pdfGeneration = globalThis.__brevessNativePdfDocument?.documentGeneration;
+    let epoch = 0, translationController = null, saving = false, speechController = null;
+    let cancelAfterPaint = () => {}, unlinkTranslation, stopTranslationMeter, controls, hoverSource = null, annotationPreparation = null;
     const speechLease = Object.freeze({ selectionId: automaticAnnotationId('selection'),
         documentId: toolbarDescriptor.documentId, navigationIdentity, workspaceLifecycle });
     const existingAnnotation = toolbarDescriptor.existingAnnotation;
-    const draftKey = existingAnnotation && manualAnnotationDraftKey(toolbarDescriptor.documentId, existingAnnotation.annotationId);
-    let selectedCategory = existingAnnotation ? manualCategoryById(existingAnnotation.categoryId) || {
+    const rebindAnnotation = !existingAnnotation && currentManualRebindId && manualAnnotationById(currentManualRebindId);
+    const opening = manualSelectionOpeningPolicy(descriptor, selectionInterfaceLanguage, previousPin?.mode, rebindAnnotation);
+    const draftKey = existingAnnotation && manualAnnotationDraftKey(toolbarDescriptor.paperRow?.sourceDocumentId || toolbarDescriptor.documentId, existingAnnotation.annotationId);
+    let selectedCategory = existingAnnotation?.categoryId ? manualCategoryById(existingAnnotation.categoryId) || {
         categoryId: existingAnnotation.categoryId, ...existingAnnotation.categorySnapshot
     } : toolbarDescriptor.initialCategory || null;
     let savedNote = existingAnnotation?.note || '';
+    let requestedCategory = selectedCategory, colorChosen = false, hasSavedAnnotation = Boolean(existingAnnotation), saveTask;
     const surface = {
-        descriptor: toolbarDescriptor, annotations: existingAnnotation ? [{ ...existingAnnotation }] : [],
+        descriptor: toolbarDescriptor, annotations: existingAnnotation ? (toolbarDescriptor.existingMembers?.length ? toolbarDescriptor.existingMembers : [existingAnnotation]).map(row => ({...row})) : [],
+        dismissOutside,
+        syncReadingMode() {
+            toolbarDescriptor.manualAnalysisModeId=currentManualAnalysisModeId;
+            updateModes();renderCategories();
+        },
+        restoreAfterLegacyClick() {
+            if (toolbar.isConnected || toolbar.ownerDocument !== document || currentManualSelectionUi !== surface) return;
+            document.documentElement.appendChild(toolbar);
+            if (!surface.validSource()) { toolbar.remove(); return; }
+            (toolbar.dataset.mode === 'note' ? note : tabs[toolbar.dataset.mode]).focus({ preventScroll: true });
+        },
         current: () => currentManualSelectionUi === surface && toolbar.isConnected &&
             currentManualSelection === toolbarDescriptor &&
             (toolbarDescriptor.readOnly || currentManualDocument?.documentId === toolbarDescriptor.documentId) &&
+            pdfGeneration === globalThis.__brevessNativePdfDocument?.documentGeneration &&
             articleWorkspaceLifecycleGeneration === workspaceLifecycle &&
             contentNavigationIdentity() === navigationIdentity,
         canMutate: () => !toolbarDescriptor.readOnly && surface.validSource(),
@@ -65,15 +127,15 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
                     manualReadableText(block.element).slice(anchor.startOffset, anchor.endOffset) === anchor.quote;
             })),
         cancelTasks: ({ stopSpeech = true } = {}) => {
+            stopTranslationMeter?.();
             epoch += 1;
             translationController?.abort(); translationController = null;
             if (stopSpeech) speechController?.stop();
-            if (operationId) {
-                void chrome.runtime.sendMessage({ type: 'LLM_CONTROL_OPERATION', operationId, command: 'cancel' }).catch(() => {});
-                operationId = '';
-            }
+
         },
-        dispose: () => { disposeDrag(); cancelAfterPaint(); surface.cancelTasks(); speechController?.destroy(); clearInterval(leaseTimer); }
+        pinnedLayout: () => toolbar.dataset.pinned === 'true' && {left:toolbar.style.left, top:toolbar.style.top,
+            width:toolbar.style.width, height:toolbar.style.height, font:toolbar.style.getPropertyValue('--sci-selection-font'), mode:toolbar.dataset.mode},
+        dispose: options => { clearSelectionMark(); globalThis.__brevessBilingualTranslation?.releaseSelectionPreparation?.(); unlinkTranslation?.(); controls?.dispose(options); cancelAfterPaint(); surface.cancelTasks(); speechController?.destroy(); clearInterval(leaseTimer); }
     };
     currentManualSelectionUi = surface;
     // No editor timeout. Only an actual document/navigation lease change retires the surface.
@@ -102,14 +164,42 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const top = node('div', 'sci-selection-top');
     const palette = node('div', 'sci-selection-palette');
     palette.setAttribute('aria-label', translateUi('高亮类别'));
+    const categoryTip = node('div', 'sci-selection-category-tip');
+    categoryTip.id = 'sci-selection-category-tip';
+    categoryTip.setAttribute('role', 'tooltip');
+    categoryTip.setAttribute('popover', 'manual');
+    toolbar.append(categoryTip);
+    let describedDot;
+    function closeCategoryTip() {
+        describedDot?.removeAttribute('aria-describedby');
+        describedDot = null;
+        if (categoryTip.matches(':popover-open')) categoryTip.hidePopover();
+    }
+    function positionCategoryTip() {
+        const dot = describedDot;
+        if (!dot || !categoryTip.matches(':popover-open')) return;
+        const rect = dot.getBoundingClientRect(), win = dot.ownerDocument.defaultView;
+        const width = categoryTip.offsetWidth, height = categoryTip.offsetHeight;
+        const x = Math.max(3, Math.min(rect.left + (rect.width - width) / 2, win.innerWidth - width - 3));
+        categoryTip.style.left = x + 'px';
+        categoryTip.style.top = Math.max(0,rect.top - height - 5) + 'px';
+    }
+    function showCategoryTip(event) {
+        const dot = event.target.closest('[data-category-id]');
+        if (!dot || describedDot === dot || event.pointerType === 'touch') return;
+        closeCategoryTip();
+        describedDot = dot;
+        categoryTip.textContent = dot.getAttribute('aria-label');
+        dot.setAttribute('aria-describedby', categoryTip.id);
+        categoryTip.showPopover();
+        positionCategoryTip();
+    }
+    for (const type of ['pointerover','focusin']) palette.addEventListener(type, showCategoryTip);
+    for (const type of ['pointerout','focusout','scroll','pointerdown']) palette.addEventListener(type, closeCategoryTip);
+    palette.addEventListener('keydown', event => { if (event.key === 'Escape') closeCategoryTip(); });
     const context = node('div', 'sci-selection-context');
     const contextSelect = document.createElement('select');
     contextSelect.setAttribute('aria-label', translateUi('切换手动高亮类别的阅读情境'));
-    for (const mode of currentManualAnalysisModes) {
-        const option = new Option(mode.name, mode.id); contextSelect.appendChild(option);
-    }
-    contextSelect.value = toolbarDescriptor.manualAnalysisModeId;
-    contextSelect.disabled = !currentManualAnalysisModes.length;
     if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation) { palette.hidden = true; contextSelect.disabled = true; }
     contextSelect.hidden = true;
     const contextToggle = button('▾', 'sci-selection-context-toggle', '切换阅读情境');
@@ -119,16 +209,25 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     contextMenu.id = 'sci-selection-context-menu'; contextMenu.hidden = true;
     contextMenu.setAttribute('role', 'group'); contextMenu.setAttribute('aria-label', translateUi('阅读情境'));
     const closeContextMenu = () => { contextMenu.hidden = true; contextToggle.setAttribute('aria-expanded', 'false'); };
-    for (const mode of currentManualAnalysisModes) {
-        const choice = button(mode.name, 'sci-selection-context-choice', mode.name);
-        choice.dataset.modeId = mode.id;
-        choice.addEventListener('click', () => {
-            if (contextSelect.disabled) return;
-            contextSelect.value = mode.id; contextSelect.dispatchEvent(new Event('change', { bubbles: true }));
-            closeContextMenu(); contextToggle.focus({ preventScroll: true });
-        });
-        contextMenu.appendChild(choice);
+    function updateModes() {
+        if (!toolbarDescriptor.manualAnalysisModeId) toolbarDescriptor.manualAnalysisModeId=currentManualAnalysisModeId;
+        contextSelect.replaceChildren(); contextMenu.replaceChildren();
+        for (const mode of currentManualAnalysisModes) {
+            contextSelect.append(new Option(mode.name,mode.id));
+            const choice=button(mode.name,'sci-selection-context-choice',mode.name);
+            choice.dataset.modeId=mode.id;
+            contextMenu.append(choice);
+        }
+        contextSelect.value=toolbarDescriptor.manualAnalysisModeId;
+        contextSelect.disabled=!currentManualAnalysisModes.length || (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation);
     }
+    updateModes();
+    contextMenu.addEventListener('click',event=>{
+        const choice=event.target.closest('button[data-mode-id]');
+        if (!choice || contextSelect.disabled) return;
+        contextSelect.value=choice.dataset.modeId; contextSelect.dispatchEvent(new Event('change',{bubbles:true}));
+        closeContextMenu(); contextToggle.focus({preventScroll:true});
+    });
     const openContextMenu = () => {
         if (contextSelect.disabled) return;
         contextMenu.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.modeId === contextSelect.value)));
@@ -148,9 +247,8 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     });
     toolbar.addEventListener('pointerdown', event => { if (!context.contains(event.target) && !contextMenu.contains(event.target)) closeContextMenu(); });
     context.append(contextSelect, contextToggle);
-    const dragHandle = button('⠿', 'sci-selection-drag', '拖动划句弹窗');
-    dragHandle.title = translateUi('拖动调整位置；方向键微调');
-    disposeDrag = bindManualFloatingDrag(toolbar, dragHandle);
+    const dragHandle = button('', 'sci-selection-drag', '拖动划句弹窗');
+
     top.append(dragHandle, context, palette, contextMenu);
     const speech = button('', 'sci-selection-speech', '朗读所选文字');
     speech.dataset.state = 'idle';
@@ -190,6 +288,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         }
     }) || null;
     speech.disabled = !speechController;
+    let speechButtonUsed = false;
     const speechText = () => toolbarDescriptor.translationText || toolbarDescriptor.text;
     const localSpeech = button('用本机音色朗读', 'sci-selection-speech-retry');
     localSpeech.addEventListener('click', event => {
@@ -197,6 +296,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     });
     speech.addEventListener('click', event => {
         if (!surface.validSource() || !speechController) return;
+        speechButtonUsed = true;
         const state = speechController.getState();
         if (['loading', 'playing'].includes(state.status)) speechController.stop();
         else if (state.status === 'awaiting_play') void speechController.resume({ event });
@@ -209,16 +309,17 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     const panes = {}, tabs = {};
     for (const [mode, label, icon] of [
         ['translation', '本地翻译', 'translate'], ['note', '手写备注', 'note-pencil'],
-        ['ai', 'AI 解读', 'magnifying-glass'], ['addition', '规则与缩略词', '']
+        ['addition', '缩略词表与高亮规则', 'glossary']
     ]) {
         const pane = node('section', 'sci-selection-pane');
         pane.id = 'sci-selection-pane-' + mode; pane.setAttribute('role', 'tabpanel');
-        pane.setAttribute('aria-label', translateUi(label)); pane.hidden = true; panes[mode] = pane; content.appendChild(pane);
+        pane.setAttribute('aria-label', translateUi(label)); pane.hidden = true; panes[mode] = pane;
         const tab = button('', 'sci-selection-mode', label);
         tab.id = 'sci-selection-tab-' + mode; tab.dataset.selectionMode = mode;
         tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', pane.id);
         pane.setAttribute('aria-labelledby', tab.id);
-        if (icon) {
+        if (icon === 'glossary') tab.appendChild(SciLLM.createGlossaryIcon(document, 18));
+        else {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
             svg.setAttribute('width', '18'); svg.setAttribute('height', '18');
@@ -226,43 +327,59 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', {
                 translate: 'M3 5h12M9 2v3M12 5c-1 6-4 9-9 11M5 8c2 4 5 6 9 8m0 5 4-11 4 11m-7-3h6',
-                'note-pencil': 'M13 3H4v18h16V11M8 17h8m-4-8 6-6 3 3-6 6-4 1 1-4Z',
-                'magnifying-glass': 'M15 15l6 6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z'
+                'note-pencil': 'M13 3H4v18h16V11M8 17h8m-4-8 6-6 3 3-6 6-4 1 1-4Z'
             }[icon]);
             svg.appendChild(path); tab.appendChild(svg);
         }
-        else { const letter = node('span', 'side-panel-tool-letter', 'A'); letter.setAttribute('aria-hidden', 'true'); tab.append(letter); }
         tabs[mode] = tab; rail.appendChild(tab);
+        if (mode === 'translation' && !opening.translationAllowed) tab.disabled = true;
         if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation && mode !== 'translation') tab.disabled = true;
         tab.addEventListener('click', () => switchMode(mode));
     }
-    const close = button('×', 'sci-selection-close', '关闭选区工具');
-    close.addEventListener('click', closeManualSelectionToolbar); rail.appendChild(close);
     body.append(content, rail); toolbar.append(top, speechStatus, body, status);
 
     const translationResult = node('div', 'sci-selection-translation-result', '仅翻译所选文字，论文文本在本机处理。');
     translationResult.setAttribute('aria-live', 'polite');
-    const translate = button('开启本地翻译', 'sci-selection-translate');
+    const translate = button('重新翻译', 'sci-selection-translate');
     translate.hidden = true;
     const translateHint = node('p', 'sci-selection-hint', '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
-    const chooseAiTranslation = button('切换到 AI 翻译', 'sci-selection-choose-ai-translation');
-    chooseAiTranslation.hidden = true;
-    chooseAiTranslation.addEventListener('click', () => {
-        if (!surface.validSource() || !actions.some(action => action.id === 'translate')) return;
-        switchMode('ai');
-        actionSelect.value = 'translate'; selectPrompt(); web.checked = false;
-        runAi.focus({ preventScroll: true });
-    });
-    panes.translation.append(translationResult, translateHint, translate, chooseAiTranslation);
+    const meter = node('div', 'sci-selection-progress'), meterLabel = node('span'), meterDetail = node('span');
+    const track = document.createElement('progress'); track.max = 1;
+    const meterLine = node('div', 'sci-selection-progress-line');
+    meterLabel.setAttribute('role','status');
+    meterLine.append(meterLabel, meterDetail); meter.append(meterLine, track); meter.hidden = true;
+    panes.translation.append(translationResult, meter, translateHint, translate);
+    const resize = button('', 'sci-selection-resize', '拖动或用方向键调整宽高，Ctrl / Option 加滚轮可调整字号');
+    toolbar.append(resize);
+    const sourceApi = globalThis.BrevessTranslationSource;
+    function paint(element, text, spans, appearance) {
+        if (sourceApi?.paintScientific) sourceApi.paintScientific(element,text,spans,appearance); else element.textContent=text;
+    }
+    function stopHover() {
+        controls?.reset();
+        if (!hoverSource) return;
+        unlinkTranslation?.(); unlinkTranslation = null;
+        hoverSource = null; surface.cancelTasks({stopSpeech:false});
+        translationResult.textContent = ''; translate.hidden = false; translate.disabled = false; translate.removeAttribute('aria-busy');
+    }
     if (toolbarDescriptor.translationSelection) {
         translationResult.textContent = toolbarDescriptor.text;
         translateHint.textContent = translateUi('已选中译文，可朗读；保存高亮或备注请选中对应原文。');
         tabs.translation.setAttribute('aria-label', translateUi('译文选区'));
         tabs.translation.title = translateUi('译文选区');
     }
+    let selectedProjection = toolbarDescriptor.selectionProjection;
     const runTranslation = async () => {
+        if (!opening.translationAllowed && !hoverSource) return;
         if (translationController) return;
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'translation'); return; }
+        const reading = hoverSource;
+        const valid = () => reading ? surface.current() && reading === hoverSource && reading.element.isConnected && (!reading.isCurrent || reading.isCurrent()) &&
+            toolbar.dataset.pinned === 'true' && toolbar.dataset.mode === 'translation' : surface.validSource();
+        if (!valid()) { announce('页面正文已变化，请重新选择文字', true, 'translation'); return; }
+        const selected = !reading && !toolbarDescriptor.translationSelection && toolbarDescriptor.selectionRange &&
+            (selectedProjection ||= sourceApi?.extractSource(toolbarDescriptor.selectionRange));
+        if (selected?.text) toolbarDescriptor.translationText=selected.text;
+        const source = reading || (selected?.text ? selected : {text:toolbarDescriptor.translationText ?? toolbarDescriptor.text});
         const adapter = globalThis.__brevessBilingualTranslation;
         if (!adapter?.translateSelection) {
             translate.hidden = false;
@@ -270,48 +387,90 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         }
         surface.cancelTasks({ stopSpeech: false }); const ticket = epoch;
         const controller = new AbortController(); translationController = controller;
-        translate.hidden = true; translateHint.hidden = true; chooseAiTranslation.hidden = true;
+        unlinkTranslation?.(); unlinkTranslation = null;
+        const sentenceBreaks = [];
+        function present(text, sourceEnd) {
+            unlinkTranslation?.();
+            paint(translationResult, text, source.scientificContext, source.appearance);
+            unlinkTranslation = adapter.linkSelectionTranslation?.(translationResult, source,
+                () => valid() && ticket === epoch && toolbar.dataset.mode === 'translation', sourceEnd, sentenceBreaks);
+        }
+        translate.hidden = true; translateHint.hidden = true;
         translate.disabled = true; translate.setAttribute('aria-busy', 'true');
-        translationResult.textContent = translateUi('正在准备本地翻译…');
+        translationResult.replaceChildren();
         const translationStartedAt = Date.now();
+        const progressApi = globalThis.BrevessBilingualTranslationContent;
+        const estimate = progressApi.localProgressClock();
+        const duration = seconds => Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+        let step = progressApi.localProgressStep(), meterTimer;
+        function renderMeter(value) {
+            if (value) step = progressApi.localProgressStep(value);
+            const elapsed = Math.floor((Date.now()-translationStartedAt)/1000), remaining = estimate(step);
+            meter.hidden = false; meter.dataset.stage = step.stage;
+            const label = translateUi(step.label);
+            if (meterLabel.textContent !== label) meterLabel.textContent = label;
+            track.setAttribute('aria-label', label);
+            const detail = [];
+            if (Number.isFinite(step.ratio)) {
+                track.value = step.ratio;
+                detail.push(Math.floor(step.ratio*100)+'%');
+                if (step.total) detail.push(step.done+' / '+step.total);
+            } else track.removeAttribute('value');
+            if (remaining !== null) detail.push(translateUi('预计剩余')+' '+duration(remaining));
+            else if (elapsed >= 2) detail.push(translateUi('已用时间')+' '+duration(elapsed));
+            meterDetail.textContent = detail.join(' · ');
+        }
+        renderMeter();
+        meterTimer = setInterval(() => renderMeter(), 1000);
+        const stopMeter = () => {
+            clearInterval(meterTimer);
+            if (stopTranslationMeter === stopMeter) { meter.hidden = true; stopTranslationMeter = null; }
+        };
+        stopTranslationMeter = stopMeter;
         let translationOutcome = 'cancelled';
         try {
-            const result = await adapter.translateSelection(toolbarDescriptor.translationText ?? toolbarDescriptor.text, {
+            const result = await adapter.translateSelection(source.text, {
+                scientificContext:source.scientificContext,
                 signal: controller.signal,
                 onProgress: progress => {
-                    if (!surface.validSource() || ticket !== epoch || controller.signal.aborted) return;
-                    if (progress?.translatedText) translationResult.textContent = progress.translatedText +
-                        (progress.complete ? '' : '\n' + translateUi('其余内容正在翻译…'));
+                    if (!valid() || ticket !== epoch || controller.signal.aborted) return;
+                    renderMeter({...progress, phase:progress?.phase === 'queued' ? 'queued' : 'translating'});
+                    if (progress?.translatedText && progress.sourceEnd > 0) {
+                        const end = progress.sourceEnd;
+                        if (end > (sentenceBreaks.at(-1)?.en || 0)) sentenceBreaks.push({en:end, zh:progress.translatedText.length});
+                        present(progress.translatedText, end);
+                        translateHint.hidden = true;
+                    }
                 },
                 onState: state => {
                     if (!surface.current() || ticket !== epoch) return;
-                    if (state.phase === 'downloading') translationResult.textContent =
-                        translateUi('浏览器正在准备本地翻译资源：' + Math.round((Number(state.progress) || 0) * 100) + '%（需要时下载）');
+                    if (step.stage !== 'text' && ['idle','checking','rechecking','initializing','downloading','ready','glossary','awaiting-gesture'].includes(state.phase))
+                        renderMeter(state);
                 }
             });
-            if (surface.validSource() && ticket === epoch) {
-                translationResult.textContent = result; translate.textContent = translateUi('重新翻译');
+            if (valid() && ticket === epoch) {
+                present(result, source.text.length); translateHint.hidden = true; translate.textContent = translateUi('重新翻译');
                 translationOutcome = 'success';
             }
         } catch (error) {
             if (surface.current() && ticket === epoch && error.code !== 'ABORTED') {
                 translationOutcome = 'failed';
+                unlinkTranslation?.(); unlinkTranslation = null;
                 translate.hidden = false; translateHint.hidden = false;
-                translate.textContent = translateUi(error.code === 'USER_ACTIVATION_REQUIRED' ? '开启本地翻译' : '重试翻译');
+                translate.textContent = translateUi('重试翻译');
                 const unavailable = ['API_UNAVAILABLE', 'LANGUAGE_UNAVAILABLE', 'NATIVE_UNAVAILABLE'].includes(error.code);
                 const message = unavailable ? '当前浏览器无法启动本机英译中模型。'
-                    : error.code === 'USER_ACTIVATION_REQUIRED' ? '浏览器需要一次点击才能启动本地翻译，请点击“开启本地翻译”。'
                     : globalThis.BrevessBilingualTranslationContent?.localTranslationErrorMessage(error) || '本地翻译失败';
-                translationResult.textContent = (error.partialTranslation?.translatedText
-                    ? error.partialTranslation.translatedText + '\n' + translateUi('其余内容未完成，可重试。') + '\n' : '') + translateUi(message);
+                paint(translationResult,(error.partialTranslation?.translatedText
+                    ? error.partialTranslation.translatedText + '\n' + translateUi('其余内容未完成，可重试。') + '\n' : '') + translateUi(message), source.scientificContext);
                 translateHint.textContent = translateUi(unavailable
                     ? '可在浏览器右键菜单中翻译选区，或稍后重试本地翻译。'
                     : '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
-                chooseAiTranslation.hidden = !unavailable || toolbarDescriptor.readOnly || !currentManualSelectionProfileId ||
-                    !actions.some(action => action.id === 'translate');
+
             }
         } finally {
-            if (surface.current() && ticket === epoch) void chrome.runtime.sendMessage({
+            stopMeter();
+            if (!reading && surface.current() && ticket === epoch) void chrome.runtime.sendMessage({
                 type: 'ARTICLE_NOTIFICATION', timestamp: Date.now(), pageUrl: effectiveArticlePageUrl(), documentIdentity: contentDocumentIdentity,
                 level: translationOutcome === 'failed' ? 'error' : translationOutcome === 'success' ? 'success' : 'info',
                 task: { label: '划句翻译', engine: '浏览器本地翻译', models: [], requests: 0,
@@ -333,40 +492,53 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         if (!draftKey) return;
         manualAnnotationDrafts.set(draftKey, { note: note.value, sourceIdentity: manualAnnotationSourceIdentity(existingAnnotation) });
     });
-    const noteHint = node('p', 'sci-selection-hint', '备注随所选原文保存；未选颜色时使用当前情境第一个类别。');
-    const save = button('保存', 'sci-selection-save');
-    const noteFooter = node('div', 'sci-selection-note-footer'); noteFooter.append(save);
-    if (existingAnnotation) {
-        const quote = node('blockquote', 'sci-selection-note-quote'); quote.textContent = existingAnnotation.quote || '';
-            quote.setAttribute('translate', 'no');
-        const categoryLabel = node('div', 'sci-selection-note-category');
-        categoryLabel.textContent = selectedCategory.name || selectedCategory.categoryId;
-        panes.note.append(quote, categoryLabel);
-        const remove = button('删除标注', 'sci-selection-delete');
-        remove.addEventListener('click', async () => {
-            if (saving || !surface.validSource()) return;
-            saving = true; remove.disabled = true; save.disabled = true;
-            try {
-                const response = await sendManualMessage({ type: 'ANNOTATION_DELETE',
-                    documentId: toolbarDescriptor.documentId, annotationId: existingAnnotation.annotationId });
-                // A durable ACK belongs to the document, not the transient editor.
-                // Closing/replacing the surface must not leave a deleted mark locally.
+    async function deleteSelectedAnnotations() {
+        if (toolbarDescriptor.paperRow) {
+            await crossFormatNoteAction('delete', toolbarDescriptor.paperRow);
+            surface.annotations = [];
+        } else {
+            if (!surface.current()) throw new Error('当前文献已变化');
+            const item = surface.annotations[0];
+            if (item && manualAnnotationById(item.annotationId)) {
+                const response = await sendManualMessage({type:'ANNOTATION_DELETE', documentId:toolbarDescriptor.documentId,
+                    annotationId:item.annotationId, expectedUpdatedAt:item.updatedAt, selectionMembers:item.selectionGroupId
+                        ? surface.annotations.map(row => ({id:row.annotationId, version:row.updatedAt})) : undefined});
                 if (currentManualDocument?.documentId !== toolbarDescriptor.documentId ||
-                    articleWorkspaceLifecycleGeneration !== workspaceLifecycle ||
-                    contentNavigationIdentity() !== navigationIdentity) return;
-                manualAnnotationDrafts.delete(draftKey);
+                    articleWorkspaceLifecycleGeneration !== workspaceLifecycle || contentNavigationIdentity() !== navigationIdentity) return;
                 updateCurrentManualRecord(response.record);
-                if (surface.current() || currentManualSelectionUi?.descriptor.existingAnnotation?.annotationId ===
-                    existingAnnotation.annotationId) closeManualSelectionToolbar();
-                restoreManualAnnotations(response.record.annotations); scheduleCurrentArticleArchiveSave();
+                restoreManualAnnotations(currentManualDocument.record.annotations); scheduleCurrentArticleArchiveSave();
+            }
+            surface.annotations = [];
+        }
+        if (draftKey) manualAnnotationDrafts.delete(draftKey);
+    }
+    if (existingAnnotation) {
+        const quote = node('blockquote', 'sci-selection-note-quote'); quote.textContent = toolbarDescriptor.text || existingAnnotation.quote || '';
+            quote.setAttribute('translate', 'no');
+        const meta = node('div', 'sci-selection-note-meta');
+        const categoryLabel = node('span', 'sci-selection-note-category');
+        categoryLabel.textContent = selectedCategory?.name || translateUi('仅备注');
+        const remove = button('删除标注', 'sci-selection-delete');
+        remove.addEventListener('click', async event => {
+            if (!event.isTrusted) return;
+            if (saving || surface.dismissPending || !surface.validSource()) return;
+            saving = true; remove.disabled = true;
+            try {
+                await deleteSelectedAnnotations();
+                if (surface.current() || (currentManualDocument?.documentId === toolbarDescriptor.documentId &&
+                    currentManualSelectionUi?.descriptor.existingAnnotation?.annotationId === existingAnnotation.annotationId)) closeManualSelectionToolbar();
                 showManualStatus('手动标注已删除', 'success');
             } catch (error) { announce('删除失败：' + error.message, true, 'note'); }
-            finally { saving = false; remove.disabled = false; save.disabled = false; }
+            finally { saving = false; remove.disabled = false; }
         });
-        noteFooter.append(remove);
+        meta.append(categoryLabel, remove); panes.note.append(quote, meta);
     }
     const noteSharing = node('div', 'sci-selection-note-sharing-controls');
-    panes.note.append(note, noteHint, noteFooter, noteSharing);
+    const editor = SciLLM.privateTextField(note);
+    editor.classList.add('sci-selection-note-editor');
+    panes.note.append(editor);
+    if (toolbarDescriptor.translationSelection) panes.note.append(node('p', 'sci-selection-hint', '点击弹窗外即可将备注保存到对应原文。'));
+    panes.note.append(noteSharing);
     appendManualNoteSharingControls(noteSharing, surface, note, announce, translateUi);
     const prepareAnnotation = () => {
         if (!toolbarDescriptor.pendingAnnotation) return Promise.resolve();
@@ -377,129 +549,79 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             if (!resolved?.validation?.valid || !resolved.documentId || !resolved.anchor) {
                 throw new Error(resolved?.validation?.message || '标注位置尚未准备好，请稍后重试');
             }
-            Object.assign(toolbarDescriptor, resolved, { readOnly: false, pendingAnnotation: false });
-            if (!toolbarDescriptor.manualAnalysisModeId) toolbarDescriptor.manualAnalysisModeId = currentManualAnalysisModeId;
-            contextSelect.replaceChildren();
-            currentManualAnalysisModes.forEach(mode => contextSelect.appendChild(new Option(mode.name, mode.id)));
-            contextSelect.value = toolbarDescriptor.manualAnalysisModeId;
-            contextSelect.disabled = !currentManualAnalysisModes.length;
+            Object.assign(toolbarDescriptor, resolved, { readOnly:false, pendingAnnotation:false, manualAnalysisModeId:currentManualAnalysisModeId || toolbarDescriptor.manualAnalysisModeId });
+            updateModes();
             renderCategories();
             announce('', false, 'note');
         })().finally(() => { annotationPreparation = null; });
         return annotationPreparation;
     };
-    const persist = async (category, text) => {
-        if (saving) return;
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'note'); return; }
-        saving = true; save.disabled = true; contextSelect.disabled = true;
+    const writeAnnotation = async (category, text) => {
+        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'note'); return false; }
+        saving = true; contextSelect.disabled = true;
         palette.querySelectorAll('button').forEach(item => { item.disabled = true; });
         try {
             if (toolbarDescriptor.pendingAnnotation) announce('正在准备标注位置，备注已保留…', false, 'note');
             await prepareAnnotation();
-            category = category || manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId)[0];
-            if (!category) throw new Error('当前情境没有可用高亮类别，请先选择其他情境');
-            await saveSelectionSurfaceAnnotations(surface, category, text);
-            if (!surface.current()) return;
-            selectedCategory = category; savedNote = text;
+            const clearNote = !category && !text.trim();
+            if (clearNote) await deleteSelectedAnnotations();
+            else await saveSelectionSurfaceAnnotations(surface, category, text);
+            if (!surface.current()) return false;
+            selectedCategory = requestedCategory = category; savedNote = text; hasSavedAnnotation = !clearNote;
             if (draftKey && note.value === text) manualAnnotationDrafts.delete(draftKey);
             const categoryLabel = panes.note.querySelector('.sci-selection-note-category');
-            if (categoryLabel) categoryLabel.textContent = category.name || category.categoryId;
-            palette.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.categoryId === category.categoryId)));
+            if (categoryLabel) categoryLabel.textContent = category?.name || translateUi('仅备注');
+            palette.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.categoryId === category?.categoryId)));
             appendManualNoteSharingControls(noteSharing, surface, note, announce, translateUi);
             announce('已保存', false, 'note');
-        } catch (error) { announce('保存失败：' + error.message + '。草稿仍保留，可重试。', true, 'note'); }
+            return true;
+        } catch (error) { announce('保存失败：' + error.message + '。草稿仍保留，可重试。', true, 'note'); return false; }
         finally {
             saving = false;
             if (surface.current()) {
-                save.disabled = false; contextSelect.disabled = !currentManualAnalysisModes.length;
+                contextSelect.disabled = !currentManualAnalysisModes.length;
                 palette.querySelectorAll('button').forEach(item => { item.disabled = false; });
             }
         }
     };
-    save.addEventListener('click', () => {
-        const category = selectedCategory || manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId)[0];
-        void persist(category, note.value);
-    });
-
-    const actions = currentManualSelectionActions.filter(action => action.enabled !== false);
-    const actionSelect = node('select', 'sci-selection-action-select');
-    actionSelect.setAttribute('aria-label', translateUi('AI 划词动作'));
-    actions.forEach(action => actionSelect.appendChild(new Option(action.name, action.id)));
-    actionSelect.value = (actions.find(action => action.id === 'explain') || actions[0])?.id || '';
-    const promptDetails = node('details', 'sci-selection-prompt-options');
-    const promptSummary = node('summary', '', '当前提示词');
-    const prompt = node('textarea', 'sci-selection-prompt');
-    prompt.setAttribute('aria-label', translateUi('本次临时提示词')); prompt.rows = 4; prompt.maxLength = 3000;
-    const drafts = new Map();
-    const selectPrompt = () => { prompt.value = drafts.get(actionSelect.value) ?? actions.find(action => action.id === actionSelect.value)?.prompt ?? ''; };
-    selectPrompt();
-    prompt.addEventListener('input', () => drafts.set(actionSelect.value, prompt.value));
-    actionSelect.addEventListener('change', selectPrompt);
-    const webLabel = node('label', 'sci-selection-web-label');
-    const web = node('input', 'sci-selection-web'); web.type = 'checkbox';
-    web.checked = currentManualSelectionWebSearchEnabled;
-    web.disabled = !currentManualSelectionWebSearchSupported;
-    webLabel.append(web, document.createTextNode(translateUi('允许联网检索')));
-    promptDetails.append(promptSummary, prompt,
-        node('p', 'sci-selection-hint', '仅用于本次请求。默认提示词请在设置中修改。'), webLabel);
-    const aiResult = node('div', 'sci-selection-ai-result', '点击 AI 解读所选文字。');
-    aiResult.setAttribute('aria-live', 'polite');
-    const runAi = button('AI', 'sci-selection-run-ai', '执行 AI 解读');
-    runAi.disabled = !actions.length;
-    const cancelAi = button('取消', 'sci-selection-cancel-ai'); cancelAi.hidden = true;
-    const aiActions = node('div', 'sci-selection-ai-actions'); aiActions.append(runAi, cancelAi);
-    panes.ai.append(actionSelect, promptDetails, aiResult, aiActions);
-    const resetTasks = () => {
-        translate.disabled = false; translate.removeAttribute('aria-busy');
-        runAi.disabled = !actions.length; runAi.removeAttribute('aria-busy'); cancelAi.hidden = true;
-        actionSelect.disabled = false; prompt.disabled = false; web.disabled = false;
-    };
-    cancelAi.addEventListener('click', () => { surface.cancelTasks(); resetTasks(); aiResult.textContent = translateUi('已取消'); });
-    runAi.addEventListener('click', async () => {
-        if (!surface.validSource()) { announce('页面正文已变化，请重新选择文字', true, 'ai'); return; }
-        if (!currentManualSelectionProfileId) { announce('请先在插件设置中配置划词动作模型。', true, 'ai'); return; }
-        if (!prompt.value.trim()) { announce('请输入本次提示词。', true, 'ai'); return; }
-        surface.cancelTasks(); const ticket = epoch; const id = automaticAnnotationId('selection');
-        operationId = id; runAi.disabled = true; runAi.setAttribute('aria-busy', 'true'); cancelAi.hidden = false;
-        actionSelect.disabled = true; prompt.disabled = true; web.disabled = true;
-        aiResult.textContent = translateUi('正在解读…');
-        try {
-            const response = await sendManualMessage({
-                type: 'LLM_ASK_SELECTION', operationId: id, turnId: id,
-                prompt: prompt.value, selectedText: toolbarDescriptor.text,
-                profileId: currentManualSelectionProfileId, webSearch: { enabled: web.checked },
-                document: { title: document.title, url: navigationIdentity, documentId: toolbarDescriptor.documentId },
-                workspaceLifecycle
-            }, { isCurrent: () => surface.validSource() && ticket === epoch && operationId === id });
-            if (!surface.validSource() || ticket !== epoch) return;
-            if (response.operationId !== id || response.message?.status !== 'completed') throw new Error('选区解读未完成，请重试。');
-            const blocks = response.message.answerBlocks || [];
-            const text = blocks.map(block => String(block.markdown || '')).filter(Boolean).join('\n\n');
-            if (!text) throw new Error('模型未返回可显示的结果。');
-            // Model output is data, never HTML; links are only from the grounded response below.
-            aiResult.textContent = text;
-            const receipt = response.webGrounding || response.message.webGrounding;
-            if (receipt?.receiptId && Array.isArray(receipt.grounding?.sources)) {
-                const links = node('div', 'sci-selection-sources', '联网来源：');
-                const seen = new Set();
-                for (const source of receipt.grounding.sources.slice(0, 16)) {
-                    let url; try { url = new URL(source.url); } catch (_) { continue; }
-                    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || seen.has(url.href)) continue;
-                    seen.add(url.href);
-                    const link = node('a', ''); link.textContent = String(source.title || url.hostname);
-            link.setAttribute('translate', 'no');
-                    link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.referrerPolicy = 'no-referrer';
-                    links.appendChild(link);
-                }
-                if (seen.size) aiResult.appendChild(links);
-            }
-        } catch (error) {
-            if (surface.current() && ticket === epoch) aiResult.textContent = translateUi('解读失败：' + error.message);
-        } finally {
-            void chrome.runtime.sendMessage({ type: 'LLM_CONTROL_OPERATION', operationId: id, command: 'release' }).catch(() => {});
-            if (surface.current() && ticket === epoch) { operationId = ''; resetTasks(); }
+    function persist(category, text) {
+        if (!saveTask) saveTask = writeAnnotation(category, text).finally(() => { saveTask = null; });
+        return saveTask;
+    }
+    async function dismissOutside(pinned) {
+        if (surface.dismissPending || (saving && !saveTask)) return;
+        if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation) {
+            if (!pinned) closeManualSelectionToolbar();
+            return;
         }
-    });
+        surface.dismissPending = true;
+        if (!pinned) { closeCategoryTip(); toolbar.hidden = true; }
+        let saved = false;
+        try {
+            if (saveTask && !await saveTask) return;
+            const text = await SciLLM.readPrivateTextField(note);
+            if (!surface.current()) return;
+            const needsWrite = hasSavedAnnotation
+                ? text !== savedNote || requestedCategory?.categoryId !== selectedCategory?.categoryId
+                : Boolean(text.trim() || colorChosen || surface.annotations.some(item => item.updatedAt));
+            saved = !needsWrite || await persist(requestedCategory, text);
+        } catch (error) { announce(error.message, true, 'note'); }
+        finally {
+            surface.dismissPending = false;
+            if (surface.current()) {
+                const next = surface.nextSelection; surface.nextSelection = null;
+                if (saved) {
+                    if (!pinned || (existingAnnotation && !hasSavedAnnotation)) closeManualSelectionToolbar();
+                    if (next && next.descriptor.sourceCurrent?.() !== false) {
+                        showManualSelectionToolbar(next.descriptor, {event:next.event});
+                    }
+                } else {
+                    toolbar.hidden = false; switchMode('note');
+                    note.focus({preventScroll:true});
+                }
+            }
+        }
+    }
 
     const ruleDetails = node('details', 'sci-selection-rule-options');
     ruleDetails.appendChild(node('summary', '', '加入高亮规则'));
@@ -512,12 +634,10 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         void appendManualFixedPhrase(ruleCategory.value, type, toolbarDescriptor, [ruleCategory, include, exclude], { keepOpen: true, isCurrent: surface.validSource });
     });
     ruleActions.append(include, exclude); ruleDetails.append(ruleCategory, ruleActions); panes.addition.appendChild(ruleDetails);
-    const abbreviation = appendManualAbbreviationEditor(panes.addition, toolbarDescriptor, { keepOpen: true, isCurrent: surface.validSource });
-    abbreviation.hidden = false;
-    const rebindAnnotation = !existingAnnotation && currentManualRebindId && manualAnnotationById(currentManualRebindId);
+    let abbreviation;
     if (rebindAnnotation) {
         const rebind = button('重新绑定此标注', 'sci-selection-rebind');
-        rebind.addEventListener('click', () => { if (surface.validSource()) void reanchorManualAnnotation(rebindAnnotation.annotationId); });
+        rebind.addEventListener('click', event => { if (event.isTrusted && surface.validSource()) void reanchorManualAnnotation(rebindAnnotation.annotationId); });
         panes.addition.appendChild(rebind);
     }
     if (currentManualUnresolved.length) {
@@ -527,44 +647,74 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     }
     const renderCategories = () => {
         const categories = manualCategoriesForAnalysisMode(toolbarDescriptor.manualAnalysisModeId);
+        closeCategoryTip();
+        palette.style.setProperty('--sci-color-count', String(Math.max(1, categories.length)));
         palette.replaceChildren(); ruleCategory.replaceChildren();
         categories.forEach(category => {
             const dot = button('', 'sci-selection-color', category.name);
-            dot.title = category.name; dot.setAttribute('aria-label', category.name);
+            dot.removeAttribute('title'); dot.setAttribute('aria-label', category.name);
             dot.dataset.categoryId = category.categoryId;
             dot.style.setProperty('--sci-category-color', category.color);
             dot.setAttribute('aria-pressed', String(selectedCategory?.categoryId === category.categoryId));
-            dot.addEventListener('click', () => void persist(category, note.value));
+            dot.addEventListener('click', event => {
+                if (!event.isTrusted || saving || surface.dismissPending) return;
+                colorChosen = true;
+                requestedCategory = category;
+                void persist(category, note.value);
+            });
             palette.appendChild(dot); ruleCategory.appendChild(new Option(category.name, category.categoryId));
         });
         include.disabled = exclude.disabled = !categories.length;
         context.title = currentManualAnalysisModes.find(mode => mode.id === contextSelect.value)?.name || '阅读情境';
     };
+    const prepareEditor = () => { if (toolbarDescriptor.pendingAnnotation)
+        void prepareAnnotation().catch(error => announce(error.message + '；备注草稿仍保留。',true,'note'));
+    };
     contextSelect.addEventListener('change', () => {
-        toolbarDescriptor.manualAnalysisModeId = contextSelect.value;
-        if (!surface.annotations.length) selectedCategory = null;
+        const choice={id:contextSelect.value};
+        pendingManualModeChoice=choice;
+        currentManualAnalysisModeId=toolbarDescriptor.manualAnalysisModeId=choice.id;
+        currentManualActiveCategories=manualCategoriesForAnalysisMode(choice.id);
+        void sendManualMessage({type:'LLM_UPDATE_PREFERENCES',preferences:{readingViewId:choice.id}}).then(state=>{
+            if (pendingManualModeChoice!==choice) return;
+            pendingManualModeChoice=null;applyManualAnalysisSettings(state);
+            currentManualSelectionUi?.syncReadingMode?.();
+        }).catch(error=>{
+            if (pendingManualModeChoice!==choice) return;
+            pendingManualModeChoice=null;void refreshManualAnalysisSettings();
+            announce('阅读情境未保存：'+error.message,true);
+        });
+        if (!surface.annotations.length) { selectedCategory = requestedCategory = null; colorChosen = false; }
         renderCategories(); positionManualFloating(toolbar, toolbarDescriptor.rect);
     });
     function switchMode(mode) {
+        if (tabs[mode]?.disabled) return;
         if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation && mode !== 'translation') return;
-        if (toolbar.dataset.mode !== mode) {
+        if (toolbar.dataset.mode && toolbar.dataset.mode !== mode) {
+            stopHover();
             if (translationController) {
                 translationResult.textContent = translateUi('已取消，可重新翻译。');
                 translate.hidden = false; translate.textContent = translateUi('重新翻译');
             }
-            if (operationId) aiResult.textContent = translateUi('已取消');
-            surface.cancelTasks(); resetTasks();
+            surface.cancelTasks();
+            translate.disabled = false; translate.removeAttribute('aria-busy');
         }
         toolbar.dataset.mode = mode;
+        if (mode==='addition' && !abbreviation) {
+            abbreviation=appendManualAbbreviationEditor(panes.addition,toolbarDescriptor,{keepOpen:true,isCurrent:surface.validSource});
+            abbreviation.hidden=false;
+        }
+        if (panes[mode].parentNode!==content) content.append(panes[mode]);
         renderModeStatus();
         for (const key of Object.keys(panes)) {
             panes[key].hidden = key !== mode; tabs[key].setAttribute('aria-selected', String(key === mode));
             tabs[key].tabIndex = key === mode ? 0 : -1;
         }
         positionManualFloating(toolbar, toolbarDescriptor.rect);
+        if (toolbar.isConnected && mode!=='translation') prepareEditor();
     }
     rail.addEventListener('keydown', event => {
-        const keys = Object.keys(tabs), index = keys.indexOf(event.target.dataset.selectionMode);
+        const keys = Object.keys(tabs).filter(key => !tabs[key].disabled), index = keys.indexOf(event.target.dataset.selectionMode);
         if (index < 0 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 :
@@ -573,31 +723,64 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     });
     toolbar.addEventListener('keydown', event => { if (globalThis.BrevessInputTools?.isEditingEvent(event)) return; if (event.key === 'Escape') { event.preventDefault(); closeManualSelectionToolbar(); } });
     toolbar.addEventListener('toggle', () => positionManualFloating(toolbar, toolbarDescriptor.rect), true);
+    controls = bindSelectionReaderControls(toolbar,dragHandle,resize, pinned => {
+        if (!pinned) {
+            stopHover(); tabs.translation.disabled=!opening.translationAllowed;
+            if (!opening.translationAllowed) switchMode('note');
+            return;
+        }
+        tabs.translation.disabled=false;closeCategoryTip();
+        if (!opening.translationAllowed) {translationResult.textContent=toolbarDescriptor.text; translateHint.hidden=true;}
+        if (toolbar.dataset.mode !== 'translation') { switchMode('translation'); void runTranslation(); }
+    }, source => {
+        if (!surface.current()) return;
+        clearSelectionMark(); surface.cancelTasks({stopSpeech:false}); hoverSource=source;
+        void runTranslation();
+    }, translateUi);
+    renderCategories();
+    switchMode(opening.mode);
+    if (opening.mode === 'translation' && selectionEvent?.isTrusted && !toolbarDescriptor.translationSelection) {
+        globalThis.__brevessBilingualTranslation?.prepareSelection?.(selectionEvent);
+    }
     document.documentElement.appendChild(toolbar);
-    globalThis.SciLLM?.decorateActionIcons?.(toolbar);
-    const selectionInterfaceLanguage=SciLLM.getInterfaceLanguage?.()||llmPresentationState.language||'zh-CN';
-    const selectionDefaultMode=/^en(?:-|$)/i.test(selectionInterfaceLanguage)||!/[\p{Script=Latin}]/u.test(String(toolbarDescriptor.text||'').normalize('NFKC'))?'note':'translation';
-    renderCategories(); switchMode(rebindAnnotation ? 'addition' : descriptor.openNote ? 'note' : toolbarDescriptor.readOnly&&!toolbarDescriptor.pendingAnnotation ? 'translation' : selectionDefaultMode);
-    if (descriptor.llmMark) appendAiFeedbackEditor(panes.ai, descriptor.llmMark);
-    (toolbar.dataset.mode==='note' ? note : descriptor.focusModeSelect ? contextToggle : tabs[toolbar.dataset.mode]).focus({ preventScroll: true });
+    positionManualFloating(toolbar,toolbarDescriptor.rect);
+    if (previousPin) {
+        Object.assign(toolbar.style,{left:previousPin.left,top:previousPin.top,width:previousPin.width,height:previousPin.height});
+        if (previousPin.height) toolbar.dataset.resized='true';
+        if (previousPin.font) toolbar.style.setProperty('--sci-selection-font',previousPin.font);
+        controls.setPin(true);
+    }
+    if (descriptor.llmMark) appendAiFeedbackEditor(panes.note, descriptor.llmMark);
+    (previousPin ? dragHandle : toolbar.dataset.mode==='note' ? note : descriptor.focusModeSelect ? contextToggle : tabs[toolbar.dataset.mode]).focus({ preventScroll: true });
     cancelAfterPaint = scheduleManualAfterPaint(() => {
         if (!surface.current()) return;
-        const cleaned = toolbarDescriptor.prepareText?.();
-        if (typeof cleaned === 'string') toolbarDescriptor.translationText = cleaned;
-        if (toolbarDescriptor.pendingAnnotation) {
-            void prepareAnnotation().catch(error => announce(error.message + '；备注草稿仍保留。', true, 'note'));
-        }
         if (toolbar.dataset.mode === 'translation' && !toolbarDescriptor.translationSelection) void runTranslation();
-        if (selectionEvent?.isTrusted === true && !existingAnnotation && speechController) {
-            void speechController.speak({ text: speechText(), event: selectionEvent, automatic: true });
+        else if (toolbarDescriptor.prepareText) toolbarDescriptor.translationText = toolbarDescriptor.prepareText();
+        if (toolbar.dataset.mode!=='translation') prepareEditor();
+        else if (toolbarDescriptor.pendingAnnotation && !currentManualCategories.length) {
+            // A translation needs only the selected passage. Fetch the palette
+            // independently; preparing an editable document may index a whole paper.
+            void sendManualMessage({type:'LLM_GET_SETTINGS'}).then(settings=>{
+                if (!surface.current()) return;
+                applyManualAnalysisSettings(settings); updateModes(); renderCategories();
+            }).catch(()=>{});
+        }
+        if (manualSelectionAutoRead !== false && selectionEvent?.isTrusted === true && !existingAnnotation && speechController) {
+            const preference = manualSelectionAutoRead ?? sendManualMessage({type:'TTS_GET_PUBLIC_SETTINGS'})
+                .then(settings => manualSelectionAutoRead ??= settings?.autoPlay === true, () => false);
+            void Promise.resolve(preference).then(enabled => {
+                if (enabled && manualSelectionAutoRead !== false && !speechButtonUsed && surface.validSource()) {
+                    void speechController.speak({ text: speechText(), event: selectionEvent, automatic: true });
+                }
+            });
         }
     });
 }
 /* production:showManualSelectionToolbar:end */
 
 /* production:closeManualSelectionToolbar:start */
-function closeManualSelectionToolbar() {
-    currentManualSelectionUi?.dispose();
+function closeManualSelectionToolbar(options) {
+    currentManualSelectionUi?.dispose(options);
     currentManualSelectionUi = null;
     document.getElementById('sci-manual-toolbar')?.remove();
     currentManualSelection = null;
@@ -606,21 +789,26 @@ function closeManualSelectionToolbar() {
 /* production:closeManualSelectionToolbar:end */
 
 /* production:clampManualFloating:start */
-function clampManualFloating(element, left, top) {
-    const width = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
-    element.style.maxWidth = `${Math.max(0, width - 16)}px`;
-    element.style.left = `${Math.max(8, Math.min(left, width - element.offsetWidth - 8))}px`;
-    element.style.top = `${Math.max(8, Math.min(top, window.innerHeight - element.offsetHeight - 8))}px`;
+function clampManualFloating(element, left, top, preferred) {
+    if (element.ownerDocument !== document || !element.isConnected) return;
+    const area=manualVisibleViewport();
+    const edgeSize=preferred || manualEdgeSizes.get(element);
+    if (edgeSize) { fitDraggedSelection(element,left,top,edgeSize,area); return; }
+    const maxWidth=Math.max(0,area.right-area.left)+'px';
+    if (element.style.maxWidth!==maxWidth) element.style.maxWidth=maxWidth;
+    const {width,height}=element.getBoundingClientRect();
+    element.style.left=Math.max(area.left,Math.min(left,area.right-width))+'px';
+    element.style.top=Math.max(area.top,Math.min(top,area.bottom-height))+'px';
 }
 /* production:clampManualFloating:end */
 
 /* production:bindManualFloatingDrag:start */
-function bindManualFloatingDrag(element, handle) {
+function bindManualFloatingDrag(element, handle, togglePin) {
     let drag = null;
     const stop = () => {
         const pointerId = drag?.pointerId;
         drag = null;
-        handle.style.cursor = 'grab';
+        handle.style.cursor = '';
         if (pointerId !== undefined && handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
     };
     const down = event => {
@@ -628,13 +816,20 @@ function bindManualFloatingDrag(element, handle) {
         event.preventDefault(); event.stopPropagation();
         const rect = element.getBoundingClientRect();
         drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
-        handle.setPointerCapture?.(event.pointerId); handle.style.cursor = 'grabbing';
+        if (element.id==='sci-manual-toolbar' && element.ownerDocument===document) {
+            drag.preferred=manualEdgeSizes.get(element) || {width:rect.width,height:rect.height,
+                cssWidth:element.style.width,cssHeight:element.style.height};
+        }
+        handle.setPointerCapture?.(event.pointerId);
+        if (element.ownerDocument === document) handle.style.cursor = 'grabbing';
     };
     const move = event => {
         if (!drag || drag.pointerId !== event.pointerId) return;
         event.preventDefault(); event.stopPropagation();
+        if (!drag.moved && Math.hypot(event.clientX-drag.x, event.clientY-drag.y) < 4) return;
+        drag.moved = true;
         element.dataset.manualPositioned = 'true';
-        clampManualFloating(element, drag.left + event.clientX - drag.x, drag.top + event.clientY - drag.y);
+        clampManualFloating(element, drag.left + event.clientX - drag.x, drag.top + event.clientY - drag.y, drag.preferred);
     };
     const key = event => {
         const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -644,8 +839,13 @@ function bindManualFloatingDrag(element, handle) {
         element.dataset.manualPositioned = 'true';
         clampManualFloating(element, rect.left + x * (event.shiftKey ? 32 : 8), rect.top + y * (event.shiftKey ? 32 : 8));
     };
-    const swallow = event => { event.preventDefault(); event.stopPropagation(); };
-    const bindings = [['pointerdown', down], ['pointermove', move], ['pointerup', stop],
+    const up = event => {
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        const clicked = !drag.moved; stop();
+        if (clicked) togglePin?.();
+    };
+    const swallow = event => { event.preventDefault(); event.stopPropagation(); if (event.detail === 0) togglePin?.(); };
+    const bindings = [['pointerdown', down], ['pointermove', move], ['pointerup', up],
         ['pointercancel', stop], ['lostpointercapture', stop], ['keydown', key], ['click', swallow]];
     for (const [type, callback] of bindings) handle.addEventListener(type, callback);
     window.addEventListener('blur', stop);
@@ -656,28 +856,17 @@ function bindManualFloatingDrag(element, handle) {
 
 /* production:positionManualFloating:start */
 function positionManualFloating(element, rect) {
+    if (element.ownerDocument !== document || !element.isConnected) return;
+    const area=manualVisibleViewport(), current=element.getBoundingClientRect();
     if (element.dataset.manualPositioned === 'true') {
-        const current = element.getBoundingClientRect();
-        clampManualFloating(element, current.left, current.top);
+        clampManualFloating(element,current.left,current.top);
         return;
     }
-    const viewportWidth = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
-    element.style.maxWidth = `${Math.max(0, viewportWidth - 16)}px`;
-    const width = Math.min(element.offsetWidth, Math.max(0, viewportWidth - 16));
-    const height = Math.min(element.offsetHeight, Math.max(0, window.innerHeight - 16));
-    const left = Math.max(8, Math.min(
-        (rect.left + rect.right - width) / 2,
-        viewportWidth - width - 8
-    ));
-    const preferredTop = rect.bottom + 8;
-    const candidateTop = preferredTop + height <= window.innerHeight - 8
-        ? preferredTop : Math.max(8, rect.top - height - 8);
-    const top = Math.max(8, Math.min(
-        candidateTop,
-        Math.max(8, window.innerHeight - height - 8)
-    ));
-    element.style.left = `${left}px`;
-    element.style.top = `${top}px`;
+    const left=Math.max(area.left,Math.min((rect.left+rect.right-current.width)/2,area.right-current.width));
+    const below=rect.bottom+8;
+    const top=below+current.height<=area.bottom ? below : rect.top-current.height-8;
+    element.style.left=left+'px';
+    element.style.top=Math.max(area.top,Math.min(top,area.bottom-current.height))+'px';
 }
 /* production:positionManualFloating:end */
 
@@ -720,6 +909,11 @@ function manualAnnotationSourceIdentity(annotation) {
 /* production:selectionSurfaceExistingAnnotationCurrent:start */
 function selectionSurfaceExistingAnnotationCurrent(descriptor) {
     const original = descriptor.existingAnnotation;
+    if (descriptor.paperRow) {
+        const live = crossFormatLocalView.rows.find(row => row.key === descriptor.paperRow.key);
+        return live?.association?.state === 'active' && live.location?.status === 'located' &&
+            manualAnnotationSourceIdentity(live.source) === manualAnnotationSourceIdentity(original);
+    }
     const current = original && manualAnnotationById(original.annotationId);
     if (!current || manualAnnotationSourceIdentity(current) !== manualAnnotationSourceIdentity(original)) return false;
     if (!original.pdfAnchor) return true;
@@ -758,10 +952,7 @@ function manualCategoriesForAnalysisMode(modeId = currentManualAnalysisModeId) {
 
 /* production:pastelManualColor:start */
 function pastelManualColor(color) {
-    const value = /^#[0-9a-f]{6}$/i.test(String(color || '')) ? color.slice(1) : 'F2D978';
-    const channels = [0, 2, 4].map(index => parseInt(value.slice(index, index + 2), 16));
-    const mixed = channels.map(channel => Math.round(channel * 0.42 + 255 * 0.58));
-    return `rgb(${mixed.join(', ')})`;
+    return SciLLM.manualHighlightColor(color);
 }
 /* production:pastelManualColor:end */
 
@@ -781,7 +972,7 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
     const heading = document.createElement('strong');
     heading.textContent = '加入本文缩略词表';
     const hint = document.createElement('p');
-    hint.textContent = '会随本文工作区保存；稍后可在全文缩写表中导入全局记忆。';
+    hint.textContent = '缩写可留空。无缩写词条会加入本机翻译词库。';
     panel.append(heading, hint);
 
     const draft = SciLLM.inferSelectedAbbreviationDraft(descriptor?.text || '');
@@ -793,7 +984,6 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
     abbreviationInput.type = 'text';
     abbreviationInput.maxLength = 30;
     abbreviationInput.value = draft.abbreviation;
-    abbreviationInput.placeholder = '例如 TNF';
     abbreviationInput.setAttribute('aria-label', '手动缩写');
     abbreviationLabel.appendChild(abbreviationInput);
     const fullNameLabel = document.createElement('label');
@@ -805,7 +995,12 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
     fullNameInput.placeholder = '例如 tumor necrosis factor';
     fullNameInput.setAttribute('aria-label', '手动缩写全称');
     fullNameLabel.appendChild(fullNameInput);
-    fields.append(abbreviationLabel, fullNameLabel);
+    const meaningLabel = document.createElement('label'), definitionLabel = document.createElement('label');
+    meaningLabel.textContent = '中文全称'; definitionLabel.textContent = '含义';
+    const meaningInput = document.createElement('input'), definitionInput = document.createElement('input');
+    meaningInput.maxLength = 240; definitionInput.maxLength = 1000;
+    meaningLabel.append(meaningInput); definitionLabel.append(definitionInput);
+    fields.append(abbreviationLabel, fullNameLabel, meaningLabel, definitionLabel);
     panel.appendChild(fields);
 
     const status = document.createElement('span');
@@ -815,7 +1010,7 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
     save.addEventListener('click', async () => {
         if (options.isCurrent && !options.isCurrent()) return;
         const entry = SciLLM.normalizeUserAbbreviationEntry({
-            abbreviation: abbreviationInput.value,
+            abbreviation: abbreviationInput.value, meaningZh: meaningInput.value, definitionZh: definitionInput.value,
             fullName: fullNameInput.value,
             paragraphId: descriptor?.blockId,
             sourceKey: descriptor?.blockId,
@@ -836,7 +1031,7 @@ function appendManualAbbreviationEditor(toolbar, descriptor, options = {}) {
             await addCurrentArticleAbbreviation(entry);
             if (options.isCurrent && !options.isCurrent()) return;
             showManualStatus(
-                `已加入本文缩略词表：${entry.abbreviation} — ${entry.fullName}`,
+                `已加入本文缩略词表：${[entry.abbreviation,entry.fullName].filter(Boolean).join(' — ')}`,
                 'success'
             );
             if (!options.keepOpen) releaseSelectionAfterManualAction();
@@ -921,15 +1116,16 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
         const regexes = [];
         
         Object.entries(categories).forEach(([key, category]) => {
+            const flags = category.caseSensitive ? 'g' : 'gi';
             const excludeRegexes = (Array.isArray(category.excludePatterns)
                 ? category.excludePatterns : [])
                 .map(pattern => {
-                    try { return new RegExp(pattern, 'gi'); } catch (_) { return null; }
+                    try { return new RegExp(pattern, flags); } catch (_) { return null; }
                 })
                 .filter(Boolean);
             if (category.isRegex) {
                 // 正则表达式模式
-                const regex = new RegExp(category.patterns[0], 'gi');
+                const regex = new RegExp(category.patterns[0], flags);
                 regexes.push({
                     regex: regex,
                     category: key,
@@ -937,6 +1133,7 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
                     name: category.name,
                     originalPattern: category.patterns[0],
                     isRegex: true,
+                    isBuiltIn: category.isBuiltIn === true,
                     excludeRegexes
                 });
             } else {
@@ -971,7 +1168,7 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
         const matches = [];
         
         regexes.forEach(({
-            regex, category, color, name, originalPattern, excludeRegexes = []
+            regex, category, color, name, originalPattern, isBuiltIn, excludeRegexes = []
         }) => {
             const excludedRanges = [];
             excludeRegexes.forEach(excludeRegex => {
@@ -1008,9 +1205,11 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
                     highlightStart = bounds.start;
                     highlightEnd = bounds.end;
                 }
-                if (excludedRanges.some(range =>
-                    range.start < highlightEnd && range.end > highlightStart
-                )) {
+                // 内置规则只排除命中的词组，不能让否定分句抹掉同句中的独立证据。
+                // 自定义类别保留原有的整句排除范围。
+                const checkStart = isBuiltIn ? startIndex : highlightStart;
+                const checkEnd = isBuiltIn ? endIndex : highlightEnd;
+                if (excludedRanges.some(range => range.start < checkEnd && range.end > checkStart)) {
                     continue;
                 }
                 
@@ -1098,6 +1297,7 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
             : match.name;
         span.setAttribute('title', tooltipText);
         span.addEventListener('mouseenter', event => {
+            if (span.closest('.sci-manual-highlight,.sci-paper-highlight')) return;
             event.target.style.transform = 'scale(1.02)';
             event.target.style.boxShadow = '0 2px 8px rgba(0,0,0,0.2)';
             event.target.style.zIndex = '1000';
@@ -1107,7 +1307,7 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
             event.target.style.transform = 'scale(1)';
             event.target.style.boxShadow = 'none';
             event.target.style.zIndex = 'auto';
-            this.hideTooltip();
+            this.hideTooltip(span);
         });
         const openEditor = async event => {
             event.preventDefault();
@@ -1130,66 +1330,39 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
 /* production:createHighlightSpan:end */
 
 /* production:showTooltip:start */
-    showTooltip(element, match) {
-        // 移除已存在的tooltip
+    showTooltip(element, match = {}, point) {
         this.hideTooltip();
-        
         const tooltip = document.createElement('div');
         tooltip.id = 'sci-highlight-tooltip';
-        tooltip.style.cssText = `
-            position: absolute;
-            background: rgba(0, 0, 0, 0.9);
-            color: white;
-            padding: 8px 12px;
-            border-radius: 6px;
-            font-size: 12px;
-            line-height: 1.4;
-            z-index: 10000;
-            pointer-events: none;
-            max-width: 300px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-        `;
-        
-        // 设置内容
-        const content = `
-            <div style="font-weight: 600; margin-bottom: 4px; color: ${match.color};">
-                📋 ${match.name}
-            </div>
-            <div style="font-size: 11px; opacity: 0.9;">
-                匹配词：<strong>${match.matchedKeyword}</strong>
-            </div>
-        `;
-        tooltip.replaceChildren(...this.createTooltipContent(element, match));
-        
+        tooltip.dataset.sciPluginUi = 'true';
+        tooltip.setAttribute('role', 'tooltip');
+        tooltip.setAttribute('translate', 'no');
+        tooltip.style.cssText = 'all:initial;position:fixed;display:block;z-index:2147483647;pointer-events:none;' +
+            'width:max-content;max-width:min(380px,calc(100vw - 20px));left:0;top:0;';
+        // Render the note as text, isolated from the article, its styles and its translator.
+        const root = tooltip.attachShadow({mode:'closed'});
+        const card = document.createElement('div');
+        card.style.cssText = 'box-sizing:border-box;max-width:inherit;overflow-wrap:anywhere;' +
+            'color:#fff;background:#20242b;padding:9px 13px;border-radius:8px;text-align:left;' +
+            'font:13px/1.55 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.22);' +
+            'overflow:auto;overscroll-behavior:contain;color-scheme:dark;';
+        card.append(...this.createTooltipContent(element, match));
+        root.appendChild(card);
         document.body.appendChild(tooltip);
-        
-        // 计算位置
-        const rect = element.getBoundingClientRect();
-        const tooltipRect = tooltip.getBoundingClientRect();
-        
-        let top = rect.bottom + window.scrollY + 5;
-        let left = rect.left + window.scrollX + (rect.width / 2) - (tooltipRect.width / 2);
-        
-        // 确保不超出视口
-        if (left < 0) left = 10;
-        if (left + tooltipRect.width > window.innerWidth) {
-            left = window.innerWidth - tooltipRect.width - 10;
+        const line = (Number.isFinite(point?.clientY) && [...element.getClientRects()].find(box =>
+            point.clientY >= box.top && point.clientY <= box.bottom)) || element.getBoundingClientRect();
+        const below = window.innerHeight - line.bottom - 16, above = line.top - 16;
+        const down = tooltip.offsetHeight <= below || below >= above;
+        card.style.maxHeight = Math.max(40, Math.min(window.innerHeight * .52, down ? below : above)) + 'px';
+        const x = Number.isFinite(point?.clientX) ? point.clientX : (line.left + line.right) / 2;
+        tooltip.style.left = Math.max(10, Math.min(x - tooltip.offsetWidth / 2, window.innerWidth - tooltip.offsetWidth - 10)) + 'px';
+        tooltip.style.top = Math.max(6, down ? line.bottom + 6 : line.top - tooltip.offsetHeight - 6) + 'px';
+        this.tooltip = { host: tooltip, owner: element, scrollable: card.scrollHeight > card.clientHeight };
+        if (this.tooltip.scrollable) {
+            tooltip.style.pointerEvents = 'auto';
+            tooltip.addEventListener('mouseenter', () => clearTimeout(this.tooltipTimer));
+            tooltip.addEventListener('mouseleave', () => this.leaveTooltip(element));
         }
-        
-        // 如果tooltip会超出底部，显示在上方
-        if (top + tooltipRect.height > window.innerHeight + window.scrollY) {
-            top = rect.top + window.scrollY - tooltipRect.height - 5;
-        }
-        
-        tooltip.style.top = top + 'px';
-        tooltip.style.left = left + 'px';
-        
-        // 添加淡入动画
-        tooltip.style.opacity = '0';
-        setTimeout(() => {
-            tooltip.style.transition = 'opacity 0.2s';
-            tooltip.style.opacity = '1';
-        }, 10);
     }
 /* production:showTooltip:end */
 
@@ -1197,15 +1370,15 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
     createTooltipContent(element, match = {}) {
         const manualMark = element?.matches?.('.sci-manual-highlight')
             ? element : element?.closest?.('.sci-manual-highlight');
-        const annotation = manualMark
-            ? manualAnnotationById(manualMark.dataset.annotationId) : null;
-        const categoryName = annotation?.categorySnapshot?.name ||
-            match.name || element?.dataset?.categoryName || '未分类';
+        const annotation = match.annotation || (manualMark
+            ? manualAnnotationById(manualMark.dataset.annotationId) : null);
+        const categoryName = annotation?.categoryId === null ? readerInterfaceText('备注') :
+            annotation?.categorySnapshot?.name || match.name || element?.dataset?.categoryName || '未分类';
         const categoryColor = annotation?.categorySnapshot?.color ||
             match.color || element?.dataset?.categoryColor || '#F2D978';
         const heading = document.createElement('div');
-        heading.style.cssText =
-            `font-weight:600;margin-bottom:4px;color:${categoryColor};`;
+        heading.style.cssText = 'font-weight:600;margin-bottom:4px;';
+        heading.style.color = categoryColor;
         heading.textContent = categoryName;
         const tooltipCategoryId = annotation?.categoryId || match.category || element?.dataset?.categoryId;
         const builtinTooltipName = SciLLM.getBuiltinCatalog?.('zh-CN')?.categories?.[tooltipCategoryId]?.name;
@@ -1226,9 +1399,8 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
         }
         if (String(annotation?.note || '').trim()) {
             const note = document.createElement('div');
-            note.style.cssText =
-                'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.24);font-size:11px;';
-            note.textContent = `备注：${annotation.note}`;
+            note.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;';
+            note.textContent = annotation.note;
             children.push(note);
         }
         return children;
@@ -1236,11 +1408,11 @@ function appendManualNoteSharingControls(host, surface, note, announce, translat
 /* production:createTooltipContent:end */
 
 /* production:hideTooltip:start */
-    hideTooltip() {
-        const tooltip = document.getElementById('sci-highlight-tooltip');
-        if (tooltip) {
-            tooltip.remove();
-        }
+    hideTooltip(owner) {
+        if (!this.tooltip || (owner && this.tooltip.owner !== owner)) return;
+        clearTimeout(this.tooltipTimer);
+        this.tooltip.host.remove();
+        this.tooltip = null;
     }
 /* production:hideTooltip:end */ }
  return {open:showManualSelectionToolbar,close:closeManualSelectionToolbar,pastel:pastelManualColor,

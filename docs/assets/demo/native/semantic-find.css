@@ -1,4 +1,17 @@
-.sci-semantic-find {
+/* Reset publisher typography and page chrome within this search panel only. */
+.sci-semantic-find[data-brevess-interface] {
+  all: revert;
+  text-align: start;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.sci-semantic-find :where(header, strong, div, label, span, input, button) {
+  all: revert;
+  color: inherit;
+  font: inherit;
+  accent-color: inherit;
+}
+.sci-semantic-find[data-brevess-interface] {
   position: fixed;
   top: 14px;
   right: 14px;
@@ -9,15 +22,15 @@
   max-height: calc(100vh - 28px);
   flex-direction: column;
   gap: 10px;
-  padding: 12px;
+  padding: 16px;
   overflow: auto;
-  border: 1px solid var(--bv-line, #d5d5d5);
-  border-radius: 0;
+  border: 1px solid var(--bv-line, #e4e4e6);
+  border-radius: 12px;
   color: var(--bv-text, #202020);
   background: var(--bv-surface, #fff);
-  accent-color: var(--bv-focus, #202020);
-  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-  box-shadow: none;
+  accent-color: var(--bv-text, #202020);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 10px 36px rgb(0 0 0 / 16%);
 }
 
 .sci-semantic-find[hidden] { display: none !important; }
@@ -37,8 +50,8 @@
   gap: 8px;
 }
 
-.sci-semantic-find__header { justify-content: space-between; }
-.sci-semantic-find__header strong { font-size: 14px; }
+.sci-semantic-find__header { justify-content: space-between; flex-wrap: wrap; }
+.sci-semantic-find__header strong { font-size: 17px; font-weight: 600; }
 .sci-semantic-find__search input { min-width: 0; flex: 1; }
 .sci-semantic-find__navigation { flex-wrap: wrap; }
 .sci-semantic-find__navigation [data-semantic-find-role="position"] { margin-left: auto; }
@@ -47,12 +60,12 @@
 .sci-semantic-find input {
   width: auto;
   max-width: none;
-  height: 32px;
-  min-height: 32px;
+  height: 30px;
+  min-height: 30px;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--bv-line, #d5d5d5);
-  border-radius: 0;
+  border: 1px solid var(--bv-line, #e4e4e6);
+  border-radius: 7px;
   color: inherit;
   background: var(--bv-surface, #fff);
   font: inherit;
@@ -62,13 +75,37 @@
   appearance: auto;
 }
 
-.sci-semantic-find button { padding: 5px 9px; cursor: pointer; }
+.sci-semantic-find button { padding: 0 9px; font-size: 13px; cursor: pointer; }
 .sci-semantic-find button:is(:hover, :focus, :active) { color: var(--bv-text, #202020); background: var(--bv-hover, #f4f4f4); box-shadow: none; }
 .sci-semantic-find button:focus:not(:focus-visible) { outline: none; }
 .sci-semantic-find button:disabled { cursor: default; opacity: .48; }
+.sci-semantic-find__search :is(button, input) { height: 36px; }
 .sci-semantic-find input[type="search"] { padding: 5px 9px; }
+.sci-semantic-find button[data-semantic-find-role="submit"]:enabled {
+  padding-inline: 16px;
+  border-color: transparent;
+  background: var(--bv-selected, #242424);
+  color: var(--bv-on-selected, white);
+}
+.sci-semantic-find button[data-semantic-find-role="submit"]:enabled:hover { background: var(--bv-selected-hover, #202020); }
+.sci-semantic-find > label:not(.sci-semantic-find__threshold) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--bv-line, #e4e4e6);
+  font-size: 13px;
+  cursor: pointer;
+}
+.sci-semantic-find input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  cursor: pointer;
+}
 .sci-semantic-find button:focus-visible,
-.sci-semantic-find input:focus-visible { outline: 2px solid var(--bv-focus, #202020); outline-offset: 1px; }
+.sci-semantic-find input:focus-visible { outline: 2px solid var(--bv-text, #202020); outline-offset: 1px; }
 
 .sci-semantic-find__threshold { display: grid; grid-template-columns: auto minmax(56px, 1fr) 58px; margin: 0; padding: 0; max-width: none; color: var(--bv-muted, #646464); }
 .sci-semantic-find__threshold input[type="range"] { width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; appearance: auto; overflow: visible; }
@@ -83,7 +120,7 @@
   height: 10px;
   flex: none;
   border: 1px solid rgba(181, 118, 0, .3);
-  border-radius: 0;
+  border-radius: 7px;
   background: linear-gradient(90deg, rgba(255, 187, 35, .18), rgba(255, 187, 35, .88));
 }
 
@@ -100,7 +137,7 @@
 .sci-semantic-find [data-semantic-find-role="status"][data-state="working"] { color: var(--bv-muted, #646464); }
 
 @media (max-width: 460px) {
-  .sci-semantic-find {
+  .sci-semantic-find[data-brevess-interface] {
     top: 8px;
     right: 8px;
     width: calc(100vw - 16px);

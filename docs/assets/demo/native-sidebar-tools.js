@@ -33,7 +33,6 @@ window.BVSetupSidebarTools=({d,demo,send})=>{
  byId('showArticleAbbreviations').addEventListener('click',()=>{void showArticleAbbreviationTable();send('toast',{message:entries.length+' 项缩略词示例；可编辑或补齐空白释义。'});});
  byId('translateArticleAbbreviations').addEventListener('click',()=>void enrichArticleAbbreviations());
  byId('importArticleAbbreviationsToGlobal').addEventListener('click',()=>void importCurrentArticleAbbreviationsToGlobal());
- byId('exportGlobalAbbreviationMemory').addEventListener('click',()=>void exportGlobalAbbreviationMemoryFile());
  byId('translateNavigationTitles').disabled=false;
  byId('translateNavigationTitles').title='翻译大纲标题';
  byId('translateNavigationTitles').addEventListener('click',()=>{

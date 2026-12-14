@@ -19,11 +19,12 @@
   <link rel="icon" href="assets/site/favicon.png">
   <link rel="stylesheet" href="assets/site/homepage.css?v=20261211-v4">
   <link rel="stylesheet" href="assets/site/installed-gallery.css?v=20261214-rc88">
-  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261211-v10">
+  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261214-wb91">
+  <link rel="stylesheet" href="assets/site/workbench-story.css?v=20261214-wb91">
   <script defer src="assets/site/installed-gallery.js?v=20261214-rc88"></script>
   <script defer src="assets/site/site.js?v=20261211-v3"></script>
-  <script defer src="assets/site/scroll-story.js?v=20261211-v10"></script>
-  <script defer src="assets/site/demo-loader.js?v=20261214-rc88"></script>
+  <script defer src="assets/site/scroll-story.js?v=20261214-wb91"></script>
+  <script defer src="assets/site/demo-loader.js?v=20261214-rc91"></script>
 </head>
 <body>
 <svg class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -248,6 +249,150 @@
           </div>
         </div>
         <div class="story-scene story-workflow"><h2 data-en="From paper discovery to research planning.">从论文发现，到研究规划。</h2><ol class="story-flow"><li data-en="Discover">论文发现</li><li data-en="Read">论文精读</li><li data-en="Connect">体系构建</li><li data-en="Hypothesize">假说梳理</li><li data-en="Plan figures">组图规划</li></ol><p data-en="The same materials. Reusable. Traceable.">同一份材料 · 可复用 · 可回溯</p></div>
+        <div class="story-scene story-position story-workbench" data-board="0">
+          <div class="story-stage-header" aria-live="polite">
+            <span class="stage-step-copy is-active" data-en="01 Radar · Track a search and spot new papers">01 文献雷达 · 保存检索式，追踪新发表的论文</span>
+            <span class="stage-step-copy" data-en="02 Library · Filter by tag and trace a figure back to its paper">02 文献总库 · 按标签筛选，找回论文里的图和笔记</span>
+            <span class="stage-step-copy" data-en="03 Hypotheses · Attach a panel to the link it supports">03 假说梳理 · 把图表挂到联系线上，标明它支持哪一步</span>
+            <span class="stage-step-copy" data-en="04 Figure planning · Arrange panels and mark what still needs testing">04 组图规划 · 排列 Panel，标出还缺哪组验证</span>
+          </div>
+          <div class="story-browser wk-window" aria-hidden="true">
+            <div class="story-browser-dots"><i></i><i></i><i></i></div>
+            <span class="story-address" data-en="Research workbench · Example">课题工作台 · 示例</span>
+            <div class="story-extension"><img src="assets/site/logo.svg" alt="" width="20" height="24"></div>
+            <svg width="0" height="0" class="wk-art" xmlns="http://www.w3.org/2000/svg">
+              <symbol id="wk-bars" viewBox="0 0 180 96">
+                <path d="M13 10v73h158" fill="none" stroke="#515a71" stroke-width="1.4"/>
+                <g><rect x="25" y="21" width="23" height="61" rx="3" fill="#434c61"/><rect x="62" y="29" width="23" height="53" rx="3" fill="#566078"/><rect x="99" y="37" width="23" height="45" rx="3" fill="#77849f"/><rect x="136" y="44" width="23" height="38" rx="3" fill="#edf2fc"/></g>
+                <path d="M37 13H148v25m-5-5 5 5 5-5" fill="none" stroke="#8d99b3" stroke-dasharray="3 3"/>
+                <text x="148" y="30" font-size="12" fill="white" font-weight="650" text-anchor="middle" stroke="#171b24" stroke-width="5" paint-order="stroke">−38%</text>
+              </symbol>
+              <symbol id="wk-cursor" viewBox="0 0 28 36"><path d="M3 2v27l7-8 6 12 5-3-6-11h11Z" fill="white" stroke="#090a0c" stroke-width="2"/></symbol>
+              <symbol id="wk-lens" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.8"/><path d="m16 16 5 5"/></symbol>
+              <symbol id="wk-doc" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6"/></symbol>
+            </svg>
+            <div class="wk-top">
+              <span class="wk-project"><svg viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20"/></svg><span data-en="Model robustness">模型稳健性</span></span>
+              <div class="wk-tabs"><span data-en="Radar">文献雷达</span><span data-en="Library">文献总库</span><span data-en="Hypotheses">假说梳理</span><span data-en="Figures">组图规划</span></div>
+              <span class="wk-saved" data-en="Saved">本机已存</span>
+            </div>
+            <div class="wk-space">
+              <section class="wk-page wk-radar">
+                <div class="wk-rail">
+                  <strong data-en="Tracked searches">追踪任务</strong>
+                  <div class="wk-current"><span data-en="Multi-scale fusion">多尺度融合</span><b class="wk-alert">1</b></div>
+                  <span data-en="Batch effects">批次效应</span>
+                  <span data-en="Data quality">数据质量</span>
+                </div>
+                <div class="wk-feed">
+                  <div class="wk-search"><svg><use href="#wk-lens"/></svg><code>“multi-scale fusion” AND robustness</code><small>PubMed</small></div>
+                  <div class="wk-trend">
+                    <div class="wk-row"><strong data-en="Papers found">文献发现趋势</strong><span data-en="Past 30 days">近 30 天</span></div>
+                    <svg viewBox="0 0 620 102" preserveAspectRatio="none">
+                      <defs><linearGradient id="wk-wash" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#c1d3fb" stop-opacity=".22"/><stop offset="1" stop-color="#c1d3fb" stop-opacity="0"/></linearGradient></defs>
+                      <path stroke="#2b3241" d="M0 18H620M0 56H620M0 94H620"/>
+                      <path class="wk-area" fill="url(#wk-wash)" d="M0 88H55L90 78H155L190 65H252L285 48H380L414 40H480L530 26H568L606 10V99H0Z"/>
+                      <path class="wk-line" fill="none" stroke="#dfe8fd" stroke-width="2" pathLength="1" d="M0 88H55L90 78H155L190 65H252L285 48H380L414 40H480L530 26H568L606 10"/>
+                      <g class="wk-alert"><circle cx="606" cy="10" r="10" fill="#ebf2ff" fill-opacity=".14"/><circle cx="606" cy="10" r="4.5" fill="white"/></g>
+                    </svg>
+                  </div>
+                  <div class="wk-match">
+                    <svg><use href="#wk-doc"/></svg>
+                    <div><strong>Multi-scale fusion boosts robustness</strong><small data-en="New match · Full text available">新增文献 · 可查看原文</small></div>
+                    <span class="wk-check" data-en="✓ Added to library">✓ 已入库</span>
+                  </div>
+                </div>
+              </section>
+              <section class="wk-page wk-library">
+                <div class="wk-rail">
+                  <strong data-en="Library">文献总库</strong>
+                  <div class="wk-row"><span data-en="All papers">全部文献</span><small>36</small></div>
+                  <span class="wk-sub" data-en="Filter by tag">标签筛选</span>
+                  <div class="wk-current wk-tag"><span data-en="Robustness">稳健性</span><small>3</small></div>
+                  <span data-en="Methods">研究方法</span>
+                </div>
+                <div class="wk-index">
+                  <div class="wk-search"><svg><use href="#wk-lens"/></svg><span data-en="Search title, author or DOI">搜索题名、作者或 DOI</span><b class="wk-query" data-en="Robustness ×">稳健性 ×</b></div>
+                  <div class="wk-row wk-index-head"><span data-en="Paper">论文题名</span><span data-en="Year">年份</span></div>
+                  <div class="wk-papers">
+                    <div class="wk-row wk-paper"><strong>Multi-scale fusion boosts robustness</strong><small>2026</small></div>
+                    <div class="wk-row"><span>Learning across scales</span><small>2025</small></div>
+                    <div class="wk-row"><span>Models under batch shift</span><small>2024</small></div>
+                  </div>
+                </div>
+                <div class="wk-insight">
+                  <div class="wk-row"><strong data-en="Reading notes">阅读笔记</strong><small>Fig. 1a ↗</small></div>
+                  <svg class="wk-plot"><use href="#wk-bars"/></svg>
+                  <span data-en="Error fell by 38% with multi-scale fusion.">多尺度融合后，误差降低 38%。</span>
+                </div>
+              </section>
+              <section class="wk-page wk-hypothesis">
+                <div class="wk-graph wk-grid">
+                  <div class="wk-row"><strong data-en="How does fusion affect error?">多尺度融合怎样影响误差？</strong><small data-en="2 links">2 条联系</small></div>
+                  <div class="wk-chain">
+                    <div class="wk-node" data-en="Multi-scale input">多尺度输入</div>
+                    <span class="wk-arrow"></span>
+                    <div class="wk-node" data-en="Feature fusion">特征融合</div>
+                    <span class="wk-arrow wk-target"><i></i></span>
+                    <div class="wk-node" data-en="Lower error">误差降低</div>
+                  </div>
+                  <div class="wk-citation">
+                    <div class="wk-row"><b data-en="Supporting evidence">支持证据</b><small>Fig. 1a</small></div>
+                    <span data-en="38% less error in the fusion group.">融合组误差降低 38%。</span>
+                  </div>
+                  <div class="wk-drag"><small>Fig. 1a</small><svg><use href="#wk-cursor"/></svg></div>
+                </div>
+                <div class="wk-source">
+                  <strong data-en="Materials">材料库</strong>
+                  <div class="wk-snippet"><svg class="wk-plot"><use href="#wk-bars"/></svg><b>Fig. 1a</b><small data-en="Error by group">组间误差对照</small></div>
+                  <span class="wk-ref">Multi-scale fusion boosts robustness</span>
+                </div>
+              </section>
+              <section class="wk-page wk-plan">
+                <div class="wk-rail">
+                  <strong data-en="Figure plan">组图规划</strong>
+                  <div class="wk-current">Figure 1</div>
+                  <span class="wk-sub" data-en="Panels">分图</span>
+                  <span data-en="A　Design">A　设计</span><span data-en="B　Results">B　结果</span><span data-en="C　Validation">C　验证</span>
+                </div>
+                <div class="wk-grid wk-board">
+                  <div class="wk-row"><strong data-en="Figure 1 · Testing robustness">Figure 1 · 稳健性验证</strong><small data-en="2 of 3 ready">已就绪 2 / 3</small></div>
+                  <div class="wk-panels">
+                    <div class="wk-panel">
+                      <div><b>A</b><strong data-en="Fusion design">融合设计</strong></div>
+                      <svg viewBox="0 0 180 96">
+                        <path d="M32 23H65V48H91M32 73H65V48M118 48H154m-6-5 6 5-6 5" fill="none" stroke="#768299" stroke-width="2"/>
+                        <g fill="#31394a" stroke="#69748a"><rect x="10" y="10" width="37" height="26" rx="4"/><rect x="10" y="60" width="37" height="26" rx="4"/></g>
+                        <rect x="81" y="30" width="48" height="36" rx="6" fill="#e5ecf9"/><path d="M97 48h16m-8-8v16" fill="none" stroke="#252c3b" stroke-width="2"/><circle cx="163" cy="48" r="6" fill="#f1f5ff"/>
+                      </svg>
+                      <small data-en="Diagram">流程图</small>
+                    </div>
+                    <div class="wk-panel">
+                      <div><b>B</b><strong data-en="Error by group">组间对照</strong></div>
+                      <svg><use href="#wk-bars"/></svg>
+                      <small data-en="Reference · Fig. 1a">参考图 · Fig. 1a</small>
+                    </div>
+                    <div class="wk-panel wk-needed">
+                      <div><b>C</b><strong data-en="New dataset">独立数据集</strong></div>
+                      <svg viewBox="0 0 180 96"><g fill="none" stroke="#707d99" stroke-width="1.6"><circle cx="90" cy="48" r="20" stroke-dasharray="4 4"/><path d="M81 48h18m-9-9v18"/></g></svg>
+                      <small data-en="Validation planned">待补验证</small>
+                    </div>
+                  </div>
+                  <div class="wk-meter"><i></i></div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <div class="story-mod-nav">
+            <div class="wk-steps" role="group" aria-label="Workbench">
+              <button type="button" data-board-step="radar" aria-pressed="true" data-en="01 Radar">01 文献雷达</button>
+              <button type="button" data-board-step="library" aria-pressed="false" data-en="02 Library">02 文献总库</button>
+              <button type="button" data-board-step="hypothesis" aria-pressed="false" data-en="03 Hypotheses">03 假说梳理</button>
+              <button type="button" data-board-step="figure" aria-pressed="false" data-en="04 Figures">04 组图规划</button>
+            </div>
+            <a class="story-try-link" href="#workbench" data-en="Try the workbench →">亲手试试课题工作台 →</a>
+          </div>
+        </div>
       </div>
       <div class="story-footer"><a href="#installed" data-en="Screenshots">实装画面</a><a href="#features" data-en="Try live demo">亲手试试</a><a href="#install" data-en="Download">下载安装</a></div>
       <div class="story-scroll-track" aria-hidden="true"></div>
@@ -368,19 +513,19 @@
     <p id="lightbox-caption" class="lightbox-caption"></p>
   </dialog>
   <section class="shell reading-showcase" id="features" aria-labelledby="reading-title">
-    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="HANDS ON">亲手试试</p><h2 id="reading-title" data-en="Your paper. Your workspace.">论文旁，就是你的工作区。</h2><button type="button" class="gallery-shortcut" data-open-shot="figures" aria-haspopup="dialog" data-en="See RC88 figure analysis ↗">查看 RC88 解图实测 ↗</button></div><p data-en="Try highlighting, figures and Q&amp;A with preloaded examples.">用预置示例试试划句、解图与问答。</p></div>
+    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="HANDS ON">亲手试试</p><h2 id="reading-title" data-en="Your paper. Your workspace.">论文旁，就是你的工作区。</h2><button type="button" class="gallery-shortcut" data-open-shot="figures" aria-haspopup="dialog" data-en="See figure analysis ↗">查看解图实测 ↗</button></div><p data-en="Try highlighting, figures and Q&amp;A with preloaded examples.">用预置示例试试划句、解图与问答。</p></div>
     <div id="reading-demo" class="bv-demo"><p class="demo-fallback" data-en="Loading the interactive demo…">正在准备交互体验…</p></div>
     <noscript><p>请开启 JavaScript 体验划句、解图和问答。 / Enable JavaScript to try the interactive demo.</p></noscript>
   </section>
 
   <section class="shell workbench-showcase" id="workbench" aria-labelledby="workbench-title">
-    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="CONNECTED RESEARCH">让阅读积累起来</p><h2 id="workbench-title" data-en="From evidence to your next question.">同一份证据，走向下一个问题。</h2><button type="button" class="gallery-shortcut" data-open-shot="plan" aria-haspopup="dialog" data-en="See RC88 figure planning ↗">查看 RC88 组图实测 ↗</button></div><p data-en="Save above. Reuse below. Build your own research path.">从侧栏保存，在工作台复用。手动整理，也可让 AI 帮忙。</p></div>
+    <div class="section-heading demo-heading"><div><p class="eyebrow" data-en="CONNECTED RESEARCH">让阅读积累起来</p><h2 id="workbench-title" data-en="From evidence to your next question.">同一份证据，走向下一个问题。</h2><button type="button" class="gallery-shortcut" data-open-shot="plan" aria-haspopup="dialog" data-en="See figure planning ↗">查看组图实测 ↗</button></div><p data-en="Save above. Reuse below. Build your own research path.">从侧栏保存，在工作台复用。手动整理，也可让 AI 帮忙。</p></div>
     <div id="workbench-demo" class="bv-workbench"><p class="demo-fallback" data-en="Loading the workbench…">正在准备工作台…</p></div>
   </section>
 
   <section class="shell web-showcase" id="beyond-papers" aria-labelledby="web-title">
     <div class="section-heading demo-heading"><div><h2 id="web-title" data-en="Beyond papers.">不止论文</h2></div></div>
-    <iframe class="web-demo-frame" title="不止论文：GitHub 与 ChatGPT 网页交互体验" data-src="assets/demo/fast/web-demo.html?web=github&amp;v=20261124-r18" loading="lazy"></iframe>
+    <iframe class="web-demo-frame" title="不止论文：GitHub 与 ChatGPT 网页交互体验" data-src="assets/demo/fast/web-demo.html?web=github&amp;v=20261214-rc91" loading="lazy"></iframe>
   </section>
 
   <section class="install-band" id="install" aria-labelledby="install-title">

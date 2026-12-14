@@ -2,6 +2,13 @@
   const api=root.SciLLM || (typeof module==='object'?require('./i18n.js'):{});
   // Captures are user/source values by default; only listed UI arguments are localized.
   const templates=[
+    ['删除所选 {0} 张图的解图结果？','Delete analyses for the {0} selected figures?'],
+    ['删除所选 {0} 张图的解图结果','Delete analyses for the {0} selected figures'],
+    ['删除全部解图结果（{0} 张）？','Delete all figure analyses ({0})?'],
+    ['删除 {0} 的解图结果？','Delete the analysis for {0}?'],
+    ['删除 {0} 的解图结果','Delete the analysis for {0}'],
+    ['已删除 {0} 张图的解图结果，原图和人工编辑已保留','Deleted analyses for {0} figures. Images and manual edits were kept.'],
+    ['删除解图结果未完成，{0}','Figure analysis deletion incomplete. {0}',[0]],
     ['{0}：{1}。按回车可修改类别或备注','{0}: {1}. Press Enter to edit the category or note'],
     ['{0}\n匹配词：{1}','{0}\nMatched term: {1}'],
     ['检索意图：{0}','Search intent: {0}'],['匹配词：{0}','Matched term: {0}'],['备注：{0}','Note: {0}'],

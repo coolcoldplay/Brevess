@@ -10,6 +10,7 @@ window.BVCreateFigureViewer=function(env){
  /* production:showFigureImageViewer:start */
 async function showFigureImageViewer(figureId, {
     captionVisible = false,
+    startDrawing = false,
     navigationMode = ''
 } = {}) {
     const figure = findFigureAnalysisTarget(figureId);
@@ -66,10 +67,15 @@ async function showFigureImageViewer(figureId, {
     label.setAttribute('aria-live', 'polite');
     const qualityLabel = document.createElement('span');
     qualityLabel.className = 'sci-figure-viewer-quality';
+    let displayBlob = null;
     const revealLoadedImage = () => {
         if (generation !== figureImageViewerGeneration) return;
         viewer.dataset.loading = 'false';
         stage.replaceChildren(image);
+        if (loaded.current()) SciLLM.webPanelReader?.rememberOriginal(figure, {
+            blob:displayBlob, url:image.currentSrc || image.src, width:image.naturalWidth, height:image.naturalHeight,
+            sourceUrl:loaded.resource?.requestedSourceUrl || image.currentSrc || image.src
+        });
         controls.hidden = false;
         imageControls.hidden = false;
         applyScale(1);
@@ -191,10 +197,8 @@ async function showFigureImageViewer(figureId, {
         return { success: false, code: 'VIEWER_SUPERSEDED' };
     }
     if (resource?.bytes?.length) {
-        const blob = new Blob([resource.bytes], {
-            type: resource.contentType || 'application/octet-stream'
-        });
-        figureImageViewerObjectUrl = URL.createObjectURL(blob);
+        displayBlob = new Blob([resource.bytes], { type:resource.contentType || 'application/octet-stream' });
+        figureImageViewerObjectUrl = URL.createObjectURL(displayBlob);
         image.src = figureImageViewerObjectUrl;
         const annotationStatus = makeControl('正在准备标注…', '准备图片标注', () => { void prepareAnnotations(); });
         annotationStatus.disabled = true; controls.append(annotationStatus);
@@ -202,7 +206,7 @@ async function showFigureImageViewer(figureId, {
             annotationStatus.disabled = true;
             try {
                 await image.decode();
-                await bindFigureViewerAnnotations(viewer, image, canvas, controls, figure, resource, originalImages);
+                await bindFigureViewerAnnotations(viewer, image, canvas, controls, figure, resource, originalImages, startDrawing);
                 annotationStatus.remove();
             } catch (error) {
                 if (!viewer.isConnected) return;
@@ -430,7 +434,7 @@ function bindFigureViewerPointerControls(canvas, image, getScale, applyScale) {
 function bindFigureViewerMagnifier(viewer, image, controls) {
     let enabled = false;
     const lens = SciLLM.createFigureMagnifier?.({ document,
-        isActive: () => enabled && viewer.isConnected,
+        isActive: () => enabled && viewer.isConnected && Boolean(globalThis.chrome?.runtime?.id),
         acceptImage: candidate => candidate === image });
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'sci-figure-annotation-icon'; button.dataset.figureViewerMagnifier = '';

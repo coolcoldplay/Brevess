@@ -1,54 +1,138 @@
-/* Selected R4.3 appearance is kept in vendor/semantic-icons-r42/icons.css.
- * Only production rail sizing, keyboard focus and real task progress live here. */
+/* One grid for the five original module drawings and task marks. */
 body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button {
-  --icon-size: 22px;
-  min-width: 44px;
-  min-height: 40px;
-  padding: 5px;
-  gap: 0;
+  --icon-size: 24px;
+  --bvi-paper: var(--bv-surface, #fff);
+  --bvi-gold: var(--bv-brand-gold, #ffc000);
+  --bvi-field: var(--bvi-paper);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
   border: 0;
-  border-radius: 0;
-  background: var(--bv-surface, #fff);
-  color: var(--bv-text, #202020);
+  background: var(--bvi-field);
   transition: background-color 160ms linear, color 160ms linear;
 }
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:hover { background: var(--bv-hover, #ededed); }
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button[data-selected="true"] { background: var(--bv-selected, #202020); color: var(--bv-on-selected, #fff); }
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:focus-visible { outline-offset: -4px; }
-body[data-ui-surface="sidebar"] .workspace-bottom-nav { flex-basis: 42px; }
+body[data-ui-surface="sidebar"] .bvi-button:hover { --bvi-field: var(--bv-hover, #ededed); }
+body[data-ui-surface="sidebar"] .bvi-button[data-selected="true"] { --bvi-field: var(--bv-selected, #f0f0f1); }
+body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:not(:focus-visible) { outline: none; }
+body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 body[data-ui-surface="sidebar"] .bvi-button .workspace-nav-task-progress { display: none; }
-.bvi-button .sr-slot { pointer-events: none; }
+.bvi-slot {
+  display: block;
+  width: var(--icon-size, 24px);
+  height: var(--icon-size, 24px);
+  position: relative;
+  flex: none;
+  pointer-events: none;
+}
+.bvi-icon { display: block; width: 100%; height: 100%; overflow: visible; }
+.bvi-cut { fill: var(--bvi-field); }
+.bvi-cover { stroke: currentColor; fill: none; stroke-width: 2; stroke-linejoin: round; }
+.bvi-button:is([data-selected="true"],[data-status="running"]) .bvi-cover { fill: currentColor; }
+.bvi-button:is([data-selected="true"],[data-status="running"]) .bvi-window { fill: var(--bvi-field); }
+.bvi-button:is([data-selected="true"],[data-status="running"]) .bvi-mark { fill: var(--bvi-gold); }
+@media (prefers-color-scheme: dark) {
+  .bvi-button:is([data-selected="true"],[data-status="running"]) .bvi-cover { fill: #202124; }
+  .bvi-button:is([data-selected="true"],[data-status="running"]) .bvi-window { fill: currentColor; }
+}
+
+/* The check, alert and stop belong to the task, never to the selected tab. */
+.bvi-badge {
+  display: none;
+  position: absolute;
+  left: calc(100% - 2px);
+  top: -2px;
+  width: 13px;
+  height: 13px;
+  color: var(--bv-text, #242424);
+  background: var(--bvi-field);
+  border-radius: 50%;
+}
+.bvi-badge > :not(circle) { display: none; }
+.bvi-button[data-status="error"] .bvi-badge { color: var(--bv-red, #b52b2c); }
+.bvi-button[data-status="cancelled"] .bvi-badge { color: var(--bv-muted, #646464); }
+.bvi-button[data-status="running"] :is(.bvi-badge, .bvi-clock) { display: var(--bvi-clock-visible, none); }
+.bvi-button[data-status="complete"] :is(.bvi-badge, .bvi-done),
+.bvi-button[data-status="cancelled"] :is(.bvi-badge, .bvi-stop),
+.bvi-button[data-status="error"] :is(.bvi-badge, .bvi-alert) { display: block; }
+.bvi-state-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
 .bvi-progress {
   position: absolute;
-  bottom: 3px;
-  left: 8px;
-  right: 8px;
-  height: 2px;
+  bottom: 1px;
+  left: 7px;
+  right: 7px;
+  height: 3px;
   overflow: hidden;
   display: none;
-  background: color-mix(in srgb, var(--bv-amber-bg, #ffc000) 16%, transparent);
+  background: color-mix(in srgb, currentColor 17%, transparent);
   pointer-events: none;
 }
 .bvi-progress > span {
   display: block;
   height: 100%;
-  background: var(--bv-amber-bg, rgb(255, 192, 0));
+  background: var(--bvi-gold);
   transform-origin: left;
   transform: scaleX(var(--bvi-progress, 0));
-  transition: transform .2s linear;
+  transition: transform 200ms linear;
 }
 .bvi-button[data-status="running"] .bvi-progress { display: block; }
-.bvi-button[data-status="running"][data-indeterminate="true"] .bvi-progress > span { width: 35%; animation: bvi-task-wait 1.8s ease-in-out infinite; }
-@keyframes bvi-task-wait { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
-.bvi-state-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-html[data-reduced="true"] .bvi-progress > span { animation: none !important; transition: none; }
-html[data-reduced="true"] .bvi-button[data-indeterminate="true"] .bvi-progress > span { transform: none; }
-@media (prefers-reduced-motion: reduce) {
-  .bvi-progress > span { animation: none !important; transition: none; }
-  .bvi-button[data-indeterminate="true"] .bvi-progress > span { transform: none; }
+.bvi-button[data-indeterminate="true"] .bvi-progress > span {
+  width: 40%;
+  transform: translateX(75%);
+  animation: bvi-wait 1.8s ease-in-out infinite alternate;
 }
+@keyframes bvi-wait { from { transform: translateX(0); } to { transform: translateX(150%); } }
 
-/* Task failures remain in status text; mouse interaction never leaves a frame. */
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:not(:focus-visible) { outline: none; }
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
-body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button::after { content: none; animation: none; }
+/* Each task animates its own part. Percent updates never restart the loop. */
+.bvi-enter .bvi-icon { animation: bvi-arrive 210ms ease-out; }
+@keyframes bvi-arrive { from { transform: translateY(1.5px) scale(.92); } 65% { transform: translateY(-.5px) scale(1.04); } }
+.bvi-button[data-status="running"] .bvi-row {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation: bvi-scan 2.1s ease-in-out infinite;
+}
+.bvi-button[data-status="running"] .bvi-row + .bvi-row { animation-delay: 350ms; }
+.bvi-button[data-status="running"] .bvi-row + .bvi-row + .bvi-row { animation-delay: 700ms; }
+@keyframes bvi-scan { 0%, 45%, 100% { transform: scaleX(1); } 20% { transform: scaleX(.56); } }
+.bvi-button[data-status="running"] .bvi-pen { animation: bvi-draw 1.8s ease-in-out infinite; }
+@keyframes bvi-draw {
+  0%, 100% { transform: translate(0, -1px); }
+  20% { transform: translate(0, 0); }
+  70% { transform: translate(4px, 0); }
+  80% { transform: translate(4px, -1px); }
+}
+.bvi-button[data-status="running"] :is(.bvi-swipe, .bvi-line) {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation: bvi-write 1.8s ease-in-out infinite;
+}
+@keyframes bvi-write { 0%, 12%, 100% { transform: scaleX(.25); } 66%, 85% { transform: scaleX(1); } }
+.bvi-button[data-status="running"] .bvi-bar {
+  transform-origin: 12px 17px;
+  animation: bvi-read-plot 1.6s ease-in-out infinite;
+}
+@keyframes bvi-read-plot { 0%, 66%, 100% { transform: scaleY(1); } 32% { transform: scaleY(.42); } }
+.bvi-button[data-status="running"] .bvi-beat { animation: bvi-reply 1.35s ease-in-out infinite; }
+@keyframes bvi-reply { 0%, 55%, 100% { transform: translateY(0); } 28% { transform: translateY(-2.5px); } }
+.bvi-button[data-status="running"] :is(.bvi-bar + .bvi-bar, .bvi-beat + .bvi-beat) { animation-delay: 150ms; }
+.bvi-button[data-status="running"] :is(.bvi-bar + .bvi-bar + .bvi-bar, .bvi-beat + .bvi-beat + .bvi-beat) { animation-delay: 300ms; }
+.bvi-button[data-status="running"] .bvi-line + .bvi-line { animation-delay: 420ms; }
+html[data-reduced="true"] .bvi-button { --bvi-clock-visible: block; }
+html[data-reduced="true"] .bvi-button, html[data-reduced="true"] .bvi-button * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  body[data-ui-surface="sidebar"] .workspace-nav-button.bvi-button { --bvi-clock-visible: block; }
+  .bvi-button, .bvi-button * { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  .bvi-button[data-selected="true"] { outline: 2px solid Highlight !important; outline-offset: -2px; }
+  .bvi-icon, .bvi-badge { forced-color-adjust: none; color: ButtonText; --bvi-field: ButtonFace; --bvi-paper: ButtonFace; --bvi-gold: Highlight; }
+  .bvi-progress > span { forced-color-adjust: none; background: Highlight; }
+}

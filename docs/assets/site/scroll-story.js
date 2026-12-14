@@ -18,7 +18,7 @@
   const elFigure = story.querySelector('#sd-figure-1');
   const elCite = story.querySelector('#sd-cite-target');
 
-  const stepCopies = [...story.querySelectorAll('.stage-step-copy')];
+  const stepCopies = [...positionScene.querySelectorAll('.stage-step-copy')];
   const modSteps = [...story.querySelectorAll('.story-mod-steps [data-mod-step]')];
   const sbTabs = [...story.querySelectorAll('.sb-tabs [data-mod-tab]')];
 
@@ -163,6 +163,39 @@
     browser.inert = true;
   }
 
+  // Preserve the original five reading steps and their scroll distances.
+  const workbench = story.querySelector('.story-workbench');
+  const boardSteps = [...workbench.querySelectorAll('[data-board-step]')];
+  const boardTitles = [...workbench.querySelectorAll('.stage-step-copy')];
+  const boardTabs = workbench.querySelector('.wk-tabs');
+  const boardStart = .09;
+  const boardSpan = (1 - boardStart) / boardSteps.length;
+  const split = () => sticky.clientWidth <= 640 ? 290 / 510 : 320 / 570;
+  let boardFrame = '';
+  function showBoard(index, part) {
+    const key = index + ':' + part.toFixed(4);
+    if (boardFrame === key) return;
+    boardFrame = key;
+    workbench.dataset.board = index;
+    boardTabs.style.setProperty('--wk-position', index);
+    boardSteps.forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(i === index));
+      boardTitles[i].classList.toggle('is-active', i === index);
+    });
+    // Search / match / collect, filter / read, connect / attach, lay out / mark gaps.
+    const beats = [
+      phase(part, 0, .23), phase(part, .12, .47),
+      phase(part, .35, .66), phase(part, .59, .82)
+    ];
+    beats.forEach((beat, i) => workbench.style.setProperty('--wk-'+'abcd'[i], beat.toFixed(4)));
+  }
+  boardSteps.forEach((button, i) => button.addEventListener('click', () => {
+    if (reduced.matches) { showBoard(i, 1); return; }
+    const range = story.offsetHeight - sticky.offsetHeight;
+    const target = split() + (1 - split()) * (boardStart + (i + .89) * boardSpan);
+    window.scrollBy({ top: story.getBoundingClientRect().top + target * range, behavior: 'instant' });
+  }));
+
   const scenes = [...story.querySelectorAll('.story-scene')];
   const seeds = [...story.querySelectorAll('.story-seed')];
   const extras = [...story.querySelectorAll('.story-extra')];
@@ -208,6 +241,7 @@
         heroOverlay.inert = false;
         heroOverlay.style.pointerEvents = 'auto';
       }
+      if (!boardFrame) showBoard(0, 1);
       renderStatic();
       return;
     }
@@ -215,10 +249,13 @@
     const g = geometry;
     const range = Math.max(1, story.offsetHeight - sticky.offsetHeight);
     const distance = Math.max(0, -story.getBoundingClientRect().top);
-    const p = clamp(distance / range);
+    const total = clamp(distance / range);
+    const p = clamp(total / split());
+    const q = clamp((total - split()) / (1 - split()));
+    const nextScene = phase(q, .018, boardStart);
 
-    story.style.setProperty('--story-progress', p.toFixed(5));
-    story.dataset.progress = p.toFixed(4);
+    story.style.setProperty('--story-progress', total.toFixed(5));
+    story.dataset.progress = total.toFixed(4);
 
     if (heroOverlay) {
       const heroOpacity = 1 - phase(p, .008, .035);
@@ -253,15 +290,22 @@
     });
     shared.style.opacity = phase(p, .03, .07);
 
-    renderBrowserShowcase(p);
+    if (p < .9) renderBrowserShowcase(p);
+    if (q > 0) {
+      const step = Math.max(0, (q - boardStart) / boardSpan);
+      const index = Math.min(Math.floor(step), boardSteps.length - 1);
+      showBoard(index, clamp(step - index));
+    }
 
     const opacities = [
       1 - phase(p, .135, .165),
       phase(p, .145, .175) * (1 - phase(p, .85, .88)),
-      phase(p, .86, .89)
+      phase(p, .86, .89) * (1 - nextScene),
+      nextScene
     ];
     scenes.forEach((scene, i) => {
       scene.style.opacity = opacities[i];
+      scene.inert = opacities[i] < .5;
       scene.setAttribute('aria-hidden', opacities[i] < .5 ? 'true' : 'false');
       if (i) scene.style.transform = `translateY(${((1 - opacities[i]) * 18).toFixed(2)}px)`;
     });
@@ -327,17 +371,13 @@
       });
     }
 
-    if (finaleInView && !still) {
-      ambientRaf = requestAnimationFrame(renderFinale);
-    } else {
-      ambientRaf = 0;
-    }
+    if (finaleInView && !still) startAmbientOrbit();
   }
 
   function startAmbientOrbit() {
     if (!finale || !finaleInView || reduced.matches || ambientRaf) return;
-    ambientLast = performance.now();
-    ambientRaf = requestAnimationFrame(renderFinale);
+    if (!ambientLast) ambientLast = performance.now();
+    ambientRaf = requestAnimationFrame(now => { ambientRaf = 0; renderFinale(now); });
   }
 
   function stopAmbientOrbit() {
@@ -360,7 +400,8 @@
   function schedule() { if (!pending) { pending = true; requestAnimationFrame(render); } }
   function mode() {
     story.classList.toggle('is-static', reduced.matches);
-    scenes.forEach(s => s.setAttribute('aria-hidden', 'false'));
+    scenes.forEach(s => { s.inert = false; s.setAttribute('aria-hidden', 'false'); });
+    boardFrame = '';
     geometry = null;
     if (reduced.matches) stopAmbientOrbit(); else startAmbientOrbit();
     finaleFrame = '';

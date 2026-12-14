@@ -1,0 +1,43 @@
+/* All three indexes share a hinged mark. Placement belongs to each row.
+   Only the owning details/summary pair controls a nested mark. */
+#sidePanelApp :is(#articleNavigationTree,#figureWorkspace,#literatureNoteFields) :where(
+  .workspace-tree-toggle:enabled,
+  details > .workspace-pdf-semantic-paragraph-summary,
+  .workspace-figure-overview > summary .workspace-figure-overview-title,
+  :is(.workspace-evidence-core, .workspace-panel-compatibility) > summary,
+  .note-section-toggle
+)::before {
+  content: "";
+  display: inline-block;
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  border: 0;
+  pointer-events: none;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.2 3.55Q4.2 1.86 5.67 2.7L13 7.03Q14.6 8 13 8.97L5.67 13.3Q4.2 14.14 4.2 12.45Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: rotate(0);
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform .16s cubic-bezier(.25,.75,.3,1);
+  }
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-toggle:enabled[aria-expanded=true]::before,
+#sidePanelApp #articleNavigationTree details[open] > .workspace-pdf-semantic-paragraph-summary::before,
+#sidePanelApp #figureWorkspace .workspace-figure-overview[open] > summary .workspace-figure-overview-title::before,
+#sidePanelApp #figureWorkspace :is(.workspace-evidence-core, .workspace-panel-compatibility)[open] > summary::before,
+#sidePanelApp #literatureNoteFields .note-section-toggle[aria-expanded=true]::before {
+  transform: rotate(90deg);
+}
+:is(#collapseAllOutlineLevels,#collapseAllNoteLevels) .bt-disclose {
+  transform-origin: 4px 6.6px;
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform .16s ease-out;
+  }
+}
+:is(#collapseAllOutlineLevels,#collapseAllNoteLevels)[aria-expanded=true] .bt-disclose {
+  transform: rotate(90deg);
+}

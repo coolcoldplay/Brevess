@@ -6,7 +6,7 @@
   const en=()=>document.documentElement.lang==='en',t=(a,b)=>en()?b:a;
   const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;};
   const button=(action,text)=>{const b=el('button','',text);b.type='button';b.dataset.mobile=action;return b;};
-  const version='20261119-touch1';
+  const version='20261214-rc91';
   let active=false,route='reading',focusBefore=null,scrollBefore=0,seen=new Set(),hintTimer,loadEpoch=0,saved=false,selectedFigures=0;
   const header=el('header','bv-mobile-header');
   header.innerHTML='<button type="button" data-mobile="close" aria-label="返回官网"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5-7 7 7 7"/></svg></button><strong><img src="assets/site/logo.svg" alt="">BREVESS</strong>';

@@ -1,4 +1,4 @@
-.scroll-story{--story-ink:#f6f7f9;--story-muted:#a3a8b3;height:420svh;position:relative;color:var(--story-ink);background:#090a0c;isolation:isolate}
+.scroll-story{--story-ink:#f6f7f9;--story-muted:#a3a8b3;height:670svh;position:relative;color:var(--story-ink);background:#090a0c;isolation:isolate}
 .story-sticky{position:sticky;top:0;height:100svh;min-height:600px;overflow:hidden}
 .story-canvas{position:absolute;inset:0;overflow:hidden}
 .story-scene{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;pointer-events:none;opacity:0}
@@ -214,7 +214,7 @@ html{scroll-padding-top:88px}
 .is-static .story-flow li::before{background:var(--story-ink)}
 
 @media(max-width:640px){
-  .scroll-story{height:390svh}
+  .scroll-story{height:610svh}
   .story-sticky{min-height:540px}
   .story-hero-overlay{top:calc(20svh + 84px);gap:15px}
   .story-hero-tagline{font-size:17px}

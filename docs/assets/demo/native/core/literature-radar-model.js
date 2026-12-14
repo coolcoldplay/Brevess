@@ -11,7 +11,7 @@
   const day = at => new Date(at).toISOString().slice(0, 10);
   const RADAR_SOURCES = Object.freeze({
     asta:{name:'Asta',example:'glioblastoma immunotherapy',date:'Asta publicationDate',help:'https://allenai.org/asta/resources/mcp'},
-    pubmed:{name:'PubMed',example:'glioblastoma[tiab] AND immunotherapy[tiab]',date:'PubMed CRDT',help:'https://pubmed.ncbi.nlm.nih.gov/help/'},
+    pubmed:{name:'PubMed',example:'',date:'PubMed CRDT',help:'https://pubmed.ncbi.nlm.nih.gov/help/'},
     biorxiv:{name:'bioRxiv',example:'glioma AND synapse',date:'Europe PMC FIRST_IDATE',preprint:true,help:'https://europepmc.org/searchsyntax'},
     medrxiv:{name:'medRxiv',example:'glioma AND survival',date:'Europe PMC FIRST_IDATE',preprint:true,help:'https://europepmc.org/searchsyntax'},
     arxiv:{name:'arXiv',example:'all:protein AND all:structure',date:'arXiv submittedDate',preprint:true,help:'https://info.arxiv.org/help/api/user-manual.html'},
@@ -20,6 +20,16 @@
     wos:{name:'Web of Science',example:'TS=(glioma AND immunotherapy)',date:'Web of Science modifiedTimeSpan',credential:true,help:'https://developer.clarivate.com/apis/wos-starter'},
     scopus:{name:'Scopus',example:'TITLE-ABS-KEY(glioma AND immunotherapy)',date:'Scopus LOAD-DATE',credential:true,help:'https://dev.elsevier.com/'}
   });
+  function radarCitation(value, provider, at) {
+    const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(at) || at < 0 ||
+        !['Europe PMC','Crossref','Scopus','Web of Science'].includes(provider)) return {};
+    return { citation:{ count, provider, at } };
+  }
+  function radarIssns(...values) {
+    const issns = [...new Set(values.flat().filter(v => typeof v === 'string' && /^\d{4}-?\d{3}[\dx]$/i.test(v)))].slice(0, 8);
+    return issns.length ? { issns } : {};
+  }
   function isRadarPreprint(paper, source) {
     return paper?.preprint === true || RADAR_SOURCES[source]?.preprint === true ||
       (paper?.publicationTypes || []).some(type => /^preprint$/i.test(type)) ||
@@ -29,7 +39,7 @@
     if(typeof id!=='string'||id.length>600)return false;
     if(source==='asta')return /^asta:[a-f0-9]{40}$/.test(id);
     const patterns={pubmed:/^\d+$/,biorxiv:/^biorxiv:PPR\d+$/,medrxiv:/^medrxiv:PPR\d+$/,europepmc:/^epmc:[A-Z0-9]+:[\w.-]+$/,arxiv:/^arxiv:(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?$/,crossref:/^crossref:10\.\d{4,9}\/[^\s<>]+$/,wos:/^wos:WOS:[A-Za-z0-9]+$/,scopus:/^scopus:2-s2\.0-\d+$/};
-    return !!patterns[source]?.test(id);
+    return Object.hasOwn(patterns,source) && patterns[source].test(id);
   }
   function radarPaperUrl(source,paper){
     if(!validRadarPaperId(source,paper?.id))return null;
@@ -46,13 +56,33 @@
   const radarDoi=value=>{const s=String(value||'').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//iu,'').replace(/^doi:\s*/iu,'').toLowerCase();return /^10\.\d{4,9}\/[^\s<>]+$/u.test(s)?s:'';};
   const radarPmid=paper=>{const raw=paper.source==='pubmed'?paper.id:paper.pmid||(/^epmc:MED:(\d+)$/u.exec(paper.id||'')||[])[1];return /^\d+$/u.test(String(raw||''))?String(raw):'';};
   function radarIdentityKeys(paper) { return ['source:'+paper.source+':'+paper.id,...(radarDoi(paper.doi)?['doi:'+radarDoi(paper.doi)]:[]),...(radarPmid(paper)?['pmid:'+radarPmid(paper)]:[])]; }
-  function mergeRadarArticles(articles, incoming, {source,defaultSource=source,baseline,at}) {
+  // A scan overlaps its predecessor. Keep only the identifiers of removed
+  // records in this query revision, never their text, translations or scores.
+  function radarDismissalFilter(revision) {
+    const index = new Map();
+    for (const record of revision.dismissed || []) {
+      for (const key of radarIdentityKeys(record)) {
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(record);
+      }
+    }
+    return (source, paper) => {
+      if (!index.size) return false;
+      const row = {source, id:paper.id, pmid:paper.pmid, doi:paper.doi};
+      const pmid = radarPmid(row), doi = radarDoi(row.doi);
+      return radarIdentityKeys(row).some(key => index.get(key)?.some(record =>
+        (record.source === source && record.id === row.id) ||
+        ((!pmid || !record.pmid || record.pmid === pmid) && (!doi || !record.doi || record.doi === doi))));
+    };
+  }
+  function mergeRadarArticles(articles, incoming, {source,defaultSource=source,baseline,at, dismissed}) {
     const index=new Map(),records=p=>p.sourceRecords?.length?p.sourceRecords:[{...p,source:p.source||defaultSource}];
     const addIndex=p=>{for(const record of records(p))for(const key of radarIdentityKeys(record)){const matches=index.get(key)||new Set();matches.add(p);index.set(key,matches);}};
     for(const paper of articles)addIndex(paper);
     let added=0,newCount=0,merged=0;
     for(const raw of incoming){
       const row={...clone(raw),source},url=radarPaperUrl(source,row);if(!url||typeof row.title!=='string')throw radarError('RADAR_RESULT_INVALID');row.url=url;
+      if (dismissed?.(source, row)) continue;
       delete row.sourceRecords;delete row.isBaseline;delete row.read;delete row.firstSeenAt;
       const candidates=new Set(radarIdentityKeys(row).flatMap(key=>[...(index.get(key)||[])])),pmid=radarPmid(row),doi=radarDoi(row.doi);
       const compatible=[...candidates].filter(p=>{
@@ -135,6 +165,9 @@
         if (revision.number !== i + 1 || typeof revision.query !== 'string' || !Array.isArray(revision.articles) ||
             !validBaseline(revision) || !Array.isArray(revision.warnings)) fail();
         if(revision.baselineHistory!=null&&(!Array.isArray(revision.baselineHistory)||revision.baselineHistory.length>100||revision.baselineHistory.some(h=>!h||!/^\d{4}-\d{2}-\d{2}$/.test(h.startDay)||!/^\d{4}-\d{2}-\d{2}$/.test(h.endDay)||h.startDay>h.endDay||!Number.isFinite(h.checkedAt)||!Number.isSafeInteger(h.matched)||h.matched<0||!Number.isSafeInteger(h.added)||h.added<0||h.added>h.matched)))fail();
+        if (revision.dismissed !== undefined && (!Array.isArray(revision.dismissed) ||
+            revision.dismissed.some(r => !r || !validRadarPaperId(r.source,r.id) ||
+              r.doi !== radarDoi(r.doi) || r.pmid !== radarPmid(r)))) fail();
         const papers = new Set();
         for (const paper of revision.articles) {
           if (!paper || !validRadarPaperId(paper.source||radar.source,paper.id) || ((paper.source||radar.source)!=='pubmed'&&!radarPaperUrl(paper.source||radar.source,paper)) || papers.has(paper.id) || typeof paper.title !== 'string' ||
@@ -150,5 +183,5 @@
   }
   function emptyRadarState() { return { schema: 1, radars: [], active: null }; }
   return { isRadarPreprint, radarSourceQueries, validateRadarSourceQueries, radarDoi, radarPmid, radarIdentityKeys, mergeRadarArticles, DAY, RADAR_DATABASE, RADAR_SOURCES, validRadarPaperId, radarPaperUrl, radarError, radarClone: clone, radarDay: day, validateRadarConfig,
-    radarCountYears, radarBaseline, radarScanWindow, radarRevision, radarUnreadCount, radarPaperTime, validateRadarState, emptyRadarState };
+    radarDismissalFilter, radarCitation, radarIssns, radarCountYears, radarBaseline, radarScanWindow, radarRevision, radarUnreadCount, radarPaperTime, validateRadarState, emptyRadarState };
 });

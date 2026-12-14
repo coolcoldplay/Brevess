@@ -1,0 +1,11 @@
+#tool-rail .format-painter svg { width:20px; height:20px; pointer-events:none }
+body #tool-rail button.format-painter.active { background:var(--wb-primary,#242424)!important; color:var(--wb-on-primary,#fff)!important }
+#stage.is-painting,#stage.is-painting * { cursor:crosshair!important; user-select:none }
+#stage.is-painting .paint-source .object-box { stroke:#237bbb!important; stroke-width:2.5px!important; stroke-dasharray:6 3; vector-effect:non-scaling-stroke }
+#stage.is-painting :is(g.panel,g.node):hover .object-box { stroke:#188865!important; stroke-width:3px!important; vector-effect:non-scaling-stroke }
+.painter-box { position:fixed; pointer-events:none; z-index:1000; border:1px solid #2473bd; background:#2473bd1c }
+.painter-hint:not([hidden]) { display:flex; align-items:center; gap:8px; position:absolute; z-index:6; left:50%; transform:translateX(-50%); top:12px; padding:6px 11px; border-radius:7px; pointer-events:none; background:var(--bv-surface,#fff); box-shadow:0 1px 7px #0002; font-size:12px; max-width:calc(100% - 150px); width:max-content }
+.painter-hint::before { content:""; flex:none; width:13px; height:13px; border-radius:3px; border:1px solid #8888; background:var(--sample) }
+#stage .panel[data-custom-fill] > :is(.node-title,.object-subtitle,.panel-body) { fill:var(--panel-ink) }
+.panel-palette { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 14px }
+.panel-palette input { width:36px; height:28px; padding:2px; vertical-align:middle }

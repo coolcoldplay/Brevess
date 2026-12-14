@@ -130,7 +130,7 @@
     try {
       for (let hop = 0; hop < 2; hop++) {
         const response = await fetcher(current, { signal: controller.signal,
-          credentials: 'omit', redirect: 'follow' });
+          credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
         if (!response.ok) throw fail('SUPPLEMENTAL_PDF_FETCH_FAILED', '出版社附件获取失败');
         const finalUrl = publicHttps(response.url || current);
         if (!finalUrl) throw fail('SUPPLEMENTAL_PDF_SOURCE_INVALID', '附件重定向链接无效');

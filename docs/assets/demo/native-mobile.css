@@ -19,7 +19,7 @@ html.bv-touch-native body{min-width:0!important;width:100%;overflow:hidden}
 .bv-touch-native .figure-workspace-header{font-size:14px}
 .bv-touch-native .bv-touch-figure-run{font:12px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;min-height:40px;border:0;border-radius:20px;padding:8px 12px;background:#f3f3f3;color:#222}
 /* Workbench: native navigation, resource cards, canvas and property editor. */
-.bv-touch-workbench .brandbar,.bv-touch-workbench body>footer,.bv-touch-workbench #directory,.bv-touch-workbench .split,.bv-touch-workbench #contextbar,.bv-touch-workbench #tool-rail{display:none!important}
+.bv-touch-workbench .brandbar,.bv-touch-workbench body>footer,.bv-touch-workbench #directory,.bv-touch-workbench .split,.bv-touch-workbench #contextbar{display:none!important}
 .bv-touch-workbench #workbench{display:flex!important;flex:1;min-height:0;width:100%;overflow:hidden}
 .bv-touch-workbench #center{flex:1;width:100%;min-width:0}
 .bv-touch-workbench #right{display:none!important}
@@ -120,3 +120,23 @@ html[lang=en].bv-touch-native .abbreviation-table tbody td:nth-child(4):before{c
 .bv-touch-native .bv-touch-figure-check svg{width:22px;height:22px}
 .bv-touch-native .bv-touch-figure-check[aria-checked=false] path{display:none}
 .bv-touch-native .bv-touch-figure-check[aria-checked=true]{color:#222}
+
+/* Preserve the bottom module bar when the hypothesis iframe replaces #center. */
+.bv-touch-workbench body.studio-mode {height:100dvh!important;min-height:0!important;display:flex!important;flex-direction:column;overflow:hidden!important}
+.bv-touch-workbench .studio-mode #hypothesis-studio {height:100%!important;min-height:0!important;flex:1;width:100%}
+.bv-touch-workbench .studio-mode .bv-touch-object-bar {display:none!important}
+.bv-touch-studio body.mechanism-demo {height:100dvh!important;min-height:0!important;overflow:hidden!important}
+.bv-touch-studio .mechanism-demo #workbench {display:flex!important;height:100%!important;min-height:0!important;overflow:hidden}
+.bv-touch-studio .mechanism-demo #center {height:100%!important;min-height:0!important;width:100%;flex:1}
+.bv-touch-studio .mechanism-demo #alignment-control,
+.bv-touch-studio .mechanism-demo #right,
+.bv-touch-studio .mechanism-demo #right .pane-switch,
+.bv-touch-studio .mechanism-demo #library {display:none!important}
+.bv-touch-studio[data-studio-pane] .mechanism-demo #right {display:flex!important;position:fixed!important;inset:0;z-index:200;width:100%!important;height:100%!important;background:var(--bv-surface,#fff);overflow:auto}
+.bv-touch-studio[data-studio-pane] #inspector {flex:1}
+.bv-touch-studio[data-studio-pane] #properties {overflow:auto!important}
+
+/* Keep the bottom node above the floating zoom controls on short phones. */
+@media (max-height:560px) {
+  .bv-touch-studio body:not(.studio-show) #board-svg {height:calc(100% - 44px)}
+}

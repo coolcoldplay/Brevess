@@ -1,16 +1,16 @@
 <!doctype html>
 <html data-brevess-ui lang="zh-CN">
-<head><meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'"><script defer data-bv-defer src="../native-transport.js?v=20261124-r18"></script><script defer data-bv-defer src="../paper-data.js?v=20261124-r18"></script><script defer data-bv-defer src="../native-data.js?v=20261124-r18"></script>
+<head><meta name="brevess-demo" content="1.0.3.91" data-release="1.0.3 RC91"><meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'"><script defer data-bv-defer src="../native-transport.js?bv=1.0.3.91"></script><script defer data-bv-defer src="../paper-data.js?bv=1.0.3.91"></script><script defer data-bv-defer src="../native-data.js?bv=1.0.3.91"></script>
   <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Brevess</title>
-  <link rel="stylesheet" href="vendor/phosphor/icons.css">
-  <link rel="stylesheet" href="action-popup.css">
-  <link rel="stylesheet" href="ui-swiss.css">
-<link rel="stylesheet" href="ui-focus.css">
-<link rel="stylesheet" href="ui-theme.css">
-<script src="ui-focus.js" defer></script>
+  <link rel="stylesheet" href="vendor/phosphor/icons.css?bv=1.0.3.91">
+  <link rel="stylesheet" href="action-popup.css?bv=1.0.3.91">
+  <link rel="stylesheet" href="ui-swiss.css?bv=1.0.3.91">
+<link rel="stylesheet" href="ui-focus.css?bv=1.0.3.91">
+<link rel="stylesheet" href="ui-theme.css?bv=1.0.3.91">
+<script src="ui-focus.js?bv=1.0.3.91" defer></script>
 </head>
 <body data-ui-surface="action">
   <main class="action-popup" aria-labelledby="popupTitle">
@@ -25,16 +25,21 @@
     </header>
 
     <div class="action-popup__actions">
+      <button id="resumeQuickSetup" class="action-popup__button action-popup__button--primary" type="button" hidden>
+        <i class="ph ph-plugs-connected action-popup__button-icon" aria-hidden="true"></i>
+        <span class="action-popup__button-copy"><strong>开始配置</strong><small>连接 AI 或本机应用，也可以先阅读</small></span>
+      </button>
       <button id="startReading" class="action-popup__button action-popup__button--primary" type="button">
         <i class="ph ph-compass action-popup__button-icon" aria-hidden="true"></i>
-        <span class="action-popup__button-copy"><strong>侧栏打开工作台</strong><small>在侧栏打开当前文献</small></span>
+        <span class="action-popup__button-copy"><strong>打开研读侧栏</strong><small>在侧栏打开当前文献</small></span>
       </button>
     </div>
     <section class="page-tools" aria-label="网页工具">
       <div class="page-tools__row"><label for="toolSelection">划句弹窗</label><input id="toolSelection" type="checkbox" role="switch" disabled></div>
       <div class="page-tools__row"><label for="toolSemantic">语义检索 <kbd id="semanticShortcut">J</kbd></label><button id="openPageSearch" class="page-tools__icon" type="button" aria-label="打开页面语义检索" title="打开页面语义检索" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button><input id="toolSemantic" type="checkbox" role="switch" disabled></div>
-      <div class="page-tools__row"><label for="toolTranslation">整页翻译</label><button id="translatePage" class="page-tools__icon" type="button" aria-label="翻译当前页" title="翻译当前页" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 6 5 9 10 11M13 5c-1 6-5 9-10 11M14 21l4-11 4 11M15.5 17h5"/></svg></button><input id="toolTranslation" type="checkbox" role="switch" disabled></div>
+      <div class="page-tools__row"><button id="translatePage" class="page-tools__translate" type="button" aria-label="翻译当前页" title="翻译当前页" disabled><span>整页翻译</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 6 5 9 10 11M13 5c-1 6-5 9-10 11M14 21l4-11 4 11M15.5 17h5"/></svg></button><input id="toolTranslation" aria-label="启用整页翻译工具" title="启用整页翻译工具" type="checkbox" role="switch" disabled></div>
       <p id="pageToolsStatus" class="page-tools__hint" role="status" aria-live="polite" hidden></p>
+      <ol id="safariLocalOutline" aria-label="译文大纲" hidden></ol>
     </section>
     <div class="action-popup__actions action-popup__actions--secondary">
       <button id="openPdf" class="action-popup__button" type="button">
@@ -54,19 +59,19 @@
         <span class="action-popup__button-copy"><strong>打开设置</strong><small>管理模型与阅读工具</small></span>
       </button>
     </div>
-    <button id="resumeQuickSetup" class="action-popup__setup" data-action-icon="none" type="button" hidden>完成首次配置 →</button>
     <p id="pageStatus" class="action-popup__status" role="status" aria-live="polite" hidden></p>
   </main>
-  <script defer data-bv-defer src="core/ui-action-icons.js"></script><script defer data-bv-defer src="core/i18n.js"></script>
-    <script defer data-bv-defer src="core/i18n-extension.js"></script>
-<script defer data-bv-defer src="core/i18n-reader.js"></script>
-<script defer data-bv-defer src="core/i18n-reader-extra.js"></script>
-<script defer data-bv-defer src="core/i18n-system.js"></script>
-<script defer data-bv-defer src="core/i18n-tools.js"></script>
-<script defer data-bv-defer src="core/i18n-reader-patterns.js"></script><script defer data-bv-defer data-bv-adapter src="../demo-translations.js?v=20261124-r18"></script><script defer data-bv-defer data-bv-adapter src="../demo-i18n.js?v=20261124-r18"></script>
+  <script defer data-bv-defer src="core/ui-action-icons.js?bv=1.0.3.91"></script><script defer data-bv-defer src="core/i18n.js?bv=1.0.3.91"></script>
+    <script defer data-bv-defer src="core/i18n-extension.js?bv=1.0.3.91"></script>
+<script defer data-bv-defer src="core/i18n-reader.js?bv=1.0.3.91"></script>
+<script defer data-bv-defer src="core/i18n-reader-extra.js?bv=1.0.3.91"></script>
+<script defer data-bv-defer src="core/i18n-system.js?bv=1.0.3.91"></script>
+<script defer data-bv-defer src="core/i18n-tools.js?bv=1.0.3.91"></script>
+<script defer data-bv-defer src="core/i18n-reader-patterns.js?bv=1.0.3.91"></script><script defer data-bv-defer data-bv-adapter src="../demo-translations.js?bv=1.0.3.91"></script><script defer data-bv-defer data-bv-adapter src="../demo-i18n.js?bv=1.0.3.91"></script>
   
   
   
-  <script defer data-bv-defer src="action-popup.js"></script>
+  <script defer data-bv-defer src="core/safari-local-reader.js?bv=1.0.3.91"></script>
+  <script defer data-bv-defer src="action-popup.js?bv=1.0.3.91"></script>
 </body>
 </html>

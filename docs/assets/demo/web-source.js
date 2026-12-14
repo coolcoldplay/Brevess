@@ -31,14 +31,14 @@
   d.paragraphs=paragraphs;d.outline=roots;
   const opening=paragraphs.find(p=>p.text.length>65&&!/^#/.test(p.text));d.sampleId=opening?.id||paragraphs[0]?.id;
   if(d.web==='chatgpt'&&opening)opening.zh='After reviewing the repository, I think BREVESS’s strongest advantage is connecting figure-by-figure paper reading, evidence checking, mechanism mapping, hypothesis building and experimental figure planning into a workflow that supports continuous accumulation and human revision. This direction has clear value for researchers reading mechanistic papers, preparing journal clubs, writing proposals and designing experiments.';
-  if(d.web==='github')for(const p of paragraphs){if(p.text.trim()==='快速凝练真实、有用的信息，构建知识结构，推动科学研究。')p.zh='Quickly distill reliable, useful information, build a structure of knowledge, and advance scientific research.';if(p.text.includes('Manual and AI-assisted reading'))p.zh='人工阅读与 AI 辅助相结合，从论文与证据走向假说与组图规划。';}
+  if(d.web==='github')for(const p of paragraphs){if(p.text.trim()==='面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。')p.zh='A Chrome and Edge extension for reading papers and organizing research.';if(p.text.includes('Manual and AI-assisted reading'))p.zh='人工阅读与 AI 辅助相结合，从论文与证据走向假说与组图规划。';}
   if(d.web==='github')d.sampleId=paragraphs.find(p=>p.zh)?.id||d.sampleId;
  }
  window.BVLoadWebSource=async kind=>{
   const d={web:kind,source:kind==='github'?repo:'https://chatgpt.com/',publisher:kind==='github'?'GitHub':'ChatGPT'};
   let content,meta={};
   if(kind==='github'){
-   const snapshot=await get('github-repository.json');
+   const snapshot=await get('github-repository.json?v=20261214-rc91');
    content=safeHtml(snapshot.readmeHtml);d.title=snapshot.title;meta=snapshot.meta;
   }else{
    const chat=await get('chatgpt-conversation.json');d.title=chat.title;d.prompt=chat.prompt;d.originalMarkdown=chat.markdown;

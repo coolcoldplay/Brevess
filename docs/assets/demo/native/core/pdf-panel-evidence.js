@@ -1,7 +1,7 @@
 /* PDF artwork is addressed by the SHA-256 of its original bytes. The index
  * stores page-space geometry and author text. Pixels are rendered on demand. */
 (() => {
-  const revision = 'panel-extract-8f90c70-2';
+  const revision = 'panel-extract-8f90c70-3';
   const hashPattern = /^[a-f0-9]{64}$/;
   function open() {
     return new Promise((resolve, reject) => {
@@ -104,6 +104,36 @@
       [r.x,r.y,r.width,r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
       r.width > 0 && r.height > 0 && r.x + r.width <= 1.000001 && r.y + r.height <= 1.000001);
   }
+  function validOutline(polygon, additions = []) {
+    if (!validCuts(additions)) return false;
+    if (polygon == null) return additions.length === 0;
+    if (!Array.isArray(polygon) || polygon.length < 3 || polygon.length > 1024 ||
+        !polygon.every(p => p && [p.x,p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1))) return false;
+    let area = 0;
+    polygon.forEach((p, i) => {
+      const q = polygon[(i+1) % polygon.length];
+      area += p.x*q.y - q.x*p.y;
+    });
+    return Math.abs(area) > 1e-8;
+  }
+  function lassoRegion(points) {
+    if (points.length < 3) throw Error('请沿 Panel 外缘拖动，围出需要保留的区域。');
+    const xs = points.map(p => p.x), ys = points.map(p => p.y);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    const rect = {x, y, width:Math.max(...xs)-x, height:Math.max(...ys)-y};
+    const polygon = points.map(p => ({x:(p.x-x)/rect.width, y:(p.y-y)/rect.height}));
+    if (!validOutline(polygon)) throw Error('套索没有围出有效面积，请重新框选。');
+    return {rect, polygon, cuts:[]};
+  }
+  function insideOutline(mask, x, y) {
+    if (!mask?.polygon || mask.additions?.some(r => x>=r.x && x<=r.x+r.width && y>=r.y && y<=r.y+r.height)) return true;
+    let inside = false;
+    for (let i=0, j=mask.polygon.length-1; i<mask.polygon.length; j=i++) {
+      const a=mask.polygon[i], b=mask.polygon[j];
+      if ((a.y>y)!==(b.y>y) && x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x) inside=!inside;
+    }
+    return inside;
+  }
   function sameRect(a,b) {
     return a && b && ['x','y','width','height'].every(k => Math.abs(a[k]-b[k]) < 1e-7);
   }
@@ -136,10 +166,20 @@
       const cuts=[...previous.cuts,...added];
       if (cuts.reduce((area,c)=>area+c.width*c.height,0) >= 1-1e-8) throw Error('请至少保留一部分 Panel。');
       if (!validCuts(cuts)) throw Error('剪除区域过多，请重新框选。');
-      return {rect:old,cuts};
+      return {...previous,cuts};
     }
     const x=Math.min(old.x,rect.x), y=Math.min(old.y,rect.y);
     const bounds={x,y,width:Math.max(old.x+old.width,rect.x+rect.width)-x,height:Math.max(old.y+old.height,rect.y+rect.height)-y};
+    if (previous.polygon) {
+      const polygon = previous.polygon.map(p => ({
+        x:Math.min(1,Math.max(0,(old.x+p.x*old.width-x)/bounds.width)),
+        y:Math.min(1,Math.max(0,(old.y+p.y*old.height-y)/bounds.height))
+      }));
+      const additions = [...(previous.additions || []).map(r => relative(project(r,old),bounds)), relative(rect,bounds)];
+      const cuts = previous.cuts.flatMap(r => subtract(project(r,old),rect)).map(r => relative(r,bounds));
+      if (!validOutline(polygon,additions) || !validCuts(cuts)) throw Error('选区过于复杂，请重新框选。');
+      return {rect:bounds,polygon,additions,cuts};
+    }
     const holes=[...subtract(bounds,old), ...previous.cuts.map(c=>project(c,old))];
     const cuts=holes.flatMap(h=>subtract(h,rect)).map(h=>relative(h,bounds));
     if (!validCuts(cuts)) throw Error('选区过于复杂，请重新框选。');
@@ -157,6 +197,23 @@
       };
       ctx.fillStyle='rgb('+mask.paper.join(',')+')'; fill(mask.hidden);
       ctx.fillStyle='#fff'; fill(mask.white || []);
+      ctx.restore();
+    }
+    if (mask?.polygon?.length) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0,0,width,height);
+      mask.polygon.forEach((p,i) => ctx[i ? 'lineTo' : 'moveTo'](p.x*width,p.y*height));
+      ctx.closePath();
+      ctx.clip('evenodd');
+      for (const r of mask.additions || []) {
+        ctx.beginPath();
+        ctx.rect(0,0,width,height);
+        ctx.rect(r.x*width,r.y*height,r.width*width,r.height*height);
+        ctx.clip('evenodd');
+      }
+      ctx.fillStyle='#fff';
+      ctx.fillRect(0,0,width,height);
       ctx.restore();
     }
     if (mask?.cuts?.length) {
@@ -177,7 +234,9 @@
         rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0 ||
         rect.x + rect.width > 1.00001 || rect.y + rect.height > 1.00001) throw Error('PDF_PANEL_BOUNDS_INVALID');
     const width = rect.width * viewport.width, height = rect.height * viewport.height;
-    const scale = Math.min(5, Math.max(96,Math.min(1600,Number(edge)||1200))/Math.max(width,height));
+    const forSlides = edge === 'journal-club';
+    const preservePng = forSlides || edge === 'journal-scan';
+    const scale = edge === 'journal-scan' ? Math.min(5,1600/Math.max(width,height)) : forSlides ? Math.min(600/72,8192/Math.max(width,height),Math.sqrt(24000000/(width*height))) : Math.min(5, Math.max(96,Math.min(1600,Number(edge)||1200))/Math.max(width,height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1,Math.ceil(width*scale));
     canvas.height = Math.max(1,Math.ceil(height*scale));
@@ -191,9 +250,9 @@
       await task.promise;
       paintMask(canvas.getContext('2d'),mask,canvas.width,canvas.height);
       let dataUrl = thumbnail ? canvas.toDataURL('image/jpeg',.82) : canvas.toDataURL('image/png');
-      if (dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.88);
-      if (dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.68);
-      if (dataUrl.length > 2.6e6) throw Error('PDF_PANEL_IMAGE_TOO_LARGE');
+      if (!preservePng && dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.88);
+      if (!preservePng && dataUrl.length > 2.6e6) dataUrl = canvas.toDataURL('image/jpeg',.68);
+      if (!preservePng && dataUrl.length > 2.6e6) throw Error('PDF_PANEL_IMAGE_TOO_LARGE');
       return {dataUrl,mediaType:dataUrl.slice(5,dataUrl.indexOf(';')),width:canvas.width,height:canvas.height};
     } finally {
       signal?.removeEventListener('abort',abort);
@@ -245,7 +304,7 @@
       figure.panelExtractPageIndex = !!row?.verifiedPage;
     }
   }
-  const api = {revision, figureId, key, read, put, complete, remove, find, pageRect, validCuts, sameRect, project, relative, editRegion, paintMask, renderCrop, references, attachmentId, applyArtworkPages};
+  const api = {revision, figureId, key, read, put, complete, remove, find, pageRect, validCuts, validOutline, lassoRegion, insideOutline, sameRect, project, relative, editRegion, paintMask, renderCrop, references, attachmentId, applyArtworkPages};
   globalThis.SciLLM = Object.assign(globalThis.SciLLM || {}, {PdfPanelEvidence:api});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

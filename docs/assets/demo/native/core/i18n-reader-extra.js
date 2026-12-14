@@ -2,6 +2,8 @@
 (function(root,factory){const catalog=factory();if(typeof module==='object'&&module.exports)module.exports=catalog;if(root.SciLLM?.compileInterfaceTemplate&&root.SciLLM?.registerInterfaceTranslations)root.SciLLM.registerInterfaceTranslations({},catalog.pairs.map(root.SciLLM.compileInterfaceTemplate));})(globalThis,()=>{
 'use strict';
 const pairs=[
+  ["单击跳到 {0} 原图，双击解图，长按重新框选。键盘 Enter / Shift+Enter / Alt+Enter",
+   "Click to jump to {0}, double-click to interpret, or hold to adjust the crop. Keyboard: Enter / Shift+Enter / Alt+Enter"],
   [
     "{0}：单击定位 · 双击解图 · 长按 1 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter",
     "{0}: click to locate · Double-click to interpret · Hold for 1 second to view the original image/check PDF page; image-loading status is shown separately; keyboard: Enter / Shift+Enter / Alt+Enter"
@@ -845,6 +847,14 @@ const pairs=[
     [
       2
     ]
+  ],
+  [
+    "已完成 {0} 个导航标题翻译。本机翻译用时 {1} 毫秒，等待保存确认 {2} 毫秒。",
+    "Translated {0} navigation titles locally in {1} ms. Save confirmation took another {2} ms."
+  ],
+  [
+    "标题已处理，正在确认保存",
+    "Titles processed. Confirming save…"
   ],
   [
     "已完成 {0} 个导航标题翻译。",

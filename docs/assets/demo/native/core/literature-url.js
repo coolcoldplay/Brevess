@@ -8,8 +8,10 @@
     ['cell.com', /^\/[^/]+\/(?:fulltext|abstract|pdf)\/S[\d()-]+/i],
     ['thelancet.com', /^\/journals\/[^/]+\/article\/(?:PIIS|S)[\d()-]+\/fulltext/i],
     ['sciencedirect.com', /^\/science\/article\/(?:abs\/)?pii\/[A-Z0-9]+/i],
+    ['bio-protocol.org', /^\/(?:[a-z]{2}\/)?bpdetail\/?$/i, 'id', /^[1-9]\d{0,9}$/],
+    ['protocols.io', /^\/view\/[a-z0-9-]+(?:\/v\d+)?\/?$/i],
     ['nature.com', /^\/articles\/s\d{5}-\d{2,4}-[a-z0-9-]+/i],
-    ['link.springer.com', /^\/(?:article|chapter)\/10\./i],
+    ['link.springer.com', /^\/(?:article|chapter|protocol)\/10\./i],
     ['onlinelibrary.wiley.com', /^\/doi\/(?:abs\/|full\/|epdf\/|pdf\/)?10\./i],
     ['journals.sagepub.com', /^\/doi\/(?:abs\/|full\/|pdf\/)?10\./i],
     ['tandfonline.com', /^\/doi\/(?:abs\/|full\/|pdf\/|epdf\/)?10\./i],
@@ -28,12 +30,15 @@
     ['bmj.com', /^\/content\/[^/]+\/(?:[^/]+\/)?[^/]+/i],
     ['jamanetwork.com', /^\/journals\/[^/]+\/fullarticle\/\d+/i],
     ['jci.org', /^\/articles\/view\/[1-9]\d*\/?$/i],
+    ['thno.org', /^\/v\d+p\d+\.htm$/i],
+    ['copernicus.org', /^\/articles\/\d+\/\d+\/(?:19|20)\d{2}\/(?:index\.html)?$/i],
     ['frontiersin.org', /^\/(?:journals\/[^/]+\/)?articles\/10\./i],
     ['mdpi.com', /^\/\d{4}-\d{3}[\dX]\/\d+\/\d+\/\d+/i],
     ['journals.plos.org', /^\/[^/]+\/article(?:\/|$)/i, 'id'],
     ['elife.org', /^\/articles\/\d+(?:\/|$)/i],
-    ['elifesciences.org', /^\/articles\/\d+(?:\/|$)/i],
-    ['peerj.com', /^\/articles\/\d+/i],
+    ['elifesciences.org', /^\/articles\/\d+(?:v[1-9]\d*)?(?:\/|$)/i],
+    ['lens.elifesciences.org', /^\/[1-9]\d*\/(?:index\.html)?$/i],
+    ['peerj.com', /^\/articles\/(?:cs-)?\d+(?:\/|$)/i],
     ['pnas.org', /^\/doi\/(?:abs\/|full\/|pdf\/)?10\./i],
     ['royalsocietypublishing.org', /^\/doi\/(?:abs\/|full\/|pdf\/)?10\./i],
     ['degruyter.com', /^\/document\/doi\/10\./i],
@@ -117,9 +122,10 @@
     for (const rule of normalizeLiteratureUrlWhitelist(whitelist)) {
       if (matchesCustomRule(url, rule)) return { recognized: true, source: 'whitelist' };
     }
-    for (const [host, path, query] of LITERATURE_URL_RULES) {
+    for (const [host, path, query, valuePattern] of LITERATURE_URL_RULES) {
       if ((url.hostname === host || url.hostname.endsWith('.' + host)) &&
-          path.test(url.pathname) && (!query || url.searchParams.get(query))) {
+          path.test(url.pathname) && (!query || url.searchParams.get(query)) &&
+          (!valuePattern || (url.searchParams.getAll(query).length === 1 && valuePattern.test(url.searchParams.get(query))))) {
         return { recognized: true, source: 'builtin', publisherHost: host };
       }
     }

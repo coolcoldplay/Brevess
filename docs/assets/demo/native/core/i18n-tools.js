@@ -20,6 +20,23 @@
 撤销人工图注	Remove manual caption
 核对图像页	Review artwork pages
 重新检查全部图	Recheck all figures
+PDF 解图概览	PDF figure overview
+勾选本轮要解读的图。点击原页可放大核对，长按侧栏 Fig 色块可重新框选。	Select the figures for this run. Click a page to enlarge it, or hold a Fig badge in the sidebar to change its crop.
+解图依据	Evidence for interpretation
+重新框选	Adjust crop
+附件来源	From an attachment
+解图依据检查通过	Evidence checks passed
+图注已核验；未找到正文对该图的明确引用。	Caption verified. No explicit reference to this figure was found in the indexed article text.
+文字依据来自图注。全文索引中未找到正文对该图的明确引用。	Text evidence comes from the caption. No explicit reference to this figure was found in the indexed article text.
+全文索引中未找到正文对该图的明确引用。	No explicit reference to this figure was found in the indexed article text.
+解图所需的原文证据不完整。请核对图注并重新检查 PDF 索引。	Source evidence is incomplete. Check the caption and recheck the PDF index.
+图像目录尚未就绪。请在目录更新后重新打开。	The figure list is still loading. Reopen the overview when it is ready.
+图像目录已变化，请重新打开预览。	The figure list changed. Reopen the overview.
+全选	Select all
+已选	Selected
+放大或缩小原页	Enlarge or reduce the original page
+开始解图	Start interpretation
+正在确认所选图像页…	Confirming selected figure pages…
 图注与正文检查通过	Caption and body checks passed
 可解读 · 使用人工图注	Ready with user caption
 图注含无法识别的字符，请对照原页修正。	The caption contains unreadable characters. Correct them using the original page.
@@ -83,6 +100,7 @@ Brevess 双语阅读	BREVESS bilingual reading
 无效的页面工具设置。	Invalid page tool settings.
 请先启用语义检索。	Enable semantic search first.
 无法打开语义检索，请刷新后重试。	Semantic search could not open. Refresh and retry.
+启用整页翻译工具	Enable the full-page translation tool
 请先启用整页翻译。	Enable full-page translation first.
 无法启动翻译，请查看页面提示。	Translation could not start. Check the notice on the page.
 页面工具暂不可用，请刷新重试。	Page tools are unavailable. Refresh and retry.
@@ -440,6 +458,13 @@ PDF 尚未准备完成	The PDF is not ready
 原 PDF 没有可提取的文字层。原页可正常阅读；使用“增强文本识别”补充 OCR 后可进行划选、自动高亮和问答。	The original PDF has no extractable text layer. Its pages remain readable; use Enhance text recognition to add OCR for selection, automatic highlighting and questions.
 原页可读，需文字识别	Original pages are readable; text recognition is needed
 原页与文字索引已就绪	Original pages and text index are ready
+文字索引保存待确认	Awaiting confirmation that the text index was saved
+文字索引保存失败	Could not save the text index
+文字索引已保存	Text index saved
+当前可用的 PDF 文字索引已保存。	The available PDF text index has been saved.
+浏览器未返回文字索引的保存结果，PDF 原页仍可阅读。	The browser did not confirm whether it saved the text index. You can continue reading the PDF.
+备注会关联到译句对应的原文。	The note will be attached to the corresponding source sentence.
+无法定位这段译文对应的原句，请在原文上添加备注。	The original sentence could not be located. Select the original passage to add your note.
 文字索引不完整	The text index is incomplete
 ；当前始终显示 PDF 原页。	; the original PDF pages remain displayed.`.split('\n').map(line => line.split('\t')));
 

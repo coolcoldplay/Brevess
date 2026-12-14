@@ -5,7 +5,7 @@
   const OWNER_PROOF = 'RESEARCH_WORKBENCH_OWNER_PROOF';
   const fault = code => Object.assign(new Error(code),{code});
   // Options, the action popup and the library link all use this entry route.
-  const validWorkbenchFragment = hash => !hash || hash === '#library';
+  const validWorkbenchFragment = hash => !hash || hash === '#library' || hash === '#radar';
   function validMcpBridgeQuery(url) {
     const allowed = new Set(['mcpServer', 'mcpToken', 'mcpBridge']);
     const entries = [...url.searchParams.entries()];
@@ -66,7 +66,7 @@
     });
   }
   function createRuntimeWorkbenchBridge({chromeApi,store,adapter,resources,sync,getHandle,getWorkspace,sourceUrl,sendToSource,dataDirectories,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}) {
-    let syncing = null;
+    let syncing = null, syncRequested = false;
     const exactPage = (value,path) => {
       try {
         const url=new URL(value), expected=new URL(chromeApi.runtime.getURL(path));
@@ -149,7 +149,20 @@
       const row=await store.getProject(id);if(!row||row.deleted)throw fault('WORKBENCH_PROJECT_NOT_FOUND');return row;
     }
     function scheduleSync() {
-      if(!syncing) syncing=Promise.resolve().then(()=>sync({store,adapter})).finally(()=>{syncing=null;});
+      // Edits committed after the current outbox snapshot need a trailing pass.
+      // Coalesce bursts without losing a request during promise cleanup.
+      syncRequested=true;
+      if(!syncing) syncing=Promise.resolve().then(async()=>{
+        const results=[];
+        try {
+          do {
+            syncRequested=false;
+            try { results.push(...await sync({store,adapter})); }
+            catch(error) { if(!syncRequested)throw error; }
+          } while(syncRequested);
+          return results;
+        } finally { syncing=null; }
+      });
       return syncing;
     }
     async function directoryStatus() {

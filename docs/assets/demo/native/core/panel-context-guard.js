@@ -30,9 +30,45 @@
     };
   }
 
+  function selectedWebFigureIdentity(snapshot, ids) {
+    if (!snapshot?.documentId || !snapshot.title || !/^https?:\/\//i.test(snapshot.url) ||
+        snapshot.documentGeneration != null || !Array.isArray(ids) || !ids.length) return '';
+    const byId = new Map();
+    for (const figure of snapshot.figures?.figures || []) {
+      byId.set(figure.figureId, byId.has(figure.figureId) ? null : figure);
+    }
+    const selection = [];
+    for (const id of ids) {
+      const figure = byId.get(id);
+      if (!figure?.caption) return '';
+      selection.push([id, figure.figureLabel, figure.sourceKind, figure.caption, figure.panelHints || [], figure.sourceUrl || '']);
+    }
+    return JSON.stringify([snapshot.documentId, snapshot.url, snapshot.title, selection]);
+  }
+
+  // A first workspace admission can advance the local lifecycle inside a
+  // read. A new paper, a different workspace generation or a changed Figure
+  // must still require a new click. A PDF generation is never interchangeable.
+  function sameWebFigureSource(before, after) {
+    const figures = before?.figures?.figures;
+    if (!before?.documentHash || after?.documentHash !== before.documentHash ||
+        !Array.isArray(figures) || !figures.length || figures.length !== after?.figures?.figures?.length) return false;
+    const ids = figures.map(figure => figure.figureId);
+    const identity = selectedWebFigureIdentity(before, ids);
+    if (!identity || identity !== selectedWebFigureIdentity(after, ids)) return false;
+    const source = snapshot => JSON.stringify([
+      snapshot.figures.figures.map(f => [f.figureId, f.sourceMaterialId, f.imageAssetPath, f.imageSha256,
+        f.sourceFingerprint, f.nativeTiffSource?.sourceUrl, f.panelInventoryBinding]),
+      (snapshot.figures.supplemental?.materials || []).map(m => [m.materialId, m.url])
+    ]);
+    return source(before) === source(after);
+  }
+
   return {
     capturePanelContext,
     isCurrentPanelContext,
+    selectedWebFigureIdentity,
+    sameWebFigureSource,
     guardPanelMutation
   };
 });

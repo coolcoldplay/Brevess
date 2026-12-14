@@ -180,7 +180,17 @@
     const siteId = normalizeSiteId(input.siteId || input.publisherId || input.pii);
     if (!canonicalUrl && !doi && !siteId) fail('WORKSPACE_IDENTITY_REQUIRED');
     const primaryIdentity = canonicalUrl || (doi ? `doi:${doi}` : `site:${siteId}`);
-    const identityHash = await sha256Hex(primaryIdentity);
+    let identity = primaryIdentity;
+    if (/^https?:/i.test(canonicalUrl)) {
+      const parameters = new URL(input.canonicalUrl || input.url).searchParams;
+      for (const key of [...parameters.keys()]) {
+        if (/^(?:utm_.*|fbclid|gclid|tracking|ref|session(?:id)?|token|signature|expires|x-amz-.*|x-oss-.*)$/i.test(key)) parameters.delete(key);
+      }
+      parameters.sort();
+      if (parameters.size) identity += '?' + parameters.toString();
+    }
+    // Query values distinguish records without persisting sensitive parameters.
+    const identityHash = await sha256Hex(identity);
     const suppliedHash = String(input.contentHash || input.documentHash || '')
       .replace(/^sha256:/iu, '').toLocaleLowerCase('en-US');
     const contentHash = suppliedHash

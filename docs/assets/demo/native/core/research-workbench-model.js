@@ -100,6 +100,7 @@
       if (!MATERIAL_SOURCES.includes(link.sourceKind)) throw wbError('WORKBENCH_MATERIAL_TYPE_INVALID', {field:'sourceKind', linkId:link.id, allowedValues:[...MATERIAL_SOURCES]});
       if (!MATERIAL_STANCES.includes(link.stance ?? 'neutral')) throw wbError('WORKBENCH_MATERIAL_TYPE_INVALID', {field:'stance', linkId:link.id, allowedValues:[...MATERIAL_STANCES]});
       if (typeof link.resourceId !== 'string' || !link.resourceId) throw wbError('WORKBENCH_MATERIAL_SOURCE_REQUIRED', {field:'resourceId', linkId:link.id});
+      if (link.evidenceTags !== undefined && (!Array.isArray(link.evidenceTags) || link.evidenceTags.some(tag=>typeof tag!=='string'||tag.length>64))) throw wbError('WORKBENCH_MATERIAL_TYPE_INVALID',{field:'evidenceTags'});
       if (link.note !== undefined && (typeof link.note !== 'string' || link.note.length > 4000)) throw wbError('WORKBENCH_MATERIAL_TYPE_INVALID', {field:'note', linkId:link.id});
       const hypothesis = project.hypotheses.find(h => h.id === link.hypothesisId);
       if (!hypothesis) throw wbError('WORKBENCH_MATERIAL_TARGET_NOT_FOUND', {field:'hypothesisId', linkId:link.id});
@@ -113,9 +114,9 @@
     delete p.lastView; delete p.view;
     const omit = (o, fields) => fields.forEach(k => delete o[k]);
     for (const h of p.hypotheses) {
-      omit(h, ['view', 'revision']);
-      for (const node of h.nodes) omit(node, ['x', 'y', 'w', 'h', 'width', 'height']);
-      for (const edge of h.edges) omit(edge, ['sourcePort', 'targetPort', 'route', 'waypoints', 'labelPosition']);
+      omit(h, ['view', 'revision','mechanismLayout']);
+      for (const node of h.nodes) omit(node, ['x', 'y', 'w', 'h', 'width', 'height','layoutPinned','locked','sizeMode','color']);
+      for (const edge of h.edges) omit(edge, ['sourcePort', 'targetPort', 'route', 'waypoints', 'labelPosition','routing','labelFraction','lineStyle','endMarker']);
     }
     for (const plan of p.plans) {
       omit(plan, ['view']);
@@ -128,7 +129,7 @@
   }
   function wbLayoutProjection(project) {
     return {
-      hypotheses: project.hypotheses.map(h => ({ id: h.id, nodes: h.nodes.map(n => Object.fromEntries(['id','x','y','w','h','width','height'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]]))), edges: h.edges.map(e => Object.fromEntries(['id','sourcePort','targetPort','route','waypoints','labelPosition'].filter(k => Object.hasOwn(e,k)).map(k => [k,e[k]]))) })),
+      hypotheses: project.hypotheses.map(h => ({ id: h.id, ...(h.mechanismLayout?{mechanismLayout:h.mechanismLayout}:{}), nodes: h.nodes.map(n => Object.fromEntries(['id','x','y','w','h','width','height','layoutPinned','locked','sizeMode','color'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]]))), edges: h.edges.map(e => Object.fromEntries(['id','sourcePort','targetPort','route','waypoints','labelPosition','routing','labelFraction','lineStyle','endMarker'].filter(k => Object.hasOwn(e,k)).map(k => [k,e[k]]))) })),
       plans: project.plans.map(p => ({ id:p.id, figures:p.figures.map(f => ({id:f.id,panels:f.panels.map(n => Object.fromEntries(['id','x','y','w','h','rotation','zIndex'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]])))})) }))
     };
   }

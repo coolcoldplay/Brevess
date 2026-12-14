@@ -14,6 +14,28 @@
     d.documentElement.classList.toggle('bv-touch-native',enabled);d.documentElement.classList.toggle('bv-touch-radar',enabled);
     if(!d.getElementById('bv-touch-style')){const link=d.createElement('link');link.id='bv-touch-style';link.rel='stylesheet';link.href=$('#bv-touch-style').href;d.head.append(link);}
   }
+  // The RC91 hypothesis editor owns a nested, replaceable document.
+  function studioPane(name){
+    const frame=$('#hypothesis-studio'),d=frame?.contentDocument;
+    if(!d?.getElementById('workbench'))return;
+    const root=d.documentElement;
+    root.classList.toggle('bv-touch-studio',enabled);
+    if(!d.getElementById('bv-touch-style')){
+      const link=d.createElement('link');
+      link.id='bv-touch-style';link.rel='stylesheet';link.href=$('#bv-touch-style').href;
+      link.onload=()=>{if(enabled&&frame.clientWidth)d.querySelector('[data-cmd=fit]')?.click();};
+      d.head.append(link);
+    }
+    if(name!==undefined||!enabled){
+      if(name&&enabled)root.dataset.studioPane=name;
+      else delete root.dataset.studioPane;
+    }
+    const button=tools.querySelector('[data-touch-action=properties]');
+    const open=!!root.dataset.studioPane;
+    button.textContent=open?t('返回画布','Back to canvas'):t('对象详情','Details');
+    button.setAttribute('aria-expanded',String(open));
+    if(open)d.querySelector('[data-cmd=toggle-properties][aria-expanded=false]')?.click();
+  }
   function pane(name){
     if(name)doc.dataset.touchPane=name;else delete doc.dataset.touchPane;
     if(name){paneHead.querySelector('strong').textContent=t(({materials:'阅读材料',properties:'查看与编辑',detail:'文献详情'})[name],({materials:'Reading materials',properties:'View & edit',detail:'Paper details'})[name]);demo.send('touch-workbench-pane');paneHead.querySelector('button').focus();}
@@ -52,10 +74,12 @@
   }
   const objects=()=>{const s=r.sel(),p=r.project();return s.mode==='hypothesis'?p?.hypotheses.find(h=>h.id===s.hypothesisId)?.nodes||[]:p?.plans.find(p=>p.id===s.planId)?.figures.find(f=>f.id===s.figureId)?.panels||[];};
   function focusCanvas(){
-    if(!enabled||r.ui.radar||r.ui.library)return;
-    const items=objects(),object=items.find(o=>o.id===r.ui.view.selection[0])||items[0],stage=$('#stage');if(!object||!stage?.clientWidth||!stage.clientHeight)return;
-    const box=Workbench.rect(object),zoom=Math.min(1,(stage.clientWidth-44)/box.w,(stage.clientHeight-64)/box.h);
-    r.ui.view.zoom=Math.max(.2,zoom);r.ui.view.x=(stage.clientWidth-box.w*r.ui.view.zoom)/2-box.x*r.ui.view.zoom;r.ui.view.y=42-box.y*r.ui.view.zoom;r.render();
+    if(!enabled||r.ui.radar||r.ui.library||r.sel().mode!=='figure')return;
+    const items=objects(),stage=$('#stage');
+    if(!items.length||!stage?.clientWidth||!stage.clientHeight)return;
+    const fit=Workbench.fit(items,stage.clientWidth-50,stage.clientHeight-40);
+    r.ui.view={...fit,x:fit.x+50,selection:r.ui.view.selection};
+    r.render();
   }
   function refresh(){
     if(!enabled||!r)return;
@@ -67,6 +91,7 @@
     const signature=JSON.stringify(list.map(o=>[o.id,o.label||o.title]));
     if(select.dataset.signature!==signature){select.dataset.signature=signature;select.innerHTML=`<option value="">${t('选择对象查看详情','Choose an object to inspect')}</option>`+list.map(o=>`<option value="${E(o.id)}">${E(o.label||o.title)}</option>`).join('');}
     select.value=value;syncResources();styleRadar();
+    if(mode==='hypothesis')studioPane();
   }
   function showObject(id){if(!id)return;r.ui.view.selection=[id];r.ui.inspectorCollapsed=false;r.render();pane('properties');}
   async function useResource(id,destination){
@@ -105,7 +130,12 @@
       if(!enabled)return;const use=e.target.closest('[data-touch-use]');if(use){e.preventDefault();e.stopImmediatePropagation();void useResource(use.dataset.touchUse,use.dataset.destination).catch(error=>r.toast(error.message));return;}
       const action=e.target.closest('[data-touch-action]')?.dataset.touchAction;
       if(action==='pane-close')pane(null);
-      if(action==='materials'){if(r.ui.library){r.ui.library=false;r.ui.radar=false;void r.navigate({mode:'hypothesis',hypothesisId:r.project().hypotheses[0].id}).then(()=>pane('materials'));}else pane('materials');}
+      if(e.target.closest('[data-action^=mode-]'))studioPane(null);
+      if(action==='properties'&&document.body.classList.contains('studio-mode')){
+        studioPane(e.target.getAttribute('aria-expanded')==='true'?null:'properties');
+        return;
+      }
+      if(action==='materials'){studioPane(null);if(r.ui.library){r.ui.library=false;r.ui.radar=false;void r.navigate({mode:'hypothesis',hypothesisId:r.project().hypotheses[0].id}).then(()=>pane('materials'));}else pane('materials');}
       if(action==='properties'){if(!r.ui.view.selection.length)r.ui.view.selection=[objects()[0]?.id].filter(Boolean);r.ui.inspectorCollapsed=false;r.render();pane('properties');}
       if(e.target.closest('[data-action^=mode-]')){pane(null);requestAnimationFrame(()=>{refresh();requestAnimationFrame(focusCanvas);});}
       if(e.target.closest('[data-library-entry],[data-catalog-entry],[data-catalog-select]'))requestAnimationFrame(()=>{if(r.ui.librarySelected)pane('detail');});
@@ -114,6 +144,7 @@
     $('#stage').addEventListener('pointerdown',e=>{pointer={x:e.clientX,y:e.clientY,id:e.target.closest('[data-object]')?.dataset.object};},true);
     $('#stage').addEventListener('pointerup',e=>{if(enabled&&pointer?.id&&Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)<7){const id=pointer.id;requestAnimationFrame(()=>showObject(id));}pointer=null;},true);
     $('#literature-radar-frame').addEventListener('load',styleRadar);
+    document.addEventListener('load',event=>{if(enabled&&event.target.id==='hypothesis-studio')studioPane(null);},true);
     observer=new MutationObserver(()=>{if(!enabled||scheduled)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;refresh();});});
     for(const target of ['#resource-list','#contextbar','#stage','#library-view-list'])observer.observe($(target),{childList:true,subtree:true});
   }
@@ -141,7 +172,7 @@
     }else if(r){
       if(!nav)initWorkbench();doc.classList.toggle('bv-touch-workbench',enabled);
       if(enabled){document.body.append(nav);refresh();requestAnimationFrame(()=>requestAnimationFrame(focusCanvas));}
-      else{marker.after(nav);tools.hidden=true;objectBar.hidden=true;pane(null);styleRadar();for(const [el,text] of desktopText)if(el.isConnected)el.textContent=text;desktopText.clear();}
+      else{marker.after(nav);tools.hidden=true;objectBar.hidden=true;pane(null);styleRadar();studioPane(null);for(const [el,text] of desktopText)if(el.isConnected)el.textContent=text;desktopText.clear();}
     }
   }
   window.BV_TOUCH_FRAME={enable,refresh,closePane:()=>pane(null)};

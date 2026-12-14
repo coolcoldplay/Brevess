@@ -91,3 +91,104 @@ html[data-brevess-ui] { color-scheme: light dark; }
 @media print {
   html[data-brevess-ui] { color-scheme: light; }
 }
+
+/* BREVESS application chrome. Keep publisher DOM and scientific colour
+   encodings outside this scope, including on sites with their own dark mode. */
+html[data-brevess-ui] {
+  /* Existing RC64 ink, neutrals and selected states. Use the mark's gold
+     only as a secondary selection cue, never as a text or evidence colour. */
+  --bv-brand-gold: #ffc000;
+  --bv-ink: var(--bv-text, #202020);
+  --bv-soft: var(--bv-raised, #f6f6f7);
+  --bv-active: var(--bv-blue-bg, #e5eff5);
+  --bv-accent: var(--bv-blue, #225473);
+  --bv-primary: var(--bv-selected, #242424);
+  --bv-on-primary: var(--bv-on-selected, #fff);
+  --bv-destructive: var(--bv-red, #b42318);
+  --bv-field-edge: var(--bv-line-strong, #c8cdd2);
+  --bv-elevation: 0 16px 52px rgb(0 0 0 / .12), 0 2px 7px rgb(0 0 0 / .05);
+  --bv-control-radius: 7px;
+  --bv-window-radius: 12px;
+  --bv-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+html[data-brevess-ui] :where(dialog, .settings-actions, .form-actions, .modal-actions) {
+  font-family: var(--bv-font);
+}
+html[data-brevess-ui] dialog:not(.image-dialog):not(:fullscreen) {
+  color: var(--bv-ink);
+  background-color: var(--bv-surface, #fff);
+  border: 1px solid var(--bv-line, #e4e4e6);
+  border-radius: var(--bv-window-radius);
+  box-shadow: var(--bv-elevation);
+}
+html[data-brevess-ui] dialog::backdrop { background: rgb(0 0 0 / .27); }
+html[data-brevess-ui] dialog :where(h2,h3):first-child {
+  color: var(--bv-ink);
+  font-family: var(--bv-font);
+  text-wrap: pretty;
+}
+html[data-brevess-ui] :is(dialog, [role="dialog"], [role="alertdialog"]) :is(.modal-actions,.form-actions,.dialog-actions,.confirmation-dialog-actions,.commit-row,.paragraph-note-dialog-footer,.approval-actions):not([hidden]) {
+  display:flex;
+  justify-content:flex-end;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+}
+html[data-brevess-ui] :is(dialog, [role="dialog"], [role="alertdialog"]) :is(footer,.modal-actions,.form-actions,.dialog-actions,.confirmation-dialog-actions,.commit-row,.approval-actions) > button:not([data-brevess-dialog-close]):not([data-brevess-action-icon]) {
+  box-sizing:border-box;
+  border:1px solid var(--bv-line, #e4e4e6);
+  background:var(--bv-surface, #fff);
+  color:var(--bv-ink);
+  font:500 13px/1.45 var(--bv-font);
+  border-radius:var(--bv-control-radius);
+  min-height:34px;
+  width:auto;
+  max-width:100%;
+  padding:6px 13px;
+}
+html[data-brevess-ui] :is(dialog, [role="dialog"], [role="alertdialog"]) :is(footer,.modal-actions,.form-actions,.dialog-actions,.confirmation-dialog-actions,.commit-row,.approval-actions) > button:not(:disabled):hover {
+  background-color:var(--bv-soft);
+  border-color:var(--bv-field-edge);
+}
+html[data-brevess-ui] :is(dialog, [role="dialog"], [role="alertdialog"],.settings-actions) button:is(.primary,.btn-primary,.primary-button,.is-primary,[data-document-approval="allow"],#addAbbreviationForm button[type="submit"],#catalog-edit-form button[type="submit"]):not(.danger,.btn-danger,.is-danger,.md-danger,[data-danger],[data-brevess-dialog-close]) {
+  background:var(--bv-primary) !important;
+  color:var(--bv-on-primary) !important;
+  border-color:var(--bv-primary) !important;
+  border-radius:var(--bv-control-radius) !important;
+}
+html[data-brevess-ui] :is(dialog,[role="dialog"],.settings-actions) button:is(.primary,.btn-primary,.primary-button,[data-document-approval="allow"]):enabled:hover {
+  filter:brightness(1.17);
+}
+html[data-brevess-ui] dialog button:is(.danger,.btn-danger-outline,.md-danger,#remove-entity,#remove-connection,#deleteParagraphNote) {
+  color:var(--bv-destructive) !important;
+  background:transparent !important;
+  border-color:transparent !important;
+}
+html[data-brevess-ui] dialog button:is(#remove-entity,#remove-connection,#deleteParagraphNote) { margin-inline-end:auto; }
+html[data-brevess-ui] #modal #remove-entity {order:-1;}
+html[data-brevess-ui] dialog .approval-actions { margin-top:20px; }
+html[data-brevess-ui] dialog:has(.approval-actions) > :is(h3,p,label,footer) {padding:0;}
+html[data-brevess-ui] dialog:has(.approval-actions) > h3 {padding-inline-end:0;}
+html[data-brevess-ui] dialog :is(.form-actions, .modal-actions, .approval-actions, .dialog-actions) > button[hidden] { display:none !important; }
+html[data-brevess-ui] dialog:has(.approval-actions) { text-align:start; }
+html[data-brevess-ui] dialog .approval-actions [data-document-approval="allow"][data-danger] {
+  background:var(--bv-destructive) !important;
+  color:var(--bv-surface, #fff) !important;
+  border-color:var(--bv-destructive) !important;
+}
+html[data-brevess-ui] dialog:has(.approval-actions) :is(label,p) {
+  display:block;
+  margin:9px 0;
+  overflow-wrap:anywhere;
+}
+html[data-brevess-ui] dialog:has(.approval-actions) h3 { margin:0 0 12px; font-size:17px; }
+html[data-brevess-ui] dialog:has(.approval-actions) input { accent-color:var(--bv-accent); margin-inline-end:7px; }
+html[data-brevess-ui] :is(dialog, .settings-actions) button:disabled { opacity:.52; }
+html[data-brevess-ui] :is(dialog,.settings-actions) :is(button,input,textarea,select):focus-visible {
+  outline:2px solid var(--bv-focus, #688aa6);outline-offset:2px;
+}
+@media (max-width:410px) {
+  html[data-brevess-ui] dialog :is(footer,.modal-actions,.approval-actions) > button:not([data-brevess-dialog-close]):not([data-brevess-action-icon]) {
+    padding-inline:10px;
+  }
+}

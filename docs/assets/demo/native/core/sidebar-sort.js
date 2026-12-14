@@ -1,5 +1,11 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SciLLM=root.SciLLM||{};root.SciLLM.SidebarSort=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
+ function isSingleFigureMove(ids,order,id){
+  if(!Array.isArray(ids)||!Array.isArray(order)||!ids.includes(id)||ids.length!==order.length||
+     new Set(ids).size!==ids.length||new Set(order).size!==ids.length||!order.includes(id))return false;
+  const rest=ids.filter(x=>x!==id);
+  return order.filter(x=>x!==id).every((x,i)=>x===rest[i]);
+ }
  function figureDropIds(ids,movingId,rows,y){
   if(!Array.isArray(ids)||ids.length>128||new Set(ids).size!==ids.length||!ids.includes(movingId))return null;
   const others=ids.filter(id=>id!==movingId),bounds=new Map(rows.map(row=>[row.id,row]));
@@ -30,7 +36,8 @@
    async up(event){if(!record||event.pointerId!==record.pointerId)return false;
     if(phase==='holding'){reset();return false;}if(phase!=='dragging')return false;
     if(!current()){cancel();return false;}
-    const order=o.getOrder?.(event)||record.order;if(!order){cancel();return false;}
+    const order=o.getOrder?.(event)||record.order;
+    if(!order||o.unchanged?.(order)){cancel();return false;}
     const token=generation,context=record.context;phase='saving';o.onSaving?.();
     try{const ack=await o.persist(order,context);
      if(token!==generation)return false;
@@ -43,7 +50,11 @@
  }
  function bindFigureSort({summary,card,container,ids,captureContext,isCurrent,persist,setEditing,onError,onActive}){
   const doc=card.ownerDocument,view=doc.defaultView;
-  const scroll=container.closest('[data-workspace-view]')||container;
+  let scroll=container;
+  while(scroll && !/^(auto|scroll)$/.test(view.getComputedStyle(scroll).overflowY))scroll=scroll.parentElement;
+  scroll ||= doc.scrollingElement || container;
+  const badge=summary.querySelector('[data-figure-badge]');
+  let draggable;
   const reduced=view.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true;
   const duration=reduced?0:180;
   let placeholder=null,originalNext=null,originalStyles=null,offsetX=0,offsetY=0,pointer=null,raf=null,lastEvent=null,suppress=false,disposed=false,keyboardSaving=false;
@@ -58,6 +69,7 @@
     else if(originalNext?.parentNode===container)container.insertBefore(card,originalNext);
     placeholder.remove();placeholder=null;
    }
+   if(draggable!==undefined){badge.draggable=draggable;draggable=undefined;}
    if(originalStyles!==null){card.setAttribute('style',originalStyles);originalStyles=null;}
    card.classList.remove('is-display-sorting');card.removeAttribute('aria-grabbed');card.removeAttribute('aria-busy');
    for(const [item,style]of styles){item.setAttribute('style',style);item.classList.remove('is-sort-neighbor');}styles.clear();
@@ -91,6 +103,7 @@
     placeholder.style.height=rect.height+'px';placeholder.style.boxSizing='border-box';
     const computed=view.getComputedStyle(card);placeholder.style.marginTop=computed.marginTop;placeholder.style.marginBottom=computed.marginBottom;
     container.insertBefore(placeholder,card);suppress=true;pointer=record.pointerId;
+    if(badge){draggable=badge.draggable;badge.draggable=false;}
     try{summary.setPointerCapture(pointer);}catch{}
     for(const item of cards()){styles.set(item,item.getAttribute('style')||'');item.classList.add('is-sort-neighbor');item.style.transition=`transform ${duration}ms ease`;item.style.transform='scale(.98)';}
     card.classList.add('is-display-sorting');card.setAttribute('aria-grabbed','true');
@@ -98,38 +111,47 @@
     lastEvent={clientX:record.x,clientY:record.y,pointerId:record.pointerId};
     const tick=()=>{
      if(session.state()!=='dragging'||!placeholder){raf=null;return;}
-     const viewport=scroll.getBoundingClientRect(),y=lastEvent?.clientY;
+     const viewport=scroll===doc.scrollingElement?{top:0,bottom:view.innerHeight}:scroll.getBoundingClientRect(),y=lastEvent?.clientY;
      const velocity=y<viewport.top+44?-Math.min(12,(viewport.top+44-y)/3):y>viewport.bottom-44?Math.min(12,(y-viewport.bottom+44)/3):0;
      if(velocity){scroll.scrollTop+=velocity;session.move(lastEvent);}
      raf=view.requestAnimationFrame(tick);
     };raf=view.requestAnimationFrame(tick);return true;
    },
    getOrder:event=>figureDropIds(ids,card.dataset.figureId,bounds(),event.clientY),onPreview:preview,
+   unchanged:order=>order.every((id,i)=>id===ids[i]),
    onSaving(){card.setAttribute('aria-busy','true');},persist,
    onCommit(){cleanup(true);},onRollback(){cleanup(false);},onBusy:value=>setEditing?.(value),onError
   });
   summary.setAttribute('aria-keyshortcuts','Alt+ArrowUp Alt+ArrowDown');
-  summary.title='在 Fig 色块以外长按 0.4 秒拖动排序；Alt+↑/↓ 调整展示位置';
+  summary.dataset.supplementSort='true';
+  summary.title='长按 0.4 秒拖动补充图 · Alt+↑/↓ 调整位置 · 主图顺序固定';
   listen(summary,'pointerdown',event=>{
-   if(event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest('button,input,select,textarea,a,[contenteditable="true"]'))return;
+   if(event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest('button:not([data-figure-badge]),input,select,textarea,a,[contenteditable="true"]'))return;
    session.down(event);
-  });
-  listen(summary,'pointermove',event=>{if(session.move(event))event.preventDefault();});
-  listen(summary,'pointerup',event=>{if(session.state()==='dragging')event.preventDefault();void session.up(event);});
-  listen(summary,'pointercancel',()=>session.cancel());
+  },true);
+  listen(summary,'pointermove',event=>{if(session.move(event))event.preventDefault();},true);
+  listen(summary,'pointerup',event=>{if(session.state()==='dragging')event.preventDefault();void session.up(event);},true);
+  listen(summary,'pointercancel',()=>session.cancel(),true);
+  listen(summary,'dragstart',event=>{
+   if(session.state()==='dragging'){event.preventDefault();event.stopImmediatePropagation();}
+   else session.cancel();
+  },true);
   listen(summary,'pointerleave',()=>{if(session.state()==='holding')session.cancel();});
-  listen(summary,'lostpointercapture',()=>session.cancel());
+  listen(summary,'lostpointercapture',event=>{if(event.target===summary)session.cancel();});
   listen(summary,'contextmenu',event=>{if(session.state()!=='idle'){event.preventDefault();session.cancel();}});
   listen(summary,'click',event=>{if(suppress){event.preventDefault();event.stopImmediatePropagation();}},true);
   listen(summary,'keydown',event=>{
-   if(event.target!==summary||!event.altKey||event.ctrlKey||event.metaKey||!['ArrowUp','ArrowDown'].includes(event.key)||session.state()!=='idle'||keyboardSaving)return;
+   if((event.target!==summary && event.target!==badge)||!event.altKey||event.ctrlKey||event.metaKey||!['ArrowUp','ArrowDown'].includes(event.key)||session.state()!=='idle'||keyboardSaving)return;
+   if(isCurrent?.(captureContext())===false)return;
    event.preventDefault();const index=ids.indexOf(card.dataset.figureId),target=index+(event.key==='ArrowUp'?-1:1);if(target<0||target>=ids.length)return;
    const order=ids.slice();[order[index],order[target]]=[order[target],order[index]];
    keyboardSaving=true;setEditing?.(true);void persist(order,captureContext()).then(ack=>{if(!ack?.success||!ack.draft||ack.stale)throw new Error('排序保存未确认');}).catch(onError).finally(()=>{keyboardSaving=false;setEditing?.(false);});
-  });
-  listen(doc,'keydown',event=>{if(event.key==='Escape')session.cancel();});
+  },true);
+  listen(view,'keydown',event=>{
+   if(event.key==='Escape'&&session.cancel()){event.preventDefault();event.stopImmediatePropagation();}
+  },true);
   listen(view,'blur',()=>session.cancel());
-  return ()=>{if(disposed)return;disposed=true;session.cancel(true);cleanup();listeners.forEach(fn=>fn());};
+  return ()=>{if(disposed)return;disposed=true;delete summary.dataset.supplementSort;session.cancel(true);cleanup();listeners.forEach(fn=>fn());};
  }
- return {figureDropIds,createFigureSortSession,bindFigureSort};
+ return {figureDropIds,isSingleFigureMove,createFigureSortSession,bindFigureSort};
 });

@@ -105,14 +105,14 @@
       destroy() { destroyed = true; if (frame) win.cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect();
         for (const [node, event] of listeners) node.removeEventListener(event, paint, true); svg.remove(); } };
   }
-  function createFigureAnnotationEditor({ image, canvas, controls, session, getDisplaySource = () => null, isVisible = () => true }) {
+  function createFigureAnnotationEditor({ image, canvas, controls, session, startDrawing = false, getDisplaySource = () => null, isVisible = () => true }) {
     const doc = image.ownerDocument, win = doc.defaultView, bar = doc.createElement('div');
     bar.className = 'sci-figure-annotation-controls'; bar.dataset.sciPluginUi = '';
     bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '图片标注工具'); controls.append(bar);
     const magnifier = controls.querySelector('[data-figure-viewer-magnifier]');
     if (magnifier) bar.prepend(magnifier);
     const overlay = createFigureAnnotationOverlay({ image, parent: canvas, clipElement: canvas, binding: session.getState().binding, getDisplaySource, isVisible });
-    let tool = 'pan', width = 3, color = '#d23b34', draft = null, space = false, destroyed = false, selectedId = '';
+    let tool = startDrawing ? 'pen' : 'pan', width = 3, color = '#d23b34', draft = null, space = false, destroyed = false, selectedId = '';
     const selected = () => session.getState().objects.find(object => object.id === selectedId);
     const updateSelected = patch => { if (selectedId) session.commit(session.getState().objects.map(object => object.id === selectedId ? { ...object, ...patch } : object)); };
     const buttons = new Map(), listeners = [], add = (node, name, fn, options) => { node.addEventListener(name, fn, options); listeners.push([node, name, fn, options]); };

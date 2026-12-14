@@ -9,10 +9,17 @@
     ? require('./translation-checkpoint.js') : globalThis.BrevessTranslationCheckpoint;
   const glossary = typeof module === 'object' && module.exports
     ? require('./translation-glossary.js') : globalThis.BrevessTranslationGlossary;
+  // Close the preceding translation unit after its citation so a provider cannot
+  // move the citation into a later sentence when it reorders translated prose.
+  function citationBoundary(source, context, start, proposed) {
+    const citation = context.find(span => span.sourceEnd > start && span.sourceStart <= proposed &&
+      scientificApi.terminalCitation(source, span));
+    return citation && citation.sourceEnd - start <= 1800 ? citation.sourceEnd : proposed;
+  }
   function scientificChunks(source, context, start = 0) {
     const parts = [];
     while (start < source.length) {
-      let end = start + splitText(source.slice(start))[0].length;
+      let end = citationBoundary(source, context, start, start + splitText(source.slice(start))[0].length);
       const crossing = context.find(item => item.sourceStart < end && item.sourceEnd > end);
       if (crossing) end = crossing.sourceStart > start ? crossing.sourceStart : crossing.sourceEnd;
       if (end - start > 1800) throw failure('TOKEN_BUDGET_EXCEEDED', 'A complete scientific expression exceeds the translation input bound.');
@@ -40,7 +47,7 @@
   function nativeScientificChunks(source, context, start, end, limit) {
     const chunks = [];
     while (start < end) {
-      let next = start + splitText(source.slice(start, end), limit)[0].length;
+      let next = Math.min(end, citationBoundary(source, context, start, start + splitText(source.slice(start, end), limit)[0].length));
       const crossing = context.find(item => item.sourceStart < next && item.sourceEnd > next);
       if (crossing) next = crossing.sourceStart > start ? crossing.sourceStart : crossing.sourceEnd;
       const projected = nativeScientificText(source, context, start, next);
@@ -84,7 +91,7 @@
   }
   function nativeDiagnostic(error, stage) {
     const native = error?.cause || error;
-    return { stage, code: error?.code || '', name: String(native?.name || 'Error').slice(0, 80),
+    return { stage: error?.nativeStage || stage, code: error?.code || '', name: String(native?.name || 'Error').slice(0, 80),
       // Capability/create receive no article text. Keep those actionable native
       // messages, but do not copy arbitrary translation-input text into status.
       message: stage === 'translate' ? '' : String(native?.message || '').slice(0, 500),
@@ -92,10 +99,15 @@
   }
   function classify(error, stage) {
     if (error?.code === 'ABORTED' || error?.name === 'AbortError') return abortError();
+    if (stage === 'translate' && error?.name === 'QuotaExceededError') return failure('TOKEN_BUDGET_EXCEEDED', 'The native translation input exceeds the available input quota.', error);
     if (error?.code && typeof error.code === 'string') return error;
     if (error?.name === 'NotAllowedError') return nativeEnvironmentFailure() || failure('USER_ACTIVATION_REQUIRED', 'The browser requires an active page interaction or permission before creating a Translator.', error);
     if (stage === 'initialize' && /(?:model download hasn.t started|awaiting device capability check|model.*(?:not ready|not available yet))/iu.test(String(error?.message || ''))) {
       return failure('MODEL_NOT_READY', 'The browser is still checking device capability or preparing its local translation model.', error);
+    }
+    if (stage === 'initialize' && error?.name === 'NotSupportedError' &&
+        /unable to create translator for the given source and target language/i.test(error.message)) {
+      return failure('NATIVE_PAIR_REJECTED', 'The browser rejected this language pair when opening its translation engine.', error);
     }
     if (error?.name === 'NotSupportedError') return failure(stage === 'initialize' ? 'NATIVE_UNAVAILABLE' : 'TRANSLATION_FAILED',
       'The browser could not currently provide its native translation session.', error);
@@ -197,26 +209,89 @@
     }
     return items.map(item => ({ sourceKey: item.sourceKey, translatedText: translated.get(item.sourceKey) }));
   }
-  function createNavigationTitleBatches(targets) {
-    // Translate specific Results headings first; retain hierarchy/document order
-    // within each priority, without changing request sizes or source identities.
-    const priority = target => target.resultsPriority === true ? 0 : 1;
-    const ordered = [...targets].sort((a, b) => priority(a) - priority(b) ||
-      (a.depth || 1) - (b.depth || 1)), batches = [];
+  function createNavigationTitleBatches(targets, { local = false, missing } = {}) {
+    // Build stable batches before filtering cached rows so a partial run does
+    // not reshuffle remaining requests. Native translation takes one title.
+    const queues = { results: [], methods: [], other: [] };
+    const ordered = [...targets].sort((a, b) => (a.depth || 1) - (b.depth || 1));
     for (const target of ordered) {
+      const section = target.prioritySection;
+      const batches = section === 'results' || section === 'methods' ? queues[section] : queues.other;
+      if (local) { batches.push([target]); continue; }
       const previous = batches.at(-1), next = [...(previous || []), target];
-      if (previous && priority(previous[0]) === priority(target) &&
-          previous[0].depth === target.depth && next.length <= 12 &&
+      if (previous && previous[0].depth === target.depth && next.length <= 12 &&
           next.every(item => item.sourceTitle.length <= 1800 && (item.parentTitle || '').length <= 1800) &&
           JSON.stringify(navigationTitleBatchItems(next)).length <= 6000) previous.push(target);
       else batches.push([target]);
     }
-    return batches;
+    const pending = groups => missing ? groups.map(group => group.filter(item => missing.has(item)))
+      .filter(group => group.length) : groups;
+    // Let both sections start in the first pair of slots, even after resume.
+    const results = pending(queues.results), methods = pending(queues.methods), first = [];
+    for (let i = 0; i < Math.max(results.length, methods.length); i++) {
+      if (results[i]) first.push(results[i]);
+      if (methods[i]) first.push(methods[i]);
+    }
+    return first.concat(pending(queues.other));
   }
   function createProvider(options = {}) {
     const pair = options.sourceLanguage === 'zh' && options.targetLanguage === 'en'
       ? Object.freeze({ sourceLanguage: 'zh', targetLanguage: 'en' }) : PAIR;
-    const api = options.Translator ?? (typeof globalThis !== 'undefined' ? globalThis.Translator : undefined);
+    const native = options.Translator ?? globalThis.Translator;
+    const runtime = options.runtime ?? globalThis.chrome?.runtime;
+    const ownPdfReader = Boolean(runtime?.id && runtime.getURL &&
+      globalThis.location?.href?.split(/[?#]/u)[0] === runtime.getURL('pdf-reader.html'));
+    const brokerEligible = Boolean(runtime?.id && runtime.connect && runtime.getURL &&
+      runtime.getURL('').startsWith('chrome-extension:') && (/^https?:$/.test(globalThis.location?.protocol || '') || ownPdfReader));
+    let broker;
+    // A sidebar can inject the reader into an already-open tab before document_idle.
+    // Resolve the bridge on demand so that initialization order cannot pin a page to a failed route.
+    function extensionEngine() {
+      const bridge = options.browserBridge ?? globalThis.BrevessBrowserTranslation;
+      if (!broker && brokerEligible && bridge) broker = bridge.client(runtime);
+      return broker;
+    }
+    const environmentError = () => extensionEngine() ? null : nativeEnvironmentFailure();
+    const pageApi = () => nativeEnvironmentFailure() ? null : native;
+    const api = !brokerEligible ? native : {
+      async availability(pair, signal) {
+        const extension = extensionEngine(), page = pageApi();
+        // The PDF reader already has the extension origin. It can use its own
+        // native Translator immediately, even while the background port wakes.
+        const primary = ownPdfReader && page?.availability ? page : extension;
+        const fallback = primary === page ? extension : page;
+        let status;
+        if (primary) {
+          try { status = await primary.availability(pair, signal); }
+          catch (error) { if (signal?.aborted || !fallback?.availability) throw error; }
+          if (status === 'available') return status;
+        }
+        if (!fallback?.availability) return status || 'unavailable';
+        try {
+          const result = await fallback.availability(pair, signal);
+          return result === 'unavailable' && status ? status : result;
+        } catch (error) { if (signal?.aborted || !status) throw error; return status; }
+      },
+      async create(settings) {
+        const extension = extensionEngine(), page = pageApi();
+        const usePageFirst = page?.create && (ownPdfReader || !extension || globalThis.navigator?.userActivation?.isActive === true);
+        const first = usePageFirst ? page : extension, second = usePageFirst ? extension : page;
+        if (!first?.create) throw failure('API_UNAVAILABLE', 'The browser does not expose its Translator API.');
+        try { return await first.create(settings); }
+        catch (error) {
+          if (settings.signal.aborted || !second?.create || error?.name === 'TypeError') throw error;
+          try { return await second.create(settings); }
+          catch (other) {
+            if (settings.signal.aborted) throw abortError();
+            const setup = [error, other].find(value => value?.code === 'BROWSER_SETUP_REQUIRED');
+            if (setup) throw setup;
+            const activation = [error, other].find(value => value?.name === 'NotAllowedError');
+            if (activation) throw activation;
+            throw other.code === 'API_UNAVAILABLE' ? error : other;
+          }
+        }
+      }
+    };
     const notify = typeof options.onState === 'function' ? options.onState : () => {};
     let session = null, initialization = null, lifecycle = null, generation = 0;
     const availabilityTasks = new Set();
@@ -229,48 +304,60 @@
     const nativeTimeoutMs = bounded(options.nativeTimeoutMs, 15000, 30000);
     const queueTimeoutMs = bounded(options.queueTimeoutMs, 15000, 30000);
     const capabilityTimeoutMs = bounded(options.capabilityTimeoutMs, 10000, 30000);
-    // Allow slow first downloads: two minutes without advancing progress and
-    // ten minutes overall. Progress cannot extend the absolute bound forever.
+    // Edge's component updater can spend several minutes obtaining a new
+    // language pack before its first measurable downloadprogress event.
     const initializationTimeoutMs = bounded(options.initializationTimeoutMs, 120000, 300000);
     const initializationMaxMs = bounded(options.initializationMaxMs, 600000, 900000);
+    const firstResourceTimeoutMs = options.initializationTimeoutMs == null ? initializationMaxMs : initializationTimeoutMs;
     const initializationRetryDelays = Array.isArray(options.initializationRetryDelays)
       ? options.initializationRetryDelays.slice(0, 2).map(value => bounded(value, 1000, 10000)) : [1000, 3000];
     let sessionFault = null, capabilitySequence = 0;
     let cacheSize = 0, nativeRunning = null, nativeSequence = 0, lastTranslation = null;
     let state = { phase: 'idle', availability: null, progress: null, error: null, diagnostic: null };
     function publish(update) { state = { ...state, ...update }; notify({ ...state }); }
-    function createNativeSession(createOptions) {
+    function createNativeSession(createOptions, useGesture) {
       let retries = 0;
-      const attempt = () => {
-        if (createOptions.signal.aborted) return Promise.reject(abortError());
-        let result;
-        // The first call must remain synchronous inside the real user gesture.
-        try { result = api.create(createOptions); } catch (error) { result = Promise.reject(error); }
-        return Promise.resolve(result).catch(async error => {
+      const attempt = async () => {
+        const { signal } = createOptions;
+        if (signal.aborted) throw abortError();
+        try {
+          // Use a trusted activation immediately. A negative capability probe can
+          // be transient during startup, so later attempts check it again before
+          // opening a session. Unsupported environments never reach this point.
+          if (!((useGesture || extensionEngine()) && retries === 0) && (retries || !state.availability || state.availability === 'unavailable')) {
+            const ready = await availability({signal, fromInitialization:true});
+            if (ready === 'unavailable') {
+              const error = failure(state.error || 'NATIVE_UNAVAILABLE', 'Translator.availability() returned unavailable.');
+              error.nativeStage = 'capability';
+              throw error;
+            }
+          }
+          if (signal.aborted) throw abortError();
+          if (retries) publish({ phase:'initializing', retryAttempt:0, error:null, diagnostic:null });
+          return await api.create(createOptions);
+        } catch (error) {
           const classified = classify(error, 'initialize');
-          // A real click still gets one create() attempt after a negative probe.
-          // Retrying the same unsupported pair cannot start a model download.
-          if (error?.name === 'NotSupportedError' && state.availability === 'unavailable') throw classified;
-          const recoverable = ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE'].includes(classified.code) ||
+          const recoverable = ['MODEL_NOT_READY', 'NATIVE_UNAVAILABLE', 'CAPABILITY_TIMEOUT'].includes(classified.code) ||
+            (classified.code === 'NATIVE_PAIR_REJECTED' && retries === 0 && (extensionEngine() || ['downloadable', 'downloading'].includes(state.availability))) ||
             (classified.code === 'INITIALIZATION_FAILED' && ['InvalidStateError', 'NotReadableError', 'OperationError', 'UnknownError'].includes(error?.name));
-          if (!recoverable || retries >= initializationRetryDelays.length || createOptions.signal.aborted) throw classified;
+          if (!recoverable || retries >= initializationRetryDelays.length || signal.aborted) throw classified;
           const delay = initializationRetryDelays[retries++];
-          publish({ phase: 'initializing', error: null, diagnostic: nativeDiagnostic(classified, 'initialize') });
+          publish({ phase:'initializing', retryAttempt:retries, retryLimit:initializationRetryDelays.length,
+            error:null, diagnostic:nativeDiagnostic(classified, 'initialize') });
           await new Promise((resolve, reject) => {
-            const signal = createOptions.signal;
             const done = () => { signal.removeEventListener('abort', cancel); resolve(); };
             const timer = setTimeout(done, delay);
             const cancel = () => { clearTimeout(timer); signal.removeEventListener('abort', cancel); reject(abortError()); };
             signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel();
           });
           return attempt();
-        });
+        }
       };
       return attempt();
     }
     async function availability({ signal, fromInitialization = false } = {}) {
       if (signal?.aborted) throw abortError();
-      const environment = nativeEnvironmentFailure();
+      const environment = environmentError();
       if (environment) {
         publish({ phase: 'unavailable', availability: 'unavailable', error: environment.code, diagnostic: nativeDiagnostic(environment, 'capability') });
         return 'unavailable';
@@ -290,10 +377,12 @@
       try {
         const readySession = !fromInitialization && initialization && ['initializing', 'downloading'].includes(state.phase)
           ? [initialization.promise.then(() => 'available')] : [];
-        const value = await abortable(Promise.race([api.availability(pair), ...readySession, new Promise((_, reject) => {
+        const value = await abortable(Promise.race([api.availability(pair, controller.signal), ...readySession, new Promise((_, reject) => {
           capabilityTimer = setTimeout(() => reject(failure('CAPABILITY_TIMEOUT', 'The browser capability check did not finish within its time limit.')), capabilityTimeoutMs);
         })]), controller.signal);
-        if (epoch !== generation || controller.signal.aborted) throw abortError();
+        // destroy() aborts every outstanding probe. Starting a session on the
+        // same document is not cancellation of an already running probe.
+        if (controller.signal.aborted) throw abortError();
         if (!['available', 'downloadable', 'downloading', 'unavailable'].includes(value)) throw failure('API_UNAVAILABLE', 'Unexpected browser translation availability.');
         if (session && !sessionFault && !nativeRunning?.signal.aborted) {
           publish({ phase: 'ready', availability: 'available', error: null, diagnostic: null }); return 'available';
@@ -310,15 +399,19 @@
         return value;
       } catch (error) {
         const classified = classify(error, 'initialize');
-        if (epoch === generation && !controller.signal.aborted && session && !sessionFault && !nativeRunning?.signal.aborted) {
+        if (!controller.signal.aborted && session && !sessionFault && !nativeRunning?.signal.aborted) {
           publish({ phase: 'ready', availability: 'available', error: null, diagnostic: null }); return 'available';
+        }
+        if (!fromInitialization && !controller.signal.aborted && initialization && classified.code === 'CAPABILITY_TIMEOUT') {
+          await waitForInitialization(initialization, signal);
+          return 'available';
         }
         if (epoch === generation && sequence === capabilitySequence && classified.code !== 'ABORTED') publish({ phase: 'error', error: classified.code, diagnostic: state.diagnostic?.code === classified.code ? state.diagnostic : nativeDiagnostic(classified, 'capability') });
         throw classified;
       } finally {
         clearTimeout(capabilityTimer);
         signal?.removeEventListener('abort', cancel);
-        availabilityTasks.delete(controller);
+        availabilityTasks.delete(controller); controller.abort();
       }
     }
     function waitForInitialization(task, signal) {
@@ -355,7 +448,7 @@
       if (signal?.aborted) return Promise.reject(abortError());
       // Cancellation or a timeout may leave abort-ignoring native work busy forever.
       // Retire that session on the next demand; preserve validated exact-text cache.
-      const environment = nativeEnvironmentFailure();
+      const environment = environmentError();
       if (environment) { publish({ phase: 'unavailable', availability: 'unavailable', error: environment.code, diagnostic: nativeDiagnostic(environment, 'initialize') }); return Promise.reject(environment); }
       if (session && (nativeRunning?.signal.aborted || sessionFault)) {
         const previous = session; session = null; sessionFault = null;
@@ -381,22 +474,16 @@
         let monitoring = true, preparationTimer, preparationReject, preparationEnd = 0, observedProgress = -1;
         const armPreparationDeadline = () => {
           clearTimeout(preparationTimer);
+          const waitingForPack = state.availability !== 'available' && observedProgress <= 0;
+          const idleLimit = waitingForPack ? firstResourceTimeoutMs : initializationTimeoutMs;
           preparationTimer = setTimeout(() => preparationReject(failure('INITIALIZATION_TIMEOUT', 'The browser model preparation stopped making progress or exceeded its total time limit.')),
-            Math.max(1, Math.min(initializationTimeoutMs, preparationEnd - clock())));
+            Math.max(1, Math.min(idleLimit, preparationEnd - clock())));
         };
         try {
-          if (!api || typeof api.create !== 'function') throw failure('API_UNAVAILABLE', 'The official Translator API is not available in this context.');
-          // A negative probe can change after browser resources or policy recover.
-          // Recheck on explicit use; retain positive capability so create() still
-          // runs synchronously inside the user's click when it was prewarmed.
-          const ready = state.availability && state.availability !== 'unavailable'
-            ? state.availability : globalThis.navigator?.userActivation?.isActive === true
-              ? 'downloadable' : await availability({ signal: controller.signal, fromInitialization: true });
-          if (ready === 'unavailable') throw failure(state.error || 'LANGUAGE_UNAVAILABLE', 'English to Chinese translation is not available.');
-          if (controller.signal.aborted || epoch !== generation) throw abortError();
+          if (!api || typeof api.create !== 'function' || typeof api.availability !== 'function') throw failure('API_UNAVAILABLE', 'The official Translator API is not available in this context.');
           // Availability can be masked as downloadable for a new site even
           // when the browser already has the language model cached.
-          publish({ phase: 'initializing', progress: null, error: null, diagnostic: null });
+          publish({ phase: 'initializing', progress: null, retryAttempt:0, error: null, diagnostic: null });
           preparationEnd = clock() + initializationMaxMs;
           const preparationDeadline = new Promise((_, reject) => { preparationReject = reject; });
           armPreparationDeadline();
@@ -412,7 +499,7 @@
               if (ratio > observedProgress) { observedProgress = ratio; armPreparationDeadline(); }
               publish({ phase: ratio > 0 && ratio < 1 ? 'downloading' : 'initializing', progress: ratio });
             });
-          } });
+          } }, globalThis.navigator?.userActivation?.isActive === true);
           const created = await abortable(Promise.race([Promise.resolve(creation).then(value => {
             if (epoch !== generation || controller.signal.aborted) { value?.destroy?.(); throw abortError(); }
             return value;
@@ -421,12 +508,12 @@
           if (typeof created?.translate !== 'function') { created?.destroy?.(); throw failure('API_UNAVAILABLE', 'The browser did not return a Translator session.'); }
           session = created;
           task.settled = true;
-          publish({ phase: 'ready', availability: 'available', progress: 1, error: null, diagnostic: null });
+          publish({ phase: 'ready', implementation: created.implementation || 'browser', availability: 'available', progress: 1, retryAttempt:0, error: null, diagnostic: null });
           return created;
         } catch (error) {
           const classified = classify(error, 'initialize');
           if (classified.code === 'INITIALIZATION_TIMEOUT') { task.failure = classified; controller.abort(); }
-          if (epoch === generation) publish({ phase: classified.code === 'ABORTED' ? 'idle' : 'error', error: classified.code, diagnostic: nativeDiagnostic(classified, 'initialize') });
+          if (epoch === generation) publish({ phase: classified.code === 'ABORTED' ? 'idle' : 'error', retryAttempt:0, error: classified.code, diagnostic: nativeDiagnostic(classified, 'initialize') });
           throw classified;
         } finally {
           clearTimeout(preparationTimer);
@@ -533,7 +620,7 @@
         nativeQueue.push(entry); drainNative();
       });
     }
-    async function translate(text, { signal, priority = 0, getPriority, onProgress, onAttempt, foreground = false, resumeFrom, expectedGlossarySignature, scientificContext: suppliedContext } = {}) {
+    async function translateOnce(text, { signal, priority = 0, getPriority, onProgress, onAttempt, foreground = false, resumeFrom, expectedGlossarySignature, scientificContext: suppliedContext } = {}) {
       if (signal?.aborted) throw abortError();
       if (sessionFault || nativeRunning?.signal.aborted || (!session && initialization)) await initialize({ signal });
       const current = session, epoch = generation;
@@ -555,13 +642,31 @@
       if (expectedGlossarySignature && expectedGlossarySignature !== signature) {
         throw failure('TRANSLATION_ROUTE_CHANGED', 'The terminology library changed; refresh the translation route.');
       }
-      const terms = index.find(source, scientificContext);
+      const article = !reverse && options.articleTerms?.();
+      if (!reverse) index = glossary.localIndex(index, article);
+      const termRevision = article && (article.termRevision || glossary.articleRevision(article));
+      const glossaryTerms = index.find(source, scientificContext);
+      const catalogueNumbers = [];
+      // Keep publisher identifiers verbatim. Some Edge language packs reject
+      // an entire sentence containing a literal hash-prefixed catalogue number.
+      for (const match of source.matchAll(/#[^\S\r\n]*[a-z\d]+(?:[-./_][a-z\d]+)*/giu)) {
+        if (!/[\d-]/u.test(match[0])) continue;
+        const sourceStart = match.index, sourceEnd = sourceStart + match[0].length;
+        const overlaps = span => span.sourceStart < sourceEnd && span.sourceEnd > sourceStart;
+        if (!glossaryTerms.some(overlaps) && !scientificContext.some(overlaps)) {
+          catalogueNumbers.push({ text: match[0], displayText: match[0], target: match[0], sourceStart, sourceEnd });
+        }
+      }
+      const terms = catalogueNumbers.length
+        ? [...glossaryTerms, ...catalogueNumbers].sort((a, b) => a.sourceStart - b.sourceStart)
+        : glossaryTerms;
       const boundaries = terms.length ? [...scientificContext, ...terms].sort((a,b) => a.sourceStart-b.sourceStart) : scientificContext;
       const cacheKey = scientificContext.length ? JSON.stringify([source, scientificContext]) : source;
       const cacheNamespace = scientificContext.length ? 'scientific\u0000' : 'plain\u0000';
-      const key = signature + cacheNamespace + cacheKey;
+      const key = signature + (termRevision || '') + cacheNamespace + cacheKey;
       let saved = cached(key);
       if ((!resumeFrom?.engineSignature || resumeFrom.engineSignature === signature) &&
+          (resumeFrom?.termRevision || '') === (termRevision || '') &&
           !resumeFrom?.manuallyEdited && JSON.stringify(resumeFrom?.scientificContext || []) === JSON.stringify(scientificContext) &&
           !boundaries.some(item => item.sourceStart < resumeFrom?.sourceEnd && item.sourceEnd > resumeFrom?.sourceEnd) &&
           resumeFrom?.sourceText === source && resumeFrom.sourceStart === 0 &&
@@ -583,13 +688,14 @@
       const valid = () => { if (job.signal.aborted || epoch !== generation) throw abortError(); };
       function progress(extra = {}) {
         const value = { translatedText: accepted.join(' '), sourceStart: 0, sourceEnd, totalLength: source.length, complete: sourceEnd === source.length,
+          ...(termRevision ? {termRevision} : {}),
           ...(scientificContext.length ? {scientificContext, sourceText:source, engineSignature:signature} : {}), ...extra };
         try { onProgress?.({ ...value }); } catch { /* Display observers cannot break translation. */ }
         return value;
       }
       if (foreground) context.onStage = phase => {
         try { onProgress?.({ phase, translatedText: accepted.join(' '), sourceStart: 0, sourceEnd,
-          totalLength: source.length, complete: false,
+          totalLength: source.length, complete: false, ...(termRevision ? {termRevision} : {}),
           ...(scientificContext.length ? {scientificContext, sourceText:source, engineSignature:signature} : {}) }); } catch { /* Optional observer. */ }
       };
       function details(error, chunk, start, index, attempt, translated) {
@@ -631,14 +737,52 @@
             .reduce((sum,span) => sum + span.displayText.length - span.text.length, 0);
           return { ...term, sourceStart: term.sourceStart - start + delta, sourceEnd: term.sourceEnd - start + delta };
         });
-        const translated = await glossary.apply(projected.text, projectedTerms, input =>
-          call(chunk, level > 0, start, index, attempt, input));
-        valid();
+        const last = projected.spans.at(-1);
+        const tail = last && !projected.text.slice(last.modelEnd).trim() && scientificApi.terminalCitation(source, last) ? last : null;
+        const inputText = tail ? projected.text.slice(0, tail.modelStart).trimEnd() : projected.text;
+        const notation = projected.spans.filter(span => span.script && span !== tail).map(span => {
+          let sourceStart = span.modelStart;
+          // Preserve a charged formula as a unit. Given only “Mg”, a model can
+          // read the element as the unit milligram before the charge is restored.
+          if (span.script === 'sup' && /[⁺⁻+−-]/u.test(span.displayText)) {
+            const formula = /\b(?:[A-Z][a-z]?)+$/u.exec(projected.text.slice(0, sourceStart));
+            if (formula && !projectedTerms.some(term => term.sourceEnd > formula.index && term.sourceStart < sourceStart)) {
+              sourceStart = formula.index;
+            }
+          }
+          const text = projected.text.slice(sourceStart, span.modelEnd);
+          return { text, target: text, sourceStart, sourceEnd: span.modelEnd };
+        });
+        const protectedTerms = projectedTerms.concat(notation).sort((a,b) => a.sourceStart - b.sourceStart);
+        let translated;
         try {
+          const body = await glossary.apply(inputText, protectedTerms, input =>
+            call(chunk, level > 0, start, index, attempt, input));
+          translated = tail ? body.trimEnd() + tail.displayText : body;
+          valid();
           const value = validateTranslation(projected.text, translated);
           if (start === sourceEnd) { accepted.push(value); sourceEnd = start + chunk.length; progress(); }
           return value;
         } catch (error) {
+          // Edge also rejects some otherwise valid paragraphs with an
+          // untyped UnknownError. Keep the same local session and subdivide
+          // only the rejected input under the existing recovery budget.
+          const nativeInputFailure = error?.name === 'UnknownError';
+          if (nativeInputFailure || error?.name === 'QuotaExceededError' || error?.code === 'TOKEN_BUDGET_EXCEEDED') {
+            if (chunk.length < (nativeInputFailure ? 48 : 4)) throw classify(error,'translate');
+            if (recoveryStarted === null) recoveryStarted = clock();
+            const limit = Math.ceil(chunk.length / 2);
+            const pieces = boundaries.length ? nativeScientificChunks(source,boundaries,start,start+chunk.length,limit) : splitText(chunk,limit);
+            if (pieces.length < 2 || pieces.some(piece => piece.length >= chunk.length)) throw classify(error,'translate');
+            const recovered = [];
+            let offset = start;
+            for (const piece of pieces) {
+              recovered.push(await runChunk(piece,Math.min(level+1,2),offset,index));
+              offset += piece.length;
+            }
+            return recovered.join(' ');
+          }
+          if (!['INVALID_TRANSLATION','EMPTY_TRANSLATION'].includes(error?.code)) throw error;
           details(error, chunk, start, index, attempt, translated);
           if (recoveryStarted === null) recoveryStarted = clock();
           if (level >= 2 || chunk.length <= 80) {
@@ -707,6 +851,16 @@
           translatedSourceEnd: sourceEnd, elapsedMs: Math.max(0, clock() - startedAt), outcome, errorCode, errorDetails };
       }
     }
+    async function translate(text, options = {}) {
+      try {
+        return await translateOnce(text, options);
+      } catch (error) {
+        // Foreground gestures do not have the full-page controller's automatic
+        // retries. Reopen a lost native session once, retaining accepted chunks.
+        if (!options.foreground || options.signal?.aborted || error.code !== 'TRANSLATION_FAILED' || !sessionFault) throw error;
+        return translateOnce(text, { ...options, resumeFrom:error.partialTranslation || options.resumeFrom });
+      }
+    }
     function destroy() {
       generation += 1; lifecycle?.abort(); lifecycle = null;
       for (const controller of availabilityTasks) controller.abort();
@@ -715,9 +869,9 @@
       for (const entry of nativeQueue.splice(0)) { entry.signal.removeEventListener('abort', entry.cancel); entry.reject(abortError()); }
       nativeRunning = null; sessionFault = null; cache.clear(); cacheSize = 0; lastTranslation = null;
       try { previous?.destroy?.(); } catch { /* Already invalidated by the browser. */ }
-      publish({ phase: 'idle', progress: null, error: null });
+      publish({ phase: 'idle', implementation: null, progress: null, retryAttempt:0, error: null, diagnostic:null });
     }
-    return { availability, initialize, translate, destroy, accountsAttempts: true, getState: () => ({ ...state, queued: nativeQueue.length,
+    return { availability, initialize, translate, destroy, accountsAttempts: true, getState: () => ({ ...state, implementation: session ? (session.implementation || 'browser') : null, queued: nativeQueue.length,
       busy: Boolean(nativeRunning), cachedEntries: cache.size, lastTranslation: lastTranslation ? { ...lastTranslation,
         failures: lastTranslation.failures.map(value => ({ ...value })) } : null }) };
   }
@@ -727,6 +881,7 @@
         !bridge?.getRoute || !bridge?.translate) throw new TypeError('A translation task bridge is required.');
     const LOCAL_SIGNATURE = 'browser-translator:en:zh:validated-prefix-v2';
     let route = null, generation = 0, initialized = false, nativeTail = Promise.resolve();
+    const titleJobs = new Map();
     let state = { phase: 'idle', availability: null, engineSignature: '', taskId };
     const tasks = new Set();
     const cancellations = new Map();
@@ -737,8 +892,7 @@
     function valid(epoch, identity, signal) {
       if (epoch !== generation || signal?.aborted || !isCurrent(identity)) throw abortError();
     }
-    async function availability({ signal } = {}) {
-      const epoch = generation, identity = captureIdentity();
+    async function resolveRoute(epoch, identity, signal) {
       valid(epoch, identity, signal);
       const saved = await abortable(bridge.getRoute(taskId, identity), signal);
       valid(epoch, identity, signal);
@@ -748,15 +902,24 @@
       }
       if (route?.engineSignature !== saved.engineSignature) initialized = false;
       route = { ...saved };
+      Object.assign(state, {mode:saved.mode, engineSignature:saved.engineSignature});
+      return saved;
+    }
+    async function availability({ signal } = {}) {
+      const epoch = generation, identity = captureIdentity();
+      const saved = await resolveRoute(epoch, identity, signal);
       const value = saved.mode === 'local' ? await localProvider?.availability({ signal }) : 'available';
       valid(epoch, identity, signal);
       publish({ phase: 'available', availability: value || 'unavailable', mode: route.mode, engineSignature: route.engineSignature });
       return value || 'unavailable';
     }
     function initialize({ signal } = {}) {
-      if (!route) return availability({ signal }).then(() => initialize({ signal }));
       if (signal?.aborted) return Promise.reject(abortError());
       const epoch = generation, identity = captureIdentity();
+      if (!route) return resolveRoute(epoch, identity, signal).then(() => {
+        valid(epoch, identity, signal);
+        return initialize({signal});
+      });
       // A primed local route invokes native initialize synchronously in the click.
       const operation = route.mode === 'local' ? localProvider?.initialize({ signal }) : Promise.resolve();
       return Promise.resolve(operation).then(() => {
@@ -808,10 +971,14 @@
           let dispatched = false;
           const run = async () => {
             valid(epoch, identity, job.signal);
-            if (queryReceipts) {
+            const readReceipt = async () => {
               const { operationId: ignored, ...query } = request;
               const receipt = await abortable(bridge.getReceipt({ ...query, type: 'TRANSLATION_RECEIPT_GET' }), job.signal);
               valid(epoch, identity, job.signal);
+              return receipt;
+            };
+            if (queryReceipts) {
+              const receipt = await readReceipt();
               if (receipt?.status === 'success') return receipt.result;
               if (['pending', 'unknown'].includes(receipt?.status)) {
                 unresolved.add(blockKey); throw failure('TRANSLATION_OUTCOME_UNKNOWN', 'Translation receipt is pending.');
@@ -826,11 +993,32 @@
             requests++; dispatched = true;
             try { return await bridge.translate(request, { signal: job.signal }); }
             catch (error) {
+              if (navigationBatch && queryReceipts && !job.signal.aborted &&
+                  (!error?.code || ['TRANSLATION_OUTCOME_UNKNOWN','TRANSLATION_BRIDGE_UNAVAILABLE'].includes(error.code))) {
+                // Only ask about this exact request. A dropped reply is never
+                // permission to make another billable translation.
+                unresolved.add(blockKey);
+                for (const delay of [0, 250, 750]) {
+                  if (delay) await abortable(new Promise(resolve => setTimeout(resolve, delay)), job.signal);
+                  const receipt = await readReceipt();
+                  if (receipt?.status === 'success') return receipt.result;
+                  if (receipt?.status !== 'pending') break;
+                }
+                throw failure('TRANSLATION_OUTCOME_UNKNOWN', 'Translation receipt could not be confirmed.', error);
+              }
               if (job.signal.aborted || error?.code === 'TRANSLATION_OUTCOME_UNKNOWN') unresolved.add(blockKey);
               throw error;
             }
           };
-          const operation = nativeTail.then(run, run); nativeTail = operation.catch(() => {});
+          // Independent title batches can use both background slots. Keep
+          // duplicate blocks ordered through the ledger and prose serialized.
+          const tail = navigationBatch ? titleJobs.get(blockKey) || Promise.resolve() : nativeTail;
+          const operation = tail.then(run, run);
+          if (navigationBatch) {
+            titleJobs.set(blockKey, operation);
+            const clear = () => { if (titleJobs.get(blockKey) === operation) titleJobs.delete(blockKey); };
+            operation.then(clear, clear);
+          } else nativeTail = operation.catch(() => {});
           const cancelled = () => {
             if (!dispatched) {
               if (unresolved.has(blockKey)) cancellations.set(operationId, { status: 'unknown', blockKey, request });
@@ -933,6 +1121,21 @@
         response?.error?.message || 'The translation background service is unavailable.');
       return response.data;
     }
+    // Safari's toolbar exposes an explicit local reading action. This route
+    // needs neither native side panels nor access to provider credentials.
+    if (runtime.getURL?.('')?.startsWith('safari-web-extension:') && taskId === 'full_text_translation') {
+      return {
+        async getRoute() {
+          return {taskId, mode: 'local', engineSignature: await glossary.signature(await glossary.read())};
+        },
+        translate() { throw failure('TRANSLATION_ROUTE_INVALID', 'The Safari reading action runs locally.'); },
+        readCheckpoint: (documentBinding, engineSignature) => request({type: 'BREVESS_LOCAL_HTML_CHECKPOINT',
+          operation: 'read', documentBinding, engineSignature}),
+        writeCheckpoint: (documentBinding, engineSignature, translations, options) => request({
+          type: 'BREVESS_LOCAL_HTML_CHECKPOINT', operation: 'write', documentBinding, engineSignature,
+          translations, expectedRevision: options?.expectedRevision})
+      };
+    }
     return {
       getRoute: (taskId, documentBinding) => request({ type: 'TRANSLATION_TASK_ROUTE_GET', taskId, documentBinding }),
       translate: message => request(message),
@@ -942,7 +1145,7 @@
         return request({ type: 'LLM_CONTROL_OPERATION', taskId: cancelTaskId, operationId, command: 'cancel', documentBinding });
       },
       readCheckpoint: (documentBinding, engineSignature) => request({ type: 'TRANSLATION_CHECKPOINT_READ', taskId, documentBinding, engineSignature }),
-      writeCheckpoint: (documentBinding, engineSignature, translations, options) => request({ type: 'TRANSLATION_CHECKPOINT_WRITE', taskId,
+      writeCheckpoint: (documentBinding, engineSignature, translations, options) => request({ type: 'TRANSLATION_CHECKPOINT_WRITE', taskId, receiptOnly:true,
         documentBinding, engineSignature, translations, expectedRevision: options?.expectedRevision })
     };
   }

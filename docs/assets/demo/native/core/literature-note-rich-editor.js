@@ -2,7 +2,7 @@
 (() => {
   const api = globalThis.SciLLM, plainEditor = api.attachLiteratureNoteEditor;
   api.literatureNoteImagePlaceholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-  const colors = {black:'#242424',red:'#b42318',orange:'#995700',green:'#216e39',blue:'#175cd3',purple:'#6938a8'};
+  const colors = api.literatureNoteColors;
   const escape = text => text.replace(/[\\`*_\[\]<>|]/g, '\\$&');
   function markdown(root) {
     const children = node => [...node.childNodes].map(walk).join('');
@@ -42,14 +42,28 @@
   api.attachLiteratureNoteEditor = function(options={}) {
     if(!options.sourceEditor)return plainEditor(options);
     const {textarea,sourceEditor,fieldAction,renderMedia,translate=t=>t}=options,doc=textarea.ownerDocument;
+    const inkNames=new Map();
+    const sample=doc.createElement('span');
+    for(const [name,hex] of Object.entries(colors)){
+      sample.style.color=hex;inkNames.set(hex,name);inkNames.set(sample.style.color,name);
+    }
     let rich=options.initialPreview!==false,range=null,composing=false,writing=false,destroyed=false,last='',lastRenderedMarkdown='';
+    let pendingEdit = false;
     const listeners=[];const on=(e,t,f,o)=>{e.addEventListener(t,f,o);listeners.push(()=>e.removeEventListener(t,f,o));};
     const element=doc.createElement('div');element.className='literature-note-editor';element.dataset.brevessInterface='';
     const toolbar=doc.createElement('div');toolbar.className='literature-note-editor-toolbar';toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label',translate('笔记格式工具'));
     const status=doc.createElement('div');status.className='literature-note-editor-status';status.setAttribute('role','status');
     const surface=doc.createElement('div');surface.className='literature-note-editor-preview literature-note-rich';surface.contentEditable='true';surface.setAttribute('role','textbox');surface.setAttribute('aria-multiline','true');surface.setAttribute('aria-label',textarea.getAttribute('aria-label'));surface.dataset.placeholder=textarea.placeholder;surface.dataset.i18nUserContent='';
     element.append(toolbar,status,surface);
-    function capture(){const s=doc.getSelection();if(s?.rangeCount && surface.contains(s.anchorNode)&&surface.contains(s.focusNode))range=s.getRangeAt(0).cloneRange();}
+    function capture(){
+      const selection=doc.getSelection();
+      if(!selection?.rangeCount || !surface.contains(selection.anchorNode) || !surface.contains(selection.focusNode))return;
+      range=selection.getRangeAt(0).cloneRange();
+      const node=range.startContainer;
+      const ink=(node.nodeType===1?node:node.parentElement)?.closest('[data-brevess-color],font[color],[style*="color"]');
+      const value=ink?.dataset.brevessColor || inkNames.get(ink?.getAttribute('color')?.toLowerCase()||ink?.style.color);
+      color.select(value||inkNames.get(doc.queryCommandValue('foreColor'))||'black');
+    }
     function restore(saved=range){surface.focus({preventScroll:true});const s=doc.getSelection();s.removeAllRanges();if(saved && surface.contains(saved.commonAncestorContainer))s.addRange(saved);else{const r=doc.createRange();r.selectNodeContents(surface);r.collapse(false);s.addRange(r);}const caret=s.rangeCount?s.getRangeAt(0):null;if(caret?.collapsed&&caret.startContainer.nodeType!==3){const anchor=doc.createTextNode('\u200b');caret.insertNode(anchor);caret.setStart(anchor,1);caret.collapse(true);s.removeAllRanges();s.addRange(caret);}capture();}
     function decorate(){renderMedia?.(surface);for(const b of surface.querySelectorAll('[data-note-source-id]'))b.contentEditable='false';}
     function draw(){surface.replaceChildren(api.renderLiteratureNoteMarkdown(doc,textarea.value));decorate();last=sourceEditor.canonicalValue();lastRenderedMarkdown=markdown(surface);range=null;}
@@ -60,10 +74,12 @@
         delete img.dataset.notePendingImage;
       }
       const next=markdown(surface);
-      if(next===lastRenderedMarkdown)return true;
+      pendingEdit = next !== lastRenderedMarkdown;
+      if (!pendingEdit) return true;
       if(next.length>12000 || api.parseLiteratureNoteMarkdown(next).error){status.textContent='内容或格式超出笔记限制，请撤销本次修改。';return false;}
       writing=true;const ok=sourceEditor.replaceRange(next,0,textarea.value.length);writing=false;
       if(!ok){status.textContent='未能保存修改，请撤销后重试。';return false;}
+      pendingEdit = false;
       last=sourceEditor.canonicalValue();decorate();lastRenderedMarkdown=markdown(surface);status.textContent='';return true;
     }
     function refresh(){if(destroyed)return;textarea.hidden=rich;surface.hidden=!rich;element.dataset.previewing=String(rich);surface.contentEditable=String(!textarea.disabled&&!textarea.readOnly);if(rich&&!writing&&last!==sourceEditor.canonicalValue())draw();}
@@ -99,20 +115,9 @@
     }
     const textGroup = group('文字格式');
     button(textGroup, '加粗选中文字', 'bold', () => command('bold'));
-    const colorLabel = doc.createElement('label');
-    colorLabel.className = 'literature-note-editor-color-label';
-    colorLabel.title = translate('设置选中文字颜色');
-    colorLabel.append(api.createLiteratureNoteFormatIcon(doc, 'color'));
-    const color = doc.createElement('select');
-    color.setAttribute('aria-label', translate('文字颜色'));
-    color.add(new Option(translate('文字颜色'), ''));
-    for (const [key, label] of Object.entries({black:'黑色',red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色'})) {
-      color.add(new Option(translate(label), key));
-    }
-    on(color, 'mousedown', capture);
-    on(color, 'change', () => { if (color.value) command('foreColor', rich ? colors[color.value] : color.value); color.value = ''; });
-    colorLabel.append(color);
-    textGroup.append(colorLabel);
+    const color = api.createLiteratureNoteColorPicker(doc, {on, capture, translate,
+      apply:key=>command('foreColor',rich ? colors[key] : key)});
+    textGroup.append(color.box);
     const listGroup = group('列表与缩进');
     for (const [icon, label, cmd] of [
       ['bullet','设置无序列表','insertUnorderedList'], ['ordered','设置有序列表','insertOrderedList'],
@@ -122,8 +127,9 @@
     insertButton(insertGroup, 'citation', '插入原文引文');
     insertButton(insertGroup, 'image', '插入图片');
     insertButton(insertGroup, 'table', '插入表格');
-    const clearGroup = group('清空');
+    const clearGroup = group('字段操作');
     clearGroup.classList.add('is-clear');
+    insertButton(clearGroup, 'save', '保存此字段');
     insertButton(clearGroup, 'clear', '清空此字段');
     const tableTools = api.attachLiteratureNoteTableTools({surface, on, restore, commit, canEdit, translate, announce});
 
@@ -150,7 +156,24 @@
       // Inline inserts must remain at the caret inside the current paragraph/table cell.
       if(box.children.length===1&&box.firstChild.tagName==='P')box.replaceChildren(...box.firstChild.childNodes);
       const walker=doc.createTreeWalker(box,4);const nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);
-      for(const n of nodes){const re=/\((p-[a-f0-9]{16}|pdf-paragraph:[a-f0-9]{16})\)/g;let m,at=0;const f=doc.createDocumentFragment();while((m=re.exec(n.textContent))){f.append(n.textContent.slice(at,m.index));const b=doc.createElement('button');b.type='button';b.contentEditable='false';b.dataset.noteSourceId=m[1];b.className='literature-note-source-square';b.textContent='•';f.append(b);at=re.lastIndex;}if(at){f.append(n.textContent.slice(at));n.replaceWith(f);}}
+      for (const node of nodes) {
+        const fragment = doc.createDocumentFragment();
+        let offset = 0;
+        for (const match of node.textContent.matchAll(/\(((?:p-|pdf-paragraph:)[a-f0-9]{16}(?:@[0-9]{1,8}-[0-9]{1,8}~[a-f0-9]{8})?)\)/g)) {
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.contentEditable = 'false';
+          button.dataset.noteSourceId = match[1];
+          button.className = 'literature-note-source-square';
+          button.textContent = '•';
+          fragment.append(node.textContent.slice(offset, match.index), button);
+          offset = match.index + match[0].length;
+        }
+        if (offset) {
+          fragment.append(node.textContent.slice(offset));
+          node.replaceWith(fragment);
+        }
+      }
       // Chrome discards an image with no src during insertHTML. A local placeholder
       // keeps the ID-bearing node intact until the existing asset loader resolves it.
       for(const img of box.querySelectorAll('img[data-note-image]')){img.src=api.literatureNoteImagePlaceholder;img.dataset.notePendingImage='';}
@@ -216,6 +239,11 @@
     });
     on(surface, 'keydown', event => {
       const chip = event.target.closest('[data-note-citation-chip]');
+      if (chip && !event.isComposing && ['Enter', ' '].includes(event.key)) {
+        event.preventDefault();
+        if (!event.repeat) chip.click();
+        return;
+      }
       if (chip && ['Backspace','Delete'].includes(event.key) && canEdit()) {
         event.preventDefault();
         removeCitation(chip);
@@ -226,8 +254,15 @@
     on(surface, 'compositionend', () => { composing = false; commit(); capture(); });
     on(doc, 'selectionchange', capture);
     const activate = event => {
-      element.dataset.active = String(element.contains(event.target) || event.target === textarea);
+      // Revealing or collapsing a formatting bar between pointerdown and click
+      // moves the citation out from under the pointer, including in another field.
+      if (event.target.closest?.('[data-note-source-id]')) return;
+      const active = String(element.contains(event.target) || event.target === textarea);
+      if (element.dataset.active !== active) element.dataset.active = active;
     };
+    on(surface, 'mousedown', event => {
+      if (event.button === 0 && event.target.closest?.('[data-note-source-id]')) event.preventDefault();
+    });
     on(doc, 'focusin', activate);
     on(doc, 'pointerdown', activate, true);
     on(surface,'paste',e=>{if([...e.clipboardData.items].some(i=>i.kind==='file'&&i.type.startsWith('image/')))return;e.preventDefault();restore();doc.execCommand('insertText',false,e.clipboardData.getData('text/plain'));commit();});
@@ -236,7 +271,18 @@
     const observer=new MutationObserver(refresh);observer.observe(textarea,{attributes:true,attributeFilter:['disabled','readonly']});
     refresh();if(rich)draw();
     return {element,surface,refresh,capture,insert,commit,announce,removeCitation,get composing(){return composing;},get rich(){return rich;},bookmark(){capture();return range?.cloneRange();},focus(){rich?restore():textarea.focus({preventScroll:true});},canSetPreview:()=>!composing,
-      setPreview(next){if(composing||rich&&!commit())return false;if (rich !== Boolean(next)) textarea.dispatchEvent(new Event('brevess-note-view-change'));
-        tableTools.clear();rich=Boolean(next);refresh();if(rich)draw();return true;},destroy(){destroyed=true;textarea.dispatchEvent(new Event('brevess-note-view-change'));tableTools.clear();observer.disconnect();listeners.forEach(f=>f());element.remove();textarea.hidden=false;}};
+      setPreview(next) {
+        if (composing) return false;
+        // Inputs and editor commands commit their own changes. A presentation
+        // refresh can redecorate citations without any change to the saved note.
+        if (rich === Boolean(next)) { refresh(); return true; }
+        if (rich && pendingEdit && !commit()) return false;
+        textarea.dispatchEvent(new Event('brevess-note-view-change'));
+        tableTools.clear();
+        rich = Boolean(next);
+        refresh();
+        if (rich) draw();
+        return true;
+      },destroy(){destroyed=true;textarea.dispatchEvent(new Event('brevess-note-view-change'));tableTools.clear();observer.disconnect();listeners.forEach(f=>f());element.remove();textarea.hidden=false;}};
   };
 })();

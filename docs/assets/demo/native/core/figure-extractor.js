@@ -3,7 +3,8 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
-  const FIGURE_PANEL_DIRECTORY_VERSION = '13-caption-block-boundaries';
+  const splitCaptionHeadings = new WeakMap();
+  const FIGURE_PANEL_DIRECTORY_VERSION = '19-protocol-figures';
   const FIGURE_SELECTOR = [
     'figure',
     '[role="figure"]',
@@ -12,7 +13,8 @@
     '.figure-wrap',
     '.figure-container',
     '.article-figure',
-    '.fig-inline-img-set'
+    '.fig-inline-img-set',
+    '.ivytablediv[id^="F"]'
   ].join(',');
   const CAPTION_SELECTOR = [
     'figcaption',
@@ -163,14 +165,22 @@
     return pending;
   }
 
+  let figureUiCache = null;
   function isSourceUi(element) {
-    return Boolean(element?.matches?.(SOURCE_UI_SELECTOR) || element?.closest?.(SOURCE_UI_SELECTOR));
+    if (!element) return false;
+    if (figureUiCache?.has(element)) return figureUiCache.get(element);
+    const isUi = Boolean(element.matches?.(SOURCE_UI_SELECTOR) || element.closest?.(SOURCE_UI_SELECTOR));
+    figureUiCache?.set(element, isUi);
+    return isUi;
   }
 
   // Keep inline source notation and real block boundaries; exclude display UI.
   // This module can load without article-extractor, so filtering is self-contained.
+  let figureTextCache = null;
   function sourceText(element) {
-    if (!element || isSourceUi(element)) return '';
+    if (!element) return '';
+    if (figureTextCache?.has(element)) return figureTextCache.get(element);
+    if (isSourceUi(element)) return '';
     const visit = node => {
       if (node.nodeType === 3) return String(node.nodeValue || '');
       if (node.nodeType && node.nodeType !== 1) return '';
@@ -178,26 +188,33 @@
       if (node.matches?.('button,[role="button"]') && node.closest?.(CAPTION_SELECTOR)) return '';
       const children = Array.from(node.childNodes || []);
       if (!children.length) return String(node.textContent || '');
+      let inCaption;
       return children.map(child => {
         const part = visit(child);
         // Adjacent publisher blocks do not imply inline adjacency. Cell/Elsevier
         // places an unpunctuated title in <p> and its first (A) clause in <div>.
         // Preserve that boundary before parsing; never split inline sup/sub/math
         // notation or infer a Panel label that is absent from the source.
-        const inCaption = node.matches?.(CAPTION_SELECTOR) || node.closest?.(CAPTION_SELECTOR);
-        const block = inCaption && /^(?:P|DIV|LI|DT|DD|FIGCAPTION|H[1-6])$/i.test(child.tagName || '');
-        if (inCaption && /^BR$/i.test(child.tagName || '')) return '\n';
-        return part && block ? '\n' + part + '\n' : part;
-      }).reduce((text, part) => {
+        const tag = child.tagName || '';
+        if (!/^(?:BR|P|DIV|LI|DT|DD|FIGCAPTION|H[1-6])$/i.test(tag)) return part;
+        inCaption ??= Boolean(node.matches?.(CAPTION_SELECTOR) || node.closest?.(CAPTION_SELECTOR));
+        if (!inCaption) return part;
+        if (/^BR$/i.test(tag)) return '\n';
+        return part ? '\n' + part + '\n' : part;
+      }).reduce((text, part, index) => {
         // A Figure label and a separate compact reference can be adjacent DOM
         // nodes (Figure 2 | 2N). Preserve that boundary without changing normal
         // scientific inline notation, numbers, or source quotation spacing.
         const separated = /\bfig(?:ure)?\.?\s*(?:S\s*)?\d{1,3}$/i.test(text) &&
           /^\d{1,3}[A-Z]\b/.test(part);
-        return text + (separated ? ' ' : '') + part;
+        const printedLabel = children[index - 1]?.matches?.('.caption-number,.ltx_tag_figure,.figure__label,.fig-label,.figlabel,.label') &&
+          /^\S/u.test(part) && !/\s$/u.test(text);
+        return text + (separated || printedLabel ? ' ' : '') + part;
       }, '');
     };
-    return visit(element);
+    const value = visit(element);
+    figureTextCache?.set(element, value);
+    return value;
   }
 
   function normalizeText(value) {
@@ -207,7 +224,7 @@
   function normalizePanelCaption(value) {
     // A paragraph boundary separates a title's "related to Figure 1" from
     // the next legend marker. Flattening it turns that marker into a citation.
-    return String(value || '').normalize('NFKC').replace(/\r\n?/g, '\n')
+    return String(value || '').normalize('NFKC').replace(/Open in a new tab(?=\s|$|[A-Z(])/g,' ').replace(/\r\n?/g, '\n')
       .replace(/[^\S\n]+/g, ' ').replace(/ *\n(?: *\n)* */g, '\n').trim();
   }
 
@@ -228,10 +245,16 @@
         '$1 '
       );
     if (!text) return null;
-    const extendedMatch = text.match(
-      /\bextended\s+data\s+fig(?:ure)?s?\.?\s*(\d{1,3})(?!\d)/i
-    );
-    if (extendedMatch) {
+    const firstLabel = /(?:\bfig(?:ure)?s?\.?\s*|图\s*)(?:[A-Z]\s*)?\d{1,3}/iu.exec(text);
+    const appendix = /(?:\bfig(?:ure)?s?\.?\s*|图\s*)([A-RT-Z])([1-9]\d{0,2})(?!\d)/iu.exec(text);
+    if (appendix && appendix.index === firstLabel?.index && !EXCLUDED_LABEL.test(text.slice(0, appendix.index))) {
+      const figureNumber = Number(appendix[2]), appendixLetter = appendix[1].toUpperCase();
+      const figureCode = appendixLetter + figureNumber;
+      return {figureNumber, appendixLetter, figureCode, figureSeries:'appendix', isSupplemental:true,
+        figureId:'figure-' + figureCode.toLowerCase(), figureLabel:'Figure ' + figureCode};
+    }
+    const extendedMatch = /\bextended\s+data\s+fig(?:ure)?s?\.?\s*(\d{1,3})(?!\d)/iu.exec(text);
+    if (extendedMatch && (!firstLabel || extendedMatch.index <= firstLabel.index)) {
       const labelPrefix = text.slice(0, extendedMatch.index).trim();
       if (EXCLUDED_LABEL.test(labelPrefix)) return null;
       const figureNumber = Number(extendedMatch[1]);
@@ -279,12 +302,13 @@
     if (value && typeof value === 'object') {
       const figureNumber = Number(value.figureNumber);
       if (!Number.isInteger(figureNumber)) return null;
-      const figureSeries = value.figureSeries === 'extended-data'
+      const appendixLetter = value.figureSeries === 'appendix' && /^[A-RT-Z]$/.test(value.appendixLetter) ? value.appendixLetter : '';
+      const figureSeries = appendixLetter ? 'appendix' : value.figureSeries === 'extended-data'
         ? 'extended-data'
         : Boolean(value.isSupplemental) ? 'supplemental' : 'main';
       return {
         figureNumber,
-        figureSeries,
+        figureSeries, ...(appendixLetter ? {appendixLetter} : {}),
         ...(Number.isInteger(value.supplementNumber) && value.supplementNumber > 0
           ? { supplementNumber: value.supplementNumber } : {}),
         isSupplemental: figureSeries !== 'main'
@@ -342,7 +366,7 @@
 
   function sameFigureIdentity(left, right) {
     return Boolean(left && right && left.figureNumber === right.figureNumber &&
-      left.figureSeries === right.figureSeries &&
+      left.figureSeries === right.figureSeries && left.appendixLetter === right.appendixLetter &&
       (left.supplementNumber || 0) === (right.supplementNumber || 0));
   }
 
@@ -405,6 +429,9 @@
       for (const label of group.matchAll(/\b([A-Z])\b/g)) addRange(label[1]);
     }
     for (const match of text.matchAll(/(?<![\p{L}\p{N}\p{M}_])((?:extended\s+data\s+)?fig(?:ure)?s?\.?\s*(?:S\s*)?\d{1,3})\s*([A-Z])(?![\p{L}\p{N}\p{M}_])/giu)) {
+      // A publisher may join a Figure label and an unpunctuated title, e.g.
+      // “Extended Data Fig. 5 T cell clones”. The cell type belongs to the title.
+      if (/\d\s+[BT]$/i.test(match[0]) && /^[-\s]+(?:cells?|lymphocytes?)\b/i.test(text.slice(match.index + match[0].length))) continue;
       if (sameFigureIdentity(parseFigureLabel(match[1]), target)) addRange(match[2].toUpperCase());
     }
     // Nature and several other publishers commonly write legend markers as
@@ -420,7 +447,7 @@
       const group = match[1].toUpperCase();
       // Author initials such as "Gerdt, J. P." are not legend headings.
       // Lowercase expansions in a run of glossary entries are not headings.
-      if (/^[A-Z]$/.test(group) && /^,\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7},\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7},/u.test(text.slice(match.index + match[0].length))) continue;
+      if (/^[A-Z]$/.test(group) && /^[:,]\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7}[:,]\s*[a-z][^.;]*;\s*[A-Z][A-Z0-9-]{0,7}[:,]/u.test(text.slice(match.index + match[0].length))) continue;
       if (/^[A-Z]$/.test(group) && /\b[A-Z]\.\s*$/.test(text.slice(0, match.index + match[0].indexOf(match[1]))) &&
           text[match.index + match[0].length] === '.') continue;
       if (/^\.[A-Z]$/i.test(match[0]) && text[match.index + match[0].length] === '.') {
@@ -437,7 +464,14 @@
     // inline references and statistical variables cannot create a directory.
     for (const match of text.matchAll(
       /(?:^|[.!?;|]\s*)([a-z](?:\s*[-\u2010-\u2015\u2212]\s*[a-z])?)\)?\s+(?=[A-Z0-9(])/g
-    )) plainLegendGroups.push(match[1].toUpperCase());
+    )) {
+      // Nature: "n (number of cells) = ..." is sample size, even when
+      // adjacent A/B labels came from structured headings. Keep real n, n)
+      // and grouped headings. Do not let markup turn a variable into a panel.
+      if (match[1] === 'n' && /^\(\s*(?:number\b|independent\b|biological\b|technical\b|replicates?\b|[^()]{1,100}\)\s*[=:])/i.test(
+        text.slice(match.index + match[0].length))) continue;
+      plainLegendGroups.push(match[1].toUpperCase());
+    }
     for (const match of text.matchAll(
       /(?:^|[.!?;|]\s*)\(?([A-P](?:\s*[-\u2010-\u2015\u2212]\s*[A-P])?)\)?\s+(?=[A-Z0-9(])/g
     )) {
@@ -475,7 +509,7 @@
     // plural references, and compact Panel citations cannot create directory
     // entries. References keep their separate permissive public parser.
     if (/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?fig(?:ure)?s(?:[.\s]|$)/i.test(text) ||
-        !/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?(?:fig(?:ure)?\.?\s*|图\s*)(?:S\s*)?\d{1,3}(?!\d|[A-Za-z])/i.test(text)) {
+        !/^(?:(?:supplement(?:ary|al)?|extended\s+data)\s+)?(?:fig(?:ure)?\.?\s*|图\s*)(?:[A-Z]\s*)?\d{1,3}(?!\d|[A-Za-z])/i.test(text)) {
       return null;
     }
     return parseFigureLabel(text);
@@ -511,7 +545,7 @@
     const caption = normalizeText(value);
     const parsed = parseFigureLabel(figureLabel) || parseLeadingFigureLabel(caption);
     if (!caption || !parsed) return { title: '', translatedTitle: '' };
-    const figureCode = `${parsed.isSupplemental ? 'S\\s*' : ''}${parsed.figureNumber}`;
+    const figureCode = `${parsed.appendixLetter || (parsed.isSupplemental ? 'S\\s*' : '')}${parsed.figureNumber}`;
     const chineseMarker = parsed.figureSeries === 'extended-data' || parsed.supplementNumber ? null : new RegExp(
       `(?:^|\\s)图\\s*${figureCode}(?!\\s*[A-Z])\\s*`,
       'i'
@@ -536,7 +570,7 @@
       )
       : new RegExp(
         `(?:^|\\s)(?:fig(?:ure)?\\.?\\s*)${escapePattern(
-          parsed.isSupplemental ? `S${parsed.figureNumber}` : String(parsed.figureNumber)
+          parsed.figureCode || String(parsed.figureNumber)
         ).replace(/^S/, 'S\\s*')}(?![A-Z0-9])\\s*`,
         'i'
       );
@@ -558,6 +592,62 @@
       ));
     }
     return { title, translatedTitle };
+  }
+
+  function extractFigureCaptionTitle(caption, parsed, captionElement, headingTitle) {
+    const stripLabel = value => {
+      const text = String(value || '').trim();
+      const id = parseLeadingFigureLabel(text);
+      if (!id) return text;
+      if (id.figureId !== parsed.figureId) return '';
+      if (/^图/u.test(text)) return text.replace(/^图\s*[A-Z]?\s*\d+[.。:：|\s–—-]*/iu, '');
+      return extractFigureTitle(text, parsed.figureLabel, { heading: true }).title.replace(/^[|：:\s]+/u, '');
+    };
+    const leadingPanel = /^(?:[(（][a-z](?:\s*[-–—,、]\s*[a-z])*[)）]|[a-z](?:\s*[-–—,]\s*[a-z])*[,)](?=\s))/iu;
+    if (headingTitle && !leadingPanel.test(headingTitle)) return { figureTitle: headingTitle.replace(/^[|：:\s]+/u, ''), figureTitleSource: 'heading' };
+    // A publisher can put the number next to (outside) the owned figcaption.
+    if (!captionElement && parseLeadingFigureLabel(caption)?.figureId !== parsed.figureId) return {};
+    const prose = stripLabel(caption).trim();
+    if (!prose) return {};
+    // An explicit title can itself contain scientific panel letters or multiple sentences.
+    // Require it to belong to the beginning of this figure's own caption.
+    const tagged = '.figure__title__text,.figure_title,.fig-title,.fig-title-content,.caption-title,.figcaption-title,.caption__title,.ltx_caption_title,.captionTitle,[data-test="figure-title"],h3,h4';
+    for (const node of captionElement?.querySelectorAll?.(tagged) || []) {
+      const raw = normalizeText(sourceText(node));
+      const label = parseLeadingFigureLabel(raw);
+      const title = label ? stripLabel(raw) : raw;
+      if (title && prose.startsWith(title) && !leadingPanel.test(title)) {
+        return {figureTitle: title, figureTitleSource: 'heading'};
+      }
+    }
+    for (const node of captionElement?.querySelectorAll?.('strong,b') || []) {
+      const raw = normalizeText(sourceText(node));
+      const label = parseLeadingFigureLabel(raw);
+      const title = label ? stripLabel(raw) : raw;
+      if (!title || title.length < 4 || !prose.startsWith(title) || leadingPanel.test(title)) continue;
+      const tail = prose.slice(title.length).trimStart();
+      if (!tail || /^[.!?。！？]$/u.test(title.slice(-1)) || /^(?:\([a-z](?:[-–—,][a-z])?\)|[a-z][,.)]\s|[.。](?:\s|$))/iu.test(tail)) {
+        return {figureTitle: title, figureTitleSource: 'heading'};
+      }
+    }
+    // For a caption without a marked title, keep the lead before the first panel
+    // or the first sentence, whichever ends earlier. Keep the complete caption elsewhere.
+    const legendStart = /(?:^|\s)(?:[(（][A-Za-z](?:\s*[-–—,、]\s*[A-Za-z])*[)）](?=\s*[\p{Lu}\d\p{Script=Han}]|\s+[a-z])|[a-z](?:\s*[-–—,]\s*[a-z])*[,)](?=\s+[\p{Lu}\d]))/u.exec(prose);
+    if (leadingPanel.test(prose)) return {figureTitle: '', figureTitleSource: 'panel-legend'};
+    const control = prose.search(/(?:show|hide)\s+full\s+caption|figure\s+viewer|(?:显示|隐藏)完整图注/iu);
+    const leadText = prose.slice(0, Math.min(legendStart?.index ?? prose.length, control < 0 ? prose.length : control));
+    const stops = /[。！？]|[.!?](?=\s|$)/gu;
+    let end = leadText.length;
+    for (const match of leadText.matchAll(stops)) {
+      const prefix = prose.slice(0, match.index + 1);
+      if (/(?:\b(?:figs?|eqs?|refs?|dr|vs|al|no|e\.g|i\.e)|\b[A-Z])\.$/u.test(prefix) ||
+          /\b(?:Fig|Figs|Eq|Eqs|Ref|Refs|Dr|No)\.$/u.test(prefix)) continue;
+      end = match.index + 1;
+      break;
+    }
+    const lead = leadText.slice(0, end).trim();
+    return lead ? { figureTitle: lead.length <= 320 ? lead : lead.slice(0, 319).trimEnd() + '…',
+      figureTitleSource: 'caption-excerpt' } : {};
   }
 
   function collectFigureIdentities(element) {
@@ -841,9 +931,18 @@
 
   function figureInventoryNeedsRefresh(figures) {
     if (!Array.isArray(figures) || !figures.length) return true;
-    const documents = [...new Set(figures.map(f => f?.element?.ownerDocument).filter(Boolean))];
-    const nativeTiffs = shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures;
-    if (typeof nativeTiffs === 'function' && documents.some(doc => nativeTiffs(doc).some(source => !figures.some(f => f.figureId === source.figureId)))) return true;
+    const documents = new Set(figures.map(f => f?.element?.ownerDocument).filter(Boolean));
+    const discoverTiffs = shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures;
+    const tiffsByOwner = new Map();
+    if (typeof discoverTiffs === 'function') {
+      const ids = new Set(figures.map(f => f.figureId));
+      for (const doc of documents) {
+        for (const source of discoverTiffs(doc)) {
+          if (!ids.has(source.figureId)) return true;
+          tiffsByOwner.set(source.element, source);
+        }
+      }
+    }
     const resolveSharedCaption = shared.articleCaptionSource ||
       (typeof globalThis === 'undefined' ? null : globalThis.SciLLM?.articleCaptionSource);
     return figures.some(figure => {
@@ -852,25 +951,35 @@
       if (figure?.element?.isConnected === false ||
           figure?.captionElement?.isConnected === false ||
           isSourceUi(figure?.element) || isSourceUi(figure?.captionElement)) return true;
-      if(figure?.nativeTiffSource) {
-        const doc=figure.element?.ownerDocument;
-        const live=(shared.discoverNativeTiffFigures || globalThis.SciLLM?.discoverNativeTiffFigures)?.(doc)?.find(f=>f.element===figure.element&&f.figureId===figure.figureId);
-        return !live || live.caption!==figure.caption || live.sourceUrl!==figure.nativeTiffSource.sourceUrl;
+      if (figure?.nativeTiffSource) {
+        const live = tiffsByOwner.get(figure.element);
+        return !live || live.figureId !== figure.figureId || live.caption !== figure.caption ||
+          live.sourceUrl !== figure.nativeTiffSource.sourceUrl;
+      }
+      if (figure.imageElements?.some(image => image.isConnected === false) ||
+          (Array.isArray(figure.imageElements) && !figure.imageElements.length &&
+           collectImages(figure.element, figure, figure.caption).length)) return true;
+      const heading = splitCaptionHeadings.get(figure);
+      if (heading) {
+        return heading.isConnected === false || (figure.element.contains &&
+          (!figure.element.contains(heading) || !figure.element.contains(figure.captionElement))) ||
+          normalizeText(sourceText(heading) + ' ' + sourceText(figure.captionElement)) !== figure.caption;
       }
       const nativeCaption = typeof resolveSharedCaption === 'function'
         ? resolveSharedCaption(figure?.captionElement) : null;
-      const liveCaption = normalizeText(
-        nativeCaption?.text || sourceText(figure?.captionElement) ||
+      const liveSource = (!figure.captionWithBlockBreaks && nativeCaption?.text) || sourceText(figure?.captionElement) ||
         figure?.element?.getAttribute?.('aria-label') ||
-        sourceText(figure?.element)
-      );
+        sourceText(figure?.element);
+      const liveCaption = normalizeText(liveSource);
       if (liveCaption && liveCaption !== normalizeText(figure?.caption)) return true;
+      if (figure.captionWithBlockBreaks && normalizePanelCaption(liveSource) !== figure.captionWithBlockBreaks) return true;
       const liveDisplay = String(nativeCaption?.displayText || '').replace(/\s+/gu, ' ').trim();
-      const expectedDisplay = liveDisplay && liveDisplay !== liveCaption ? liveDisplay : '';
+      const expectedDisplay = normalizeText(nativeCaption?.text) === liveCaption &&
+        liveDisplay !== liveCaption ? liveDisplay : '';
       if (expectedDisplay !== String(figure?.captionScientificContext?.displayText || '')) return true;
       return Boolean(nativeCaption?.panelScope && nativeCaption.element === figure?.element &&
         JSON.stringify(figure.panelHints || []) !==
-          JSON.stringify(extractElementPanelHints(figure.element, liveCaption, figure)));
+          JSON.stringify(extractElementPanelHints(figure.element, figure.captionWithBlockBreaks || liveCaption, figure)));
     });
   }
 
@@ -887,33 +996,48 @@
     add(element);
     let best = null;
     for (const candidate of candidates) {
-      const caption = normalizeText(
+      const captionWithBlockBreaks = normalizePanelCaption(
         sourceText(candidate) || candidate?.getAttribute?.('aria-label')
       );
+      const caption = normalizeText(captionWithBlockBreaks);
       if (!caption) continue;
       const leadingIdentity = parseLeadingFigureLabel(caption);
       if (expectedFigureId && leadingIdentity &&
           leadingIdentity.figureId !== expectedFigureId) continue;
-      const panelCount = extractPanelHints(caption, leadingIdentity || expectedIdentity).length;
+      // A nested legend can start at (A) while its numbered figcaption also
+      // owns the title. Keep that complete source, but allow separate legends.
+      const enclosing = !leadingIdentity && expectedFigureId && candidate.closest?.('figcaption');
+      if (enclosing && enclosing !== candidate && candidates.includes(enclosing) &&
+          parseLeadingFigureLabel(sourceText(enclosing))?.figureId === expectedFigureId) continue;
+      const panelCount = extractPanelHints(captionWithBlockBreaks, leadingIdentity || expectedIdentity).length;
       const hasFigureLabel = Boolean(leadingIdentity);
       const score = panelCount * 100000 + (hasFigureLabel ? 10000 : 0) +
         Math.min(caption.length, 8000) - (candidate === element ? 250 : 0);
-      if (!best || score > best.score) best = { element: candidate, caption, score };
+      if (!best || score > best.score) best = { element: candidate, caption, captionWithBlockBreaks, score };
     }
     return best || { element, caption: '', score: 0 };
   }
 
+  function lazyFigureImageSource(image) {
+    for (const name of ['data-src', 'data-original', 'data-lazy-src', 'data-supp-info-image']) {
+      const value = image?.getAttribute?.(name);
+      if (!value) continue;
+      try {
+        const base = image.ownerDocument?.baseURI || image.ownerDocument?.location?.href;
+        const url = new URL(!base && value.startsWith('//') ? 'https:' + value : value, base);
+        if (/^https?:$/.test(url.protocol)) return url.href;
+      } catch (_) { /* A later attribute may contain the asset. */ }
+    }
+    return '';
+  }
+
   function imageSource(image) {
-    return normalizeText(
-      image?.currentSrc ||
-      image?.src ||
-      image?.getAttribute?.('src') ||
-      image?.getAttribute?.('data-src') ||
-      image?.getAttribute?.('data-original') ||
-      image?.getAttribute?.('data-lazy-src') ||
-      image?.getAttribute?.('data-supp-info-image') ||
-      ''
-    );
+    const displayed = normalizeText(image?.currentSrc || image?.src || image?.getAttribute?.('src') || '');
+    if (!displayed || /^data:image\//i.test(displayed) ||
+        /(?:^|[/_.-])(?:blank|spacer|placeholder|transparent|loading)(?:[./_?#-]|$)/i.test(displayed)) {
+      return lazyFigureImageSource(image) || displayed;
+    }
+    return displayed;
   }
 
   function imageDimension(image, name) {
@@ -923,24 +1047,34 @@
     return [natural, rendered, attribute].find(value => Number.isFinite(value) && value > 0) || 0;
   }
 
-  function isUsefulFigureImage(image) {
+  function isUsefulFigureImage(image, ownedImages) {
     const source = imageSource(image);
     if (!source || /^data:image\/svg/i.test(source) && shared.isLibraryHtmlVectorImage?.(image) !== true) return false;
     if (/\b(?:icon|logo|avatar|spinner|placeholder|tracking)\b/i.test(source)) return false;
-    const width = imageDimension(image, 'width');
-    const height = imageDimension(image, 'height');
+    const signals = [image?.getAttribute?.('alt'), image?.getAttribute?.('class'),
+      image?.getAttribute?.('role')].filter(Boolean).join(' ');
+    if (/\b(?:icon|logo|avatar|spinner|tracking)\b/i.test(signals) || signals === 'presentation' &&
+        /^data:/i.test(source)) return false;
+    // The publisher adapter can identify the exact figure image before the
+    // browser knows its intrinsic dimensions.
+    if (!image?.naturalWidth && ownedImages?.includes(image)) return true;
+    const displayed = image?.currentSrc || image?.src || image?.getAttribute?.('src');
+    const pendingLazy = Boolean(displayed && source !== displayed && source === lazyFigureImageSource(image));
+    const width = pendingLazy ? Number(image.getAttribute?.('width')) : imageDimension(image, 'width');
+    const height = pendingLazy ? Number(image.getAttribute?.('height')) : imageDimension(image, 'height');
     if (width && height && (width < 96 || height < 72 || width * height < 10000)) return false;
     return true;
   }
 
-  function hasOwnedFigureViewerLink(image, candidate, figureReference, caption) {
-    // A small raster is a discovery clue only when its native caption owner
-    // and same-article viewer agree. It remains below the useful-pixel floor.
+  function hasOwnedFigureViewerLink(image, candidate, figureReference, caption, allowPendingImage = false) {
+    // Publishers can show a small landscape or portrait thumbnail next to a
+    // numbered caption. Require its matching viewer before accepting it.
     if (!figureReference || figureReference.figureSeries !== 'main' ||
         !candidate?.contains?.(image) || image?.closest?.(FIGURE_SELECTOR) !== candidate) return false;
     const width = imageDimension(image, 'width');
     const height = imageDimension(image, 'height');
-    if (width < 96 || height < 72) return false;
+    if (!(allowPendingImage && !image.naturalWidth && Array.from(figureReference.imageElements || []).includes(image)) &&
+        (Math.min(width, height) < 24 || Math.max(width, height) < 48)) return false;
     const signals = ['src', 'alt', 'title', 'class', 'aria-label']
       .map(name => image?.getAttribute?.(name) || '').join(' ');
     if (/\b(?:icon|logo|avatar|spinner|placeholder|tracking)\b/i.test(signals) ||
@@ -966,17 +1100,20 @@
     } catch (_) { return false; }
   }
 
-  function collectImages(candidate, figureReference = null, caption = '') {
+  function collectImages(candidate, figureReference = null, caption = '', ownedImages) {
     const seen = new Set();
     const images = [];
-    for (const image of Array.from(candidate?.querySelectorAll?.(
+    for (const image of Array.from(ownedImages ?? candidate?.querySelectorAll?.(
       'img,picture img,[data-supp-info-image]'
-    ) || [])) {
+    ) ?? [])) {
       if (isSourceUi(image)) continue;
+      if (candidate.matches?.('#artText .figure') && image.closest?.('.figcaption,.inline-formula,.inline-graphic,p.caption_target,p.caption_object')) continue;
+      if (image.matches?.('[role="math"]') || image.closest?.('.inline-eqn,.inline-formula,.texImage')) continue;
+      if (candidate.tagName === 'FIGURE' && image.closest?.('figure') !== candidate) continue;
       const imageIdentity = parseFigureLabel(image?.getAttribute?.('alt'));
       if (imageIdentity && figureReference && !sameFigureIdentity(imageIdentity, figureReference)) continue;
       const source = imageSource(image);
-      if ((!isUsefulFigureImage(image) && !hasOwnedFigureViewerLink(image, candidate, figureReference, caption)) ||
+      if ((!isUsefulFigureImage(image, ownedImages) && !hasOwnedFigureViewerLink(image, candidate, figureReference, caption)) ||
           !source || seen.has(source)) continue;
       seen.add(source);
       images.push(image);
@@ -985,6 +1122,17 @@
     // Panel. Keep the entire Figure group instead of silently dropping Panel I+
     // from large composite Figures.
     return images.slice(0, 40);
+  }
+
+  // Some typeset HTML papers render a numbered Figure as an SVG object or
+  // a native table. Keep the live element for navigation without passing it
+  // to raster-image loaders that require an HTMLImageElement.
+  function collectFigureMedia(owner) {
+    if (owner.tagName !== 'FIGURE') return [];
+    return Array.from(owner.querySelectorAll('object[type="image/svg+xml"][data],table')).filter(el =>
+      el.closest('figure') === owner && !el.closest('figcaption') && !isSourceUi(el) &&
+      !el.parentElement?.closest('table,object')
+    ).slice(0, 40);
   }
 
   function paragraphReferencesFigure(value, figureReference) {
@@ -998,6 +1146,10 @@
     });
     if (scopedMatch) return true;
     if (target.supplementNumber) return false;
+    if (target.appendixLetter) {
+      const matches = text.matchAll(/(?:\bfig(?:ure)?s?\.?\s*|图\s*)([A-RT-Z])([1-9]\d{0,2})(?!\d)/giu);
+      return Array.from(matches).some(match => match[1].toUpperCase() === target.appendixLetter && Number(match[2]) === target.figureNumber);
+    }
     if (target.figureSeries === 'extended-data') {
       const extendedPattern = /\bextended\s+data\s+fig(?:ure)?s?\.?\s*/gi;
       let extendedMatch;
@@ -1042,18 +1194,16 @@
     // Preserve the selected source here. The Figure prompt budget owns the
     // 4000-character windows / 16000-character total and reports omissions;
     // clipping before that stage makes incomplete evidence appear complete.
-    return (Array.isArray(paragraphs) ? paragraphs : [])
-      .filter(item => !item || typeof item !== 'object' ||
-        !Object.hasOwn(item, 'recordType') || item.recordType === 'body')
-      .filter(item => paragraphReferencesFigure(item?.text, figureReference))
-      .map(item => ({
-        paragraphId: String(item?.paragraphId || '').slice(0, 120),
-        sectionTitle: normalizeText(item?.sectionTitle).slice(0, 240),
-        text: normalizeText(item?.text),
-        ...(typeof item?.displayText === 'string' && item.displayText.trim() &&
-          item.displayText.replace(/\s+/gu, ' ').trim() !== normalizeText(item?.text)
-          ? { displayText: item.displayText.replace(/\s+/gu, ' ').trim() } : {})
-      }));
+    return paragraphs.filter(item => paragraphReferencesFigure(item.text, figureReference)).map(item => {
+      const text = normalizeText(item.text);
+      const displayText = typeof item.displayText === 'string' ? item.displayText.replace(/\s+/gu, ' ').trim() : '';
+      return {
+        paragraphId: String(item.paragraphId || '').slice(0, 120),
+        sectionTitle: normalizeText(item.sectionTitle).slice(0, 240),
+        text,
+        ...(displayText && displayText !== text ? {displayText} : {})
+      };
+    });
   }
 
   function rebindFigureContextLocators(boundParagraphs, liveParagraphs) {
@@ -1083,6 +1233,19 @@
   }
 
   function extractArticleFiguresFromRecords(documentLike, records, options = {}) {
+    const previous = figureTextCache, previousUi = figureUiCache;
+    figureTextCache = new WeakMap(); figureUiCache = new WeakMap();
+    const read = () => collectFigures(documentLike, records, options);
+    try { return shared.withArticleSourceReadCache ? shared.withArticleSourceReadCache(read) : read(); }
+    finally { figureTextCache = previous; figureUiCache = previousUi; }
+  }
+
+  function collectFigures(documentLike, records, options) {
+    // Only body paragraphs with a figure reference can supply context. Build this
+    // list once per article, then use the precise series/number matcher for each figure.
+    const citationParagraphs = (Array.isArray(records) ? records : []).filter(item =>
+      item && (!Object.hasOwn(item, 'recordType') || item.recordType === 'body') &&
+      /\bfig|图/iu.test(item.text || ''));
     const byId = new Map();
     const candidates = [];
     const candidateElements = new Set();
@@ -1094,17 +1257,43 @@
       element,
       captionElement = null,
       expectedIdentity = null,
-      captionOverride = ''
+      captionOverride = '',
+      captionHeading = null
     ) => {
       if (!element || isSourceUi(element) || isSourceUi(captionElement) || candidateElements.has(element)) return;
       if (nativeSources.some(source => source.element !== element && source.element.contains?.(element))) return;
       candidateElements.add(element);
-      candidates.push({ element, captionElement, expectedIdentity, captionOverride });
+      candidates.push({ element, captionElement, expectedIdentity, captionOverride, captionHeading });
     };
+    for (const source of globalThis.SciLLM?.publisherPageAdaptation?.figures(documentLike) || [])
+      appendCandidate(source.element, source.caption, parseLeadingFigureLabel(source.text), source.text);
     nativeSources.forEach(source => appendCandidate(source.element, source.titleElement,
       parseLeadingFigureLabel(source.text), source.text));
-    Array.from(documentLike?.querySelectorAll?.(FIGURE_SELECTOR) || [])
-      .forEach(element => appendCandidate(element));
+    const separateLegends = new Map();
+    const host = documentLike?.location?.hostname;
+    for (const element of Array.from(documentLike?.querySelectorAll?.(FIGURE_SELECTOR) || [])) {
+      let heading, legend;
+      // PMC nests independently numbered supplements inside their main figure.
+      if (host === 'pmc.ncbi.nlm.nih.gov' && element.matches?.('figure.fig[id]') && element.querySelector('figure.fig')) {
+        heading = element.querySelector(':scope > h4.obj_head');
+        legend = element.querySelector(':scope > figcaption');
+      } else if (element.matches?.('.ivytablediv[id^="F"]')) {
+        heading = element.querySelector(':scope > b, :scope > strong');
+        legend = element.querySelector(':scope > p');
+      } else if (host === 'lens.elifesciences.org' && element.matches?.('.resource-view .content-node.figure[data-id]')) {
+        heading = element.querySelector(':scope > .content > .label');
+        legend = element.querySelector(':scope > .content > .content-node.caption');
+      }
+      if (heading && legend && !legend.querySelector('figure') && sourceText(legend).trim()) {
+        const identity = parseLeadingFigureLabel(sourceText(heading));
+        if (identity) {
+          separateLegends.set(element, {heading, legend});
+          appendCandidate(element, legend, identity, normalizeText(sourceText(heading) + ' ' + sourceText(legend)), heading);
+          continue;
+        }
+      }
+      appendCandidate(element);
+    }
     for (const captionElement of Array.from(
       documentLike?.querySelectorAll?.(STANDALONE_CAPTION_SELECTOR) || []
     )) {
@@ -1149,7 +1338,8 @@
           scope,
           contentElement || titleElement || scope,
           identity,
-          caption
+          caption,
+          contentElement && titleElement !== contentElement ? titleElement : null
         );
       }
     }
@@ -1211,27 +1401,32 @@
       const parsed = expectedIdentity || parseLeadingFigureLabel(labelText) || parseLeadingFigureLabel(caption) ||
         parseLeadingFigureLabel(sourceText(element));
       if (!parsed) continue;
-      const titleElement = scientificSource?.titleElement;
-      const isolatedHeading = titleElement && scientificSource.parts?.length > 1 &&
+      const separateLegend = separateLegends.get(element);
+      const titleElement = separateLegend?.heading || scientificSource?.titleElement;
+      const isolatedHeading = titleElement && scientificSource?.parts?.length > 1 &&
         scientificSource.parts[0] === titleElement &&
         parseLeadingFigureLabel(sourceText(titleElement))?.figureId === parsed.figureId;
-      const figureTitle = isolatedHeading
+      const figureTitle = separateLegend || isolatedHeading
         ? extractFigureTitle(sourceText(titleElement), parsed.figureLabel, { heading: true }).title : '';
-      const imageElements = collectImages(element, parsed, caption);
+      const imageElements = collectImages(element, parsed, caption, scientificSource?.ownedImages);
+      const mediaElements = imageElements.length ? [] : collectFigureMedia(element);
       const item = {
         ...parsed,
         caption,
-        ...(figureTitle ? { figureTitle } : {}),
+        ...(captionSource.captionWithBlockBreaks ? { captionWithBlockBreaks: captionSource.captionWithBlockBreaks } : {}),
+        ...extractFigureCaptionTitle(caption, parsed, captionElement, figureTitle),
         ...(captionScientificContext ? { captionScientificContext } : {}),
         captionElement: captionElement || element,
         imageElements,
-        panelHints: extractElementPanelHints(element, caption, parsed),
+        ...(mediaElements.length ? { mediaElements } : {}),
+        panelHints: extractElementPanelHints(separateLegend?.legend || element, captionSource.captionWithBlockBreaks || caption, parsed),
         panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
-        contextParagraphs: relatedParagraphs(records, parsed),
+        contextParagraphs: relatedParagraphs(citationParagraphs, parsed),
         documentOrder,
         element
       };
-      const score = caption.length + imageElements.length * 500;
+      if (candidate.captionHeading) splitCaptionHeadings.set(item, candidate.captionHeading);
+      const score = caption.length + (imageElements.length + mediaElements.length) * 500;
       const previous = byId.get(item.figureId);
       if (!previous || score > previous.score) byId.set(item.figureId, { score, item });
     }
@@ -1258,15 +1453,46 @@
         continue;
       }
       const item={...parsed,caption:source.caption,element:source.element,captionElement:source.captionElement,
+        ...extractFigureCaptionTitle(source.caption, parsed, source.captionElement, ''),
         imageElements:[],sourceKind:'publisher-tiff-supplement',isSupplemental:true,
         nativeTiffSource,
         panelHints:extractPanelHints(source.caption,parsed),panelDirectoryVersion:FIGURE_PANEL_DIRECTORY_VERSION,
-        contextParagraphs:relatedParagraphs(records,parsed),documentOrder:candidates.length+byId.size};
+        contextParagraphs:relatedParagraphs(citationParagraphs,parsed),documentOrder:candidates.length+byId.size};
       byId.set(source.figureId,{score:source.caption.length,item});
+    }
+    if (documentLike.location?.hostname === 'journals.plos.org') {
+      const doi = String(documentLike.querySelector('meta[name="citation_doi"]')?.content || '').trim().toLowerCase();
+      for (const element of documentLike.querySelectorAll('#artText .supplementary-material')) {
+        const heading = element.querySelector(':scope > h3.siTitle');
+        const link = heading?.querySelector(':scope > a[href]');
+        const match = /^S([1-9]\d*)\s+Fig\.?(?:\s|$)/iu.exec(sourceText(link));
+        const captionElement = element.querySelector(':scope > p.preSiDOI');
+        if (!match || !captionElement || !/^10\.1371\/journal\.[a-z]+\.\d+$/u.test(doi)) continue;
+        let url;
+        try { url = new URL(link.getAttribute('href'), documentLike.baseURI); } catch (_) { continue; }
+        const material = url.searchParams.get('id') || '';
+        if (url.origin !== documentLike.location.origin || !/\/article\/file$/u.test(url.pathname) ||
+            url.searchParams.get('type') !== 'supplementary' || !material.startsWith(doi + '.') ||
+            !/^s\d+$/u.test(material.slice(doi.length + 1))) continue;
+        const parsed = parseLeadingFigureLabel('Figure S' + match[1]);
+        if (!parsed || byId.has(parsed.figureId)) continue;
+        const title = normalizeText(sourceText(heading)).replace(/^S\d+\s+Fig\.?\s*/iu, '');
+        const caption = normalizeText(sourceText(heading) + ' ' + sourceText(captionElement));
+        const item = { ...parsed, figureTitle: title, caption, captionElement, element,
+          sourceKind: 'publisher-supplement-caption', isSupplemental: true, imageElements: [],
+          panelHints: extractPanelHints(caption, parsed), panelDirectoryVersion: FIGURE_PANEL_DIRECTORY_VERSION,
+          contextParagraphs: relatedParagraphs(citationParagraphs, parsed), documentOrder: candidates.length + byId.size };
+        splitCaptionHeadings.set(item, heading);
+        byId.set(parsed.figureId, { score: caption.length, item });
+      }
     }
     return [...byId.values()]
       .map(entry => entry.item)
-      .sort((left, right) => left.documentOrder - right.documentOrder);
+      .sort((left, right) => {
+        const relative = left.element?.compareDocumentPosition?.(right.element);
+        if (relative && !(relative & 1)) return (relative & 4) ? -1 : 1;
+        return left.documentOrder - right.documentOrder;
+      });
   }
 
   function extractArticleFigures(documentLike, paragraphs) {
@@ -1291,6 +1517,7 @@
     STANDALONE_CAPTION_SELECTOR,
     parseFigureLabel,
     extractFigureTitle,
+    extractFigureCaptionTitle,
     extractPanelHints,
     expandCaptionPanelGroup,
     splitFigureCaptionByPanelGroups,
@@ -1298,6 +1525,8 @@
     extractElementPanelHints,
     figureInventoryNeedsRefresh,
     isUsefulFigureImage,
+    hasOwnedFigureViewerLink,
+    paragraphReferencesFigure,
     rebindFigureContextLocators,
     extractArticleFiguresFromRecords,
     extractArticleFigures

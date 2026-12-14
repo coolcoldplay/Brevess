@@ -142,8 +142,9 @@
         projectId: rt.project()?.id || null,
         revision: currentRevision(rt),
         scope: rt.sel ? rt.sel() : null,
-        writeScope: rt.ui.writeScope || null,
-        bootstrapScope: rt.ui.bootstrapScope || null,
+        writeScope: (rt.ui.writeScope?.projectId === rt.project()?.id || rt.ui.writeScope?.projectId === null) && rt.ui.writeScope?.expiresAt > Date.now() &&
+          rt.ui.writeScope.operations?.length ? rt.ui.writeScope : null,
+        bootstrapScope: !rt.project() && validBootstrapScope(rt) ? rt.ui.bootstrapScope : null,
         connectedClients: Array.isArray(rt.connectedClients) ? rt.connectedClients : [],
         recentCalls: (rt.ui.audit || []).slice(-20),
         pendingApprovals: Array.isArray(rt.ui.pendingApprovals) ? rt.ui.pendingApprovals : []

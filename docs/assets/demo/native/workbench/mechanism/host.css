@@ -1,0 +1,134 @@
+body {
+  margin: 0;
+}
+#host-warning {
+  background: var(--bv-surface, #fff);
+  border-bottom: 1px solid var(--wb-line);
+  padding: 8px 14px;
+  z-index: 5;
+}
+#host-warning[hidden],
+#figure-demo-link {
+  display: none !important;
+}
+body:not(.figure-demo) #workbench,
+body:not(.figure-demo).left-collapsed #workbench {
+  grid-template-columns: minmax(0, 1fr) 5px var(--right, 310px);
+}
+body:not(.figure-demo) #directory,
+body:not(.figure-demo) #left-split,
+body:not(.figure-demo) .brandbar .brand,
+body:not(.figure-demo) .brandbar .project-name,
+body:not(.figure-demo) footer,
+body:not(.figure-demo) [data-cmd='toggle-directory'] {
+  display: none;
+}
+body:not(.figure-demo) .brandbar {
+  min-height: 32px;
+}
+#host-tools,
+#host-close {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  body:not(.figure-demo) #workbench {
+    display: flex;
+  }
+  body:not(.figure-demo) .brandbar {
+    flex-wrap: wrap;
+  }
+}
+
+body:not(.figure-demo) {
+  --library: 53%;
+}
+body:not(.figure-demo) #contextbar {
+  overflow: visible;
+  max-height: none;
+  z-index: 12;
+}
+/* The host positions its own fixed menus. The studio runs in a separate
+   document with a non-scrolling toolbar, so anchor this menu to its trigger. */
+#contextbar details.menu.graph-menu > div {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: auto;
+  right: 0;
+  max-height: min(70dvh, calc(100dvh - 90px));
+}
+.figure-demo .studio-save:not(.saving) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+body:not(.figure-demo) #library-content {
+  overflow: hidden;
+}
+body:not(.figure-demo) #property-split {
+  cursor: row-resize;
+  touch-action: none;
+}
+#right.inspector-collapsed #properties,
+#right.inspector-collapsed #inspector-actions { display: none; }
+#right.inspector-collapsed:not(.library-collapsed) #library { max-height: none; }
+#right.inspector-collapsed #inspector { border-top: 1px solid var(--wb-line); }
+@media (max-width: 760px) {
+  body:not(.figure-demo) #library {
+    max-height: none;
+    height: min(50dvh, 420px);
+  }
+}
+
+#alignment-control input { accent-color: var(--wb-accent); }
+#contextbar #context-actions { margin-inline-start: auto; }
+#contextbar .graph-menu > summary { font-size: 13px; font-weight: 550; }
+#contextbar .graph-menu > div button { padding: 7px 10px; font-size: 13px; }
+.object-menu > div { border-radius: 9px; box-shadow: var(--wb-float); }
+#right .pane-title .pane-link { color: var(--wb-accent); font-weight: 550; }
+
+#export-scope { display:block; max-width:230px; white-space:normal; padding:8px 10px; color:var(--bv-text-muted); }
+.node-palette,.node-palette label,.ref-tags {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.node-palette { margin-bottom:10px;justify-content:space-between; }
+.node-palette input { width:36px; height:25px; padding:1px; cursor:pointer; }
+.ref-tags {margin:10px 0; border:1px solid var(--wb-line);border-radius:6px;}
+.ref-tags input {width:auto;vertical-align:middle}
+#ref-note {width:100%;min-height:95px;resize:vertical}
+.ref-metadata,.material-note {white-space:pre-wrap; overflow-wrap:anywhere;line-height:1.6;}
+.ref-metadata {font-size:12px;margin:6px 0}
+.ref-metadata a {color:var(--wb-accent,#316bb0);text-decoration:underline;}
+.ref-tag {border:1px solid var(--wb-line);border-radius:4px;padding:2px 5px;margin-right:4px;font-size:12px;}
+#exit-show {display:none}
+.studio-show #canvas-shell {position:fixed!important;inset:0!important;width:100vw!important;height:100dvh!important;z-index:100;background:var(--bv-canvas,#fafafa)}
+.studio-show #exit-show {display:block;position:absolute;right:18px;top:16px;z-index:8}
+.studio-show #tool-rail,.studio-show #canvas-hint,.studio-show .node-pin {display:none!important}
+.studio-show #board-svg * {pointer-events:none!important}
+.studio-show #board-svg {cursor:grab}
+
+#study-count,.studio-save {font-size:12px;color:var(--bv-text-muted);white-space:nowrap}
+#study-count{padding:6px 10px}
+@media(max-width:900px){#context-actions {flex-wrap:wrap}}
+/* Only the read-only hover targets and pan gestures are live while presenting. */
+.studio-show #board-svg .edge .edge-hit { pointer-events:stroke!important; stroke-width:18; vector-effect:non-scaling-stroke; cursor:help }
+.studio-show #board-svg .edge-label-set rect,.studio-show #board-svg .node .object-box { pointer-events:all!important; cursor:help }
+.studio-show #node-description.material-popover {
+  width:380px; max-width:calc(100% - 16px); max-height:min(60dvh,510px);
+  overflow:auto; overscroll-behavior:contain; pointer-events:auto; padding:14px 16px;
+  font-size:14px; line-height:1.55; border-radius:10px; box-shadow:0 5px 25px #0002;
+}
+.material-popover header,.material-labels { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap }
+.material-popover header { justify-content:space-between }
+.material-popover header span,.material-popover .show-meta { color:var(--wb-muted,#65686e); font-size:12px }
+.material-popover article { border-top:1px solid var(--wb-line,#ddd); padding-top:10px; margin-top:10px }
+.material-popover p { margin:4px 0 0 }
+.material-popover .show-title { font-weight:600 }
+.material-popover .show-note { border-left:3px solid #91b8a7; padding-left:8px }
+.material-labels span { font-size:12px; line-height:20px; padding:0 6px; border-radius:5px; font-weight:600; color:#505864; background:#edf0f4 }
+.material-labels [data-kind=paper] { color:#1b568b; background:#e1efff }
+.material-labels [data-kind=figure] { color:#65429a; background:#efe8ff }
+.material-labels [data-kind=block] { color:#895209; background:#fff0cd }
+.material-labels [data-kind=panel] { color:#146456; background:#dbf5f0 }
+.material-labels [data-kind=result] { color:#91325e; background:#fbe2ef }
+.material-labels [data-stance=support] { background:#e0f3e7; color:#226746 }
+.material-labels [data-stance=oppose] { background:#ffe7e3; color:#a33329 }

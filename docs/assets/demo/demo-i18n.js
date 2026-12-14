@@ -14,6 +14,7 @@
  function register(entries){Object.assign(catalog,entries);for(const [zh,en] of Object.entries(entries))if(en&&!reverse.has(en))reverse.set(en,zh);window.SciLLM?.registerInterfaceTranslations?.(entries);}
  register(catalog);
  const templates=[
+  ['工作区 r{0}','Workspace r{0}'],['{0} 篇文献','{0} papers'],['{0} 个节点','{0} nodes'],
   ['{0}：单击定位 · 双击解图 · 长按 0.5 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter','{0}: click to locate; double-click to analyze; hold for 0.5 seconds to view the original or check PDF pages. Keys: Enter / Shift+Enter / Alt+Enter'],
   ['{0}：Selected; click to deselect, double-click or Shift+Enter to generate this field','{0}: selected; click to deselect, double-click or Shift+Enter to generate',[0]],
   ['{0}：Not selected; click to select, double-click or Shift+Enter to generate this field','{0}: not selected; click to select, double-click or Shift+Enter to generate',[0]],

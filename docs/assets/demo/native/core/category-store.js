@@ -24,6 +24,17 @@
   const MAX_REGEX_REPEAT = 100;
   const MAX_COMPLEX_GROUP_REPEAT = 8;
 
+  const rx = String.raw;
+  // Positive cues must not lose the negation in word mode. Keep these local
+  // to the reporting clause so a following interpretation remains separate.
+  const finding = rx`(?:statistically significant |clinically significant |significant |meaningful |clear |detectable )?(?:between[- ]group |intergroup )?(?:differences?|changes?|effects?|associations?|correlations?|improvements?|benefits?)`;
+  const priorOrPlannedResult = [
+    rx`\b(?:prior|previous|earlier|other) (?:studies|reports|work|research)\b[^,.;!?\n]{0,64}`,
+    rx`\b(?:whether|we (?:plan|aim|intend) to|we will|we hypothesi[sz]ed|assuming|(?:null )?hypothesis (?:of|that)|we tested for|powered to detect)\b[^,.;!?\n]{0,70}`,
+    rx`\bwe report (?:the |a |our )?(?:study |trial )?(?:protocol|design|methods|rationale)\b`,
+    rx`(?:既往研究|前人研究|已有研究|我们假设|拟探讨|计划评估|零假设|原假设)[^，。；！？\n]{0,32}`
+  ];
+
   const BUILT_IN_REGEX = Object.freeze({
     hypothesis: Object.freeze({
       phrases: Object.freeze([]),
@@ -55,9 +66,17 @@
       phrases: Object.freeze([
         'we performed', 'we conducted', 'we used', 'we employed', 'we applied',
         'we analyzed', 'we analysed', 'we measured', 'we assessed',
-        'we evaluated', 'we collected', 'we recruited'
+        'we evaluated', 'we collected', 'we recruited', 'we quantified',
+        'we estimated', 'we sampled', 'we recorded'
+      ]),
+      excludeExpressions: Object.freeze([
+        rx`\bwe (?:performed|conducted|used|applied|collected|recorded) (?:no|neither)\b`,
+        rx`\bwe used to (?:study|work|think|believe|assume)\b`,
+        rx`\b(?:no|neither) (?:[a-z-]{1,18} ){0,2}(?:analysis|assay|test|experiment) was\b`
       ]),
       expressions: Object.freeze([
+        rx`(?:我们|本研究)(?:采用|使用|通过|运用|收集|纳入|招募|测量|测定|分析了|评估了|记录了)`,
+        rx`\b(?:we|the authors) (?:randomly assigned|stratified|classified|interviewed|surveyed|monitored)\b`,
         '\\b(?:analysis|assay|assessment|experiment|measurement|procedure|protocol|sequencing|staining|test(?:ing)?) (?:was|were) (?:performed|conducted|carried out)\\b',
         '\\b(?:samples?|participants?|patients?|mice|cells?|data) (?:was|were) (?:collected|obtained|analy[sz]ed|measured|assessed|evaluated|randomi[sz]ed)\\b',
         '\\b(?:using|applying|employing|leveraging) [^.;,\\r\\n]{1,80},\\s+(?:we|the authors?) (?:find|found|show|showed|identify|identified|detect|detected|observe|observed|measure|measured|estimate|estimated)\\b',
@@ -66,16 +85,28 @@
     }),
     result: Object.freeze({
       phrases: Object.freeze([
-        'we found', 'we observed', 'the results show', 'the results indicate',
-        'the results suggest', 'the results demonstrate', 'our findings', 'this result',
-        'these results', 'our results', 'we revealed', 'we demonstrated',
+        'the results show', 'the results indicate', 'the results demonstrate',
+        'we revealed', 'we demonstrated',
         'we show that', 'we showed that', 'we report that',
-        'we find', 'we identify', 'we identified', 'we detect', 'we detected',
-        'we discovered', 'we report'
+        'we identify', 'we identified', 'we discovered', 'we report'
       ]),
+      excludeExpressions: Object.freeze(priorOrPlannedResult),
       expressions: Object.freeze([
+        rx`\b(?:(?:we (?:found|observed|detected|find|observe|detect)|there (?:was|were|is|are)) )?no (?:evidence (?:of|for) (?:an? )?)?${finding}\b`,
+        rx`\b(?:we )?did not (?:find|observe|detect|identify|show) (?:an? )?${finding}\b`,
+        rx`\b(?:groups?|arms?|conditions?|outcomes?|scores?|levels?)(?: [a-z0-9])? (?:did|do|does) not (?:significantly )?differ(?: significantly)?\b`,
+        rx`\b(?:we found that [^,.;!?\n]{1,40} )?(?:was|were|is|are)(?: not|n['’]t) (?:significantly |independently )?(?:associated with|correlated with|different from|linked to)\b`,
+        rx`\bwe (?:found|observed|detected|find|observe|detect) no (?:eligible |relevant )?(?:studies|articles|trials|records) (?:for inclusion|met|meeting|that met)\b`,
+        rx`\bwe (?:found|observed|detected) that [^,.;!?\n]{1,40} (?:was|were|is|are) (?:significantly |independently |positively |negatively )?(?:associated with|correlated with|different from|linked to)\b`,
+        rx`\bwe (?:found|observed|detected|find|observe|detect)\b`,
+        rx`\b(?:treatment|intervention|exposure|stimulation|activation|inhibition|blockade|deletion|knockdown) (?:significantly )?(?:increased|decreased|reduced|improved|prevented|abolished|suppressed|induced) (?:the |an? )?[a-z0-9][a-z0-9-]{0,29}\b`,
+        rx`(?:我们发现|结果显示|研究发现|结果表明)?(?:两组|组间|各组)(?:之间|间)?(?:没有|无|未见|不存在)(?:统计学|明显|显著|显著性)?差异`,
+        rx`(?:组间|两组间?)?差异(?:(?:无|没有|不具有|未达到)(?:统计学意义|显著性)|不显著|不明显)`,
+        rx`(?:未观察到|未发现|未检测到|未见)(?:明显的?|显著的?|统计学上显著的?)?(?:组间|两组间?)?(?:差异|变化|关联|相关性|改善)`,
+        rx`(?:未观察到|未发现|未检测到|未见|没有发现)[^，。；！？\n]{1,26}?(?:存在|具有|呈)(?:明显|显著)?(?:差异|变化|关联|相关性|正相关|负相关)`,
+        rx`(?:我们发现|结果显示|研究发现|结果表明)[^，。；！？\n]{1,36}?(?:无显著相关性|不相关|呈正相关|呈负相关|相关|关联|升高|降低|增加|减少|改善|下降|上升|显著高于|显著低于)`,
         '\\b(?:our|the present|this) (?:study|analysis|data|results?|findings?) (?:show(?:s|ed)?|indicate(?:s|d)?|suggest(?:s|ed)?|demonstrate(?:s|d)?|reveal(?:s|ed)?) that\\b',
-        '\\bour (?:data|results?|findings?) (?:show(?:s|ed)?|demonstrate(?:s|d)?|reveal(?:s|ed)?)\\b',
+        '\\bour (?:data|results?|findings?) (?:show(?:s|ed)?|indicate(?:s|d)?|demonstrate(?:s|d)?|reveal(?:s|ed)?)\\b',
         '^(?:results?|findings?):'
       ])
     }),
@@ -98,7 +129,10 @@
         'conversely', 'on the other hand', 'whereas', 'unlike',
         'similar to', 'similarly', 'likewise', 'in the same way', 'correspondingly'
       ]),
-      expressions: Object.freeze([])
+      expressions: Object.freeze([
+        rx`\b(?:was|were|is|are) (?:significantly )?(?:higher|lower|greater|smaller|larger|shorter|longer)(?: [a-z-]{1,22}){0,3} than\b`,
+        rx`与[^，。；！？\n]{1,20}相比|(?:显著|明显)(?:高于|低于|优于)`
+      ])
     }),
     limitation: Object.freeze({
       phrases: Object.freeze([
@@ -112,6 +146,8 @@
         'there are several important limitations to this study'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:small|limited|modest) sample size (?:may |might )?(?:limits?|restricts?|reduces?) (?:the )?(?:power|generali[sz]ability|precision|generalisation|generalization)\b`,
+        rx`(?:本研究|我们的研究)(?:存在|仍有|的)?(?:以下|一定的?|一些|若干)?局限性|(?:样本量较小|样本量有限|样本量不足)(?:限制|可能影响)`,
         '\\b(?:a|one|another) (?:main |major |primary |key |important )?limitation of (?:this|the present|our) (?:study|work|analysis|approach)\\b',
         '\\bthe (?:main |major |primary |key |important )?limitation of (?:this|the present|our) (?:study|work|analysis|approach)\\b',
         '\\b(?:this|our|the present|the current) study (?:still )?(?:has|had) (?:some |several |certain |important |three |four )?limitations?\\b',
@@ -142,7 +178,13 @@
         'as a result', 'as a consequence',
         'for this reason', 'attributed to'
       ]),
-      expressions: Object.freeze([])
+      expressions: Object.freeze([
+        rx`\b(?:activity|exposure|treatment|intervention|inhibition|activation|stimulation|mutation|change) (?:caused|induced|mediated|triggered|prevented)\b`,
+        rx`(?:直接导致|从而导致|由此引起|进而引发|由[^，。；！？\n]{1,18}所致)`
+      ]),
+      excludeExpressions: Object.freeze([
+        rx`\b(?:not|never|unlikely to be) (?:directly |primarily )?(?:caused by|due to|attributed to|because of)\b`
+      ])
     }),
     emphasis: Object.freeze({
       phrases: Object.freeze([
@@ -156,14 +198,20 @@
     evidence: Object.freeze({
       phrases: Object.freeze([
         'evidence suggests', 'evidence indicates', 'studies have shown',
-        'research has shown', 'it has been reported', 'previous studies', 'prior research',
+        'research has shown', 'it has been reported',
         'literature suggests', 'we present evidence', 'provide evidence',
         'provides evidence', 'provided evidence', 'strong evidence',
         'direct evidence'
       ]),
       expressions: Object.freeze([
+        rx`\b(?:previous studies|prior research) (?:have |has )?(?:linked|shown|showed|confirmed|demonstrated|supported|reported)\b`,
+        rx`\b(?:recordings|measurements|analyses|observations|experiments|data) (?:independently )?(?:confirmed|supported|corroborated|validated)\b`,
         '\\bevidence (?:of|for|that)\\b',
         '\\bcorroborat(?:e|es|ed|ing) (?:the |our |these |earlier |previous )?(?:evidence|data|findings|results)\\b'
+      ]),
+      excludeExpressions: Object.freeze([
+        rx`\b(?:no|without|insufficient|lack of|little) (?:direct |strong |convincing |clear )?evidence\b`,
+        rx`\b(?:did|do|does) not provide (?:direct |strong )?evidence\b`
       ])
     }),
     interpretation: Object.freeze({
@@ -173,7 +221,9 @@
         'can be explained by', 'is consistent with', 'is in line with',
         'supports the notion', 'supports the view'
       ]),
-      expressions: Object.freeze([])
+      expressions: Object.freeze([
+        rx`(?:这一结果|这些结果|上述发现|这)(?:提示|可能说明|可能反映|意味着)|可能是由于`
+      ])
     }),
     semantic_match: Object.freeze({
       phrases: Object.freeze([]),
@@ -261,6 +311,15 @@
       negativeExamples: ['A sentence sharing one keyword but addressing a different scientific question.']
     }
   };
+
+  const MANUAL_HIGHLIGHT_OPACITY = 0.42;
+
+  function manualHighlightColor(color) {
+    const hex = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : 'F2D978';
+    const channels = [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16));
+    const mixed = channels.map(channel => Math.round(channel * MANUAL_HIGHLIGHT_OPACITY + 255 * 0.58));
+    return `rgb(${mixed.join(', ')})`;
+  }
 
   function createBuiltInCategories() {
     return Object.fromEntries(BUILT_INS.map(([categoryId, name, definition, color]) => {
@@ -417,24 +476,16 @@
     const category = input && typeof input === 'object' ? cloneJsonLike(input) : {};
     const sourcePrompt = isPlainObject(category.prompt)
       ? category.prompt : {};
-    const hasExplicitRegex = isPlainObject(category.regex);
-    const sourceRegex = hasExplicitRegex ? category.regex : {};
     const legacyPatterns = Array.isArray(category.patterns)
       ? category.patterns.map(String) : null;
     const builtInRegex = BUILT_IN_REGEX[category.categoryId];
-    let defaultPhrases = [];
-    let defaultExcludePhrases = [];
-    let defaultExpressions = [];
-    if (hasExplicitRegex) {
-      defaultPhrases = copyArray(sourceRegex.phrases);
-      defaultExcludePhrases = copyArray(sourceRegex.excludePhrases);
-      defaultExpressions = copyArray(sourceRegex.expressions);
+    let sourceRegex = {};
+    if (isPlainObject(category.regex)) {
+      sourceRegex = category.regex;
     } else if (legacyPatterns) {
-      if (category.isRegex === true) defaultExpressions = legacyPatterns;
-      else defaultPhrases = legacyPatterns;
+      sourceRegex[category.isRegex === true ? 'expressions' : 'phrases'] = legacyPatterns;
     } else if (builtInRegex) {
-      defaultPhrases = copyArray(builtInRegex.phrases);
-      defaultExpressions = copyArray(builtInRegex.expressions);
+      sourceRegex = { ...builtInRegex, wholeWord: true };
     }
     const prompt = {
       ...sourcePrompt,
@@ -469,9 +520,11 @@
     };
     const regex = {
       ...sourceRegex,
-      phrases: defaultPhrases,
-      excludePhrases: defaultExcludePhrases,
-      expressions: defaultExpressions,
+      phrases: copyArray(sourceRegex.phrases),
+      excludePhrases: copyArray(sourceRegex.excludePhrases),
+      expressions: copyArray(sourceRegex.expressions),
+      ...(Array.isArray(sourceRegex.excludeExpressions)
+        ? { excludeExpressions: [...sourceRegex.excludeExpressions] } : {}),
       caseSensitive: typeof sourceRegex.caseSensitive === 'boolean'
         ? sourceRegex.caseSensitive : false,
       wholeWord: typeof sourceRegex.wholeWord === 'boolean'
@@ -551,6 +604,7 @@
     if (own(regexSource, 'expressions')) {
       regex.expressions = copyArray(regexSource.expressions);
     }
+    if (own(regexSource, 'excludeExpressions')) regex.excludeExpressions = copyArray(regexSource.excludeExpressions);
     if (own(regexSource, 'caseSensitive')) {
       regex.caseSensitive = Boolean(regexSource.caseSensitive);
     }
@@ -982,7 +1036,7 @@
     if (!regex || typeof regex !== 'object' || Array.isArray(regex)) {
       errors.push('regex');
     } else {
-      ['phrases', 'expressions'].forEach(field => {
+      ['phrases', 'expressions', ...(regex.excludeExpressions !== undefined ? ['excludeExpressions'] : [])].forEach(field => {
         if (!Array.isArray(regex[field])) {
           errors.push(`regex.${field}`);
           return;
@@ -998,7 +1052,7 @@
             errors.push(path);
             return;
           }
-          if (field === 'expressions') {
+          if (field !== 'phrases') {
             if (hasUnsafeRegexStructure(value)) {
               errors.push(path);
               return;
@@ -1076,6 +1130,8 @@
     validateCategory,
     toUnifiedCategory,
     normalizeCategoryOverride,
+    manualHighlightColor,
+    MANUAL_HIGHLIGHT_OPACITY,
     mergeCategoryOverrides,
     flattenUnifiedCategory,
     validateUnifiedCategory,

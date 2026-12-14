@@ -1,0 +1,204 @@
+/* Keep the native dialog, form and file pickers. Only the source pane
+   scrolls so validation feedback and the submit action stay together. */
+#supplementalFigureImportDialog {
+  --fi-paper: var(--bv-surface, #fff);
+  --fi-soft: var(--bv-soft);
+  --fi-edge: var(--bv-line, #dedfe3);
+  --fi-pad: clamp(13px, 4vw, 20px);
+  --fi-tint: var(--bv-accent);
+  box-sizing: border-box;
+  width: min(540px, calc(100% - clamp(12px, 5vw, 32px)));
+  height: fit-content;
+  max-height: calc(100dvh - 20px);
+  margin: auto;
+  overflow: hidden;
+  &::backdrop { background: rgb(17 22 30 / .25); backdrop-filter: blur(2px); }
+  & form {
+    height: auto;
+    max-height: calc(100dvh - 22px);
+    grid-template-columns: minmax(0, 1fr);
+    color: var(--bv-ink);
+    font: 400 13px/1.5 var(--bv-font);
+  }
+  & .supplemental-figure-import-header {
+    align-items: center;
+    padding: 13px var(--fi-pad) 10px;
+    border-bottom: 0;
+    overflow-wrap: anywhere;
+    &:has(+ fieldset [hidden]) { align-items: start; padding-bottom: 0; }
+    & h2 {
+      font: 625 18px/1.4 var(--bv-font);
+      color: var(--bv-ink);
+    }
+    & button { margin-right: -6px; border: 0; border-radius: 50%; }
+    & button:hover { background: var(--fi-soft); }
+  }
+  & .supplemental-figure-import-kicker,
+  & form:not(:has([data-supplemental-create-only][hidden])) #supplementalFigureImportDescription,
+  & .supplemental-figure-source-modes:has([data-supplemental-create-only][hidden]) { display: none; }
+
+  & .supplemental-figure-source-modes {
+    position: relative;
+    min-inline-size: 0;
+    margin: 0 var(--fi-pad);
+    padding: 3px;
+    gap: 3px;
+    border-radius: 10px;
+    background: var(--fi-soft);
+    & legend, & input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      clip-path: inset(50%);
+    }
+    & label {
+      min-height: 32px;
+      padding: 4px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--bv-muted, #62656a);
+      font: 500 13px/1.45 var(--bv-font);
+      &:hover { color: var(--bv-ink); }
+      &::before {
+        content: "";
+        width: 16px;
+        height: 16px;
+        flex: 0 0 16px;
+        background: currentColor;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 3h10q3 0 3 3v8q0 3-3 3H5q-3 0-3-3V6q0-3 3-3Zm-3 10 4-4q1-1 2 0l4 4m-2-2 2-2q1-1 2 0l4 4' fill='none' stroke='black' stroke-width='1.55' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='6.4' r='1.15'/%3E%3C/svg%3E") center / contain no-repeat;
+      }
+      &[data-supplemental-create-only]::before {
+        mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M11 1.75H6q-2.25 0-2.25 2.25v12q0 2.25 2.25 2.25h8q2.25 0 2.25-2.25V7ZM11 2v3q0 2 2 2h3M7 10h6m-6 3.5h4' fill='none' stroke='black' stroke-width='1.55' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E");
+      }
+      &:has(input:checked) {
+        background: var(--fi-paper);
+        color: var(--bv-ink);
+        font-weight: 610;
+        box-shadow: 0 1px 4px rgb(0 0 0 / .13), 0 0 0 .5px rgb(0 0 0 / .05);
+        @media (prefers-color-scheme: dark) {
+          background: var(--bv-hover);
+          border-color: var(--fi-edge);
+        }
+        @media (forced-colors: active) { border-color: Highlight; }
+      }
+      &:has(input:focus-visible) { outline: 2px solid var(--fi-tint); }
+    }
+  }
+  & .supplemental-figure-source-panes {
+    grid-row: 3;
+    padding: 0 var(--fi-pad);
+    overscroll-behavior: contain;
+    scroll-padding-block: 12px;
+    & section[data-supplemental-source-pane] {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 16px 0;
+      gap: 7px;
+      border: none;
+    }
+    & :is(label, strong) { color: var(--bv-ink); font: 560 13px/1.5 var(--bv-font); }
+    & p { color: var(--bv-muted, #616368); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+    & section > label { margin-top: 9px; }
+    & :is(input, select, textarea) {
+      min-width: 0;
+      border: 1px solid var(--fi-edge);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font: 400 13px/1.5 var(--bv-font);
+      color: var(--bv-ink);
+      background: var(--fi-paper);
+      &:is(input, select) { height: 36px; }
+      &:focus-visible { outline: 2px solid var(--fi-tint); outline-offset: 1px; }
+      /* ui-focus uses --bv-line on fields focused by a pointer submission. */
+      &[aria-invalid="true"] {
+        --bv-line: var(--bv-destructive);
+        border-color: var(--bv-destructive);
+        outline-color: var(--bv-destructive);
+      }
+      &:disabled { color: var(--bv-muted); background: var(--fi-soft); }
+    }
+    & .supplemental-figure-metadata-grid {
+      grid-template-columns: 1fr 1.36fr .92fr;
+      gap: 7px;
+      align-items: end;
+      & label { grid-column: auto; min-width: 0; }
+      & select { padding-inline: 5px; }
+      & input::placeholder { font-size: 12px; }
+      @media (max-width: 310px) {
+        grid-template-columns: 1fr 1.5fr;
+        & label:last-child { grid-column: 1 / -1; }
+      }
+    }
+    & input[type=file] {
+      padding: 8px;
+      height: auto;
+      color: var(--bv-muted, #62656a);
+      font-size: 12px;
+      cursor: pointer;
+      &::file-selector-button {
+        padding: 6px 11px;
+        margin-inline-end: 10px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: var(--fi-soft);
+        color: var(--bv-ink);
+        font: 530 12px/1.4 var(--bv-font);
+        cursor: pointer;
+      }
+      &:hover::file-selector-button { color: var(--fi-tint); background: var(--bv-active); }
+    }
+    & #supplementalFigureImageFile { border-radius: 9px 9px 0 0; }
+    & .supplemental-figure-paste-target {
+      margin-top: -8px;
+      padding: 10px 6px;
+      border: 1px solid var(--fi-edge);
+      border-radius: 0 0 9px 9px;
+      background: var(--fi-soft);
+      color: var(--fi-tint);
+      font: 500 12px/1.45 var(--bv-font);
+      outline: none;
+      &:hover, &:focus { background: var(--bv-active); }
+      &:focus { outline: 2px solid var(--fi-tint); outline-offset: -2px; }
+    }
+    /* Avoid repeating the native empty filename. The caption hint also
+       explains that an image is optional. */
+    & .supplemental-figure-selected-image:not(.has-image) { display: none; }
+    & .supplemental-figure-selected-image.has-image { color: var(--fi-tint); font-weight: 500; }
+    & textarea { min-height: 90px; height: clamp(100px, 18dvh, 170px); resize: vertical; }
+    & .supplemental-material-row {
+      min-width: 0;
+      padding: 7px 0;
+      gap: 6px;
+      border: 0;
+      border-bottom: 1px solid var(--fi-edge);
+      border-radius: 0;
+      background: none;
+      & span { color: var(--bv-ink); font-size: 12px; overflow-wrap: anywhere; }
+      & button { padding: 6px 8px; max-width: 32vw; white-space: normal; overflow-wrap: anywhere; font-size: 12px; color: var(--fi-tint); background: var(--fi-soft); border: 0; border-radius: 6px; }
+      & button:hover { background: var(--bv-active); }
+    }
+  }
+  & #supplementalFigureImportStatus {
+    grid-row: 4;
+    margin: 0;
+    padding: 8px var(--fi-pad);
+    border-top: 1px solid var(--fi-edge);
+    max-height: 18dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    color: var(--fi-tint);
+    &.is-error { color: var(--bv-destructive); background: color-mix(in srgb, currentColor 5%, transparent); }
+  }
+  & .supplemental-figure-import-footer {
+    grid-row: 5;
+    border-color: var(--fi-edge);
+    padding: 12px var(--fi-pad);
+    & button { min-height: 36px; flex: 0 1 94px; }
+  }
+  @media (max-height: 430px) {
+    & .supplemental-figure-import-header, & .supplemental-figure-import-footer { padding-block: 6px; }
+    & form { display: block; overflow: auto; }
+    & .supplemental-figure-import-footer { position: sticky; bottom: 0; }
+  }
+}

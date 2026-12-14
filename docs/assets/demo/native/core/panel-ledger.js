@@ -62,7 +62,7 @@
 
   function safeFigureId(value) {
     const id = clean(value, 80).toLowerCase();
-    return /^(?:figure-(?:(?:s)?\d+|ed\d+)(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(id)
+    return /^(?:figure-(?:(?:s)?\d+|ed\d+|[a-rt-z][1-9]\d{0,2})(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(id)
       ? id : '';
   }
 
@@ -98,6 +98,8 @@
     if (match) return `${Number(match[1])}`;
     match = figure.match(/^figure-s(\d+)/u);
     if (match) return `S${Number(match[1])}`;
+    match = figure.match(/^figure-([a-rt-z])([1-9]\d{0,2})(?:-|$)/u);
+    if (match) return match[1].toUpperCase() + match[2];
     match = figure.match(/^figure-ed(\d+)/u);
     if (match) return `ED${Number(match[1])}`;
     match = figure.match(/(?:^|-)s(\d+)$/u);

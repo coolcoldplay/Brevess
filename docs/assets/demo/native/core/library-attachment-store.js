@@ -93,10 +93,11 @@
       pdfWriteQueues.set(hash, pending);
       try { return await pending; } finally { if (pdfWriteQueues.get(hash) === pending) pdfWriteQueues.delete(hash); }
     }
-    async function save({ blob, name, kind, attachmentId } = {}) {
+    async function save({ blob, name, kind, attachmentId, expectedHash } = {}) {
       const safeName = attachmentName(name);
       await validateBytes(blob, kind);
       const hash = await libraryAttachmentSha256(blob, crypto);
+      if (expectedHash !== undefined) check(hash === expectedHash, 'LIBRARY_ATTACHMENT_HASH_MISMATCH');
       const mime = kind === 'pdf' ? 'application/pdf' : kind === 'html' ? 'text/html' : 'application/octet-stream';
       const descriptor = model.normalizeCatalogAttachment({ id: attachmentId, assetId: `sha256:${hash}`, name: safeName,
         mime, size: blob.size, sha256: hash, kind, availability: 'available',
@@ -147,7 +148,7 @@
     async function exportBytes(descriptor) {
       const blob = await load(descriptor);
       // Downloads retain exact bytes; HTML is never exposed as an executable top-level Blob URL.
-      return { blob: new Blob([await blob.arrayBuffer()], { type: 'application/octet-stream' }), name: attachmentName(descriptor.name), size: blob.size, sha256: descriptor.sha256 };
+      return { blob: blob.slice(0, blob.size, 'application/octet-stream'), name: attachmentName(descriptor.name), size: blob.size, sha256: descriptor.sha256 };
     }
     async function prepareOpen(descriptor, { getURL, document = globalThis.document } = {}) {
       const blob = await load(descriptor);

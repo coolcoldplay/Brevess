@@ -6,6 +6,7 @@ const workbenchButton = document.getElementById('openWorkbench');
 const pageTitle = document.getElementById('pageTitle');
 const pageStatus = document.getElementById('pageStatus');
 const root = document.querySelector('.action-popup');
+const safariLocalReader = globalThis.location?.protocol === 'safari-web-extension:' && globalThis.BrevessSafariLocalReader;
 
 let currentState = null;
 let pageToolsBusy = false;
@@ -98,7 +99,7 @@ chrome.runtime.onMessage?.addListener((message, sender) => {
 });
 
 async function runtimeMessage(message) {
-  if (message.type === 'ACTION_POPUP_GET_STATE') {
+  if (['ACTION_POPUP_GET_STATE', 'QUICK_SETUP_OPEN'].includes(message.type)) {
     const owner = await chrome.windows.getCurrent();
     message = { ...message, windowId: owner.id };
   }
@@ -151,7 +152,8 @@ async function loadState() {
     currentState = next;
     pageTitle.textContent = next.title || '当前页面';
     document.getElementById('resumeQuickSetup').hidden = !next.setupPending;
-    updatePrimaryLabel('侧栏打开工作台');
+    startButton.classList.toggle('action-popup__button--primary', !next.setupPending);
+    updatePrimaryLabel(next.nativePdf ? '打开 PDF 阅读侧栏' : '打开研读侧栏');
     startButton.disabled = !next.readable;
     if (next.pageTools?.supported && !next.pageDocumentId) {
       renderPageTools();
@@ -194,10 +196,11 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 window.addEventListener('pagehide', () => clearTimeout(retryStateTimer), { once: true });
 
 startButton.addEventListener('click', () => {
+  if (safariLocalReader) return;
   if (!currentState || startButton.disabled) return;
   startButton.disabled = true;
   root.classList.add('is-busy');
-  setStatus('正在打开研读侧栏…');
+  setStatus(currentState.nativePdf ? '正在读取当前 PDF 并打开侧栏…' : '正在打开研读侧栏…');
   runtimeMessage({
     type: 'ACTION_POPUP_START_READING',
     tabId: currentState.tabId,
@@ -238,12 +241,12 @@ workbenchButton.addEventListener('click', () => {
 });
 
 async function initializeActionPopup() {
-  await globalThis.SciLLM?.bootstrapInterfaceLanguage?.();
-  await loadState();
+  if (safariLocalReader) return safariLocalReader.mount();
+  await Promise.all([globalThis.SciLLM?.bootstrapInterfaceLanguage?.(), loadState()]);
 }
 
 document.getElementById('resumeQuickSetup').addEventListener('click', () => {
-  runtimeMessage({ type: 'QUICK_SETUP_OPEN' }).then(() => window.close()).catch(() => setStatus('无法打开快速配置，请稍后重试。', 'error'));
+  runtimeMessage({ type: 'QUICK_SETUP_OPEN' }).then(() => window.close()).catch(() => setStatus('请点击下方「打开设置」，再选「快速配置」。', 'error'));
 });
 
 document.getElementById('dismissPopup').addEventListener('click', () => window.close());

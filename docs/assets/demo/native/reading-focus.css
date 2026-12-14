@@ -1,9 +1,18 @@
 #readingFocusRoot { position:relative;flex:0 0 auto;font-size:12px;color:var(--bv-text, #242628); }
 #readingFocusRoot [hidden],#readingFocusPreview[hidden] {display:none!important}
 #focusToggle:not([data-counting]) [data-progress],
-#focusToggle[data-counting] [data-idle] {display:none}
-#focusToggle {border:1px solid var(--bv-line, #d9dde1);background:var(--bv-raised, #f8f9fa);border-radius:5px;padding:5px 7px;white-space:nowrap;min-height:30px;color:inherit;font:inherit;font-variant-numeric:tabular-nums;cursor:pointer}
-#focusControls {position:fixed;z-index:11000;top:48px;right:10px;width:min(330px,calc(100vw - 20px));padding:16px;background:var(--bv-surface, #fff);border:1px solid var(--bv-line, #dfe3e6);border-radius:9px;box-shadow:0 8px 28px #18202b26;max-height:calc(100vh - 64px);overflow-y:auto}
+#focusToggle[data-counting] [data-idle],
+#focusToggle [data-clock-mark],
+#focusToggle #focusHours:empty + #focusUnit,
+#focusToggle:has(:is(#focusHours,#focusMinutes):not(:empty)) #focusSecond { display:none; }
+#focusToggle[data-clock-state="idle"] [data-clock-mark="idle"],
+#focusToggle[data-clock-state="paused"] [data-clock-mark="paused"],
+#focusToggle[data-clock-state="done"] [data-clock-mark="done"] { display:inline; }
+#focusToggle { border:0; background:transparent; border-radius:5px; padding:0; width:26px; height:28px; display:grid; place-items:center; color:inherit; font:inherit; font-variant-numeric:tabular-nums; cursor:pointer; }
+#focusToggle #focusValue { font-family:system-ui,sans-serif; letter-spacing:-.25px; }
+html[data-reduced=true] #focusSecond { transform:none; }
+@media (prefers-reduced-motion:reduce) { #focusSecond { transform:none; } }
+#focusControls {position:fixed;z-index:11000;top:42px;right:10px;width:min(330px,calc(100vw - 20px));padding:16px;background:var(--bv-surface, #fff);border:1px solid var(--bv-line, #dfe3e6);border-radius:9px;box-shadow:0 8px 28px #18202b26;max-height:calc(100vh - 64px);overflow-y:auto}
 #focusControls button,#focusCorrectType {font:inherit;color:inherit;border:1px solid var(--bv-line, #d8dde1);background:var(--bv-surface, #fff);border-radius:5px;padding:7px 9px;cursor:pointer}
 #focusControls button:focus-visible,#focusToggle:focus-visible,#focusCorrectType:focus-visible {outline:2px solid var(--bv-focus, #346d8b);outline-offset:2px}
 #focusControls .focusHeading{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
@@ -45,10 +54,10 @@
 #focusActivateReading:focus-visible{outline:2px solid var(--bv-focus, #346d8b);outline-offset:2px}
 #focusActivateReading:disabled{opacity:.65;cursor:wait}
 #sidePanelApp.is-tab-inactive:has(#readingFocusPreview) .workspace-main{display:none}
-@media(max-width:340px){#focusControls{padding:12px}#focusToggle{padding-inline:5px}.focusAway{font-size:11px}}
+@media(max-width:340px){#focusControls{padding:12px}.focusAway{font-size:11px}}
 
 /* Compact Markdown heading scale, shared by HTML, PDF and translated titles. */
-#articleNavigationTree .workspace-tree-jump[data-outline-level] { font-size:var(--reading-heading-size);font-weight:var(--reading-heading-weight);line-height:1.45;padding-block:4px; }
+#articleNavigationTree .workspace-tree-jump[data-outline-level]:where(:not(.conversation-question)) { font-size:var(--reading-heading-size);font-weight:var(--reading-heading-weight);line-height:1.45;padding-block:4px; }
 #articleNavigationTree [data-outline-level="1"] { --reading-heading-size:18px;--reading-heading-weight:600; }
 #articleNavigationTree [data-outline-level="2"] { --reading-heading-size:16px;--reading-heading-weight:600; }
 #articleNavigationTree [data-outline-level="3"] { --reading-heading-size:15px;--reading-heading-weight:500; }
@@ -74,6 +83,7 @@
 #articleNavigationTree .workspace-tree-summary:has(> .workspace-tree-jump[data-outline-level="4"]){--r12-outline-font:14px}
 #articleNavigationTree .workspace-tree-summary:has(> .workspace-tree-jump[data-outline-level="5"]){--r12-outline-font:13px}
 #articleNavigationTree .workspace-tree-summary:has(> .workspace-tree-jump[data-outline-level="6"]){--r12-outline-font:12.5px}
+#articleNavigationTree .workspace-tree-summary:has(> .workspace-tree-jump.conversation-question){--r12-outline-font:14px}
 #articleNavigationTree .workspace-tree-summary > .workspace-tree-toggle {
   margin-top:calc(4px + var(--r12-outline-font,18px) * 1.45 / 2 - 10px);
 }
@@ -107,3 +117,11 @@
 #focusDayDetail{display:block;min-height:1em;margin-top:6px;color:var(--bv-muted, #555)}
 
 .focus-calendar-heading{justify-content:flex-end}
+
+#focusReminder,#focusWindow { padding:20px; border:0; border-radius:14px; background:var(--bv-surface,#fff); color:var(--bv-text,#242628); font:14px system-ui; }
+#focusReminder { width:min(280px,80vw); box-shadow:0 10px 30px #0002; }
+#focusReminder::backdrop { background:#19253044; }
+#focusReminder h2,#focusWindow h2 { font-size:18px; margin:10px 0; }
+#focusReminder form { display:flex; justify-content:flex-end; gap:8px; }
+#focusReminder button,#focusWindow button { padding:8px 12px; font:inherit; cursor:pointer; border-radius:8px; border:1px solid #9996; }
+#focusReminder #focusAdvance,#focusWindow button { background:#195d49; color:white; }

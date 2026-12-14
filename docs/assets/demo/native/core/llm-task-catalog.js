@@ -85,18 +85,29 @@
     });
   }
 
+  function canonicalTaskModel(providerId, config, model) {
+    if (providerId !== 'deepseek' || model !== 'deepseek-v4-flash') return model;
+    try {
+      const url = new URL(config?.baseUrl || 'https://api.deepseek.com/chat/completions');
+      if (url.origin === 'https://api.deepseek.com' && !url.username && !url.password && !url.search && !url.hash &&
+          ['/chat/completions', '/v1/chat/completions', '/responses'].includes(url.pathname.replace(/\/+$/u, ''))) return 'deepseek-flash';
+    } catch { /* Keep model names on user-configured endpoints intact. */ }
+    return model;
+  }
+
   function taskModelForProfile(policy, profile, profileId) {
     if (!policy || !profile || !profileId) return '';
     return policy?.modelProfileId === profileId &&
       (!policy.modelProviderId || policy.modelProviderId === profile?.providerId) &&
       (policy.modelPresetId === undefined || policy.modelPresetId === String(profile?.config?.presetId || ''))
-      ? String(policy.model || '').trim() : '';
+      ? canonicalTaskModel(profile.providerId, profile.config, String(policy.model || '').trim()) : '';
   }
 
   // Mirrors the adapters implemented by this build; it is not a claim that
   // every service/model offers a general web-search API.
   function supportsTaskWebSearch(providerId, config = {}, taskId) {
     if (!['article_chat', 'selection_chat'].includes(taskId)) return false;
+    config = { ...config, model: canonicalTaskModel(providerId, config, config.model) };
     if (shared.getDeclaredModelCapabilities?.(providerId, config)?.webSearch === false) return false;
     if (providerId === 'deepseek-harness') return ['deepseek-flash', 'deepseek-v4-pro'].includes(config.model);
     if (!['openai', 'deepseek'].includes(providerId)) return false;
@@ -116,11 +127,12 @@
 
   function getTaskWebSearchCapabilities(providerId, config = {}, taskId = 'article_chat') {
     const supported = supportsTaskWebSearch(providerId, config, taskId);
-    return { supported, modes: !supported ? [] : providerId === 'deepseek' && config.model === 'deepseek-flash'
+    return { supported, modes: !supported ? [] : providerId === 'deepseek'
       ? ['off', 'on', 'deep', 'auto'] : ['off', 'on', 'auto'] };
   }
 
   return Object.freeze({
+    canonicalTaskModel,
     getTaskWebSearchCapabilities,
     supportsTaskWebSearch,
     taskModelForProfile,

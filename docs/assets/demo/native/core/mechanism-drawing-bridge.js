@@ -22,6 +22,20 @@
       return { figureId: payload.figureId, blockId: payload.blockId };
     } catch (_) { return null; }
   }
+  function mechanismDraggedSourceId(value, contextKey) {
+    if (!contextKey) return '';
+    const block = parseMechanismEvidenceDrag(value, contextKey);
+    if (block) return block.figureId + '::' + block.blockId;
+    if (typeof value !== 'string' || value.length > 8192) return '';
+    try {
+      const data = JSON.parse(value);
+      const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 160;
+      if (data?.version !== 2 || data.contextKey !== contextKey || !valid(data.figureId)) return '';
+      if (data.kind === 'figure') return 'fig:' + data.figureId;
+      if (data.kind === 'panel' && valid(data.panelId)) return 'panel:' + data.figureId + ':' + data.panelId;
+    } catch {}
+    return '';
+  }
   function drawingCommandLabel(command, view) {
     const edge = view.edges?.find(item => item.id === command.edgeId);
     const node = view.nodes?.find(item => item.id === command.nodeId);
@@ -144,7 +158,7 @@
         const mount = document.createElement('div');
         shadow.append(stylesheet, mount);
         (document.body || document.documentElement).appendChild(host);
-        ui = options.createUi({ mount,
+        ui = options.createUi({ mount, studioSessionId:request.sessionId,
           onCommand: command => send('command', { command }),
           onLocateEvidence: source => send('locateEvidence', { source }),
           onLocateFigure: figureId => send('locateFigure', { figureId }),
@@ -174,5 +188,5 @@
     } });
   }
   return { MECHANISM_EVIDENCE_DRAG_MIME: MIME, mechanismDrawingContextKey,
-    parseMechanismEvidenceDrag, createMechanismDrawingSession, createMechanismDrawingHost };
+    parseMechanismEvidenceDrag, mechanismDraggedSourceId, createMechanismDrawingSession, createMechanismDrawingHost };
 });

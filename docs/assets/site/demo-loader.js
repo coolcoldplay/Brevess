@@ -1,52 +1,52 @@
 'use strict';
 (() => {
   const CSS_URLS = [
-    'assets/demo/interactive-demo.css?v=20261210-v2',
-    'assets/demo/native/content.css?v=20261119-ui9',
-    'assets/demo/native/semantic-find.css?v=20261119-ui9',
-    'assets/demo/native/bilingual-translation.css?v=20261119-ui9',
-    'assets/demo/nature-demo.css?v=20261119-ui9',
-    'assets/demo/mobile-demo.css?v=20261119-ui10',
-    'assets/demo/demo-deck.css?v=20261210-v2'
+    'assets/demo/interactive-demo.css?v=20261214-rc91',
+    'assets/demo/native/content.css?v=20261214-rc91',
+    'assets/demo/native/semantic-find.css?v=20261214-rc91',
+    'assets/demo/native/bilingual-translation.css?v=20261214-rc91',
+    'assets/demo/nature-demo.css?v=20261214-rc91',
+    'assets/demo/mobile-demo.css?v=20261214-rc91',
+    'assets/demo/demo-deck.css?v=20261214-rc91'
   ];
 
   const JS_URLS = [
-    'assets/demo/paper-data.js?v=20261119-ui9',
-    'assets/demo/native/core/category-store.js',
-    'assets/demo/native/core/adaptive-catalog.js',
-    'assets/demo/native/core/sentence-boundary.js',
-    'assets/demo/native/core/abbreviation-extractor.js',
-    'assets/demo/native/selection-component.js?v=20261119-ui9',
-    'assets/demo/highlight-examples.js?v=20261119-ui9',
-    'assets/demo/native-reading.js?v=20261119-ui9',
-    'assets/demo/native/core/semantic-find.js',
-    'assets/demo/native/semantic-find-controller.js',
-    'assets/demo/native/translation-component.js?v=20261119-ui9',
-    'assets/demo/reading-tools-data.js?v=20261119-ui9',
-    'assets/demo/native-reader-tools.js?v=20261119-ui9',
-    'assets/demo/native/core/figure-magnifier.js',
-    'assets/demo/native/core/figure-viewer.js',
-    'assets/demo/native/core/figure-annotations.js',
-    'assets/demo/native/core/figure-annotation-ui.js',
-    'assets/demo/native/core/web-media.js',
-    'assets/demo/native/figure-viewer-component.js?v=20261119-ui9',
-    'assets/demo/native-image-tools.js?v=20261119-ui9',
-    'assets/demo/native/core/i18n.js',
-    'assets/demo/native/core/i18n-extension.js',
-    'assets/demo/native/core/i18n-reader.js',
-    'assets/demo/native/core/i18n-reader-extra.js',
-    'assets/demo/native/core/i18n-system.js',
-    'assets/demo/native/core/i18n-tools.js',
-    'assets/demo/native/core/i18n-reader-patterns.js',
-    'assets/demo/native/core/i18n-builtins.js',
-    'assets/demo/demo-translations.js?v=20261119-ui9',
-    'assets/demo/demo-i18n.js?v=20261119-ui9',
-    'assets/demo/interactive-demo.js?v=20261124-r18',
-    'assets/demo/filter-demo.js?v=20261119-ui9',
-    'assets/demo/mobile-demo.js?v=20261119-ui9',
-    'assets/demo/demo-deck.js?v=20261214-rc88',
-    'assets/demo/demo-feature-links.js?v=20261210-v2',
-    'assets/demo/web-section.js?v=20261119-ui9'
+    'assets/demo/paper-data.js?v=20261214-rc91',
+    'assets/demo/native/core/category-store.js?v=20261214-rc91',
+    'assets/demo/native/core/adaptive-catalog.js?v=20261214-rc91',
+    'assets/demo/native/core/sentence-boundary.js?v=20261214-rc91',
+    'assets/demo/native/core/abbreviation-extractor.js?v=20261214-rc91',
+    'assets/demo/native/selection-component.js?v=20261214-rc91',
+    'assets/demo/highlight-examples.js?v=20261214-rc91',
+    'assets/demo/native-reading.js?v=20261214-rc91',
+    'assets/demo/native/core/semantic-find.js?v=20261214-rc91',
+    'assets/demo/native/semantic-find-controller.js?v=20261214-rc91',
+    'assets/demo/native/translation-component.js?v=20261214-rc91',
+    'assets/demo/reading-tools-data.js?v=20261214-rc91',
+    'assets/demo/native-reader-tools.js?v=20261214-rc91',
+    'assets/demo/native/core/figure-magnifier.js?v=20261214-rc91',
+    'assets/demo/native/core/figure-viewer.js?v=20261214-rc91',
+    'assets/demo/native/core/figure-annotations.js?v=20261214-rc91',
+    'assets/demo/native/core/figure-annotation-ui.js?v=20261214-rc91',
+    'assets/demo/native/core/web-media.js?v=20261214-rc91',
+    'assets/demo/native/figure-viewer-component.js?v=20261214-rc91',
+    'assets/demo/native-image-tools.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-extension.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-reader.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-reader-extra.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-system.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-tools.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-reader-patterns.js?v=20261214-rc91',
+    'assets/demo/native/core/i18n-builtins.js?v=20261214-rc91',
+    'assets/demo/demo-translations.js?v=20261214-rc91',
+    'assets/demo/demo-i18n.js?v=20261214-rc91',
+    'assets/demo/interactive-demo.js?v=20261214-rc91',
+    'assets/demo/filter-demo.js?v=20261214-rc91',
+    'assets/demo/mobile-demo.js?v=20261214-rc91',
+    'assets/demo/demo-deck.js?v=20261214-rc91',
+    'assets/demo/demo-feature-links.js?v=20261214-rc91',
+    'assets/demo/web-section.js?v=20261214-rc91'
   ];
 
   const DEMO_IDS = new Set(['features', 'workbench', 'beyond-papers']);
@@ -91,6 +91,26 @@
     }
     return promise;
   };
+
+  // A workbench step should open that same module, even on the first lazy load.
+  const preview = document.querySelector('.story-workbench');
+  preview?.querySelector('a[href="#workbench"]').addEventListener('click', async event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const link = event.currentTarget;
+    if (link.getAttribute('aria-busy') === 'true') return;
+    const mode = preview.querySelector('[aria-pressed="true"]').dataset.boardStep;
+    link.setAttribute('aria-busy', 'true');
+    try {
+      await window.BV_LOAD_DEMO();
+      window.BV_DEMO_API.openWorkbench(mode);
+    } catch {
+      location.hash = 'workbench';
+    } finally {
+      link.removeAttribute('aria-busy');
+    }
+  });
 
   const initialHash = location.hash.slice(1);
   if (DEMO_IDS.has(initialHash)) {

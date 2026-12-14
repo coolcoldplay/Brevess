@@ -4,8 +4,47 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(globalThis, function () {
   'use strict';
-  const FIGURE = 'figure,[role="figure"],.figure,.fig,.figure-wrap,.figure-container,.article-figure,.fig-inline-img-set,.c-article-section__figure';
+  const FIGURE = 'figure,[role="figure"],.figure,.fig,.figure-wrap,.figure-container,.article-figure,.fig-inline-img-set,.html-fig-wrap,.c-article-section__figure';
+  const figureQuickIcons = Object.freeze({
+    pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 15l11-11a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3L9 20l-6 1zM4 15l5 5"/></svg>',
+    notes: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>'
+  });
   const railImages = new WeakSet();
+  // Older injected worlds can keep receiving pointer events after an extension
+  // reload. Their closed-shadow lens is recreated if removed. Leave that host
+  // connected but inert and retire its rail. Only upgraded documents need this.
+  function retireLegacyFigureTools(doc) {
+    const root = doc.documentElement;
+    const rails = root.querySelectorAll(':scope > [data-brevess-figure-tools][data-sci-plugin-ui]');
+    if (!rails.length) return;
+    rails.forEach(rail => rail.remove());
+    let point;
+    const stale = new Set();
+    const restore = () => {
+      if (!point || ![...stale].some(node => !node.hidden && node.style.display === 'block') ||
+          doc.querySelector('[data-brevess-magnifier][data-brevess-owned]:not([hidden])')) return;
+      const image = figureImageAtPoint(doc, point.x, point.y);
+      if (image?.style.getPropertyValue('cursor') === 'none' &&
+          image.style.getPropertyPriority('cursor') === 'important') image.style.removeProperty('cursor');
+    };
+    const watch = new MutationObserver(restore);
+    const retire = node => {
+      if (!node.matches?.('[data-brevess-magnifier]:not([data-brevess-owned])')) return;
+      node.removeAttribute('data-brevess-magnifier');
+      node.dataset.sciPluginUi = '';
+      node.style.setProperty('visibility','hidden','important');
+      stale.add(node);
+      watch.observe(node,{attributes:true,attributeFilter:['hidden','style']});
+      restore();
+    };
+    for (const node of root.children) retire(node);
+    // A lens may have been armed before the reload but never painted.
+    const created = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) retire(node);
+    });
+    created.observe(root,{childList:true});
+    doc.addEventListener('pointermove',event => {point={x:event.clientX,y:event.clientY};},{capture:true,passive:true});
+  }
   const eligibleFigureBox = (image, box) => box.width >= (railImages.has(image) ? 1 : 100) && box.height >= (railImages.has(image) ? 36 : 60);
   function figureImageAtPoint(doc, x, y, hit = doc.elementFromPoint?.(x, y)) {
     if (hit?.tagName === 'IMG') return hit;
@@ -70,8 +109,20 @@
       else diameterPreference=clamp(diameterPreference+(event.deltaY<0?20:-20),100,500,200);
       paint();savePreferences();
     }
-    doc.addEventListener('wheel',wheel,{capture:true,passive:false});
-    const hide = () => { restoreCursor(); if (host) { host.hidden = true; host.style.setProperty('display','none','important'); } if(frame) win.cancelAnimationFrame(frame); frame=0; pointer=null; current = null; };
+    let wheelOwner = null;
+    function trackWheel(owner) {
+      if (owner === wheelOwner) return;
+      wheelOwner?.removeEventListener('wheel', wheel, true);
+      wheelOwner = owner;
+      wheelOwner?.addEventListener('wheel', wheel, {capture:true, passive:false});
+    }
+    const hide = () => {
+      trackWheel(null);
+      restoreCursor();
+      if (host && !host.hidden) { host.hidden = true; host.style.setProperty('display','none','important'); }
+      if (frame) win.cancelAnimationFrame(frame);
+      frame = 0; pointer = null; current = null;
+    };
     const active = () => { try { return !destroyed && isActive(); } catch { return false; } };
     function target(element) {
       if (element?.tagName !== 'IMG' || !element.complete || !element.naturalWidth ||
@@ -85,6 +136,7 @@
       if (host?.isConnected) return;
       host = doc.createElement('div');
       host.dataset.brevessMagnifier = 'true';
+      host.dataset.brevessOwned = '';
       host.setAttribute('aria-hidden', 'true');
       // All visual content is isolated from publisher CSS. The lens never intercepts input.
       host.style.cssText = 'all:initial!important;position:fixed!important;left:0!important;top:0!important;z-index:2147483646!important;pointer-events:none!important;display:none!important;will-change:transform!important;';
@@ -138,6 +190,7 @@
       picture.style.width = area.width * zoom + 'px'; picture.style.height = area.height * zoom + 'px';
       picture.style.transform = `translate3d(${radius - 2 - (pointer.x - area.left) * zoom}px,${radius - 2 - (pointer.y - area.top) * zoom}px,0)`;
       host.hidden = false; host.style.setProperty('display','block','important'); current = image;
+      trackWheel(image.closest(FIGURE) || image);
     }
     function move(event) {
       if (event.pointerType === 'touch' || !active()) return hide();
@@ -159,7 +212,7 @@
       [win, 'blur', hide], [win, 'pagehide', hide]];
     for (const [node, name, fn] of listeners) node.addEventListener(name, fn, { passive: true, capture: true });
     return { hide, getState: () => ({ zoom, diameter:diameterPreference, visible: Boolean(host && !host.hidden), source: picture?.getAttribute('src') || '' }), destroy() {
-      destroyed = true; restoreCursor(); doc.removeEventListener('wheel',wheel,true); if(saveTimer){win.clearTimeout(saveTimer);Promise.resolve(storage?.set({[preferenceKey]:{zoom,diameter:diameterPreference}})).catch(()=>{});} if (frame) win.cancelAnimationFrame(frame);
+      destroyed = true; hide(); if(saveTimer){win.clearTimeout(saveTimer);Promise.resolve(storage?.set({[preferenceKey]:{zoom,diameter:diameterPreference}})).catch(()=>{});} if (frame) win.cancelAnimationFrame(frame);
       for (const [node, name, fn] of listeners) node.removeEventListener(name, fn, true);
       host?.remove(); host = null; pointer = null;
     } };
@@ -170,7 +223,7 @@
     handle.style.cssText='position:fixed;z-index:2147483001;width:24px;height:24px;padding:0;border:1px solid var(--bv-line,#666);border-radius:3px;background:var(--bv-surface,white);color:var(--bv-text,#222);cursor:nwse-resize;touch-action:none;display:none';doc.documentElement.append(handle);
     let target=null,drag=null;const originals=new WeakMap(),properties=['width','height','max-width','max-height','aspect-ratio'];
     function finish(){drag=null;target=null;handle.style.display='none';onActiveChange(false);}
-    function position(){if(!target?.isConnected){handle.style.display='none';return;}const b=target.getBoundingClientRect();handle.style.left=(b.right-12)+'px';handle.style.top=(b.bottom-12)+'px';handle.style.display=b.bottom>0&&b.top<win.innerHeight?'block':'none';}
+    function position(){if(!target?.isConnected){if(handle.style.display!=='none')handle.style.display='none';return;}const b=target.getBoundingClientRect();handle.style.left=(b.right-12)+'px';handle.style.top=(b.bottom-12)+'px';handle.style.display=b.bottom>0&&b.top<win.innerHeight?'block':'none';}
     handle.addEventListener('pointerdown',e=>{if(e.button!==0||!target)return;const b=target.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,width:b.width,height:b.height,target};handle.setPointerCapture(e.pointerId);e.preventDefault();e.stopPropagation();});
     handle.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id||!drag.target.isConnected)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y,scale=Math.max(.1,Math.min(8,1+(dx*drag.width+dy*drag.height)/(drag.width**2+drag.height**2)));const width=Math.max(60,drag.width*scale);target.style.setProperty('width',width+'px','important');target.style.setProperty('height',(width*drag.height/drag.width)+'px','important');target.style.setProperty('max-height','none','important');target.style.setProperty('max-width','none','important');target.style.setProperty('aspect-ratio',drag.width+'/'+drag.height,'important');position();});
     const stop=()=>{if(drag)finish();};for(const type of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(type,stop);
@@ -187,20 +240,39 @@
     const shadow = host.attachShadow({ mode: 'open' }), style = doc.createElement('style');
     style.textContent = ':host{font:12px system-ui}.tools{box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:4px;width:46px;background:var(--bv-surface,#fffffff2);border:1px solid var(--bv-line,#cbd5e1);border-radius:9px;box-shadow:0 2px 8px #0002;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 36px;font:700 13px system-ui;width:100%;height:36px;padding:2px;border:0;border-radius:6px;background:var(--bv-raised,#f1f5f9);color:var(--bv-text,#334155);cursor:pointer}button svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}button:focus-visible{outline:2px solid #25634d;outline-offset:-2px}button[aria-pressed="true"]{background:#d7eee5;color:#145a43}button:disabled{opacity:.6}output{position:absolute;right:0;top:100%;box-sizing:border-box;font:12px system-ui;width:210px;max-width:calc(100vw - 16px);padding:6px;background:var(--bv-surface,#fff);color:#644;display:block}output:empty{display:none}';
     style.textContent += 'button{position:relative;overflow:hidden}button[data-holding]::after{content:"";position:absolute;left:3px;right:3px;bottom:2px;height:3px;background:var(--bv-blue,#20558a);transform-origin:left;animation:figure-pen-hold .5s linear forwards}@keyframes figure-pen-hold{from{transform:scaleX(0)}to{transform:scaleX(1)}}';
-    // Match the selection-tool preparation ring inside this isolated shadow root.
-    style.textContent += 'button[aria-busy="true"]{overflow:visible;opacity:1}button[aria-busy="true"]::after{content:"";position:absolute;inset:-2px;border:2px solid transparent;border-top-color:var(--bv-blue,#326b8c);border-right-color:var(--bv-blue,#326b8c);border-radius:50%;animation:sci-speech-preparing .85s linear infinite;pointer-events:none}@keyframes sci-speech-preparing{0%{transform:rotate(0);opacity:.4}50%{opacity:1}100%{transform:rotate(360deg);opacity:.4}}';
+    style.textContent += `
+      button[aria-busy="true"] { opacity: 1; cursor: progress; }
+      button[aria-busy="true"] .hr-label { display: none; }
+      button[aria-busy="true"]::before {
+        content: "";
+        box-sizing: border-box;
+        width: 18px;
+        height: 18px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: hr-spin .8s linear infinite;
+      }
+      @keyframes hr-spin { to { transform: rotate(1turn); } }
+      @media (prefers-reduced-motion: reduce) {
+        button[aria-busy="true"]::before { animation: none; }
+      }`;
     const bar = doc.createElement('div'); bar.className = 'tools';
     const hr = doc.createElement('button'), lens = doc.createElement('button'), pen = doc.createElement('button'), status = doc.createElement('output');
-    hr.type = lens.type = 'button'; hr.textContent = 'HR';
+    hr.type = lens.type = 'button';
+    const hrLabel = doc.createElement('span');
+    hrLabel.className = 'hr-label';
+    hrLabel.textContent = 'HR';
+    hr.append(hrLabel);
     lens.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.5"/><path d="m14.5 14.5 6 6"/></svg>';
     hr.setAttribute('aria-label', '启用正文高清图'); lens.setAttribute('aria-label', '切换此图放大镜');
     hr.title = '启用正文高清图'; lens.title = '切换此图放大镜';
     status.setAttribute('aria-live', 'polite'); bar.append(hr, lens); shadow.append(style, bar, status); doc.documentElement.append(host);
-    pen.type = 'button'; pen.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 15l11-11a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3L9 20l-6 1zM4 15l5 5"/></svg>'; pen.setAttribute('aria-label', '显示图片标注；长按0.5秒打开查看器');
+    pen.type = 'button'; pen.innerHTML = figureQuickIcons.pen; pen.setAttribute('aria-label', '显示图片标注；长按0.5秒打开查看器');
     pen.title = '单击显示标注 · 长按 0.5 秒打开高清查看器'; if (onToggleAnnotations) bar.append(pen);
     const resizeControl = createFigureDisplayResize({document:doc,onActiveChange:active=>sizeButton.setAttribute('aria-pressed',String(active))});
     const sizeButton=doc.createElement('button');sizeButton.type='button';sizeButton.title='调整图片显示大小；双击还原';sizeButton.setAttribute('aria-label',sizeButton.title);sizeButton.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 17 17 7M11 7h6v6M7 11v6h6"/></svg>';bar.append(sizeButton);sizeButton.addEventListener('click',()=>{if(image)resizeControl.toggle(image);});sizeButton.setAttribute('aria-pressed','false');sizeButton.addEventListener('dblclick',event=>{event.preventDefault();if(image)resizeControl.reset(image);});
-    if(onOpenNotes){const notes=doc.createElement('button');notes.type='button';notes.title='图片笔记';notes.setAttribute('aria-label',notes.title);notes.innerHTML='<svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>';bar.append(notes);notes.addEventListener('click',()=>{if(image)onOpenNotes(image);});}
+    if(onOpenNotes){const notes=doc.createElement('button');notes.type='button';notes.title='图片笔记';notes.setAttribute('aria-label',notes.title);notes.innerHTML=figureQuickIcons.notes;bar.append(notes);notes.addEventListener('click',()=>{if(image)onOpenNotes(image);});}
     let image = null, busy = false, destroyed = false, hold = null, held = false, frame = 0, hideTimer = 0, hovering = false;
     const reservations = new Map(), rail = 50;
     function releaseSpace() {
@@ -298,15 +370,40 @@
       refresh();
     }
     const out = event => { if (!event.relatedTarget) hideSoon(); };
-    const blurred = () => { cancelHold(); hovering = false; host.style.setProperty('display','none','important'); };
-    shadow.addEventListener('focusout', hideSoon);
+    const blurred = () => {
+      cancelHold();
+      // Keep the in-flight control attached to its image during focus or
+      // scroll changes. Refresh also hides it if the image leaves the viewport.
+      if (busy) {
+        hovering = host.matches(':hover') || Boolean(image?.matches(':hover'));
+        scheduleRefresh();
+        return;
+      }
+      hovering = false;
+      if (host.style.display !== 'none') host.style.setProperty('display','none','important');
+    };
+    shadow.addEventListener('focusout', () => {
+      // Disabling the active HR button blurs it even while the pointer is on the rail.
+      if (!host.matches(':hover') && !image?.matches(':hover')) hideSoon();
+    });
     shadow.addEventListener('focusin', () => { win.clearTimeout(hideTimer); hideTimer = 0; refresh(); });
     hr.addEventListener('click', async () => {
       if (busy || !image) return; const target = image;
       busy = true; hr.setAttribute('aria-busy', 'true'); status.textContent = ''; refresh();
-      try { const applied = await onHighResolution?.(target); status.textContent = applied ? '' : '暂未取得可验证的高清图，保留原图。'; }
-      catch (_) { status.textContent = '高清图加载失败，可重试。'; }
-      finally { busy = false; hr.setAttribute('aria-busy', 'false'); refresh(); }
+      let finished = false;
+      function displayed() {
+        if (finished) return;
+        finished = true;
+        busy = false;
+        hr.setAttribute('aria-busy', 'false');
+        if (!destroyed) refresh();
+      }
+      try {
+        const applied = await onHighResolution?.(target, displayed);
+        if (!finished && !applied) status.textContent = '暂未取得可验证的高清图，保留原图。';
+      } catch (_) {
+        if (!finished) status.textContent = '高清图加载失败，可重试。';
+      } finally { displayed(); }
     });
     lens.addEventListener('click', () => { if (image) onToggleMagnifier?.(image); refresh(); });
     pen.addEventListener('pointerdown', event => {
@@ -330,7 +427,10 @@
     for (const [node, type, fn] of listeners) node.addEventListener(type, fn, true);
     // Content callbacks reference state initialized later in the same script.
     Promise.resolve().then(refresh);
-    return { refresh, destroy() { destroyed = true; win.clearTimeout(hideTimer); resizeControl.destroy(); cancelHold(); if (frame) win.cancelAnimationFrame(frame); resize?.disconnect(); releaseSpace(); for (const [node, type, fn] of listeners) node.removeEventListener(type, fn, true); host.remove(); } };
+    return { refresh,
+      magnifies: candidate => !destroyed && candidate === image && host.isConnected &&
+        host.style.display !== 'none' && lens.getAttribute('aria-pressed') === 'true' && isMagnifierEnabled(candidate),
+      destroy() { destroyed = true; win.clearTimeout(hideTimer); resizeControl.destroy(); cancelHold(); if (frame) win.cancelAnimationFrame(frame); resize?.disconnect(); releaseSpace(); for (const [node, type, fn] of listeners) node.removeEventListener(type, fn, true); host.remove(); } };
   }
-  return { figureImageGeometry, figureMagnifierDisplaySource, createFigureDisplayResize, createFigureMagnifier, createFigureQuickControls };
+  return { figureQuickIcons, figureImageGeometry, figureMagnifierDisplaySource, createFigureDisplayResize, createFigureMagnifier, createFigureQuickControls, retireLegacyFigureTools };
 });

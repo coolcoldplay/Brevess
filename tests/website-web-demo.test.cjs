@@ -8,9 +8,12 @@ const directory = path.join(__dirname, '../docs/assets/demo');
 function loadDemo(web, fast=false) {
   const original = new URL('https://demo.invalid/assets/demo/native/popup.html' + (web ? '?web=' + web : ''));
   const location = new URL(fast?original.href.replace('/native/','/fast/'):original.href);
+  const page = fs.readFileSync(path.join(directory, fast ? 'fast' : 'native', 'popup.html'), 'utf8');
+  const [,content,release] = page.match(/<meta name="brevess-demo" content="([^"]+)" data-release="([^"]+)">/) || [];
   const context = vm.createContext({
     location, URL, URLSearchParams, structuredClone,
-    document: {baseURI: original.href, documentElement: {lang: 'zh-CN'}, addEventListener() {}},
+    document: {baseURI: original.href, documentElement: {lang: 'zh-CN'}, addEventListener() {},
+      querySelector: selector => selector === 'meta[name="brevess-demo"]' ? {content,dataset:{release}} : null},
     addEventListener() {}, parent: {postMessage() {}}
   });
   context.window = context;
@@ -52,4 +55,18 @@ test('packed website entries still resolve original UI and diagram assets',()=>{
   assert.equal(c.chrome.runtime.getURL('table-viewer.html'),'https://demo.invalid/assets/demo/native/table-viewer.html');
   assert.equal(c.chrome.runtime.getURL('vendor/mermaid/mermaid.min.js'),'https://demo.invalid/assets/demo/native/vendor/mermaid/mermaid.min.js');
   assert.equal(c.__websiteDemo.paper().sourceDocuments[0].sourceKind,'webpage');
+});
+
+test('original and bundled demos use the extension release, including the nested editor', () => {
+  const extension = require('../extension/manifest.json');
+  const revision = extension.version_name.match(/RC(\d+)$/)?.[1];
+  const expected = revision ? extension.version + '.' + revision : extension.version;
+  for (const fast of [false, true]) {
+    const manifest = loadDemo('', fast).chrome.runtime.getManifest();
+    assert.equal(manifest.version, expected);
+    assert.equal(manifest.version_name, extension.version_name);
+  }
+  const nested = fs.readFileSync(path.join(directory, 'native/workbench/mechanism/hypothesis.html'), 'utf8');
+  assert.ok(nested.includes('content="' + expected + '"'));
+  assert.ok(nested.includes('src="../../../native-transport.js'));
 });

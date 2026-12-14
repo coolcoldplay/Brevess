@@ -19,11 +19,17 @@
     'core/task-telemetry.js',
     'core/operation-control.js',
     'core/category-store.js',
-    'core/highlight-presentation.js',
+    'core/researcher-highlights.js',
+  'core/highlight-presentation.js',
     'core/confidence-policy.js',
     'core/result-validator.js',
     'core/sentence-boundary.js',
     'core/publisher-adapters.js',
+    'core/publisher-page-adaptation.js',
+    'core/figure-raster-type.js',
+    'core/publisher-skill-request.js',
+    'core/literature-url.js',
+    'core/reader-width-fit.js',
     'core/article-structure.js',
     'core/paragraph-note-markers.js',
     'core/article-extractor.js',
@@ -31,6 +37,7 @@
     'core/article-preindex.js',
     'core/abbreviation-extractor.js',
     'core/article-chat-citations.js',
+    'core/literature-note-sources.js',
     'core/article-chat-attachments.js',
     'core/article-chat.js',
     'core/agent-setup-prompt.js',
@@ -49,6 +56,7 @@
     'core/figure-source-lease.js',
     'core/figure-viewer.js',
     'core/figure-magnifier.js',
+    'core/private-editor-client.js',
     'core/web-media.js',
     'core/figure-annotations.js',
     'core/figure-annotation-ui.js',
@@ -68,11 +76,13 @@
     'core/cross-figure-logic.js',
     'core/pdf-annotations.js',
     'core/manual-annotations.js',
-    'core/web-reading-page.js',
+    'core/document-uuid.js', 'core/web-reading-page.js',
     'core/cross-format-anchors.js',
+    'core/paper-reading.js',
     'core/cross-format-view.js',
     'core/pdf-native-document.js',
     'core/reading-tools.js',
+    'core/figure-review.js',
     'core/cache-planner.js',
     'core/review-outline.js',
     'core/privacy-sanitizer.js',
@@ -80,6 +90,7 @@
     'core/article-workspace-save.js',
     'core/article-archive.js',
     'core/export-bundle.js',
+    'core/journal-club-images.js',
     'core/ppt-agent-materials.js',
     'core/i18n-export.js',
     'core/mechanism-canvas-model.js',
@@ -95,7 +106,7 @@
     'core/translation-source.js',
     'core/translation-checkpoint.js',
     'core/selection-tts.js',
-    'core/translation-glossary.js', 'core/local-translator.js',
+    'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
     'core/input-tools.js',
     'core/bilingual-translation-controller.js',
     'bilingual-translation-content.js',
@@ -117,8 +128,76 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.2-reading-tools-r10';
+    '1.0.3-reading-tools-r91';
+  // A replaced extension world leaves the old page and DOM marker behind.
+  // Only our shipped reader revisions can enter the in-place recovery path.
+  const IN_PLACE_READER_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r90',
+    '1.0.3-reading-tools-r89',
+    '1.0.3-reading-tools-r88',
+    '1.0.3-reading-tools-r87',
+    '1.0.3-reading-tools-r86',
+    '1.0.3-reading-tools-r85',
+    '1.0.3-reading-tools-r84',
+    '1.0.3-reading-tools-r83',
+    '1.0.3-reading-tools-r82',
+    '1.0.3-reading-tools-r81',
+    '1.0.3-reading-tools-r80',
+    '1.0.3-reading-tools-r79',
+    '1.0.3-reading-tools-r78',
+    '1.0.3-reading-tools-r77',
+    '1.0.3-reading-tools-r76',
+    '1.0.3-reading-tools-r75',
+    '1.0.3-reading-tools-r63-history'
+  ]);
   const CONTENT_SCRIPT_RELOADABLE_PREDECESSORS = new Set([
+    ...IN_PLACE_READER_PREDECESSORS,
+    '1.0.3-reading-tools-r63-reader',
+    '1.0.3-reading-tools-r63-scoped',
+    '1.0.3-reading-tools-r63-panel',
+    '1.0.3-reading-tools-r63',
+    '1.0.3-reading-tools-r61',
+    '1.0.3-reading-tools-r60',
+    '1.0.3-reading-tools-r54',
+    '1.0.3-reading-tools-r50',
+    '1.0.3-reading-tools-r49',
+    '1.0.3-reading-tools-r48',
+    '1.0.3-reading-tools-r46',
+    '1.0.3-reading-tools-r45',
+    '1.0.3-reading-tools-r44',
+    '1.0.3-reading-tools-r43',
+    '1.0.3-reading-tools-r42',
+    '1.0.3-reading-tools-r41',
+    '1.0.3-reading-tools-r40',
+    '1.0.3-reading-tools-r39',
+    '1.0.3-reading-tools-r38',
+    '1.0.3-reading-tools-r37',
+    '1.0.3-reading-tools-r36',
+    '1.0.3-reading-tools-r35',
+    '1.0.3-reading-tools-r34',
+    '1.0.3-reading-tools-r33',
+    '1.0.3-reading-tools-r32',
+    '1.0.3-reading-tools-r31',
+    '1.0.2-reading-tools-r29',
+    '1.0.2-reading-tools-r28',
+    '1.0.2-reading-tools-r27',
+    '1.0.2-reading-tools-r26',
+    '1.0.2-reading-tools-r25',
+    '1.0.2-reading-tools-r24',
+    '1.0.2-reading-tools-r23',
+    '1.0.2-reading-tools-r22',
+    '1.0.2-reading-tools-r21',
+    '1.0.2-reading-tools-r20',
+    '1.0.2-reading-tools-r19',
+    '1.0.2-reading-tools-r18',
+    '1.0.2-reading-tools-r17',
+    '1.0.2-reading-tools-r16',
+    '1.0.2-reading-tools-r15',
+    '1.0.2-reading-tools-r14',
+    '1.0.2-reading-tools-r13',
+    '1.0.2-reading-tools-r12',
+    '1.0.2-reading-tools-r11',
+    '1.0.2-reading-tools-r10',
     '1.0.2-reading-tools-r9',
     '1.0.2-reading-tools-r8',
     '1.0.2-agent-input-r6',
@@ -335,6 +414,9 @@
     const documentIdentity = sameNavigationBinding(verified?.binding, binding)
       ? String(verified.documentIdentity || '') : '';
     if (!documentIdentity) throw receiverDocumentIdentityError();
+    if (options.expectedContentDocumentIdentity && options.expectedContentDocumentIdentity !== documentIdentity) {
+      throw staleNavigationError();
+    }
     return {
       ...message,
       expectedNavigationIdentity: binding.expectedUrl,
@@ -403,7 +485,7 @@
   async function inspectLiveContentRevision(chromeApi, tabId) {
     try {
       const results = await chromeApi.scripting.executeScript({
-        target: { tabId },
+        target: { tabId }, injectImmediately: true,
         func: () => String(
           document.documentElement?.dataset?.sciLlmContentRevision || ''
         )
@@ -459,6 +541,18 @@
         }
         return;
       }
+      // Reloading the extension leaves DOM attributes in existing tabs. A
+      // fresh isolated world can take over without reloading the user's page.
+      if (CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision) &&
+          (liveRevision.startsWith('1.0.2-reading-tools-r') || IN_PLACE_READER_PREDECESSORS.has(liveRevision))) {
+        const [world] = await chromeApi.scripting.executeScript({
+          target: options.expectedDocumentId ? {tabId, documentIds: [options.expectedDocumentId]} : {tabId},
+          injectImmediately: true,
+          func: () => typeof readArticleWorkspaceSnapshot === 'undefined'
+        });
+        await assertMessageCurrent(chromeApi, tabId, guardedOptions);
+        if (world?.result === true) return;
+      }
       if (!CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision) ||
           typeof chromeApi.tabs.reload !== 'function') {
         // Minimal test/browser shims may omit reload. The subsequent business
@@ -486,43 +580,60 @@
     return recovery;
   }
 
-  async function inspectContentInjection(chromeApi, target, claim, binding, owner = '', deferArticlePreindex = false) {
+  async function inspectContentInjection(chromeApi, target, claim, binding, owner = '', deferArticlePreindex = false, exclusive = false) {
     const results = await chromeApi.scripting.executeScript({
-      target,
+      target, injectImmediately: true,
       func: (shouldClaim, claimKey, readyKey, bindingKeyName, expectedRevision,
-        expectedBinding, expectedUrl, ownerKey, expectedOwner, deferPreindex) => {
-        const root = document.documentElement;
-        if (!root) return 'waiting';
-        let liveUrl = String(globalThis.location?.href || '');
-        try {
-          const parsed = new URL(liveUrl);
-          parsed.hash = '';
-          liveUrl = parsed.href;
-        } catch (_) {
-          liveUrl = liveUrl.replace(/#.*/, '');
+        expectedBinding, expectedUrl, ownerKey, expectedOwner, deferPreindex, ownsLock) => {
+        // Content features mount UI in the body. A parser-blocking script later
+        // in the page should not hold an already readable article until idle.
+        if (shouldClaim && !document.body && document.readyState === 'loading') {
+          return new Promise(resolve => {
+            const mounted = new MutationObserver(() => { if (document.body) finish(); });
+            function finish() {
+              mounted.disconnect();
+              document.removeEventListener('DOMContentLoaded', finish);
+              resolve();
+            }
+            mounted.observe(document, { childList: true, subtree: true });
+            document.addEventListener('DOMContentLoaded', finish, { once: true });
+          }).then(inspect);
         }
-        if (expectedUrl && liveUrl !== expectedUrl) return 'stale';
-        if (!shouldClaim) {
-          return root.dataset[readyKey] === expectedRevision ? 'ready' : 'waiting';
+        return inspect();
+        function inspect() {
+          const root = document.documentElement;
+          if (!root) return 'waiting';
+          let liveUrl = String(globalThis.location?.href || '');
+          try {
+            const parsed = new URL(liveUrl);
+            parsed.hash = '';
+            liveUrl = parsed.href;
+          } catch (_) {
+            liveUrl = liveUrl.replace(/#.*/, '');
+          }
+          if (expectedUrl && liveUrl !== expectedUrl) return 'stale';
+          if (!shouldClaim) {
+            return root.dataset[readyKey] === expectedRevision ? 'ready' : 'waiting';
+          }
+          // ensureContentScript is reached only after a real message-receiver
+          // failure. A DOM revision marker can outlive an invalidated extension
+          // world after reload/update, so it must never suppress reinjection.
+          // The sidebar and worker have independent JS maps and caller bindings,
+          // but share this document. Neither may replace the other's active claim.
+          if (root.dataset[claimKey] === expectedRevision && !ownsLock) {
+            return 'waiting';
+          }
+          delete root.dataset[readyKey];
+          delete root.dataset[bindingKeyName];
+          root.dataset[claimKey] = expectedRevision;
+          root.dataset[bindingKeyName] = expectedBinding;
+          root.dataset[ownerKey] = expectedOwner;
+          // A standalone search uses its own DOM index. Do not block its first
+          // paint on the unrelated full article preindex; explicit reader actions
+          // still use the existing warm/extract paths when needed.
+          globalThis.__brevessDeferArticlePreindex = deferPreindex === true;
+          return 'claimed';
         }
-        // ensureContentScript is reached only after a real message-receiver
-        // failure. A DOM revision marker can outlive an invalidated extension
-        // world after reload/update, so it must never suppress reinjection.
-        // The sidebar and worker have independent JS maps and caller bindings,
-        // but share this document. Neither may replace the other's active claim.
-        if (root.dataset[claimKey] === expectedRevision) {
-          return 'waiting';
-        }
-        delete root.dataset[readyKey];
-        delete root.dataset[bindingKeyName];
-        root.dataset[claimKey] = expectedRevision;
-        root.dataset[bindingKeyName] = expectedBinding;
-        root.dataset[ownerKey] = expectedOwner;
-        // A standalone search uses its own DOM index. Do not block its first
-        // paint on the unrelated full article preindex; explicit reader actions
-        // still use the existing warm/extract paths when needed.
-        globalThis.__brevessDeferArticlePreindex = deferPreindex === true;
-        return 'claimed';
       },
       args: [
         claim === true,
@@ -534,7 +645,7 @@
         binding?.expectedUrl || '',
         CONTENT_INJECTION_OWNER,
         owner,
-        deferArticlePreindex === true
+        deferArticlePreindex === true, exclusive
       ]
     });
     // Keep all subsequent CSS/files/claim commits on this browser-owned
@@ -557,7 +668,7 @@
 
   async function setContentInjectionState(chromeApi, target, ready, binding, owner) {
     const results = await chromeApi.scripting.executeScript({
-      target,
+      target, injectImmediately: true,
       func: (isReady, claimKey, readyKey, bindingKeyName, expectedRevision,
         expectedBinding, expectedUrl, ownerKey, expectedOwner, documentPinned) => {
         const root = document.documentElement;
@@ -621,7 +732,7 @@
     }
     const target = options.expectedDocumentId ? { tabId, documentIds: [options.expectedDocumentId] } : { tabId };
     const owner = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-    const recovery = (async () => {
+    const inject = async exclusive => {
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
       const liveRevision = await inspectLiveContentRevision(chromeApi, tabId);
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
@@ -629,7 +740,7 @@
           !CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision)) {
         throw domRevisionError();
       }
-      if (liveRevision === CONTENT_SCRIPT_REVISION) {
+      if (liveRevision === CONTENT_SCRIPT_REVISION || (exclusive && !liveRevision)) {
         // Another recovery may have completed after this caller first observed
         // a missing receiver. A different binding waits for that recovery, so
         // check the live receiver again before claiming a second injection.
@@ -642,7 +753,7 @@
           if (!isMissingReceiverError(error)) throw error;
         }
       }
-      const state = await inspectContentInjection(chromeApi, target, true, binding, owner, options.deferArticlePreindex);
+      const state = await inspectContentInjection(chromeApi, target, true, binding, owner, options.deferArticlePreindex, exclusive);
       try {
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
       } catch (error) {
@@ -681,7 +792,7 @@
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
         await chromeApi.scripting.insertCSS({ target, files: CONTENT_STYLE_FILES });
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
-        await chromeApi.scripting.executeScript({ target, files: CONTENT_SCRIPT_FILES });
+        await chromeApi.scripting.executeScript({ target, injectImmediately: true, files: CONTENT_SCRIPT_FILES });
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
         await setContentInjectionState(chromeApi, target, true, binding, owner);
         await assertMessageCurrent(chromeApi, tabId, guardedOptions);
@@ -689,7 +800,14 @@
         await setContentInjectionState(chromeApi, target, false, binding, owner).catch(() => {});
         throw error;
       }
-    })();
+    };
+    // Sidebar documents can close between claiming an injection and installing
+    // the receiver. The browser releases this per-tab lock when its owner dies.
+    // The next owner probes the real receiver before reclaiming the DOM marker.
+    const locks = globalThis.location?.protocol === 'chrome-extension:' ? globalThis.navigator?.locks : null;
+    const recovery = locks?.request
+      ? locks.request('brevess-content-injection:' + tabId, () => inject(true))
+      : inject(false);
     const entry = { binding: bindingId, epoch, promise: recovery };
     recoveryByTab.set(tabId, entry);
     recovery.finally(() => {
@@ -788,20 +906,23 @@
     }
   }
 
-  async function refreshFigureExtractorInTab(chromeApi, tabId) {
+  async function refreshFigureExtractorInTab(chromeApi, tabId, options = {}) {
     const numericTabId = Number(tabId);
     if (!Number.isInteger(numericTabId) || numericTabId < 0) {
       throw new Error('INVALID_TAB_ID');
     }
     if (chromeApi?.tabs && typeof chromeApi.tabs.get === 'function') {
-      await ensureCompatibleContentRevision(chromeApi, numericTabId);
+      await ensureCompatibleContentRevision(chromeApi, numericTabId, options);
     }
+    const target = options.expectedDocumentId ? {tabId: numericTabId, documentIds: [options.expectedDocumentId]} : {tabId: numericTabId};
+    await assertMessageCurrent(chromeApi, numericTabId, options);
     await chromeApi.scripting.executeScript({
-      target: { tabId: numericTabId },
+      target, injectImmediately: true,
       files: ['core/supplemental-materials.js', 'core/figure-extractor.js']
     });
+    await assertMessageCurrent(chromeApi, numericTabId, options);
     const results = await chromeApi.scripting.executeScript({
-      target: { tabId: numericTabId },
+      target, injectImmediately: true,
       func: expectedRevision => {
         const root = document.documentElement;
         if (root) root.dataset.sciLlmFigureExtractorRevision = expectedRevision;

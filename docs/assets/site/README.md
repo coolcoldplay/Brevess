@@ -1,5 +1,11 @@
 # Website demonstration media
 
+## Interactive workbench · RC91
+
+The five reading steps lead into a workflow timeline and a four-step workbench sequence. The scenes in `docs/index.html` share the sticky stage, scroll controller and reduced-motion navigation in `scroll-story.js`. The workbench artwork is styled by `workbench-story.css`. Each step opens the corresponding module through `demo-loader.js`, including when the demo has yet to load.
+
+See [the interactive demo](../../media/interactive-website.md) for the production UI, in-memory adapters and source attribution. From the repository root, run `node scripts/build-website-demo.mjs`, `node scripts/build-website-runtime.mjs`, then `node scripts/verify-website-demo.mjs`. Run `node --test tests/website-web-demo.test.cjs tests/diagram-supply-chain.test.cjs` to check the version, web examples and bundled diagram library.
+
 ## RC88 captures · 14 December 2026
 
 The [gallery](https://coolcoldplay.github.io/Brevess/#installed) and the repository overview use the 16 files in `rc88-alphafold/`. The public 1.0.3.88 RC88 build and its 1.0.3 store build come from revision `7f113108`. Both ran in isolated macOS profiles with no reader credentials or live model calls.

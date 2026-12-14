@@ -124,7 +124,7 @@
     installCta.textContent = en() ? 'Install extension →' : '免费装到浏览器 →';
     hintBar.textContent = h[current] || h[0];
     if (shortcuts[current]) {
-      const note = en() ? 'Preloaded demo' : '预置示例';
+      const note = en() ? 'RC91 · Sample data' : 'RC91 · 预置示例';
       hintBar.prepend(note + ' · ');
       hintBar.append(' ', shortcuts[current]);
     }

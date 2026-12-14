@@ -9,11 +9,16 @@ const manifest=JSON.parse(await fs.readFile(path.join(dir,'native/source-manifes
 const failures=[];let scripts=0,bytes=0;
 const check=(ok,message)=>{if(!ok)failures.push(message);};
 await verifyRuntime();
+const extension=path.join(root,'extension');
+const release=JSON.parse(await fs.readFile(path.join(extension,'manifest.json'),'utf8'));
+check(manifest.version===release.version_name,'Website demo is behind the extension');
+check(manifest.entries.some(e=>e.file==='workbench/mechanism/hypothesis.html'),'Missing embedded hypothesis editor');
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 for(const entry of manifest.entries){
  const file=path.join(dir,'native',entry.file),buf=await fs.readFile(file);let content=buf;
+ check(hash(await fs.readFile(path.join(extension,entry.file)))===entry.sha256,'Mismatched extension asset: '+entry.file);
  if(entry.file.endsWith('.html')){
-   content=buf.toString().replace(/ defer data-bv-defer/g,'').replace(/<script data-bv-adapter[^>]*><\/script>/g,'').replace(/<meta http-equiv="Content-Security-Policy"[^>]*><script src="[^"\n]*native-transport\.js(?:\?[^"\n]*)?"><\/script><script src="[^"\n]*paper-data\.js(?:\?[^"\n]*)?"><\/script><script src="[^"\n]*native-data\.js(?:\?[^"\n]*)?"><\/script>/,'')
+   content=buf.toString().replace(/<meta name="brevess-demo"[^>]*>/,'').replaceAll('?bv='+manifest.buildVersion,'').replace(/ defer data-bv-defer/g,'').replace(/<script data-bv-adapter[^>]*><\/script>/g,'').replace(/<meta http-equiv="Content-Security-Policy"[^>]*><script src="[^"\n]*native-transport\.js(?:\?[^"\n]*)?"><\/script><script src="[^"\n]*paper-data\.js(?:\?[^"\n]*)?"><\/script><script src="[^"\n]*native-data\.js(?:\?[^"\n]*)?"><\/script>/,'')
      .replace(/<script src="[^"\n]*(?:native-(?:workbench-store|sidebar|sidebar-tools|workbench|radar|highlights)|highlight-examples|reading-tools-data)\.js(?:\?[^"\n]*)?"><\/script>/g,'');
    check(buf.toString().includes("connect-src 'self'"),`${entry.file}: isolated network policy missing`);
  }

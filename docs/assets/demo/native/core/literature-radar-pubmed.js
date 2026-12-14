@@ -54,6 +54,7 @@
           affiliations:children(a,'AffiliationInfo').map(info=>text(children(info,'Affiliation')[0]))
         })),
         journal:text(children(journal,'Title')[0]),
+        ...m.radarIssns(text(children(journal,'ISSN')[0])),
         publicationDate:['Year','Month','Day','MedlineDate'].map(key=>text(children(pubDate,key)[0])).filter(Boolean).join(' '),
         doi:text(children(articleIds,'ArticleId').find(node=>node.attrs.IdType==='doi')),
         publicationTypes:children(children(body,'PublicationTypeList')[0],'PublicationType').map(text),
@@ -174,7 +175,7 @@
           const row = result[id];
           const created = String((Array.isArray(row.history) ? row.history : []).find(h => h.pubstatus === 'entrez')?.date || '').slice(0, 10).replaceAll('/', '-');
           const createdDay = /^\d{4}-\d{2}-\d{2}$/.test(created) && Number.isFinite(Date.parse(created)) && m.radarDay(Date.parse(created)) === created ? created : null;
-          articles.push({ id, title: row.title.slice(0, 4000), journal: String(row.fulljournalname || row.source || '').slice(0, 500),
+          articles.push({ id, title: row.title.slice(0, 4000), ...m.radarIssns(row.issn, row.essn), journal: String(row.fulljournalname || row.source || '').slice(0, 500),
             createdDay,
             preprint:(Array.isArray(row.pubtype) ? row.pubtype : []).some(type=>/^preprint$/i.test(type)),
             publicationDate: String(row.pubdate || '').slice(0, 100), authors: (Array.isArray(row.authors) ? row.authors : []).slice(0, 30).map(a => String(a.name || '').slice(0, 200)),

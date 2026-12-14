@@ -240,7 +240,7 @@
             if(args.sourceKind==='library'){materialSource=availableResource(args.resourceId);if(!['paper','figure','panel'].includes(materialSource.type))fail('文献总库素材类型不匹配');capture(p,materialSource);}
             else {const found=p.plans.some(plan=>plan.figures.some(figure=>figure.panels.some(panel=>panel.id===args.resourceId)||(figure.evidenceBlocks||[]).some(block=>block.id===args.resourceId)));if(!found)throw fault('WORKBENCH_MATERIAL_SOURCE_REQUIRED');if(args.materialType!=='panel'&&args.materialType!=='evidence-block')fail('组图自有素材类型不匹配');}
             p.materialLinks||=[];
-            const duplicate=p.materialLinks.find(link=>link.targetType===args.targetType&&link.targetId===args.targetId&&link.sourceKind===args.sourceKind&&link.resourceId===args.resourceId);
+            const duplicate=p.materialLinks.find(link=>link.hypothesisId===h.id&&link.targetType===args.targetType&&link.targetId===args.targetId&&link.sourceKind===args.sourceKind&&link.resourceId===args.resourceId);
             if(duplicate){result.linkId=duplicate.id;result.idempotent=true;break;}
             const link=M.materialLink({targetType:args.targetType,hypothesisId:h.id,targetId:args.targetId,materialType:args.materialType,sourceKind:args.sourceKind,resourceId:args.resourceId,sourceSnapshot:materialSource?.source||args.sourceSnapshot||null,stance:args.stance||'neutral',note:args.note||''});
             p.materialLinks.push(link);result.linkId=link.id;break;

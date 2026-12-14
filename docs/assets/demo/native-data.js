@@ -17,8 +17,20 @@
     {relativePath:'figures/inventory.json',content:{figures:demo.figures()}},
     ...(demo.reading.draft?[{relativePath:'figures/workspace-draft.json',content:demo.reading.draft}]:[]),
   ].map(a=>({...a,revision:a.relativePath==='figures/workspace-draft.json'?Math.max(1,Number(a.content.revision)||1):1,contentHash:'a'.repeat(64)}));
+  // Use the release timer model. Keep state in the current example only.
+  let focusState, pageType=d.web?'nonpaper':'paper';
+  function focus(m){
+    const model=window.BrevessReadingFocus,now=Date.now();
+    if(m.command==='CLASSIFY_AS')pageType=m.pageType;
+    const type=m.command==='CLASSIFY_AS'?'PAGE':m.command==='READ'||m.command==='READER_CLOSED'?'TICK':m.command;
+    const action={type,mode:m.mode,settings:m.settings,pageType,paperKey:demo.workspaceId};
+    if(type==='START')action.id=crypto.randomUUID();
+    focusState=model.reduce(focusState||model.load(),action,now).state;
+    return {state:structuredClone(focusState),tabId:1,notifications:false,preview:{type:pageType,outline:d.outline||[]}};
+  }
   demo.handleMessage=async m=>{
     const ok=data=>({success:true,data});
+    if(m.type==='BREVESS_READING_FOCUS')return ok(focus(m));
     if(m.type==='ACTION_POPUP_GET_STATE')return ok({tabId:1,pageDocumentId:d.documentId||'public-alphafold-demo',pageUrl:d.source,title:d.title,nonce:'public-demo',readable:true,setupPending:false,pageTools:structuredClone(parent.__bvPageTools)});
     if(m.type==='PAGE_TOOLS_APPLY')return ok(structuredClone(parent.__bvPageTools));
     if(m.type==='PAGE_TOOLS_SET'){

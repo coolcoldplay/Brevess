@@ -72,14 +72,22 @@
      send('generated',{module:'chat',reading:demo.reading});
    }
    submitArticleChat=async event=>{event?.preventDefault();const q=byId('articleChatQuestion').value.trim();if(q)await answer(q);};
+   setupSidebarBatchActions();
+   setupSidePanelNotificationCenter();setupSidePanelMoreTools();setupSidebarFocusMode();
    const highlights=BVSetupHighlights({d,demo,send});
    byId('sidePanelPaperTitle').textContent=d.title;
    byId('articleNavigationStatus').textContent=d.web?d.publisher+' · 完整正文':'springer-nature · 5 个标题 · 论文节选';
-   byId('sidePanelDocumentStatusText').textContent='已激活 · '+(d.publisher||'springer-nature')+' · 网页滤镜';
+   byId('sidePanelDocumentLabel').textContent=d.publisher||'Nature';
+   const filter=byId('sidePanelDocumentStatusText');
+   filter.disabled=!!d.web;
+   if(!d.web){
+     filter.title=filter.ariaLabel=en()?'Try web filters':'体验网页滤镜';
+     filter.addEventListener('click',()=>send('open-filter'));
+   }
    renderArticleNavigationTree(currentWorkspaceSnapshot);renderFigureWorkspaceSnapshot(currentWorkspaceSnapshot,{coordinated:true});renderHighlightDistributionSnapshot(currentWorkspaceSnapshot);renderManualAnnotationSummary();renderLiteratureNoteDrawer();
    highlights.sync();
    const readerTools=BVSetupSidebarTools({d,demo,send});
-   setupSidebarBatchActions();setupOutlineLevelControl();setupFigurePanelHeaderFieldsMenu();setupFigureKeyboardNavigation();
+   setupOutlineLevelControl();setupFigurePanelHeaderFieldsMenu();setupFigureKeyboardNavigation();
    byId('collapseAllFigureLevels').addEventListener('click',()=>setAllFigureLevelsExpanded(false));
    byId('toggleLiteratureNoteMarkdown').addEventListener('click',()=>setLiteratureNotePreview(!literatureNotePreviewing,{userInitiated:true}));
    byId('copyLiteratureNote').addEventListener('click',()=>void copyLiteratureNote());

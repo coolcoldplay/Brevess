@@ -1,3 +1,31 @@
+/* Shared reading surfaces. Keep semantic annotation colors on the data. */
+#sidePanelApp {
+  --br-ink: #222326;
+  --br-secondary: #65676e;
+  --br-rule: #e5e5e9;
+  --br-soft: #f4f4f6;
+  --br-hover: #ededf0;
+  --br-pad: clamp(12px, 3.5vw, 16px);
+}
+@media (prefers-color-scheme: dark) {
+  #sidePanelApp {
+    --br-ink: #f0f0f2;
+    --br-secondary: #b2b3ba;
+    --br-rule: #424349;
+    --br-soft: #34353a;
+    --br-hover: #3e3f45;
+  }
+}
+@media (forced-colors: active) {
+  #sidePanelApp {
+    --br-ink: CanvasText;
+    --br-secondary: CanvasText;
+    --br-rule: ButtonBorder;
+    --br-soft: Canvas;
+    --br-hover: Canvas;
+  }
+}
+
 /* The native side panel already supplies its own outer gutter. */
 body[data-ui-surface='sidebar'] {
   box-sizing: border-box;
@@ -43,27 +71,20 @@ body[data-ui-surface='sidebar'] {
   margin-inline: 0;
   scrollbar-gutter: auto;
 }
-#sidePanelApp #articleChatMessages {
-  padding-inline: 0;
+#sidePanelApp .workspace-main > #workspace-chat {
+  padding-inline: clamp(8px, 2.5vw, 14px);
 }
 #sidePanelApp
   .workspace-view
   :is(.workspace-tree, .workspace-figure-card, .literature-note-fields, .side-panel-result-card) {
   margin-inline: 0;
 }
-#sidePanelApp #sidePanelHeader,
-#sidePanelApp #sidePanelDocumentStatus {
-  padding-inline: 4px;
-  gap: 2px;
-  flex-wrap: nowrap;
+#sidePanelApp .side-panel-more-tools-menu {
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 14%);
 }
-#sidePanelApp #sidePanelPaperTitle {
-  min-width: 0;
-  flex: 1 1 0;
-  margin-inline: 2px;
-}
-#sidePanelHeader > button.side-panel-tool-button,
-#sidePanelHeader > .side-panel-more-tools > summary,
+#sidePanelApp .side-panel-more-tool { border-radius: 7px; }
 #articleAbbreviationDialog .abbreviation-dialog-actions button {
   border: 0;
   background: transparent;
@@ -81,18 +102,6 @@ body[data-ui-surface='sidebar'] {
   :is(button, summary).side-panel-tool-button:hover,
 #articleAbbreviationDialog .abbreviation-dialog-actions button:hover {
   background: var(--bv-hover, #eceef0);
-}
-#sidePanelApp #sidePanelDocumentStatusText {
-  flex: 1 1 0;
-  min-width: 0;
-  margin: 0;
-}
-#sidePanelApp #sidePanelDocumentStatus .side-panel-global-tools {
-  flex: 0 1 auto;
-  flex-wrap: nowrap;
-  min-width: 0;
-  gap: 2px;
-  margin-left: auto;
 }
 #sidePanelApp .module-action-tools:not([hidden]),
 #figureBoardToolSlot {
@@ -214,18 +223,51 @@ body[data-ui-surface='sidebar'] {
 }
 #addAbbreviationForm label {
   display: grid;
-  gap: 4px;
+  gap: 5px;
+  color: var(--bv-ink, #202020);
+  font-size: 13px;
+  font-weight: 500;
 }
-#addAbbreviationForm input {
+#addAbbreviationForm :is(input, textarea) {
+  font: inherit;
   width: 100%;
-  padding: 6px;
+  min-width: 0;
+  padding: 7px 10px;
   box-sizing: border-box;
+  border: 1px solid var(--bv-field-edge, #b6bdc3);
+  border-radius: 7px;
+  color: var(--bv-ink, #202020);
+  background: var(--bv-surface, white);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
 }
+#addAbbreviationForm input { height: 36px; }
+#addAbbreviationForm [role='status'] { margin: 0; font-size: 13px; }
+#addAbbreviationForm [role='status']:empty { display: none; }
+#addAbbreviationForm textarea { resize: vertical; }
 #addAbbreviationForm footer {
+  position: sticky;
+  bottom: -20px;
   display: flex;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
+  padding-block: 12px 16px;
+  margin: 0 0 -16px;
+  border-top: 1px solid var(--bv-line, #e4e4e6);
+  background: var(--bv-surface, white);
 }
+#addAbbreviationDialog { scroll-padding-bottom: 68px; }
+#paragraphNoteDialog { margin: auto; }
+#paragraphNoteDialog #paragraphNoteForm { border: 0; }
+#paragraphNoteDialog #paragraphNoteText { border-color: var(--bv-field-edge, #b6bdc3); border-radius: 7px; font-size: 14px; }
+#paragraphNoteDialog #paragraphNoteStatus:empty { display: none; }
+@media (max-height: 535px) {
+  #paragraphNoteDialog #paragraphNoteQuote { min-height: 64px; }
+  #paragraphNoteDialog #paragraphNoteText { min-height: 100px; height: 24dvh; }
+}
+#paragraphNoteDialog .paragraph-note-dialog-footer { display: flex; flex-wrap: wrap; gap: 6px; }
+#paragraphNoteDialog .paragraph-note-dialog-footer > span { flex: 1; }
 #articleAbbreviationDialog .abbreviation-row-select {
   width: 12px;
   height: 12px;
@@ -233,6 +275,7 @@ body[data-ui-surface='sidebar'] {
   vertical-align: middle;
   accent-color: var(--bv-focus, #242424);
 }
+#figuresModuleTools[data-reading-catalog] > [inert] { opacity: .45; }
 #sidePanelApp #figureWorkspaceSummary:not([hidden]) {
   position: absolute;
   width: 1px;
@@ -295,13 +338,9 @@ body[data-ui-surface='sidebar'] {
   min-width: 0;
 }
 #sidePanelApp #sidePanelDocumentStatus :is(#notesModuleTools, #highlightsModuleTools) > button { flex-shrink: 0; }
-#sidePanelApp #notesModuleTools .literature-note-template-field { display: flex; min-width: 0; }
-#sidePanelApp #sidePanelDocumentStatus:has(:is(#notesModuleTools,#highlightsModuleTools):not([hidden])) #sidePanelDocumentStatusText {
-  flex: 1 0 4.5em;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+#sidePanelApp #sidePanelDocumentStatus:has(#notesModuleTools:not([hidden])) .side-panel-global-tools { flex: 0 1 auto; min-width: 0; }
+#sidePanelApp #notesModuleTools .literature-note-template-field { display: flex; min-width: 0; margin-inline-start: auto; margin-inline-end: 0; }
+#sidePanelApp #notesModuleTools #literatureNoteTemplateSelect { text-align: start; text-align-last: start; }
 #sidePanelApp #literatureNoteFields :is(textarea,.literature-note-editor-toolbar,.literature-note-editor-preview) {
   border: 1px solid var(--bv-line, #d8dade);
   box-shadow: none;
@@ -320,7 +359,7 @@ body[data-ui-surface='sidebar'] {
 #sidePanelApp #figureQuickNav:not([data-edge-open]) .figure-quick-nav-figures { visibility:hidden; }
 #sidePanelApp #figureQuickNav .figure-quick-nav-item { height:var(--edge-row-height,25px); width:100%; }
 #sidePanelApp #figureQuickNav .figure-quick-nav-marker { display:grid; place-items:center; height:calc(var(--edge-row-height,25px) - 2px); min-height:0; width:calc(100% - 2px); margin:1px; padding:0; border:0; border-radius:3px; transform:none; font:600 11px/1 system-ui; color:var(--bv-blue, #124c70); background:var(--bv-blue-bg, #dfedf7); }
-#sidePanelApp #figureQuickNav .is-supplemental > .figure-quick-nav-marker { color:var(--bv-amber, #873914); background:var(--bv-amber-bg, #fbe5d4); }
+#sidePanelApp #figureQuickNav .is-supplemental > .figure-quick-nav-marker { color:var(--bv-violet, #584371); background:var(--bv-violet-bg, #efe8f8); }
 #sidePanelApp #figureQuickNav .figure-quick-nav-marker:hover { box-shadow:inset 0 0 0 1px currentColor; }
 
 #sidePanelApp .literature-note-rich { min-height:72px; padding:8px; cursor:text; white-space:normal; border:1px solid var(--bv-line, #d9dde1); border-radius:5px; line-height:1.6; }
@@ -415,32 +454,17 @@ html[data-brevess-focus="pointer"] #sidePanelApp #articleChatForm .chat-composer
 #sidePanelApp .literature-note-editor-toolbar :is(button,.literature-note-editor-color-label) {
   width:30px; min-width:30px; height:30px; flex:0 0 30px; padding:4px;
 }
-#sidePanelApp .literature-note-editor-toolbar .literature-note-editor-color-label select {
-  width:100%; height:100%; min-width:0; min-height:0; padding:0;
-}
 #sidePanelApp #literatureNoteFields .literature-note-editor-toolbar { gap:8px; padding:3px 0; border:0; background:transparent; }
 #sidePanelApp .literature-note-format-group { display:inline-flex; align-items:center; gap:2px; }
 #sidePanelApp .literature-note-format-group.is-clear { margin-left:auto; }
 #sidePanelApp .literature-note-format-group :is(button,.literature-note-editor-color-label) { border:0; border-radius:5px; background:transparent; box-shadow:none; }
 #sidePanelApp .literature-note-format-group :is(button,.literature-note-editor-color-label):hover { background:var(--bv-hover, #eef0f2); }
 
-#sidePanelApp .literature-note-citation-chip {
-  position:relative; display:inline-flex; vertical-align:baseline; margin-inline:1px;
-}
-#sidePanelApp .literature-note-citation-remove {
-  position:absolute; z-index:1; inset-block-start:-7px; inset-inline-end:-7px;
-  display:grid; place-items:center; width:17px; height:17px; min-width:0; min-height:0;
-  margin:0; padding:2px; border:0; border-radius:50%; color:var(--bv-red, #763733); background:var(--bv-raised, #f5e9e7);
-  opacity:0; pointer-events:none; cursor:pointer;
-}
-#sidePanelApp .literature-note-citation-remove svg { width:12px; height:12px; }
-#sidePanelApp .literature-note-citation-chip:is(:hover,:focus-within) .literature-note-citation-remove {
-  opacity:1; pointer-events:auto;
-}
-@media (hover:none) {
-  #sidePanelApp .literature-note-editor[data-active="true"] .literature-note-citation-remove {
-    position:static; align-self:center; opacity:1; pointer-events:auto;
-  }
+#sidePanelApp .literature-note-inline-sources { display:inline; margin-inline:2px 0; }
+#sidePanelApp [data-note-citation-chip]+[data-note-citation-chip] { margin-inline-start:2px; }
+#sidePanelApp .literature-note-field .literature-note-source-square {
+  min-width:16px; width:auto; height:16px; min-height:16px; padding:0 2px;
+  font-size:10px; font-variant-numeric:tabular-nums; line-height:1; vertical-align:baseline;
 }
 #sidePanelApp .literature-note-rich caption[data-note-editor-ui] {
   caption-side:top; padding:2px 0 4px; text-align:start; user-select:none;
@@ -459,3 +483,117 @@ html[data-brevess-focus="pointer"] #sidePanelApp #articleChatForm .chat-composer
 #sidePanelApp .literature-note-table-tools button:hover { color:var(--bv-blue, #162a3c); background:var(--bv-hover, #e1e6eb); }
 #sidePanelApp .literature-note-table-tools [data-note-table-action$="Delete"]:hover { color:var(--bv-red, #922f2a); background:var(--bv-hover, #f5e9e7); }
 #sidePanelApp .literature-note-rich [data-note-current-cell] { background-color:var(--bv-raised, #f1f5f9); }
+
+/* Outline controls stay separate from the jump target and paragraph counts. */
+#sidePanelApp #articleNavigationStatus:not(.is-error) {
+  padding: 3px 12px 8px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  line-height: 1.5;
+  color: var(--bv-muted, #646464);
+}
+#sidePanelApp #articleNavigationTree {
+  padding: 0 6px 8px;
+  border-inline: 0;
+  border-color: var(--bv-line, #e4e4e6);
+}
+/* Keep the toggle and checkbox centered on the first line at each level. */
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-outline-level='1']) { --r12-outline-font: 16px; }
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-outline-level='2']) { --r12-outline-font: 15px; }
+#sidePanelApp #articleNavigationTree .workspace-tree-summary:has(> [data-outline-level='3']) { --r12-outline-font: 14px; }
+#sidePanelApp #articleNavigationTree .workspace-tree-jump[data-outline-level]:not(.conversation-question) {
+  font-size: var(--r12-outline-font, var(--reading-heading-size));
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump[data-outline-level='2'] {
+  --reading-heading-weight: 530;
+}
+#sidePanelApp #articleNavigationTree .workspace-tree-jump[data-outline-level='3'] {
+  --reading-heading-weight: 430;
+}
+#sidePanelApp .workspace-tree-summary { border-radius: 7px; column-gap: 5px; }
+#sidePanelApp .workspace-tree-summary input[type='checkbox'] { accent-color: var(--bv-focus, #242424); }
+#sidePanelApp .workspace-tree-summary .workspace-tree-count {
+  padding-top: 4px;
+  line-height: calc(var(--r12-outline-font, 14px) * 1.45);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bv-muted, #646464);
+}
+
+/* Gesture feedback, selected Figures and evidence groups have their own colors. */
+#sidePanelApp #figureWorkspace .workspace-figure-card {
+  border-inline: 0;
+  border-radius: 0;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-summary-heading {
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+#sidePanelApp #figureWorkspace .workspace-figure-card:not(.is-supplemental) .workspace-figure-summary-heading:not([data-figure-gesture]) {
+  background: var(--bv-active, #e5eff5);
+  color: var(--bv-accent, #225473);
+}
+#sidePanelApp .workspace-figure-summary-conclusion { font-size: 14px; font-weight: 550; text-wrap: pretty; }
+#sidePanelApp .workspace-figure-overview { border: 0; margin-bottom: 4px; }
+#sidePanelApp .workspace-figure-overview-summary {
+  background: var(--bv-soft, #f6f6f7);
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 550;
+}
+#sidePanelApp .workspace-figure-overview-summary button { min-height: 30px; border-radius: 7px; font-size: 12px; }
+#sidePanelApp .workspace-figure-panel-card:not([data-evidence-group]) {
+  margin-block: 0;
+  padding-block: 7px;
+  border: 0;
+}
+#sidePanelApp .workspace-figure-panel-card + .workspace-figure-panel-card:not([data-evidence-group]) {
+  border-top: 1px solid var(--bv-line, #e4e4e6);
+}
+#sidePanelApp .workspace-panel-id:not([data-evidence-group]) {
+  min-width: 36px;
+  min-height: 30px;
+  justify-content: center;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--bv-active, #e5eff5);
+  color: var(--bv-accent, #225473);
+}
+
+/* Keep the animated icon and its task state on the original button. */
+#sidePanelApp .workspace-bottom-nav {
+  flex-basis: 56px;
+  padding: 4px;
+  gap: 3px;
+  border-top: 1px solid var(--bv-line, #e4e4e6);
+}
+#sidePanelApp .workspace-nav-button.bvi-button {
+  --icon-size: 24px;
+  flex-direction: column;
+  border-radius: 7px;
+  min-width: 0;
+  gap: 2px;
+  padding: 3px;
+  color: var(--bv-muted, #646464);
+}
+#sidePanelApp .workspace-nav-button.bvi-button[data-selected='true'] {
+  color: var(--bv-on-selected, #202020);
+  background: var(--bv-selected, #f0f0f1);
+}
+#sidePanelApp .workspace-nav-button.bvi-button::after {
+  content: attr(data-batch-label);
+  position: static;
+  font: 500 11px/15px system-ui, sans-serif;
+  color: inherit;
+  pointer-events: none;
+}
+#sidePanelApp .workspace-nav-button.bvi-button[data-selected='true']::after { font-weight: 600; }
+/* The live ARIA description includes progress, so use a short, stable caption. */
+#sidePanelApp #workspace-tab-chat.bvi-button::after { content: '问答'; }
+html:lang(en) #sidePanelApp #workspace-tab-chat.bvi-button::after { content: 'Chat'; }
+html:lang(en) #sidePanelApp #workspace-tab-navigation.bvi-button::after { content: 'Outline'; }
+html:lang(en) #sidePanelApp #workspace-tab-highlights.bvi-button::after { content: 'Clips'; }
+html:lang(en) #sidePanelApp #workspace-tab-figures.bvi-button::after { content: 'Figures'; }
+html:lang(en) #sidePanelApp #openLiteratureNote.bvi-button::after { content: 'Notes'; }

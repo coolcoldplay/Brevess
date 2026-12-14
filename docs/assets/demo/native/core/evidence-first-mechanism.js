@@ -383,7 +383,7 @@
 
   function safeFigureId(value) {
     const id = cleanSourceText(value, 80).toLowerCase();
-    return /^(?:figure-(?:(?:s)?\d+|ed\d+)(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*)$/u
+    return /^(?:figure-(?:(?:s)?\d+|ed\d+|[a-rt-z][1-9]\d{0,2})(?:-[a-z0-9]+)*|supp-[a-z0-9]+(?:-[a-z0-9]+)*)$/u
       .test(id) ? id : '';
   }
 

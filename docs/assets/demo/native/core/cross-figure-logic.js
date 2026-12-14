@@ -63,7 +63,7 @@
 
   function normalizeFigureId(value) {
     const id = clean(value, 200).toLowerCase();
-    return /^(?:figure-(?:(?:s)?\d+|ed\d+)[a-z0-9-]*|supp-[a-z0-9-]+)$/.test(id)
+    return /^(?:figure-(?:(?:s)?\d+|ed\d+|[a-rt-z][1-9]\d{0,2})[a-z0-9-]*|supp-[a-z0-9-]+)$/.test(id)
       ? id : '';
   }
 

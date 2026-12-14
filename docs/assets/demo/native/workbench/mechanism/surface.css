@@ -1,0 +1,250 @@
+#hypothesis-studio {
+  grid-column: 3/-1;
+  grid-row: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bv-surface, #fff);
+}
+.studio-mode #center,
+.studio-mode #right,
+.studio-mode #right-split {
+  display: none;
+}
+.studio-mode #save-status[data-state=canvasPending]::before { background: var(--bv-amber, #a66b19); }
+.studio-mode #save-status[data-state=canvasUnknown] { color: var(--bv-red, #a23d32); }
+.studio-mode #save-status[data-state=canvasUnknown]::before { background: currentColor; }
+@media (max-width: 760px) {
+  #hypothesis-studio {
+    height: 86dvh;
+    min-height: 560px;
+    flex: none;
+  }
+}
+
+/* The host hides its directory at this breakpoint. The embedded studio owns
+   both the canvas and the inspector, so it must span the vacated tracks. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  body.studio-mode.hypothesis-mode #hypothesis-studio { grid-column: 1 / -1; }
+}
+
+/* Shared hierarchical material picker in both canvases. */
+.paper-picker {
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--wb-ink);
+}
+.paper-search input,
+.paper-search select,
+.paper-picker [data-version] {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+}
+.paper-search > div {
+  display: flex;
+  gap: 5px;
+  margin: 5px 0;
+}
+.paper-count,
+.paper-detail small,
+.paper-open small,
+.paper-empty,
+.paper-label small,
+.paper-material small {
+  color: var(--wb-muted);
+  font-size: 11px;
+}
+.paper-results article,
+.paper-material,
+.paper-figure {
+  border-top: 1px solid var(--wb-line);
+}
+.paper-results article,
+.paper-material,
+.paper-pages,
+.paper-figure > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.paper-open,
+.paper-back,
+.attach-source {
+  background: transparent;
+  border: 0;
+  color: inherit;
+}
+.paper-open {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 6px 0;
+}
+.paper-open small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.paper-open strong,
+.paper-detail strong {
+  overflow-wrap: anywhere;
+}
+.paper-open span,
+.paper-figure summary,
+.paper-block summary {
+  font-size: 12px;
+}
+.paper-back {
+  padding-left: 0;
+}
+.paper-detail {
+  display: grid;
+  gap: 2px;
+  margin: 3px 0 7px;
+}
+.paper-figure summary,
+.paper-block summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.attach-source {
+  margin-left: auto;
+  flex: none;
+}
+.paper-figure summary,
+.paper-block summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+}
+.paper-figure summary::-webkit-details-marker,
+.paper-block summary::-webkit-details-marker {
+  display: none;
+}
+.paper-figure summary::before {
+  content: '›';
+  display: inline-block;
+  color: var(--wb-muted);
+  width: 10px;
+  flex: none;
+}
+.paper-figure details[open] > summary::before,
+.paper-figure[open] > summary::before {
+  transform: rotate(90deg);
+  transform-origin: center;
+}
+.paper-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.paper-label small {
+  font-size: 10px;
+}
+.paper-block {
+  margin-left: 9px;
+  border-left: 1px solid var(--wb-line);
+  padding-left: 6px;
+}
+.paper-material {
+  padding: 3px 1px;
+  cursor: grab;
+}
+.paper-material > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.paper-material > small {
+  flex: none;
+}
+.attach-source {
+  min-width: 24px;
+  height: 25px;
+  text-align: center;
+  font-size: 15px;
+  color: var(--wb-ink);
+}
+.paper-open:hover,
+.attach-source:hover,
+.paper-material:hover {
+  background: var(--bv-hover, #f3f4f5);
+}
+.paper-pages {
+  justify-content: space-between;
+}
+.paper-empty {
+  padding: 5px 0;
+}
+.paper-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.paper-count button {
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.paper-picker {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.paper-search {
+  flex: none;
+  padding: 2px 0 5px;
+}
+.paper-results {
+  overflow: auto;
+  min-height: 0;
+}
+.paper-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.paper-title strong {
+  flex: 1;
+  min-width: 0;
+}
+.paper-title .attach-source {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+#library-content .paper-search :is(input,select) { border-color: var(--wb-line); font-size: 13px; }
+.paper-count, .paper-empty, .paper-open small { color: var(--wb-muted); font-size: 12px; }
+.paper-results .paper-open:hover, .paper-material:hover { background: var(--wb-soft); }
+
+.paper-title .attach-source { color: var(--wb-accent); font-weight: 550; }
+#library-content.plan-picker > :not(#plan-materials) { display:none; }
+#plan-materials:not([hidden]) {
+  display:flex;
+  min-height:0;
+  flex:1;
+  padding:0 12px 6px;
+  flex-direction:column;
+}
+#plan-materials .paper-material { touch-action: none; user-select:none; }
+#plan-materials .paper-results { scrollbar-gutter: stable; }
+#plan-materials .paper-open { white-space:normal; }
+#plan-materials .paper-results > .paper-empty { line-height:1.6; }
+#plan-materials .paper-search::after {
+  content:'拖动单个 Panel 到画布，或点 ＋ 新建';
+  display:block;
+  color:var(--wb-muted);
+}
+#library-content.plan-assets :is(#material-source,#library-mode,#source-tabs,.material-help) { display:none; }
+#plan-assets { font-size:12px; color:var(--wb-accent); }

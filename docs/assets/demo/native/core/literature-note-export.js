@@ -4,7 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
   const fallbackI18n = typeof module === 'object' && module.exports ? require('./i18n-export.js') : {};
-  function createLiteratureNoteExport({ template, values = {}, fieldEvidence = {}, format = 'markdown', language, interfaceLanguage, outputLanguage } = {}) {
+  function createLiteratureNoteExport({ template, accessLabel, values = {}, fieldEvidence = {}, format = 'markdown', language, interfaceLanguage, outputLanguage } = {}) {
     const api = globalThis.SciLLM || shared;
     const locale = outputLanguage || interfaceLanguage || language || api.getInterfaceLanguage?.() || 'zh-CN';
     const english = String(locale).toLowerCase().startsWith('en');
@@ -17,6 +17,7 @@
     const displayTemplate = api.localizeBuiltinSettings?.({ literatureNoteTemplates: [template] }, locale)?.literatureNoteTemplates?.[0] || template;
     const heading = value => String(value || '').replace(/[\r\n]+/g, ' ').trim();
     const sections = [(format === 'markdown' ? '# ' : '') + heading(displayTemplate.name || text('文献笔记'))];
+    if(accessLabel)sections.push((english?'Reading scope · ':'阅读范围 · ')+heading(accessLabel));
     const sourceNumberRegistry = api.createLiteratureNoteSourceNumberRegistry?.({ template, values, fieldEvidence });
     for (const field of template.fields) {
       const value = String(values[field.id] || '');

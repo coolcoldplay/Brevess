@@ -236,15 +236,28 @@
       .replace(/'/g, '&#39;');
   }
 
-  function crc32(bytes) {
-    let crc = 0xffffffff;
-    for (const byte of bytes) {
-      crc ^= byte;
-      for (let bit = 0; bit < 8; bit += 1) {
-        crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  const crcTable = Uint32Array.from({length:256}, (_, i) => {
+    let value=i;
+    for(let bit=0;bit<8;bit++) value=(value>>>1)^((value&1)?0xedb88320:0);
+    return value>>>0;
+  });
+  function crc32(bytes, previous = 0) {
+    let crc=previous^0xffffffff;
+    for(let i=0;i<bytes.length;i++) crc=(crc>>>8)^crcTable[(crc^bytes[i])&255];
+    return (crc^0xffffffff)>>>0;
+  }
+  async function blobChecksum(blob, signal) {
+    // Keep archive parts backed by their original Blobs even for multi-GB libraries.
+    const reader=blob.stream().getReader();
+    let crc=0;
+    try{
+      while(true){
+        signal?.throwIfAborted();
+        const chunk=await reader.read();
+        if(chunk.done)return crc;
+        crc=crc32(chunk.value,crc);
       }
-    }
-    return (crc ^ 0xffffffff) >>> 0;
+    } finally { await reader.cancel(); }
   }
 
   function dosTimestamp(value = new Date()) {
@@ -270,7 +283,7 @@
     return encoder.encode(String(value ?? ''));
   }
 
-  function localHeader(nameBytes, bytes, crc, timestamp) {
+  function localHeader(nameBytes, size, crc, timestamp) {
     const header = new Uint8Array(30 + nameBytes.length);
     const view = new DataView(header.buffer);
     view.setUint32(0, 0x04034b50, true);
@@ -280,35 +293,41 @@
     view.setUint16(10, timestamp.time, true);
     view.setUint16(12, timestamp.date, true);
     view.setUint32(14, crc, true);
-    view.setUint32(18, bytes.length, true);
-    view.setUint32(22, bytes.length, true);
+    view.setUint32(18, size, true);
+    view.setUint32(22, size, true);
     view.setUint16(26, nameBytes.length, true);
     view.setUint16(28, 0, true);
     header.set(nameBytes, 30);
     return header;
   }
 
-  function centralHeader(nameBytes, bytes, crc, timestamp, offset) {
-    const header = new Uint8Array(46 + nameBytes.length);
+  function centralHeader(nameBytes, size, crc, timestamp, offset) {
+    const wideOffset=offset>=0xffffffff;
+    const header = new Uint8Array(46 + nameBytes.length + (wideOffset ? 12 : 0));
     const view = new DataView(header.buffer);
     view.setUint32(0, 0x02014b50, true);
     view.setUint16(4, 20, true);
-    view.setUint16(6, 20, true);
+    view.setUint16(6, wideOffset ? 45 : 20, true);
     view.setUint16(8, 0x0800, true);
     view.setUint16(10, 0, true);
     view.setUint16(12, timestamp.time, true);
     view.setUint16(14, timestamp.date, true);
     view.setUint32(16, crc, true);
-    view.setUint32(20, bytes.length, true);
-    view.setUint32(24, bytes.length, true);
+    view.setUint32(20, size, true);
+    view.setUint32(24, size, true);
     view.setUint16(28, nameBytes.length, true);
-    view.setUint16(30, 0, true);
+    view.setUint16(30, wideOffset ? 12 : 0, true);
     view.setUint16(32, 0, true);
     view.setUint16(34, 0, true);
     view.setUint16(36, 0, true);
     view.setUint32(38, 0, true);
-    view.setUint32(42, offset, true);
+    view.setUint32(42, wideOffset ? 0xffffffff : offset, true);
     header.set(nameBytes, 46);
+    if(wideOffset){
+      const extra=46+nameBytes.length;
+      view.setUint16(extra,1,true);view.setUint16(extra+2,8,true);
+      view.setBigUint64(extra+4,BigInt(offset),true);
+    }
     return header;
   }
 
@@ -326,9 +345,19 @@
     return record;
   }
 
+  function zip64Directory(count, size, offset) {
+    const record=new Uint8Array(76), view=new DataView(record.buffer);
+    view.setUint32(0,0x06064b50,true);view.setBigUint64(4,44n,true);
+    view.setUint16(12,45,true);view.setUint16(14,45,true);
+    view.setBigUint64(24,BigInt(count),true);view.setBigUint64(32,BigInt(count),true);
+    view.setBigUint64(40,BigInt(size),true);view.setBigUint64(48,BigInt(offset),true);
+    view.setUint32(56,0x07064b50,true);view.setBigUint64(64,BigInt(offset+size),true);
+    view.setUint32(72,1,true);
+    return record;
+  }
   async function createZipBlob(entries, options = {}) {
     const values = Array.isArray(entries) ? entries : [];
-    if (!values.length || values.length > 65535) throw new Error('INVALID_ZIP_ENTRY_COUNT');
+    if (!values.length || (!options.zip64 && values.length > 65535)) throw new Error('INVALID_ZIP_ENTRY_COUNT');
     const seen = new Set();
     const prepared = [];
     let localOffset = 0;
@@ -337,21 +366,27 @@
       const path = sanitizeZipPath(entry?.path);
       if (seen.has(path)) throw new Error(`DUPLICATE_ZIP_PATH:${path}`);
       seen.add(path);
-      const bytes = await entryBytes(entry?.data);
-      if (bytes.length > 0xffffffff) throw new Error(`ZIP_ENTRY_TOO_LARGE:${path}`);
+      options.signal?.throwIfAborted();
+      const isBlob=typeof Blob!=='undefined'&&entry?.data instanceof Blob;
+      const bytes=isBlob?entry.data:await entryBytes(entry?.data);
+      const size=isBlob?bytes.size:bytes.length;
+      if (size >= 0xffffffff) throw new Error(`ZIP_ENTRY_TOO_LARGE:${path}`);
       const nameBytes = encoder.encode(path);
-      const checksum = crc32(bytes);
-      const local = localHeader(nameBytes, bytes, checksum, timestamp);
-      const central = centralHeader(nameBytes, bytes, checksum, timestamp, localOffset);
+      const checksum = isBlob ? await blobChecksum(bytes, options.signal) : crc32(bytes);
+      const local = localHeader(nameBytes, size, checksum, timestamp);
+      const central = centralHeader(nameBytes, size, checksum, timestamp, localOffset);
       prepared.push({ local, bytes, central });
-      localOffset += local.length + bytes.length;
-      if (localOffset > 0xffffffff) throw new Error('ZIP_TOO_LARGE');
+      localOffset += local.length + size;
+      if (!options.zip64 && localOffset >= 0xffffffff) throw new Error('ZIP_TOO_LARGE');
     }
     const centralSize = prepared.reduce((sum, item) => sum + item.central.length, 0);
     const parts = [];
     prepared.forEach(item => parts.push(item.local, item.bytes));
     prepared.forEach(item => parts.push(item.central));
-    parts.push(endOfCentralDirectory(prepared.length, centralSize, localOffset));
+    if(options.zip64&&(prepared.length>=65535||centralSize>=0xffffffff||localOffset>=0xffffffff)){
+      parts.push(zip64Directory(prepared.length,centralSize,localOffset));
+    }
+    parts.push(endOfCentralDirectory(Math.min(prepared.length,65535),Math.min(centralSize,0xffffffff),Math.min(localOffset,0xffffffff)));
     return new Blob(parts, { type: 'application/zip' });
   }
 
@@ -1137,12 +1172,14 @@
     return parts.join('');
   }
 
+  function publicArticleShareUrl(value) {
+    const sanitize=globalThis.SciLLM?.publicArticleShareUrl || (typeof module === 'object' && module.exports && require('./faithful-page-snapshot.js').publicArticleShareUrl);
+    if (sanitize) return sanitize(value);
+    try { const url=new URL(value); return /^https?:$/.test(url.protocol) ? url.origin+url.pathname : ''; } catch { return ''; }
+  }
+
   function zoteroNoteSourceHeader(input, kind) {
-    let sourceUrl = '';
-    try {
-      const parsed = new URL(String(input.url || ''));
-      if (['http:', 'https:'].includes(parsed.protocol)) sourceUrl = parsed.href;
-    } catch (_) {}
+    const sourceUrl = publicArticleShareUrl(input.url);
     return [
       `<div data-sci-reader-note="${escapeHtml(kind)}" style="overflow-wrap:anywhere;max-width:100%">`,
       `<h1>${kind === 'figure-interpretation'
@@ -1220,8 +1257,7 @@
     const snapshot = input.exportSnapshot;
     const translations = snapshot?.version === 1 && Array.isArray(snapshot.translations) ? snapshot.translations : [];
     if (!annotations.length && !translations.length && !snapshot) return '';
-    let source = '';
-    try { const url = new URL(String(input.url || '')); if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) source = url.href; } catch (_) {}
+    const source = publicArticleShareUrl(input.url);
     return [
       exportBuiltinText('<div data-sci-reader-note="reading-content" style="overflow-wrap:anywhere;max-width:100%"><h1>Brevess：高亮备注与译文</h1>'),
       `<h2>${escapeHtml(input.title || '')}</h2>`,
