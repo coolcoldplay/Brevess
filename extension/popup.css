@@ -6138,3 +6138,10 @@ body[data-ui-surface="sidebar"] #literatureNoteFields .literature-note-field-sel
 .workspace-peer-figure-image { display:block; max-width:100%; height:auto; margin:auto; }
 .workspace-peer-figure-body { padding:0.6rem; }
 .workspace-figure-edition { margin-inline-start:auto; color:var(--muted, #62666b); font-weight:normal; }
+
+#sendArticleChat .send-plane { display:inline-flex; }
+#sendArticleChat .ph-x svg { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  #sidePanelToolbar #sidePanelNotificationSummary.has-error.has-unread :is(.ph-bell,[data-toolbar-icon]) { transform-origin:50% 15%; animation:brevessBells .65s ease-in-out 3; }
+  @keyframes brevessBells { 18%,58% { rotate:11deg } 38%,78% { rotate:-10deg } }
+}

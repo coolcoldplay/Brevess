@@ -100,7 +100,10 @@ test('Figure progress names missing Panels, durable counts, and truthful input m
     missingPanels: ['D'], savedPanelCount: 3, validatedPanelCount: 3,
     inputMode: 'caption_context'
   }, 1000);
-  assert.ok(fallback.details.includes('输入依据：图注/正文回退'));
+  assert.ok(fallback.details.includes('输入依据：图注与正文（未使用图片）'));
+  assert.ok(fallback.details.every(line=>!line.includes('回退')));
+  const failed = context.format({phase:'figure_fallback',inputMode:'caption_context',visionFallback:true},1000);
+  assert.ok(failed.details.some(line=>line.includes('已回退到图注与正文证据')));
 });
 
 test('Figure checkpoints are origin-tab private and public/native events contain no science', () => {

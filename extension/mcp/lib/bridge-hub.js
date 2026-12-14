@@ -8,7 +8,7 @@ const DEFAULT_POLL_WAIT_MS = 20000;
 const DEFAULT_TOOL_TIMEOUT_MS = 300000;
 const DEFAULT_BRIDGE_STALE_MS = 70000;
 const MAX_META_STRING = 240;
-const connectionKey = bridge => bridge.id + '/' + bridge.extensionVersion;
+const connectionKey = bridge => bridge.id + '/' + bridge.extensionVersion + '/' + (bridge.instanceId || '');
 const paperCall = name => name.startsWith('mechanism.') ||
   ['brevess.request_document_write_scope', 'brevess.revoke_document_write_scope'].includes(name);
 function supportsPaperPlans(version) {
@@ -33,7 +33,7 @@ function tokenEqual(received, expected) {
 function publicBridge(bridge) {
   if (!bridge) return null;
   return {
-    id: bridge.id,
+    id: bridge.id, instanceId: bridge.instanceId,
     name: bridge.name,
     extensionVersion: bridge.extensionVersion,
     protocolVersion: bridge.protocolVersion,
@@ -57,6 +57,7 @@ class BridgeHub {
       : DEFAULT_BRIDGE_STALE_MS;
     this.connectUrl = text(options.connectUrl, 2000);
     this.audit = typeof options.audit === 'function' ? options.audit : () => {};
+    this.pinned = false;
     this.bridge = null;
     this.waiters = new Map();
     this.controlWaiters = new Map();
@@ -135,7 +136,7 @@ class BridgeHub {
       }, { status: 400 });
     }
     const client = {
-      id,
+      id, instanceId: text(meta.instanceId, 80),
       name: text(meta.name, 120) || 'BREVESS Workbench',
       extensionVersion: text(meta.extensionVersion, 80) || 'unknown',
       protocolVersion,
@@ -143,7 +144,14 @@ class BridgeHub {
       lastSeenAt: Date.now(),
       staleAfterMs: this.bridgeStaleMs
     };
-    if (!control || !this.isBridgeOnline() || connectionKey(this.bridge) === connectionKey(client)) this.bridge = client;
+    // Pin workbench calls to one live document. A different poll is not a handover.
+    if (!this.bridge || connectionKey(this.bridge) === connectionKey(client)) this.bridge = client;
+    else if (!control && !this.isBridgeOnline() && !this.active && !this.queue.length) {
+      // Reconnection requires a fresh status read before this session can dispatch again.
+      this.bridge = client;
+      this.pinned = false;
+      this.needsStatus = true;
+    }
     if (!control && supportsPaperPlans(client.extensionVersion)) this.paperBridge = client;
     return publicBridge(client);
   }
@@ -222,11 +230,23 @@ class BridgeHub {
         retryable: true
       });
     }
+    if (!paperCall(name)) {
+      if (this.needsStatus && name !== 'brevess.status')
+        throw new BrevessMcpError('BRIDGE_INSTANCE_CHANGED','Re-read status and obtain fresh authorization before continuing.');
+      if (!this.pinned) {
+        // The paper queue is separate. Bind to the oldest waiting workbench at first use.
+        const first = this.waiters.values().next().value?.bridge;
+        if (first && !this.needsStatus && !this.bridge.instanceId && !first.instanceId)
+          this.bridge = {...first,staleAfterMs:this.bridgeStaleMs};
+        this.pinned = true;
+      }
+    }
     const timeoutMs = Number.isSafeInteger(options.timeoutMs) ? options.timeoutMs : this.toolTimeoutMs;
     const id = `job-${crypto.randomUUID()}`;
     return new Promise((resolve, reject) => {
       const job = {
         id,
+        destination: connectionKey(this.bridge),
         mcpRequestId: text(options.mcpRequestId, 160),
         name: text(name, 160),
         args,
@@ -273,7 +293,7 @@ class BridgeHub {
     const paper = this.paperBridge;
     const first = this.queue[0];
     const key = paperCall(first.name) && paper && Date.now()-paper.lastSeenAt <= paper.staleAfterMs
-      ? connectionKey(paper) : Array.from(this.waiters.keys()).at(-1);
+      ? connectionKey(paper) : first.destination;
     const waiter = this.waiters.get(key);
     if (!waiter) return;
     this.waiters.delete(key);
@@ -299,8 +319,9 @@ class BridgeHub {
     this.jobs.delete(job.id);
     this.controlQueue = this.controlQueue.filter(row=>row.control.targetRequestId!==job.id);
     this.active = null;
-    if (this.bridge) this.bridge.lastSeenAt = Date.now();
+    if (this.bridge && connectionKey(this.bridge) === job.sentTo) this.bridge.lastSeenAt = Date.now();
     if (payload?.success === true) {
+      if(job.name==='brevess.status')this.needsStatus=false;
       job.resolve(payload.result);
     } else {
       const error = payload?.error || {};

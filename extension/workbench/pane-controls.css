@@ -1,0 +1,55 @@
+/* Keep pane controls anchored to the inner edges of both sidebars. */
+body button.pane-switch, body #right > button.pane-switch, body #directory button.pane-switch {
+  display:inline-grid; place-items:center; flex:0 0 32px; width:32px; height:32px;
+  min-width:32px; min-height:32px; padding:0; border:0; border-radius:6px;
+  background:transparent; color:var(--wb-muted,var(--bv-muted,#65686e)); cursor:pointer;
+}
+body button.pane-switch:is(:hover,:focus-visible),body #right > button.pane-switch:hover,
+body #directory button.pane-switch:hover { background:var(--wb-selected,#e7e8eb); color:var(--bv-text,#222) }
+body .pane-switch svg { width:21px; height:21px; pointer-events:none }
+.pane-switch[data-pane-side="right"] svg { transform:scaleX(-1) }
+.pane-switch .pane-strip { opacity:.2 }
+.pane-switch[aria-expanded=false] .pane-strip { opacity:0 }
+body #directory > .pane-title { padding:8px 8px 8px 16px; min-height:48px }
+body.left-collapsed #directory > .pane-title { padding:8px 5px; justify-content:center }
+body #right > button.pane-switch { position:absolute!important; top:8px; left:7px; right:auto; z-index:8 }
+body.right-collapsed #right > button.pane-switch { left:5px }
+#right #library { container: material-pane / inline-size }
+#right #library > .pane-title {
+  padding:8px 8px 8px 45px; min-height:48px; flex-wrap:wrap; gap:2px 6px;
+}
+#right #library .pane-toggle, #library .material-actions {
+  display:flex; align-items:center; flex:none; white-space:nowrap;
+}
+#library .material-actions { gap:4px; margin-inline-start:auto }
+#library #plan-assets { padding-inline:6px; white-space:nowrap }
+#right.library-collapsed #library { height:auto; min-height:48px; flex:0 0 auto }
+@container material-pane (max-width:240px) {
+  #right #library > .pane-title { padding-inline:40px 4px; gap:2px }
+  #right #library .pane-toggle, #library .material-actions { gap:2px }
+  #right #library .pane-toggle strong { font-size:14px }
+  #library #plan-assets { padding-inline:4px }
+}
+body.library-mode #library-detail { padding-top:0 }
+body.library-mode #library-detail .library-detail-kicker { padding:13px 0 10px 32px; min-height:48px }
+body.library-mode #library-detail > :first-child:not(.library-detail-head) { margin-top:48px }
+body.library-mode #right:has(#library-detail) > .pane-switch { background:var(--bv-surface,#fff) }
+body.right-collapsed { --r20-right:42px }
+body.radar-mode #contextbar { display:none!important }
+body .file-menu:not(.graph-menu) > summary { list-style:none; padding:0; display:inline-grid; place-items:center; width:36px; height:34px }
+body .file-menu:not(.graph-menu) > summary::after,body .file-menu:not(.graph-menu) > summary::-webkit-details-marker { display:none!important; content:none!important }
+.file-menu:not(.graph-menu) > summary svg { width:21px; height:21px; pointer-events:none }
+@media(min-width:761px) {
+  body.studio-mode.hypothesis-mode #directory { display:flex }
+  body.studio-mode.hypothesis-mode #left-split { display:block }
+  body.studio-mode.hypothesis-mode #workbench { grid-template-columns:var(--r20-left) 5px minmax(0,1fr) }
+  body.studio-mode.hypothesis-mode #hypothesis-studio { grid-column:3/-1 }
+  body.mechanism-demo.right-collapsed:not(.figure-demo) #workbench { grid-template-columns:minmax(0,1fr) 0 42px }
+  body.mechanism-demo.right-collapsed #right-split { visibility:hidden }
+}
+@media(max-width:760px) {
+  body.library-mode #directory { display:flex!important }
+  body.right-collapsed #right { height:48px; min-height:48px; flex:0 0 48px }
+  body.left-collapsed #directory { height:48px; min-height:48px; flex:0 0 48px }
+  body.left-collapsed #directory > .pane-title { justify-content:flex-end }
+}

@@ -73,19 +73,20 @@
   }
   function saveBadge() {
     $('save-status').classList.toggle('saving',pending || failed);
-    $('save-status').textContent = pending ? '正在保存…' : failed ? '修改未确认' : '已与工作区同步';
+    $('save-status').textContent = pending ? '正在保存…' : failed ? '修改未确认' : '工作区 r' + saved.revision;
     host.saveState?.(pending ? 'canvasPending' : failed ? 'canvasUnknown' : '');
     document.querySelector('[data-cmd=undo]').disabled = pending || failed || !saved.canUndo;
     document.querySelector('[data-cmd=redo]').disabled = pending || failed || !saved.canRedo;
     layoutControls();
   }
   function accept(record) {
+    host.guard?.(record.revision);
     saved = record;
     state = structuredClone(record.graph);
     paperLibrary?.restore();
     render();
   }
-  let saveAttempt = 0;
+  let saveAttempt = 0, lastWrite;
   function confirmSaved(record) {
     pending = false;
     failed = false;
@@ -142,6 +143,8 @@
     return {...graph,sources,documents:graph.documents.filter(d=>docs.has(d.id))};
   }
   function change(label, edit, editCatalog = false) {
+    if(presentation)throw Error('请退出演示后再编辑。');
+    host.guard?.(saved.revision);
     if (failed) throw Error('上次修改未确认，请关闭此弹窗，查看画布顶部的保存提示。');
     if (pending) throw Error('正在等待工作区确认保存。');
     // Moving a node should not copy and serialize every paper opened in
@@ -154,7 +157,7 @@
     const changed = editable === state ? next : {...next, sources:[], documents:[]};
     if (JSON.stringify(changed) !== JSON.stringify(editable)) {
       state = next;
-      void commit(() => host.write(linkedGraph(next), saved.revision, label), next);
+      lastWrite = commit(() => host.write(linkedGraph(next), saved.revision, label), next);
     }
     return result;
   }
@@ -343,7 +346,7 @@
     render();
     focusRight();
   }
-  function showOrigin(srcId, obsId, grade) {
+  function showOrigin(srcId, obsId, grade, refId) {
     const src = source(srcId),
       obs = S.getObs(src, obsId),
       doc = S.getDoc(state, src);
@@ -354,16 +357,17 @@
         figure.detail(state, src, grade) + B('locate-source','在解图中定位',`data-source="${E(src.id)}"`) +
           `<div class="commit-row">${B('close-dialog', '返回', '', 'primary')}</div>`
       );
-    const details =
-      src.kind === 'text' ? '原文位置' : src.kind === 'result' ? '实验记录位置' : 'Figure / Panel 位置';
-    const href = S.documentLink(doc);
-    const open = href
-      ? `<p><a href="${E(href)}" target="_blank" rel="noopener noreferrer">打开原始来源 ↗</a></p>`
-      : '';
-    dialog(
-      '证据出处',
-      `<p><strong>${E(doc.title)}</strong></p><p class="meta">${details} · ${E(src.locator)}</p><h3>${E(src.title)}</h3>${S.obsSelect(src, obs, 'origin-obs')}${S.preview(state, src, obs)}${obs.values || obs.image ? `<h3>原始观察</h3><p>${E(obs.text)}</p>` : ''}${obs.inference ? `<h3>解读与边界</h3><p>${E(obs.inference)}</p>` : ''}${open}<div class="commit-row">${B('close-dialog', '返回', '', 'primary')}</div>`
-    );
+    const ref = state.bindings.find(b=>b.id===refId) ||
+      state.nodeMaterials.find(b=>b.nodeId===ui.nodeId&&b.sourceId===srcId);
+    const finding = obs.text && obs.text!==doc.title ? S.preview(state,src,obs) : '';
+    dialog('证据出处',
+      `<p><strong>${E(doc.title)}</strong></p><p class="meta">${E(src.locator)}</p>${S.citationDetails(doc,src)}
+      ${src.origin?.source?.workspaceId ? B('locate-source',src.kind==='paper'?'打开本地文献':'在文献中定位 '+src.locator,`data-source="${E(src.id)}"`) : ''}
+      ${ref?.note?`<h3>附加说明</h3><p class="material-note">${E(ref.note)}</p>`:''}
+      ${src.title!==doc.title?`<h3>${E(src.title)}</h3>`:''}${S.obsSelect(src,obs,'origin-obs')}${finding}
+      ${obs.values || obs.image ? `<h3>原始观察</h3><p>${E(obs.text)}</p>` : ''}
+      ${obs.inference && obs.inference!==doc.title && obs.inference!==obs.text ? `<h3>解读与边界</h3><p>${E(obs.inference)}</p>` : ''}
+      <div class="commit-row">${B('close-dialog', '返回', '', 'primary')}</div>`);
   }
   function blank() {
     if (ui.panel === 'target' || (ui.draft && !ui.draft.dirty)) return;
@@ -440,6 +444,7 @@
     state: () => state,
     ui: () => ({
       ...ui,
+      presenting: !!presentation,
       locked: pending || failed || !!ui.draft || ui.panel === 'target',
       candidates: ui.panel === 'target' ? source(ui.sourceId)?.hints : []
     }),
@@ -742,6 +747,11 @@
     }
     $('inspector-heading').textContent = title;
     $('selection-count').textContent = subtitle;
+    if (!figure && ui.nodeIds.length && ui.panel==='inspect' && ui.view==='board') {
+      const colors = new Set(state.nodes.filter(n=>ui.nodeIds.includes(n.id)).map(n=>n.color||''));
+      const color = colors.size===1 && [...colors][0];
+      body = `<div class="node-palette"><label>节点颜色 <input type="color" id="node-color" value="${/^#[0-9a-f]{6}$/i.test(color)?color:'#ffffff'}"></label>${colors.size>1?'多种颜色':''}${B('reset-color','恢复默认','','quiet-edit')}</div>` + body;
+    }
     $('properties').innerHTML = body;
     const actions = $('properties').querySelector('.commit-row'),
       footer = $('inspector-actions');
@@ -778,6 +788,7 @@
       ui.view === 'board' ? state.title : figure ? '本文图解材料' : '解图 · 证据图表';
     if (!figure) $('stance-key').hidden = ui.view !== 'board';
     $('alignment-control').hidden = ui.view !== 'board';
+    if ($('present')) $('present').hidden=ui.view!=='board';
     $('layout-actions').hidden = ui.view !== 'board';
     if (!figure) $('all-sources').hidden = ui.view !== 'catalog' || !ui.docFilter;
     const back=document.querySelector('.return-to-graph');if(back)back.hidden=ui.view!=='catalog';
@@ -792,6 +803,7 @@
     figure?.updateMatrix(state, ui);
     if (ui.view === 'catalog') $('catalog-rows').innerHTML = S.catalogRows(state, ui);
     else board.render(movedId, preview);
+    painter?.sync();
     inspector();
     const hints =
       ui.tool === 'connect'
@@ -841,7 +853,19 @@
       ' 条关系 · ' +
       state.bindings.length +
       ' 条证据关联';
+    if(!figure){
+      const docs=linkedGraph(state).documents;
+      const count=new Set(docs.map(S.studyId)).size;
+      $('view-title').title=state.title+' · '+count+' 份独立来源（优先按 PMID 去重）';
+      $('study-count').textContent=count+' 份来源';
+      $('study-count').title='按 PMID、DOI 或来源 ID 去重的文献记录，不代表独立实验数';
+    }
     saveBadge();
+    if (!pending && !failed) {
+      const target = host.rendered?.(saved.revision);
+      if (target && edges().some(e => e.id === target)) chooseEdge(target);
+      else if (target && available.has(target)) chooseNodes([target]);
+    }
   }
   function pick() {
     if (paperLibrary) return openPaperPicker();
@@ -1063,6 +1087,13 @@
     render();
     toast('已移除，可撤销。');
   }
+  function exportReady() {
+    try {
+      host.guard?.(failed ? undefined : saved.revision);
+      if (!figure && pending) throw Error('请等待本次修改保存后导出。');
+      return true;
+    } catch (error) { toast(error.message); return false; }
+  }
   function download(name, text, type) {
     const url = URL.createObjectURL(new Blob([text], { type })),
       link = document.createElement('a');
@@ -1119,7 +1150,78 @@
       safe(() => optimizeBoard(button.dataset.cmd));
     });
   }
+  function setColor(color) {
+    const ids = new Set(ui.nodeIds);
+    change('修改节点颜色',graph=>{
+      for(const n of graph.nodes)if(ids.has(n.id)){
+        if(color)n.color=color;
+        else delete n.color;
+      }
+    });
+    render();
+  }
+  $('properties').addEventListener('change',event=>{
+    if(event.target.id==='node-color')safe(()=>setColor(event.target.value));
+  });
+  let presentation = null;
+  let painter;
+  if (!figure) {
+    $('tool-rail').querySelector('[data-cmd="multi"]').insertAdjacentHTML('afterend',window.BrevessPainter.button);
+    painter=window.BrevessPainter.install({
+      stage:$('stage'), rail:$('tool-rail'), panel:false, notify:toast,
+      scope:()=> !presentation && !failed && !ui.draft && ui.view==='board' && ui.panel!=='target' &&
+        ui.tool!=='connect' && !board.isInteracting() ? location.href : null,
+      rows:()=>state.nodes, selected:()=>ui.nodeIds,
+      write:async mutate=>{
+        change('格式刷',graph=>mutate(graph.nodes));
+        render();
+        await lastWrite;
+        if (failed) throw Error('未能确认样式保存，请查看画布上方的提示。');
+      }
+    });
+  }
+  function exitShow() {
+    if(!presentation)return;
+    const before=presentation;
+    presentation=null;
+    document.body.classList.remove('studio-show');
+    Object.assign(ui,before.selection);
+    render();
+    board.restoreViewport(before.view);
+    if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+    requestAnimationFrame(()=>{ if(!presentation)board.restoreViewport(before.view); });
+  }
+  function present() {
+    if (figure || presentation || !exportReady() || failed || ui.draft || ui.tool==='connect' || board.isInteracting())
+      return toast('请先完成当前操作。');
+    presentation={view:board.viewport(),selection:{tool:ui.tool,nodeIds:ui.nodeIds,edgeId:ui.edgeId,panel:ui.panel}};
+    Object.assign(ui,{tool:'pan',nodeIds:[],edgeId:'',panel:'inspect'});
+    document.body.classList.add('studio-show');
+    render();board.fit();
+    $('board-svg').focus();
+    $('canvas-shell').requestFullscreen?.().catch(()=>toast('浏览器未允许全屏，正在画布内演示。'));
+  }
+  document.addEventListener('fullscreenchange',()=>{
+    if(!presentation)return;
+    if(!document.fullscreenElement)exitShow();
+    else board.fit();
+  });
+  document.addEventListener('keydown',event=>{
+    if(!presentation)return;
+    if(event.key==='Escape')exitShow();
+    if(event.key==='+'||event.key==='=')commands['zoom-in']();
+    if(event.key==='-')commands['zoom-out']();
+    if(event.key==='0')board.fit();
+    if(event.key!=='Tab'&&!event.target.closest('button'))event.preventDefault();
+    event.stopImmediatePropagation();
+  },true);
+  for(const type of ['click','dblclick','drop','dragstart','contextmenu']) document.addEventListener(type,event=>{
+    if(!presentation || event.target.closest('#viewport-controls,[data-cmd="exit-show"]'))return;
+    event.stopImmediatePropagation();event.preventDefault();
+  },true);
   const commands = {
+    'reset-color':()=>setColor(''),
+    present,'exit-show':exitShow,
     'locate-source': b => host.locate?.(source(b.dataset.source)).catch(e=>toast(e.message)),
     board: boardView,
     library: () => libraryView(),
@@ -1208,7 +1310,29 @@
         resetPanel();
         render();
       }),
-    origin: (b) => showOrigin(b.dataset.source, b.dataset.obs),
+    origin: (b) => showOrigin(b.dataset.source, b.dataset.obs, null, b.dataset.refId),
+    annotate(b) {
+      const {list,refId} = b.dataset;
+      const ref = state[list].find(item=>item.id===refId);
+      const tags=['阴性','反向','条件依赖','跨病种','预印本','仅摘要','原始数据'];
+      dialog('编辑附加说明',`<p>仅修改这处关联，保留原文和证据判断。</p>
+        <textarea id="ref-note" rows="5" maxlength="4000" aria-label="附加说明">${E(ref.note || '')}</textarea>
+        <fieldset class="ref-tags"><legend>证据标记（可多选）</legend>${tags.map(tag=>`<label><input type="checkbox" value="${tag}" ${ref.evidenceTags?.includes(tag)?'checked':''}>${tag}</label>`).join('')}</fieldset>
+        <div class="commit-row">${B('clear-note','清空说明')}${B('close-dialog','取消')}${B('store-note','保存','','primary')}</div>`);
+      $('ref-note').focus();
+      const modal=$('modal');
+      modal.querySelector('[data-cmd=clear-note]').onclick=()=>{ $('ref-note').value=''; $('ref-note').focus(); };
+      modal.querySelector('[data-cmd=store-note]').onclick=()=>safe(()=>{
+        const note=$('ref-note').value;
+        const evidenceTags=[...modal.querySelectorAll('.ref-tags input:checked')].map(el=>el.value);
+        change('修改附加说明',graph=>{
+          const entry=graph[list].find(item=>item.id===refId);
+          if(!entry)throw Error('关联已变更，请重新打开。');
+          Object.assign(entry,{note,evidenceTags});
+        });
+        closeDialog();render();
+      });
+    },
     backlink: (b) => {
       const r = state.bindings.find((v) => v.id === b.dataset.refId);
       if (!r) return;
@@ -1381,10 +1505,11 @@
     route: requestLayout,
     arrange: requestLayout,
     'svg-export': () => {
+      if (!exportReady()) return;
       board.render();
-      download(state.title + '.svg', board.export(), 'image/svg+xml');
+      download(state.title + '.svg', board.export(linkedGraph(state)), 'image/svg+xml');
     },
-    'json-export': () =>
+    'json-export': () => exportReady() &&
       download(state.title + '-含证据.json', JSON.stringify(linkedGraph(state), null, 2), 'application/json'),
     help: () =>
       dialog(
@@ -1400,7 +1525,7 @@
             : '') +
           '<h3>布局与手调</h3><p>「自动布线」保留所有节点的位置，重新整理连线。「自动排布」会在已有行列上微调，遇到节点分散、重叠或连线拥挤时比较整图布局。两项都只执行一次，点「撤销」可恢复。要让某些节点留在原位，可逐个选中并点属性栏的「固定位置」。固定后仍可手动移到新位置，拖动时连线实时跟随。</p>' +
           '<p>选中联系线后可按 Delete 或退格键删除，撤销会恢复连线和引用。拖圆点调拐角，拖短柄平移线段。空心方块是起点，实心菱形是终点，两者都可以换边或改接节点。拖动文字标签可沿线定位，聚焦后可用左右键微调。「走线与更多」里可换条走法、恢复自动走线或让标签归位。</p>' +
-          '<p>按住 Shift、⌘ 或 Ctrl 点节点可以加选或取消。左侧「多选节点」工具支持逐个点选和拖框，选择工具下也可以按住 Shift 拖框。总选框旁有六种对齐图标，三个以上节点可以水平或垂直等距分布。拖选框左右边批量调宽，上下边调高，四角同时调宽高；拖选中节点可整体移动。Esc 取消。</p>' +
+          '<p>按住 Shift、⌘ 或 Ctrl 点节点可以加选或取消。左侧「多选节点」工具支持逐个点选和拖框，选择工具下也可以按住 Ctrl、⌘ 或 Shift 拖框。总选框旁有六种对齐图标，三个以上节点可以水平或垂直等距分布。拖选框左右边批量调宽，上下边调高，四角同时调宽高；拖选中节点可整体移动。Esc 取消。</p>' +
           '<p>「辅助对齐」控制拖动时的参考线与吸附。按住 Option / Alt 可以临时自由拖动。滚轮缩放，拖空白平移。⌘/Ctrl Z 撤销，⌘/Ctrl Shift Z 重做。</p><div class="commit-row">' +
           B('close-dialog', '关闭', '', 'primary') +
           '</div>'
@@ -1929,6 +2054,14 @@
   });
   if (!figure) $('catalog-type').innerHTML = S.kindOptions();
   render();
+  document.querySelector('.graph-menu')?.addEventListener('toggle', () => {
+    const hint = $('export-scope');
+    if (hint) {
+      const graph = linkedGraph(state);
+      hint.textContent = graph.documents.length + ' 份文献记录 · ' + graph.sources.length +
+        ' 条已关联或保留的来源。含判断、说明、来源标识和内嵌图片（如有），不打包原文文件。';
+    }
+  });
 })().catch(error => {
   const banner = document.getElementById('host-warning');
   banner.hidden=false; banner.textContent='无法读取机制图 · ' + error.message;

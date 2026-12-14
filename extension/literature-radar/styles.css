@@ -179,3 +179,34 @@ dialog :is(input:not([type=checkbox],[type=radio]),textarea,select) { color: var
   #editor { --editor-pad: 16px; }
   #radar-form .form-actions { padding-block: 8px; }
 }
+
+.layout:has(.tracking-details) { display:grid; grid-template-columns:var(--tasks,clamp(224px,18vw,270px)) minmax(0,1fr) var(--details,clamp(245px,21vw,320px)) }
+.layout :is(.trackers,.tracking-details) {
+  min-width:0; padding:0 16px 24px; position:sticky; top:0; align-self:start; overflow:auto; height:100dvh;
+  border-bottom:0; overflow-wrap:anywhere;
+}
+.tracking-details { border-left:1px solid var(--line); background:var(--bv-surface,#fff) }
+.layout aside .section-label { display:flex; position:sticky; top:0; z-index:3; background:inherit; margin:0 -16px 10px;
+  align-items:center; justify-content:flex-start; gap:8px; font-size:14px; font-weight:620; color:var(--ink); min-height:48px; padding:8px 8px 8px 16px }
+.layout .trackers .section-label .pane-switch { order:10; margin-left:auto }
+.layout .trackers .section-label:has(#new-radar) .pane-switch { margin-left:0 }
+.layout .tracking-details .section-label { padding-left:7px }
+.tracking-details .scan-times { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.tracking-details .query { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word }
+.layout #feed { min-width:0; padding:24px clamp(16px,2.2vw,36px) }
+body.left-collapsed { --tasks:42px }
+body.right-collapsed { --details:42px }
+.left-collapsed .layout .trackers,.right-collapsed .layout .tracking-details { padding:0; overflow:hidden }
+.left-collapsed .trackers > :not(.section-label),.right-collapsed .tracking-details > :not(.section-label),
+.left-collapsed .trackers .section-label > :not(.pane-switch),.right-collapsed .tracking-details .section-label > :not(.pane-switch) { display:none }
+/* The shared action-icon sheet gives visible buttons an important display value. */
+.left-collapsed .trackers #new-radar { display:none!important }
+.left-collapsed .layout .trackers .section-label .pane-switch { margin-left:0 }
+.left-collapsed .layout .trackers .section-label,.right-collapsed .layout .tracking-details .section-label { margin:0; padding:8px 4px; justify-content:center }
+@media(max-width:800px) {
+  .layout:has(.tracking-details) { display:flex; flex-wrap:wrap; align-items:flex-start }
+  .layout #feed { order:3; width:100% }
+  .layout :is(.trackers,.tracking-details) { flex:1; height:auto; position:static; max-height:45dvh }
+  .left-collapsed .layout .trackers,.right-collapsed .layout .tracking-details { flex:0 0 42px }
+  .layout .tracking-details { margin-left:auto }
+}

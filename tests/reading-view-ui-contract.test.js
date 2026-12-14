@@ -1297,7 +1297,7 @@ test('new chat and migration controls use bundled visible icons', () => {
   assert.match(send, /aria-labelledby="sendArticleChatLabel"/);
   assert.match(chat, /<svg[^>]*viewBox="0 0 24 24"[^>]*aria-hidden="true"/);
   assert.match(chat, /<path\b[^>]*\bd="[^"]+"/);
-  assert.match(send, /<i class="ph ph-paper-plane-tilt" aria-hidden="true"><\/i>/);
+  assert.match(send, /<i class="send-plane" aria-hidden="true"><svg[^>]*><path d="M12 2 22 21 12 17 2 21Z M12 17V9"/);
   assert.match(send, /<span id="sendArticleChatLabel">发送<\/span>/);
   assert.match(options, /id="exportMigrationBundle"[\s\S]*ph-export/);
   assert.match(options, /ph-upload[\s\S]*id="importMigrationBundle"/);

@@ -24,6 +24,7 @@
   let generation = 0;
   let connectionAttempt = 0;
   let config = null;
+  const instanceId = root.crypto?.randomUUID?.() || String(Date.now());
   let clientId = '';
   let workAbort = null;
   let controlAbort = null;
@@ -236,7 +237,7 @@
 
   function bridgeMeta(extensionVersion) {
     return {
-      clientId,
+      clientId, instanceId,
       name: host()?.name || 'BREVESS Workbench',
       extensionVersion,
       protocolVersion: PROTOCOL_VERSION,
@@ -290,6 +291,8 @@
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       return value.data === undefined ? value : value.data;
     }
+    if (data.kind === 'brevess-research-workbench-bundle') return {bundle:data,
+      revision:value.revision,changedPaths:value.changedPaths,approval:value.approval,auditId:value.auditId};
     if (value.revision !== undefined && data.revision === undefined) data.revision = value.revision;
     if (Array.isArray(value.changedPaths) && data.changedPaths === undefined) data.changedPaths = value.changedPaths;
     if (value.approval !== undefined) data.approval = value.approval;

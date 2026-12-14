@@ -129,8 +129,6 @@ const modelDiscoveryRequests = new Map();
 let modelDiscoveryTimer = null;
 let modelDiscoveryGeneration = 0;
 let activeModelDiscovery = null;
-let keyboardShortcutEditorDirty = false;
-let keyboardShortcutEditorRevision = 0;
 let ttsEditorDirty = false;
 let ttsEditorRevision = 0;
 let literatureUrlDirty = false;
@@ -445,14 +443,6 @@ function bindEvents() {
   document.getElementById('deleteAnalysisMode').addEventListener('click', deleteAnalysisMode);
   document.getElementById('resetAnalysisModes').addEventListener('click', resetAnalysisModes);
   document.getElementById('saveAnalysisModes').addEventListener('click', saveAnalysisModes);
-  document.getElementById('keyboardShortcutGrid')
-    .addEventListener('keydown', handleKeyboardShortcutInputKeydown);
-  document.getElementById('keyboardShortcutGrid')
-    .addEventListener('input', handleKeyboardShortcutInput);
-  document.getElementById('saveKeyboardShortcuts')
-    .addEventListener('click', saveKeyboardShortcuts);
-  document.getElementById('resetKeyboardShortcuts')
-    .addEventListener('click', resetKeyboardShortcuts);
   document.getElementById('resetPanelFollowupPrompts').addEventListener('click', () => {
     renderPanelFollowupPresets(state?.panelFollowupPresetDefaults || []);
     markProfileEditorDirty('panelFollowupPresetList');
@@ -838,7 +828,7 @@ function revealTypesafeTaskRouting(event) {
 function handleSettingsBeforeUnload(event) {
   stopCodexAuthPolling();
   if (!categoryEditor.dirty && !analysisModeEditorDirty &&
-      !profileEditorDirty && !keyboardShortcutEditorDirty && !ttsEditorDirty && !literatureUrlDirty) return;
+      !profileEditorDirty && !ttsEditorDirty && !literatureUrlDirty) return;
   event.preventDefault();
   event.returnValue = '';
 }
@@ -1279,13 +1269,15 @@ function settingsPageFromHash() {
   if (['#quick-setup', '#onboarding'].includes(location.hash)) return 'quick-setup';
   const parameters = new URLSearchParams(location.hash.replace(/^#/, ''));
   const requested = parameters.get('page');
+  if (requested === 'shortcuts') return 'overview';
+  if (requested === 'extraction') return 'figures';
   if (SETTINGS_PAGE_ORDER.includes(requested)) return requested;
   const legacy = location.hash.replace(/^#/, '');
   const legacyPages = {
     categoryWorkspace: 'categories',
     analysisModeSettings: 'modes',
     providerSettings: 'models',
-    keyboardShortcuts: 'shortcuts',
+    keyboardShortcuts: 'overview', shortcuts: 'overview', extraction: 'figures',
     localData: 'data',
     localStorageSettings: 'storage',
     readingSettings: 'reading',
@@ -2400,10 +2392,12 @@ function isCurrentUserDataStatus(requestToken) {
 function renderUserDataStatus(status) {
   const safeStatus = status && typeof status === 'object' ? status : {};
   userDataUi.lastStatus = safeStatus;
-  const directoryName = String(safeStatus.directoryName || '').trim();
+  const directoryName = String(safeStatus.directoryName || userDataUi.directoryHandle?.name || '').trim();
   const permission = String(safeStatus.permission || 'unconfigured');
   document.getElementById('userDataDirectory').textContent =
     directoryName || '尚未选择目录';
+  document.getElementById('chooseUserDataDirectory').lastChild.textContent =
+    interfaceText(directoryName ? '更换目录' : '选择目录');
   const permissionBadge = document.getElementById('userDataPermission');
   permissionBadge.dataset.permission = permission;
   permissionBadge.textContent = permissionLabel(permission);
@@ -2516,19 +2510,40 @@ async function chooseUserDataDirectory() {
     return;
   }
   setUserDataActionPending(true);
-  showUserDataStatus('正在等待你选择本地目录…', 'info');
+  showUserDataStatus('请在系统窗口中选择文件夹并允许读写。取消会保留原保存位置。', 'info');
   let handleSaved = false;
   try {
     const handle = await window.showDirectoryPicker({
       id: 'sci-highlighter-user-data', mode: 'readwrite', startIn: 'documents'
     });
+    if (await SciLLM.directoryHandlePermission(handle) !== 'granted') {
+      showUserDataStatus('未获得新目录的读写权限，原保存位置未改变。', 'error');
+      return;
+    }
     await SciLLM.saveDirectoryHandle(indexedDB, handle);
+    startUserDataStatusRequest();
     handleSaved = true;
     userDataUi.directoryHandle = handle;
     userDataUi.handleLoaded = true;
-    await completeDirectorySelection();
+    renderUserDataStatus({ directoryName: handle.name, permission: 'granted' });
+    showUserDataStatus('已选择 ' + handle.name + '，正在核对文件保存状态…', 'info');
+    // The handle has already been committed. A slow sync must not lock the picker indefinitely.
+    let timeout;
+    try {
+      await Promise.race([completeDirectorySelection(handle), new Promise((_,reject) => {
+        timeout = setTimeout(() => reject(Error('DIRECTORY_SYNC_PENDING')), 30000);
+      })]);
+    } finally { clearTimeout(timeout); }
   } catch (error) {
-    if (handleSaved) await refreshUserDataStatus();
+    if (handleSaved) {
+      if (error?.message === 'DIRECTORY_SYNC_PENDING') {
+        showUserDataStatus('目录已更换，同步仍在后台进行。稍后可在此检查文件保存状态。', 'info');
+        return;
+      }
+      await refreshUserDataStatus();
+      showUserDataStatus('已更换目录，暂时无法确认文件同步结果。请稍后重试保存。', 'error');
+      return;
+    }
     if (error?.name === 'AbortError' && !handleSaved) {
       showUserDataStatus('已取消选择，现有目录设置没有改变。', 'info');
     } else {
@@ -2539,11 +2554,13 @@ async function chooseUserDataDirectory() {
   }
 }
 
-async function completeDirectorySelection() {
+async function completeDirectorySelection(owner) {
   const result = await callBackground({ type: 'USER_DATA_SYNC_NOW', drain: true });
+  if (owner && owner !== userDataUi.directoryHandle) return false;
   // Refresh optional backup state without opening a passphrase dialog. An
   // unreadable credential backup must not prevent ordinary article writes.
   try { await callBackground({ type: 'PORTABLE_CONFIG_PROBE' }); } catch (_) {}
+  if (owner && owner !== userDataUi.directoryHandle) return false;
   await refreshUserDataStatus();
   if (result.permission !== 'granted' || Number(result.failed) > 0 || Number(result.pendingCount) > 0) {
     showUserDataStatus('文件夹已选好，但文件尚未写入完成。请检查目录权限后点击保存重试。', 'error');
@@ -2653,7 +2670,7 @@ async function reauthorizeUserDataDirectory() {
       await refreshUserDataStatus();
       return;
     }
-    await completeDirectorySelection();
+    await completeDirectorySelection(handle);
   } catch (error) {
     await refreshUserDataStatus();
     showUserDataStatus('未能恢复文件夹访问权限，请重新选择目录并允许读写。', 'error');
@@ -4336,8 +4353,6 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
   if (typeof updateProviderBindingsForState === 'function') updateProviderBindingsForState(nextState);
   if (replaceDrafts) {
     clearProfileEditorDirty();
-    keyboardShortcutEditorDirty = false;
-    keyboardShortcutEditorRevision += 1;
     analysisModeEditorDirty = false;
   }
   const hasTaskPolicyDrafts = taskPolicyDrafts.size > 0;
@@ -4398,9 +4413,6 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
     );
   }
   renderAnalysisModeEditor();
-  if (!keyboardShortcutEditorDirty) {
-    renderKeyboardShortcutSettings(state.settings?.keyboardShortcuts);
-  }
   const highlightModeLabel = interfaceText(state.effectiveMode === 'llm'
     ? '高亮：LLM' : '高亮：正则');
   document.getElementById('effectiveMode').textContent = state.llmReady === true
@@ -4422,132 +4434,6 @@ function applyState(nextState, { replaceTaskPolicyDrafts = false, replaceDrafts 
   renderSettingsOverview();
   if (typeof renderProviderWorkflow === 'function') renderProviderWorkflow();
   globalThis.BrevessSettingsUI?.sync(state);
-}
-
-function renderKeyboardShortcutSettings(shortcuts) {
-  const container = document.getElementById('keyboardShortcutGrid');
-  if (!container || !globalThis.SciLLM?.KEYBOARD_SHORTCUT_DEFINITIONS) return;
-  const normalized = SciLLM.normalizeKeyboardShortcuts(shortcuts);
-  container.replaceChildren();
-  let currentGroup = '';
-  SciLLM.KEYBOARD_SHORTCUT_DEFINITIONS.forEach(definition => {
-    if (definition.group !== currentGroup) {
-      currentGroup = definition.group;
-      const heading = document.createElement('h3');
-      heading.className = 'keyboard-shortcut-group-heading';
-      heading.textContent = currentGroup;
-      container.appendChild(heading);
-    }
-    const row = document.createElement('label');
-    row.className = 'keyboard-shortcut-row';
-    const copy = document.createElement('span');
-    copy.className = 'keyboard-shortcut-label';
-    copy.textContent = definition.label;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.inputMode = 'none';
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-    input.maxLength = 1;
-    input.dataset.shortcutAction = definition.actionId;
-    input.setAttribute('aria-label', interfaceText(`${interfaceText(definition.label)}快捷键`));
-    input.value = normalized[definition.actionId] || '';
-    input.placeholder = '停用';
-    row.append(copy, input);
-    container.appendChild(row);
-  });
-}
-
-function keyboardShortcutStatus(message, type = 'info') {
-  const status = document.getElementById('keyboardShortcutStatus');
-  if (!status) return;
-  status.textContent = message;
-  status.className = `status show ${type}`;
-}
-
-function handleKeyboardShortcutInputKeydown(event) {
-  const input = event.target.closest?.('[data-shortcut-action]');
-  if (!input) return;
-  if (event.isComposing || event.key === 'Process') return;
-  if (event.key === 'Tab') return;
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    input.blur();
-    return;
-  }
-  event.preventDefault();
-  if (event.key === 'Backspace' || event.key === 'Delete') {
-    input.value = '';
-  } else {
-    const key = SciLLM.normalizeKeyboardShortcutKey(event.key, '');
-    if (!key) {
-      keyboardShortcutStatus('只支持单个英文字母或数字。', 'error');
-      return;
-    }
-    input.value = key;
-  }
-  keyboardShortcutEditorDirty = true;
-  keyboardShortcutEditorRevision += 1;
-  keyboardShortcutStatus('快捷键已修改，尚未保存。', 'info');
-}
-
-function handleKeyboardShortcutInput(event) {
-  const input = event.target.closest?.('[data-shortcut-action]');
-  if (!input) return;
-  input.value = SciLLM.normalizeKeyboardShortcutKey(input.value, '');
-  keyboardShortcutEditorDirty = true;
-  keyboardShortcutEditorRevision += 1;
-  keyboardShortcutStatus('快捷键已修改，尚未保存。', 'info');
-}
-
-function collectKeyboardShortcutSettings() {
-  const shortcuts = {};
-  document.querySelectorAll('[data-shortcut-action]').forEach(input => {
-    shortcuts[input.dataset.shortcutAction] =
-      SciLLM.normalizeKeyboardShortcutKey(input.value, '');
-  });
-  const conflicts = SciLLM.findKeyboardShortcutConflicts(shortcuts);
-  if (conflicts.length) {
-    const labels = Object.fromEntries(
-      SciLLM.KEYBOARD_SHORTCUT_DEFINITIONS.map(item => [item.actionId, item.label])
-    );
-    const conflict = conflicts[0];
-    throw new Error(
-      `快捷键 ${conflict.key} 同时分配给：` +
-      conflict.actionIds.map(actionId => labels[actionId] || actionId).join('、')
-    );
-  }
-  return shortcuts;
-}
-
-async function saveKeyboardShortcuts() {
-  const button = document.getElementById('saveKeyboardShortcuts');
-  const revision = keyboardShortcutEditorRevision;
-  try {
-    const keyboardShortcuts = collectKeyboardShortcutSettings();
-    button.disabled = true;
-    const updated = await callBackground({
-      type: 'LLM_UPDATE_PREFERENCES',
-      preferences: { keyboardShortcuts }
-    });
-    if (revision === keyboardShortcutEditorRevision) keyboardShortcutEditorDirty = false;
-    applyState(updated);
-    keyboardShortcutStatus(keyboardShortcutEditorDirty
-      ? '已保存提交的快捷键；当前仍有未保存修改。'
-      : '快捷键已保存，侧栏立即按新设置响应。',
-    keyboardShortcutEditorDirty ? 'info' : 'success');
-  } catch (error) {
-    keyboardShortcutStatus(`保存失败：${friendlyError(error)}`, 'error');
-  } finally {
-    button.disabled = false;
-  }
-}
-
-function resetKeyboardShortcuts() {
-  renderKeyboardShortcutSettings(SciLLM.DEFAULT_KEYBOARD_SHORTCUTS);
-  keyboardShortcutEditorDirty = true;
-  keyboardShortcutEditorRevision += 1;
-  keyboardShortcutStatus('已填入默认快捷键，点击“保存快捷键”后生效。', 'info');
 }
 
 function createPanelFollowupPresetRow(preset = {}) {

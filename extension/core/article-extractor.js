@@ -1805,13 +1805,37 @@
     const adapter = options.adapter || (typeof shared.selectPublisherAdapter === 'function'
       ? shared.selectPublisherAdapter(locationLike, documentRef)
       : { id: 'generic', family: 'generic' });
-    return buildStructure(recordsToStructureInput(
+    const structure = buildStructure(recordsToStructureInput(
       Array.isArray(records) ? records : [],
       documentRef,
       adapter,
       options.strategy || 'cached-records',
       options.diagnostics || {}
     ));
+    const host = locationLike.hostname || '';
+    const pubmed = host === 'pubmed.ncbi.nlm.nih.gov' && /^\/\d+\/?$/.test(locationLike.pathname || '');
+    const pmc = host === 'pmc.ncbi.nlm.nih.gov' || adapter.family === 'pmc-jats';
+    if (pubmed || pmc) {
+      const rows = structure.paragraphs;
+      const abstract = row => row.sectionKind==='abstract' ||
+        [row.sectionTitle,...(row.headingPath||[]).map(h=>h.title)].some(t=>/^(?:abstract|摘要)\b/i.test(t||''));
+      const body = !pubmed && rows.some(row=>!abstract(row) &&
+        (['methods','results','introduction','discussion'].includes(row.sectionKind) ||
+         /^(?:methods|materials and methods|results|discussion|introduction)\b/i.test(row.sectionTitle)));
+      const restricted = !body && pmc && /(?:full text|full-text|article|manuscript).{0,70}(?:will be (?:made )?available|available (?:in PMC )?(?:on|after)|embargo|not (?:yet )?available)|available in PMC (?:on|after)|全文.{0,10}(?:暂未|尚未|将于)/i
+        .test(String(documentRef?.body?.textContent || '').replace(/\s+/g,' ').slice(0,18000));
+      const hasAbstract = rows.some(abstract);
+      structure.accessLabel = body ? '正文已取得' : restricted ? '全文未开放 · '+(hasAbstract?'仅摘要':'仅题录') :
+        hasAbstract ? '仅摘要' : pubmed ? '仅题录' : '未确认正文范围';
+      if (pubmed || restricted) {
+        for (const row of rows) {
+          if (abstract(row)) row.sectionKind='abstract';
+          else if (row.text !== structure.title && !/^(?:title|题名)$/i.test(row.sectionTitle))
+            row.sectionKind='supplementary-metadata';
+        }
+      }
+    }
+    return structure;
   }
 
   function buildArticleIndexFromRecords(documentRef, records, options = {}) {

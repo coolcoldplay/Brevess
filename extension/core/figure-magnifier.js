@@ -390,9 +390,20 @@
     hr.addEventListener('click', async () => {
       if (busy || !image) return; const target = image;
       busy = true; hr.setAttribute('aria-busy', 'true'); status.textContent = ''; refresh();
-      try { const applied = await onHighResolution?.(target); status.textContent = applied ? '' : '暂未取得可验证的高清图，保留原图。'; }
-      catch (_) { status.textContent = '高清图加载失败，可重试。'; }
-      finally { busy = false; hr.setAttribute('aria-busy', 'false'); refresh(); }
+      let finished = false;
+      function displayed() {
+        if (finished) return;
+        finished = true;
+        busy = false;
+        hr.setAttribute('aria-busy', 'false');
+        if (!destroyed) refresh();
+      }
+      try {
+        const applied = await onHighResolution?.(target, displayed);
+        if (!finished && !applied) status.textContent = '暂未取得可验证的高清图，保留原图。';
+      } catch (_) {
+        if (!finished) status.textContent = '高清图加载失败，可重试。';
+      } finally { displayed(); }
     });
     lens.addEventListener('click', () => { if (image) onToggleMagnifier?.(image); refresh(); });
     pen.addEventListener('pointerdown', event => {

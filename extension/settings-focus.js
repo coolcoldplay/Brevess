@@ -100,7 +100,7 @@ Panel 追问	Panel follow-ups
 删除字段	Remove field
 选择整图和 Panel 字段，或添加自定义字段。	Select figure and panel fields or add your own.
 请输入不重复的字段名称。	Enter a unique field name.
-语言与快捷键	Language & shortcuts
+更换目录	Change folder
 默认模型与功能分配	Default model & task assignments
 选择默认连接，按需为问答、笔记、解图等功能单独设置。	Choose the default connection and assign models to individual tasks.
 管理正文发送许可与资料外发范围。	Manage permission to send article content and outbound data limits.
@@ -179,7 +179,7 @@ Panel 追问	Panel follow-ups
     figure: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>',
     voice: '<path d="M4 10v4m4-8v12m4-16v20m4-16v12m4-8v4"/>',
     note: '<path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8m-8 4h6"/>',
-    filter: '<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+    filter: '<path d="M1.6 12Q6 4.9 12 4.9T22.4 12Q18 19.1 12 19.1T1.6 12Z"/><path fill="currentColor" fill-rule="evenodd" stroke="none" transform="translate(2.4 1.4) scale(.8)" d="M11 6.9h2l.45 1.3 1.12.46 1.25-.57 1.4 1.42-.6 1.2.47 1.1 1.25.49v1.9l-1.25.46-.47 1.1.6 1.24-1.4 1.4-1.25-.58-1.12.47L13 19.6h-2l-.45-1.31-1.12-.47-1.25.58-1.4-1.4.6-1.24-.47-1.1-1.25-.46v-1.9l1.25-.49.47-1.1-.6-1.2 1.4-1.42 1.25.57 1.12-.46ZM9.6 13.25a2.4 2.4 0 1 0 4.8 0 2.4 2.4 0 1 0-4.8 0Z"/>',
     folder: '<path d="M3 7V4h6l3 3h9v13H3z"/>',
     shield: '<path d="m12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7zM8 12l3 3 5-6"/>',
     gear: '<path d="M10.3 2.5h3.4l.6 2.3 1.3.6 2.1-1.2 2.4 2.4-1.2 2.1.6 1.3 2.3.6V14l-2.3.6-.6 1.3 1.2 2.1-2.4 2.4-2.1-1.2-1.3.6-.6 2.3h-3.4l-.6-2.3-1.3-.6-2.1 1.2-2.4-2.4 1.2-2.1-.6-1.3-2.3-.6v-3.4l2.3-.6.6-1.3-1.2-2.1 2.4-2.4 2.1 1.2 1.3-.6z"/><circle cx="12" cy="12.3" r="3.2"/>',
@@ -221,12 +221,10 @@ Panel 追问	Panel follow-ups
     { id: 'reading', label: '阅读与高亮', icon: 'book', group: '阅读工具' },
     { id: 'voice', label: '翻译与朗读', icon: 'voice', group: '阅读工具', keywords: 'translation TTS 语音' },
     { id: 'notes', label: '问答与笔记', icon: 'note', group: '阅读工具' },
-    { id: 'figures', label: '图表与 PDF', icon: 'figure', group: '阅读工具', keywords: 'figure panel 解图 OCR MinerU' },
-    { id: 'extraction', label: '图解提取', icon: 'extract', group: '阅读工具', keywords: '提取 自定义 整图概览 Panel 字段 解读 figure extraction' },
+    { id: 'figures', label: '图表与 PDF', icon: 'figure', group: '阅读工具', keywords: '图解提取 自定义 整图概览 字段 figure extraction panel 解图 OCR MinerU' },
     { id: 'reading-preferences', label: '网页滤镜', icon: 'filter', group: '阅读工具' },
     { id: 'data', label: '数据与备份', icon: 'folder', group: '应用设置' },
     { id: 'privacy', label: '隐私与权限', icon: 'shield', group: '应用设置' },
-    { id: 'shortcuts', label: '语言与快捷键', icon: 'gear', group: '应用设置', keywords: '通用 keyboard shortcuts language English' },
     { id: 'about', label: '关于 BREVESS', icon: 'info', group: '应用设置', keywords: '反馈 许可 开源 license version' },
     { id: 'quick-setup', label: '快速配置', parent: 'overview', keywords: '入门 引导 onboarding' },
     { id: 'modes', label: '阅读场景', parent: 'reading', keywords: '阅读模式 证据类别' },
@@ -312,8 +310,7 @@ Panel 追问	Panel follow-ups
     const content = document.querySelector('.settings-content'); content.prepend(title);
     title.append($('reopenOnboarding')); $('settingsOverview').setAttribute('aria-label', '设置概览');
     const language = element('section', 'focus-language-row'); language.append(element('strong', '', '界面语言'), header.querySelector('.language-switcher'));
-    $('keyboardShortcutSettings')?.prepend(language);
-    if (!language.isConnected) $('keyboardShortcuts')?.prepend(language);
+    $('settingsOverview').querySelector('.overview-quick-actions').before(language);
     // Models: keep the full original editor in a modal. It still owns save, validation and risk gating.
     const provider = $('providerSettings'); const summary = element('div', 'focus-model-summary'); provider.prepend(summary);
     const services = group('API 连接', summary); const list = element('div', 'focus-connections'); list.id = 'focus-connections'; services.append(list);
@@ -367,8 +364,8 @@ Panel 追问	Panel follow-ups
     addSave(display, 'displayQuickPromptList', '保存显示指令');
     const websites = move('literatureUrlSettings', filters); disclosure(websites, '论文网址白名单');
     const figures = page('figures');
-    figures.append(row('图解提取', '选择整图和 Panel 字段，或添加自定义字段。', () => api.navigate('extraction')));
-    const extraction = move('figureExtractionSettings', page('extraction'));
+    const extraction = move('figureExtractionSettings', figures);
+    disclosure(extraction, '图解提取', true);
     addSave(extraction, 'figureExtraction', '保存提取设置');
     const pdf = move('pdfMineruSettings', figures); disclosure(pdf, 'PDF 解析与增强识别', true);
     const followup = move('panelFollowupSettings', figures); disclosure(followup, 'Panel 追问提示词');
@@ -385,7 +382,7 @@ Panel 追问	Panel follow-ups
     move('figureOriginalSettings', $('storageSettingsBody'));
     // Consolidate directory controls and data maintenance without changing their persistence.
     const storage = $('localStorageSettings'); if (storage) storage.dataset.settingsPage = 'data';
-    disclosure($('directorySyncSettings'), '保存目录与加密备份');
+    disclosure($('directorySyncSettings'), '保存目录与加密备份', true);
     disclosure($('articleWorkspaceOverview'), '论文工作区与占用');
     disclosure(document.querySelector('.migration-section'), '旧版数据迁移');
     disclosure($('corpusHeading')?.closest('section'), '反馈语料与离线规则');
@@ -547,8 +544,7 @@ Panel 追问	Panel follow-ups
     ['论文工作区与占用', 'data', 'articleWorkspaceOverview', '清理 缩略词 存储 管理'],
     ['正文发送许可', 'privacy', 'consentGranted', '同意 隐私 policy consent'],
     ['外发范围与用量上限', 'privacy', 'outboundPolicy', '每日 请求 token 限额 站点 语音 budget limit'],
-    ['界面语言', 'shortcuts', 'globalLanguage', 'English 中文 language'],
-    ['快捷键', 'shortcuts', 'keyboardShortcutGrid', '键盘 快捷操作 keyboard shortcut']
+    ['界面语言', 'overview', 'globalLanguage', 'English 中文 language'],
   ];
   function visit(page, target) {
     api.navigate(page);

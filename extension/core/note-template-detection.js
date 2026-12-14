@@ -1003,6 +1003,11 @@
     if (available.has(override)) return override;
     const source = documentSignals(snapshot, navigation);
     const kind = documentKind(source, modes);
+    if (available.has('brain_tumor_immunity') && (!kind || ['basic_research','field_neuroscience','field_biology'].includes(kind))) {
+      const lead=[source.title,source.abstract,source.body?.slice(0,1600)].join(' ');
+      if (/\b(?:gliomas?|glioblastomas?|gbm|brain (?:tumou?rs?|cancer|metastases))\b|胶质(?:母细胞)?瘤|脑肿瘤/iu.test(lead) &&
+          /\b(?:immun\w+|lymph\w+|t[ -]cells?|dendritic cells?|antigen\w*|microglia|macrophages?)\b|免疫|淋巴|抗原|巨噬细胞/iu.test(lead)) return 'brain_tumor_immunity';
+    }
     if (available.has(kind)) return kind;
     if ((kind === 'systematic_review' || kind === 'narrative_review') && available.has('research_review')) return 'research_review';
     if (kind !== 'general_web') {

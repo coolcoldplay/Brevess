@@ -41,7 +41,7 @@
           <option value="en">English</option>
         </select>
       </label>
-      <a class="sr-only" href="#keyboardShortcuts">快捷键设置兼容入口</a>
+
       <span id="effectiveMode" class="mode-badge">当前：正则模式</span>
     </div>
   </header>
@@ -858,27 +858,6 @@
       </div>
     </section>
 
-    <section id="keyboardShortcuts" class="settings-panel keyboard-shortcuts-panel"
-      data-settings-page="shortcuts" aria-labelledby="keyboardShortcutsHeading" hidden>
-      <div class="settings-panel-heading">
-        <div>
-          <p class="section-kicker">键盘操作</p>
-          <h1 id="keyboardShortcutsHeading">快捷键</h1>
-          <p>点击输入框后直接按一个字母或数字；Backspace/Delete 可停用。输入文字、编辑表单或打开高清原图时不会误触。</p>
-        </div>
-        <button id="resetKeyboardShortcuts" class="button quiet compact-button"
-          type="button">恢复默认</button>
-      </div>
-      <div id="keyboardShortcutGrid" class="keyboard-shortcut-grid"></div>
-      <div class="keyboard-shortcut-footer">
-        <p>快捷键不能重复；数字 1–9 保留用于跳转对应 Figure。</p>
-        <button id="saveKeyboardShortcuts" class="button primary" type="button">
-          <i class="ph ph-floppy-disk" aria-hidden="true"></i>保存快捷键
-        </button>
-      </div>
-      <div id="keyboardShortcutStatus" class="status" role="status" aria-live="polite"></div>
-    </section>
-
     <section id="customCategoryCard" class="settings-panel custom-category-card"
       data-settings-page="categories" aria-labelledby="customCategoryHeading">
       <div class="settings-panel-heading"><div><p class="section-kicker">扩展类别</p><h2 id="customCategoryHeading">新建自定义 LLM 类别</h2><p>先创建类别，再在上方工作区继续编辑完整提示词与正则规则。</p></div></div>
@@ -987,13 +966,13 @@
             <button id="chooseUserDataDirectory" class="button primary" type="button"><i class="ph ph-folder" aria-hidden="true"></i>选择目录</button>
             <button id="reauthorizeUserDataDirectory" class="button quiet" type="button" hidden><i class="ph ph-arrows-clockwise" aria-hidden="true"></i>恢复文件夹访问权限</button>
           </div>
-          <p class="support-message">文件保存在所选目录内的 Brevess 文件夹；已有 Brevess 或 SCI-Highlighter 数据目录会直接沿用。</p>
+          <p class="support-message">随时可更换保存目录。新文件写入所选位置的 Brevess 文件夹，已有数据目录会直接沿用。旧文件不会自动迁移。</p>
           <div id="userDataStatus" class="status local-data-status" role="status" aria-live="polite"></div>
           <details id="directoryAdvancedSettings" class="settings-disclosure directory-advanced-settings">
             <summary>高级设置 · 可选备份与目录维护</summary>
           <section id="nativeDirectorySettings" class="native-directory-settings" aria-labelledby="nativeDirectoryHeading">
             <h4 id="nativeDirectoryHeading">可选：在文件管理器中打开文献目录</h4>
-            <p id="nativeDirectoryHelp">仅用于“打开文件夹”快捷按钮，不影响文献保存。需要此功能时，再填写 Brevess 或 SCI-Highlighter 数据目录的完整本机路径。</p>
+            <p id="nativeDirectoryHelp">仅用于“打开文件夹”快捷按钮。修改保存位置请使用上方目录选择器，需由浏览器授权。</p>
             <label class="native-directory-path-field" for="nativeDirectoryPath">
               <span>实际数据根绝对路径</span>
               <input id="nativeDirectoryPath" type="text" autocomplete="off" spellcheck="false" aria-describedby="nativeDirectoryHelp" placeholder="例如 D:\论文资料\Brevess">

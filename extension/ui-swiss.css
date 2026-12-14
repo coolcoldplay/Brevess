@@ -853,6 +853,10 @@ body[data-ui-surface="pdf"] :is(.pdf-reader-local-fallback input[type="file"], .
 [data-ui-surface="sidebar"] .workspace-pdf-paragraph-row { display: grid; align-items: start; gap: 6px; }
 [data-ui-surface="sidebar"] .workspace-pdf-paragraph-row > .workspace-pdf-semantic-paragraph { flex: 1; min-width: 0; }
 [data-ui-surface="sidebar"] .workspace-pdf-paragraph-summarize { flex: 0 0 auto; min-height: 28px; padding: 3px 6px; font-size: 12px; }
+[data-ui-surface="sidebar"] [data-supplement-sort] {
+  cursor:grab; touch-action:none; user-select:none;
+}
+[data-ui-surface="sidebar"] .is-display-sorting [data-supplement-sort] { cursor:grabbing; }
 [data-ui-surface="sidebar"] .workspace-figure-sort-placeholder {
   border: 1px dashed var(--bv-blue, #87a3ba);
   background: var(--bv-raised, #f4f7fa);

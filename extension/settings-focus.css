@@ -447,3 +447,6 @@ body.settings-focus[data-ui-surface="settings"] {
   #figureExtractionFields .extraction-custom { grid-template-columns: minmax(0,1fr) max-content; }
   #figureExtractionFields input[data-field=instruction] { grid-row: 2; grid-column: 1 / -1; }
 }
+
+.settings-focus #settingsOverview .settings-overview-grid { align-items:stretch; }
+.settings-focus #settingsOverview .focus-language-row { padding:0 0 12px; margin:0 0 14px; }

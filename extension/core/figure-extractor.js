@@ -224,7 +224,7 @@
   function normalizePanelCaption(value) {
     // A paragraph boundary separates a title's "related to Figure 1" from
     // the next legend marker. Flattening it turns that marker into a citation.
-    return String(value || '').normalize('NFKC').replace(/\r\n?/g, '\n')
+    return String(value || '').normalize('NFKC').replace(/Open in a new tab(?=\s|$|[A-Z(])/g,' ').replace(/\r\n?/g, '\n')
       .replace(/[^\S\n]+/g, ' ').replace(/ *\n(?: *\n)* */g, '\n').trim();
   }
 

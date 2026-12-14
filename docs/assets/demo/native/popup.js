@@ -26839,7 +26839,6 @@ async function restoreFigureAnalysisProgress() {
 }
 
 globalThis.addEventListener?.('beforeunload', stopFigureProgressPolling);
-globalThis.addEventListener?.('unload', stopFigureProgressPolling);
 globalThis.addEventListener?.('pagehide', stopFigureProgressPolling);
 
 async function updateLlmPreferencesCore(preferences) {

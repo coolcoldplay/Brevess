@@ -97,14 +97,14 @@
     if (s.pageType === 'nonpaper') {
       if (!s.excursionOpen) {
         s.excursion += 1; s.excursionOpen = true; s.awayVisitMs = 0; s.awayNotified = false;
-        s.freeElapsedMs = 0;
+        if (!s.explicitFree) s.freeElapsedMs = 0;
       }
       if (s.mode === 'pomodoro' && s.phase === 'focus' && !s.overrideNonpaper && (before !== 'nonpaper' || s.running)) {
         s.running = false; s.pendingSwitch = true;
       }
     } else {
       s.excursionOpen = false; s.overrideNonpaper = false; s.pendingSwitch = false;
-      if (before !== 'paper') {
+      if (before !== 'paper' && !s.explicitFree) {
         s.mode = 'pomodoro';
         s.running = !s.userPaused && (s.phase === 'focus' || s.phase === 'break');
       }
@@ -130,7 +130,7 @@
         const pageType = ['paper', 'nonpaper', 'unknown'].includes(action.pageType) ? action.pageType : 'unknown';
         const mode = action.mode || (pageType === 'paper' ? 'pomodoro' : 'free');
         if (!['free', 'pomodoro'].includes(mode)) throw Error('FOCUS_MODE_REQUIRED');
-        state.active = { id: action.id, startedAt: now, lastAt: now, mode, phase: 'focus', running: pageType !== 'unknown' || Boolean(action.mode), userPaused: false,
+        state.active = { id: action.id, startedAt: now, lastAt: now, mode, explicitFree: action.mode === 'free', phase: 'focus', running: pageType !== 'unknown' || Boolean(action.mode), userPaused: false,
           pageType, paperKey:action.paperKey || '', focusTotalMs:ms(state.settings.focusMinutes), breakTotalMs:ms(state.settings.breakMinutes), foreground: true, pendingSwitch: false, overrideNonpaper: mode === 'pomodoro' && pageType === 'nonpaper',
           focusRemainingMs: ms(state.settings.focusMinutes), breakRemainingMs: ms(state.settings.breakMinutes), focusedMs: 0,
           freeElapsedMs: 0, awayTotalMs: 0, awayVisitMs: 0, excursion: pageType === 'nonpaper' ? 1 : 0,
@@ -157,6 +157,7 @@
       case 'MODE':
         if (s) {
           if (!['free', 'pomodoro'].includes(action.mode)) throw Error('FOCUS_MODE_REQUIRED');
+          s.explicitFree = action.mode === 'free';
           s.mode = action.mode; s.pendingSwitch = false; s.overrideNonpaper = action.mode === 'pomodoro' && s.pageType === 'nonpaper';
           s.userPaused = false; s.running = action.mode === 'free' || s.phase === 'focus' || s.phase === 'break';
         }
@@ -166,6 +167,9 @@
         if (s) { s.running = s.mode === 'free' || s.phase === 'focus' || s.phase === 'break'; s.userPaused = false; s.pendingSwitch = false; s.overrideNonpaper = s.mode === 'pomodoro' && s.pageType === 'nonpaper'; }
         break;
       case 'NEXT':
+        if (!s || s.mode !== 'pomodoro' || !['break-done','focus-done'].includes(s.phase)) break;
+        s.pendingSwitch = false;
+        s.overrideNonpaper = s.pageType === 'nonpaper';
         if (s && s.phase === 'focus-done') { s.phase = 'break'; s.breakRemainingMs = s.breakTotalMs = ms(state.settings.breakMinutes); s.mode = 'pomodoro'; s.running = true; s.userPaused = false; }
         else if (s && s.phase === 'break-done') { s.phase = 'focus'; s.round += 1; s.focusRemainingMs = s.focusTotalMs = ms(state.settings.focusMinutes); s.mode = 'pomodoro'; s.running = true; s.userPaused = false; }
         break;

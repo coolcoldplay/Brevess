@@ -1063,6 +1063,8 @@ function r16FigureMapContextForProof(context, supplied) {
           ? 'You are a rigorous research paper assistant. Answer in Chinese using the supplied article context and provider web-search results. Keep article claims grounded in ARTICLE_CONTEXT and clearly distinguish external updates from the paper.'
           : 'You are a rigorous research paper assistant. Answer in Chinese using only the supplied article context and conversation memory.',
         ...(input.selectedPassage ? [SELECTED_PASSAGE_INSTRUCTION] : []),
+        ...(/哪(?:一|几|些)?(?:张|幅|个)?图|图.{0,14}(?:证明|证实|支持|证据)|(?:which|what)\s+(?:fig(?:ure)?s?|panels?)/i.test(input.question) ?
+          ['For figure evidence, check Results and captions. Give figure/panel, comparator, direction, supported scope and gaps. Distinguish method diagrams from outcome data. Reuse citations. Do not infer missing labels.'] : []),
         MERMAID_LABEL_LINE_BREAK_INSTRUCTION,
         ...(plan.figureEvidenceContext ? [r16FigureMap.instruction] : []),
         'Use your judgment to match the depth, structure, and length of the answer to the user\'s actual question. Unless the user explicitly asks for brevity, answer fully enough to explain the concrete evidence and distinctions needed to understand the result.',
@@ -1120,6 +1122,8 @@ function r16FigureMapContextForProof(context, supplied) {
       systemPrompt: [
         ...(input.allowAgentQuestions?[readerQuestionInstruction+' For this JSON fallback put those two records in the records array.']:[]),
         ...(input.selectedPassage ? [SELECTED_PASSAGE_INSTRUCTION] : []),
+        ...(/哪(?:一|几|些)?(?:张|幅|个)?图|图.{0,14}(?:证明|证实|支持|证据)|(?:which|what)\s+(?:fig(?:ure)?s?|panels?)/i.test(input.question) ?
+          ['For figure evidence, check Results and captions. Give figure/panel, comparator, direction, supported scope and gaps. Distinguish method diagrams from outcome data. Reuse citations. Do not infer missing labels.'] : []),
         MERMAID_LABEL_LINE_BREAK_INSTRUCTION,
         ...(plan.figureEvidenceContext ? [r16FigureMap.instruction] : []),
         'You are a rigorous research paper assistant. Answer in Chinese using only the supplied article context.',

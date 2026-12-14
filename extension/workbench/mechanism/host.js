@@ -3,7 +3,12 @@
   async function open() {
     const token = decodeURIComponent(location.hash.slice(1));
     if (!token || parent === window) throw Error('请在 BREVESS 的假说梳理或图表梳理中打开。');
-    if (!root.MechanismStudio.figureWorkspace) return parent.connectHypothesisStudio(token, window);
+    if (!root.MechanismStudio.figureWorkspace) {
+      const client = parent.connectHypothesisStudio(token, window);
+      window.addEventListener('hashchange', () => client.remount());
+      window.addEventListener('pageshow', event => { if (event.persisted) client.remount(); });
+      return client;
+    }
     const adapter = root.BrevessFigureStudio;
     let snapshot, watch;
     async function request(kind, args = {}) {

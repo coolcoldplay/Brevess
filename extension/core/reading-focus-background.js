@@ -17,6 +17,15 @@
     const enqueue = fn => { const task = queue.then(fn); queue = task.catch(() => {}); return task; };
     const read = async () => model.load((await browser.storage.local.get(model.STORAGE_KEY))[model.STORAGE_KEY]);
     const send = data => browser.runtime.sendMessage({ type: 'BREVESS_READING_FOCUS_STATE', data }).catch(() => {});
+    async function showReminder(effect) {
+      if (!['focus-done','break-done'].includes(effect.kind) || !browser.windows?.create) return;
+      const panels = await browser.runtime.getContexts?.({contextTypes:['SIDE_PANEL']});
+      if (panels?.some(p => p.documentUrl?.split('?')[0] === PREFIX + 'popup.html')) return;
+      const live = (await read()).active;
+      if (!live || live.mode !== 'pomodoro' || live.phase !== effect.kind) return;
+      await browser.windows.create({type:'popup', width:380, height:240,
+        url:PREFIX + 'focus-reminder.html#' + effect.kind});
+    }
     async function notify(effect) {
       if (!browser.notifications || !await browser.permissions.contains({ permissions: ['notifications'] })) return;
       const copy = { 'focus-done': ['本轮专注完成', '准备好后，在侧栏手动开始休息。'], 'break-done': ['休息结束', '准备好后，在侧栏开始下一轮。'], 'away-limit': ['该回到文献阅读了', '本次非论文浏览已达到设定时长。'] }[effect.kind];
@@ -33,8 +42,12 @@
         if (result.state.active) {
           if (!await browser.alarms.get(CHECKPOINT)) await browser.alarms.create(CHECKPOINT, { periodInMinutes: 1 });
         } else await browser.alarms.clear(CHECKPOINT);
-        await send({ state: result.state });
-        for (const effect of result.effects) await notify(effect).catch(() => {});
+        // A suspended reader or OS notification must not block subsequent commands.
+        void send({ state: result.state });
+        for (const effect of result.effects) {
+          void showReminder(effect).catch(() => {});
+          void notify(effect).catch(() => {});
+        }
         return result.state;
       });
     }

@@ -267,6 +267,7 @@
           handle = selected;
         } else {
           handle = await window.showDirectoryPicker({ id: 'sci-highlighter-user-data', mode: 'readwrite', startIn: 'documents' });
+          if (await root.SciLLM.directoryHandlePermission(handle) !== 'granted') throw Error('新目录未授权，保存位置未改变。');
           await root.SciLLM.saveDirectoryHandle(indexedDB, handle);
         }
         root.dispatchEvent(new Event('brevess-directory-changed'));

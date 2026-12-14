@@ -273,31 +273,9 @@
         transform: rotate(18deg);
       }
     }
-    /* No extra row until the Panel heading has scrolled past the viewport.
-       The zero-height sticky anchor never changes scroll geometry. */
-    & .workspace-panel-trail {
-      position: sticky;
-      top: var(--figure-heading-height, 0px);
-      z-index: 1;
-      height: 0;
-      pointer-events: none;
-      container-type: scroll-state;
-      & .workspace-evidence-context {
-        display: none;
-        pointer-events: auto;
-        background: var(--bv-surface, white);
-        color: var(--plate-ink);
-        border-block-end: 1px solid var(--group-rule);
-        padding: 4px;
-        white-space: nowrap;
-        overflow: hidden;
-        @container scroll-state(stuck: top) { display: flex; flex-wrap: nowrap; }
-      }
-    }
     &, & .workspace-figure-panel-card, & :is(summary, button, textarea, [tabindex]) {
       scroll-margin-block-start: calc(var(--figure-heading-height, 0px) + 32px);
     }
-    & .workspace-figure-panel-card:has(textarea:focus, [contenteditable]:focus, :focus-visible) .workspace-panel-trail { visibility: hidden; }
     & > summary {
       display: grid;
       grid-template-columns: minmax(0,1fr);
@@ -465,3 +443,14 @@
     background: transparent;
   }
 }
+
+#sidePanelApp #figureWorkspace .figure-reading-trail {
+  position:sticky; top:var(--figure-heading-height,0px); height:0; z-index:3;
+  & nav { display:flex; align-items:center; padding:2px 4px; background:var(--bv-surface,white); border-bottom:1px solid var(--br-rule,#ddd); }
+  & button { cursor:pointer; background:transparent; border:0; padding:4px; font:550 12px/17px var(--catalog-font); color:var(--plate-ink); min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  & button:first-child { flex:none; max-width:30%; }
+  & button+button { flex:1; text-align:left; }
+  & button+button::before { content:"›"; margin-right:6px; opacity:.64; }
+  & button:hover { text-decoration:underline; }
+}
+#figureWorkspace .workspace-figure-panel-card { scroll-margin-top:calc(var(--figure-heading-height,0px) + 34px); }

@@ -1608,6 +1608,8 @@
         }
         function sourceAnchor(element, explicitlySelected = selectedSources.has(element), full = pageBlocks()) {
             if (!element?.isConnected || element.closest(excludedSource(full))) return null;
+            if (isPubmed && /^\/\d+\/?$/.test(document.location.pathname) && !explicitlySelected &&
+                !element.closest('h1,.heading-title,#abstract,.abstract-content,[id^="enc-abstract"]')) return null;
             if (isPubmed && element.closest('article.full-docsum .docsum-snippet')) {
                 const container = element.closest('.docsum-snippet');
                 const expanded = container.querySelector('[data-wfg-complete="true"] [data-wfg-abstract-body]:not([hidden])');

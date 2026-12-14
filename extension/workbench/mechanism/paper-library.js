@@ -26,10 +26,10 @@
         kind: 'paper',
         title: doc.title,
         locator: '整篇文献',
-        summary: doc.title,
+        summary: '',
         hints: [],
         sourceKind: 'library',
-        observations: [{ id: 'finding', condition: '', text: doc.title, inference: '' }]
+        observations: [{ id: 'finding', condition: '', text: '', inference: '' }]
       });
     let rows = [],
       page = 1,

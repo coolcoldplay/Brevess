@@ -128,10 +128,13 @@
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.3-reading-tools-r88';
+    '1.0.3-reading-tools-r91';
   // A replaced extension world leaves the old page and DOM marker behind.
   // Only our shipped reader revisions can enter the in-place recovery path.
   const IN_PLACE_READER_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r90',
+    '1.0.3-reading-tools-r89',
+    '1.0.3-reading-tools-r88',
     '1.0.3-reading-tools-r87',
     '1.0.3-reading-tools-r86',
     '1.0.3-reading-tools-r85',

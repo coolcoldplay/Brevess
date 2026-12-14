@@ -334,7 +334,13 @@
       ['web_key_points', '要点'], ['web_excerpts', '摘录'],
       ['web_reflections', '思考'], ['web_actions', '行动']
     ]),
-    ...(shared.RESEARCHER_NOTE_TEMPLATES || [])
+    ...(shared.RESEARCHER_NOTE_TEMPLATES || []),
+    freezeTemplate('brain_tumor_immunity', '脑肿瘤免疫', 'basic_research', [
+      ['model_controls', '样本、模型与对照', '区分患者、动物、组织与细胞，注明组间比较及样本量。'],
+      ['immune_endpoints', '免疫终点与直接证据', '区分细胞数量、定位、功能与肿瘤结局，标明对应图号。'],
+      ['causal_limits', '因果边界', '区分相关、必要、充分及尚缺的对照。'],
+      ['main_findings', '主要结果与证据'], ['limitations','限制与外推范围'], ['open_questions','待验证问题']
+    ])
   ]);
 
   function uniqueId(requested, prefix, index, seen) {
@@ -386,6 +392,12 @@
         fields: normalizeFields(item.fields, fallback.fields || [])
       };
     }).filter(item => item.fields.length);
+    const added = DEFAULT_LITERATURE_NOTE_TEMPLATES.at(-1);
+    // Upgrade the complete earlier built-in list only, leaving custom subsets alone.
+    if(normalized.length<MAX_NOTE_TEMPLATES && !seen.has(added.id) &&
+      DEFAULT_LITERATURE_NOTE_TEMPLATES.slice(0,-1).every(t=>seen.has(t.id))) {
+      normalized.push({...added,fields:added.fields.map(field=>({...field}))});
+    }
     return normalized.length ? normalized : cloneDefaultTemplates();
   }
 

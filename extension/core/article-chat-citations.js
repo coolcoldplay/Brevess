@@ -701,6 +701,21 @@
     return null;
   }
 
+  // Derive the coordinates only from a verified live paragraph, never model output.
+  function articleChatQuoteContext(paragraphs, paragraphId, quote) {
+    const i = paragraphs.findIndex(p => p.paragraphId === paragraphId);
+    if (i < 0 || !quote || countCanonicalTextMatches(paragraphs[i].text, quote) !== 1) return null;
+    const text = normalizeQuoteTextCanonical(paragraphs[i].text);
+    const start = findCanonicalTextMatchStart(paragraphs[i].text, quote);
+    const end = start + normalizeQuoteTextCanonical(quote).length;
+    return {
+      before: text.slice(Math.max(0, start - 96), start),
+      after: text.slice(end, end + 96),
+      previous: normalizeQuoteTextCanonical(paragraphs[i - 1]?.text || '').slice(-96),
+      next: normalizeQuoteTextCanonical(paragraphs[i + 1]?.text || '').slice(0, 96)
+    };
+  }
+
   function verifyArticleChatEvidence(evidence = {}, snapshot = {}) {
     const paragraphs = (Array.isArray(snapshot?.paragraphs) ? snapshot.paragraphs : [])
       .filter(paragraph => paragraph && typeof paragraph === 'object');
@@ -787,6 +802,20 @@
         });
       }
       if (exactMatches.length > 1) {
+        const saved = evidence.quoteContext;
+        if (saved && !snapshot.pdfNativeMode && snapshot.structure?.adapterId !== 'pdf-native' &&
+            evidence.locatorKind !== 'pdf-semantic' && exactMatches.length <= 32) {
+          const contextual = exactMatches.filter(p => {
+            const live = articleChatQuoteContext(paragraphs, p.paragraphId, quote);
+            if (!live) return false;
+            const matches = k => saved[k]?.length >= 16 && live[k] === saved[k];
+            return matches('before') || matches('after') ||
+              (matches('previous') && matches('next'));
+          });
+          if (contextual.length === 1) return verificationResult('verified', snapshot, {
+            candidates: contextual, matchMethod: 'quote-context', quote, revisionChanged
+          });
+        }
         return verificationResult('ambiguous', snapshot, {
           candidates: exactMatches,
           reason: 'QUOTE_MATCHED_MULTIPLE_LOCATIONS',
@@ -913,6 +942,7 @@
     findCanonicalTextMatchStart,
     countCanonicalTextMatches,
     findCanonicalQuoteSourceSpan,
+    articleChatQuoteContext,
     verifyArticleChatEvidence,
     normalizePdfSemanticEvidenceLocator,
     migratePdfArticleChatEvidence,

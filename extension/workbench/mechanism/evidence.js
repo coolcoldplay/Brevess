@@ -60,13 +60,32 @@
       return `<p class="ref-condition">实验条件 · ${E(obs.condition)}</p>`;
     return `<label class="field"><span>观察项与实验条件</span><select data-change="${action}">${source.observations.map((o) => `<option value="${E(o.id)}" ${o.id === obs.id ? 'selected' : ''}>${E(o.condition)}</option>`).join('')}</select></label>`;
   }
+  function studyId(doc) {
+    return doc.pmid ? 'pmid:'+doc.pmid : doc.doi ? 'doi:'+doc.doi.toLowerCase() : doc.id;
+  }
+  function citationDetails(doc, src) {
+    const href = S.documentLink(doc);
+    let target = href;
+    if (href && src.page && /\.pdf(?:[?#]|$)/i.test(href) && Number.isInteger(src.page))
+      target = href.split('#')[0] + '#page=' + src.page;
+    else if (href && src.anchorId && !/^(?:panel|figure)-anchor-/.test(src.anchorId) && !/\/\/(?:pubmed\.ncbi\.nlm\.nih\.gov|doi\.org)\//i.test(href))
+      target = href.split('#')[0] + '#' + encodeURIComponent(src.anchorId);
+    const fields = [doc.pmid && 'PMID '+doc.pmid, doc.doi && 'DOI '+doc.doi,
+      doc.articleVersion, doc.accessLabel, src.page && '第 '+src.page+' 页'].filter(Boolean);
+    return `<div class="ref-metadata">${E(fields.join(' · '))} ${target ?
+      `<a href="${E(target)}" target="_blank" rel="noopener noreferrer">${target!==href?'定位原文':'打开来源'} ↗</a>` : '未记录原文链接'}</div>`;
+  }
+  function annotation(ref, type) {
+    return `${ref.note ? `<p class="material-note">${E(ref.note)}</p>` : ''}${(ref.evidenceTags||[]).map(tag=>`<span class="ref-tag">${E(tag)}</span>`).join('')}${button('annotate',ref.note?'修改附加说明':'添加附加说明',`data-ref-id="${E(ref.id)}" data-list="${type}"`,'quiet-edit')}`;
+  }
   function refRow(state, b) {
     const source = state.sources.find((s) => s.id === b.sourceId),
       doc = getDoc(state, source),
       obs = getObs(source, b.obsId);
     const id = `data-ref-id="${E(b.id)}"`;
-    return `<article class="ref-row evidence-record" data-ref="${E(b.id)}"><div class="record-top"><button class="citation-title" data-cmd="origin" ${anchor(source, obs)} aria-label="${E('查看出处 ' + source.locator)}">${E(source.locator)} <span aria-hidden="true">↗</span></button>${button('edit-ref', symbols[b.stance] + ' ' + S.stances[b.stance], id + ' title="修改证据判断"', 'stance ' + b.stance)}</div><div class="record-source">${E(doc.title)}</div>
- <details class="observation-detail"><summary><span>${E(obs.condition || '实验条件未记录')}</span></summary><div class="ref-main">${chart(source, obs, true)}<p>${E(obs.text)}</p></div>${b.note ? `<p class="material-note">${E(b.note)}</p>` : ''}${button('unlink', '解除关联', id, 'quiet-edit')}</details></article>`;
+    return `<article class="ref-row evidence-record" data-ref="${E(b.id)}"><div class="record-top"><button class="citation-title" data-cmd="origin" ${anchor(source, obs)} ${id} aria-label="${E('查看出处 ' + source.locator)}">${E(source.locator)} <span aria-hidden="true">↗</span></button>${button('edit-ref', symbols[b.stance] + ' ' + S.stances[b.stance], id + ' title="修改证据判断"', 'stance ' + b.stance)}</div><div class="record-source">${E(doc.title)}</div>
+ ${citationDetails(doc,source)}${annotation(b,'bindings')}
+ ${obs.condition || (obs.text && obs.text!==doc.title) ? `<details class="observation-detail"><summary>${E(obs.condition||'查看观察')}</summary><div class="ref-main">${chart(source,obs,true)}<p>${E(obs.text)}</p></div></details>` : ''}${button('unlink','解除关联',id,'quiet-edit')}</article>`;
   }
   function edgeInspector(state, edge, filter, route = {}) {
     const names = [edge.from, edge.to].map((id) => state.nodes.find((n) => n.id === id)?.label || ''),
@@ -106,7 +125,7 @@ ${state.workspace === 'figure' ? S.figureWorkspace.edgeEvidence(state, edge, fil
       ? filter
       : Object.keys(S.stances).find((k) => counts[k]) || 'support';
     const shown = refs.filter((b) => b.stance === selected);
-    const docCount = new Set(shown.map((b) => state.sources.find((s) => s.id === b.sourceId)?.docId)).size;
+    const docCount = new Set(shown.map(b=>studyId(getDoc(state,state.sources.find(s=>s.id===b.sourceId))))).size;
     const chips = Object.entries(S.stances)
       .map(([k, v]) =>
         button(
@@ -118,7 +137,7 @@ ${state.workspace === 'figure' ? S.figureWorkspace.edgeEvidence(state, edge, fil
       )
       .join('');
     const summary = shown.length
-      ? `<p class="evidence-summary">本类 ${docCount} 份来源${counts.support && counts.oppose ? ' · 此关系有相反判断' : ''}</p>`
+      ? `<p class="evidence-summary">本类 ${docCount} 篇文献（按 PMID 优先去重）${counts.support && counts.oppose ? ' · 此关系有相反判断' : ''}</p>`
       : '';
     return ` <section class="property-section"><div class="section-header"><h3>关联证据 <small>${refs.length}</small></h3>${button('pick', '＋ 添加证据', '', 'primary')}</div>
  <div class="counts-line" role="tablist" aria-label="按证据判断筛选">${chips}</div>
@@ -203,7 +222,7 @@ ${state.workspace === 'figure' ? S.figureWorkspace.edgeEvidence(state, edge, fil
             )
             .join(
               ''
-            )}</fieldset><label class="field"><span>判断依据或限定条件（选填）</span><textarea id="draft-note" maxlength="1600" rows="2" placeholder="这项观察支持关系的哪一部分？">${E(d.note)}</textarea></label><div class="commit-row">${button('cancel-draft', '取消')}${button('save-ref', d.editId ? '保存判断' : '确认添加', '', 'primary')}</div>`
+            )}</fieldset><label class="field"><span>判断依据或限定条件（选填）</span><textarea id="draft-note" maxlength="4000" rows="2" placeholder="这项观察支持关系的哪一部分？">${E(d.note)}</textarea></label><div class="commit-row">${button('cancel-draft', '取消')}${button('save-ref', d.editId ? '保存判断' : '确认添加', '', 'primary')}</div>`
     }`;
   }
   function targetList(state, src) {
@@ -255,8 +274,38 @@ ${state.workspace === 'figure' ? S.figureWorkspace.edgeEvidence(state, edge, fil
         .join('') || '<p class="empty-message">尚未关联到关系。</p>'
     }`;
   }
+  const presentationKinds = {
+    paper:['paper','整篇文献'], figure:['figure','整图'], panel:['panel','Panel'],
+    block:['block','证据块'], 'evidence-block':['block','证据块'], fragment:['text','片段'], text:['text','原文'], result:['result','自有结果']
+  };
+  function presentationMaterials(state, edgeId, nodeId, caption) {
+    const refs=edgeId ? state.bindings.filter(row=>row.edgeId===edgeId)
+      : (state.nodeMaterials||[]).filter(row=>row.nodeId===nodeId);
+    if(!refs.length)return '';
+    const edge=edgeId && state.edges.find(row=>row.id===edgeId);
+    const title=edge ? S.edgeName(state,edge) : state.nodes.find(row=>row.id===nodeId)?.label;
+    const header='<header><strong>'+E(title||'附加材料')+'</strong><span>'+refs.length+' 份材料</span></header>';
+    const sources=new Map(state.sources.map(s=>[s.id,s]));
+    const papers=new Map(state.documents.map(d=>[d.id,d]));
+    const line=(text,cls='')=>text ? '<p class="'+cls+'" data-i18n-ignore>'+E(text)+'</p>' : '';
+    return header+line(caption)+refs.map(ref=>{
+      const src=sources.get(ref.sourceId),doc=papers.get(src?.docId||ref.docId);
+      const obs=src?.observations?.find(o=>o.id===ref.obsId)||src?.observations?.[0];
+      const [type,label]=Object.hasOwn(presentationKinds,src?.kind) ? presentationKinds[src.kind] : ['text','材料'];
+      const stance=Object.hasOwn(symbols,ref.stance) ? ref.stance : 'pending';
+      const heading=[...new Set([src?.locator,src?.title].filter(Boolean))].join(' · ');
+      const meta=[doc?.title!==src?.title && doc?.title,doc?.year,doc?.pmid && 'PMID '+doc.pmid].filter(Boolean).join(' · ');
+      return '<article><div class="material-labels"><span data-kind="'+type+'">'+label+'</span>'+
+        (edge ? '<span data-stance="'+stance+'">'+symbols[stance]+' '+E(S.stances[stance])+'</span>' : '')+
+        (ref.evidenceTags||[]).map(tag=>'<span>'+E(tag)+'</span>').join('')+'</div>'+
+        line(heading||'来源未找到','show-title')+line(meta,'show-meta')+
+        line(obs?.text!==src?.title && obs?.text!==doc?.title && obs?.text)+
+        line(ref.note,'show-note')+'</article>';
+    }).join('');
+  }
   Object.assign(S, {
-    getDoc,
+    presentationMaterials,
+    studyId, citationDetails, annotation, getDoc,
     getObs,
     button,
     preview,

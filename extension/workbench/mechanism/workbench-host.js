@@ -2,8 +2,8 @@
   'use strict';
   const A = () => root.BrevessProjectMechanism;
   function create(o) {
-    const frame = document.getElementById('hypothesis-studio');
-    let owner = '',
+    let frame = document.getElementById('hypothesis-studio');
+    let generation = 0, focus = null, owner = '',
       native = '',
       lastRev = -1,
       listener = null,
@@ -22,6 +22,7 @@
       if (!next) {
         if (owner) {
           o.saveState?.('');
+          generation++;
           owner = '';
           lastRev = -1;
           listener = null;
@@ -36,7 +37,15 @@
         lastRev = o.row().revision;
         listener = null;
         entries.clear();
-        frame.src = 'mechanism/hypothesis.html#' + encodeURIComponent(key);
+        // A fragment navigation alone keeps the previous document and its handlers alive.
+        generation++;
+        const fresh = frame.cloneNode?.(false) || frame;
+        fresh.inert = true;
+        fresh.removeAttribute('data-rendered');
+        fresh.removeAttribute('data-revision');
+        fresh.src = 'mechanism/hypothesis.html#' + encodeURIComponent(key);
+        if (fresh !== frame) frame.replaceWith(fresh);
+        frame = fresh;
         return;
       }
       if (lastRev !== o.row().revision) {
@@ -81,7 +90,8 @@
         for (const h of p.hypotheses) {
           collect(h.papers);
           collect(h.recordedSources);
-          for (const e of h.edges) collect(e.bindings);
+          for(const n of h.nodes)if(n.resourceId)cited.add(n.resourceId);
+          for (const e of h.edges) {collect(e.bindings);collect(e.papers);}
         }
         for (const plan of p.plans || []) {
           collect(plan.references);
@@ -93,10 +103,7 @@
         for (const row of p.resources || []) {
           if (!cited.has(row.id) || row.sourceKind === 'plan' || row.mechanismSource?.sourceKind === 'plan')
             continue;
-          const doc = row.bibliography || {
-            id: row.source?.workspaceId || row.paperId || row.id,
-            title: row.subtitle || row.title
-          };
+          const doc = A().sourceDocument(row,{},p.resources.find(r=>r.id===row.paperId)||row);
           if (!doc?.id) continue;
           if (!index.has(doc.id)) index.set(doc.id, { doc, rows: [] });
           index.get(doc.id).rows.push(row);
@@ -278,7 +285,11 @@
     function connect(key, child) {
       if (child !== frame.contentWindow || key !== owner || !owner)
         throw Error('请从当前课题的假说梳理打开。');
+      const epoch = generation, page = child.document;
       const guard = (revision) => {
+        if (epoch !== generation || child !== frame.contentWindow || page !== child.document ||
+            (child.location && child.location.hash !== '#' + encodeURIComponent(key)))
+          throw Error('画布已切换，请等待当前假说加载');
         if (current() !== key || owner !== key) throw Error('当前课题或假说已切换');
         if (revision !== undefined && o.row().revision !== revision)
           throw Error('课题已在其他位置更新，请重新读取。');
@@ -293,11 +304,32 @@
       };
       const {search, materials} = catalogHost(guard, entries);
       return {
-        read,
+        read, guard,
+        rendered(revision) {
+          guard(revision);
+          frame.dataset.rendered = key;
+          frame.dataset.revision = String(revision);
+          frame.inert = false;
+          if (focus?.key === key) {
+            const target = focus.id;
+            focus = null;
+            return target;
+          }
+        },
+        remount() {
+          if (epoch !== generation || child !== frame.contentWindow) return;
+          owner = '';
+          mount();
+        },
         saveState(kind) {
-          if (current() === key && owner === key && child === frame.contentWindow) o.saveState?.(kind);
+          if (epoch === generation && current() === key && owner === key && child === frame.contentWindow) o.saveState?.(kind);
         },
         search,
+        async locate(source) {
+          guard();
+          if(!o.row().project.resources?.some(r=>r.id===source.id&&r.source?.workspaceId))throw Error('未保存工作区定位，请使用原文链接。');
+          return o.locate(source.id);
+        },
         materials,
         async write(graph, revision, label) {
           guard(revision);
@@ -317,6 +349,7 @@
           return read();
         },
         subscribe(fn) {
+          guard();
           listener = fn;
         },
         tools() {
@@ -329,6 +362,11 @@
     return {
       mount,
       connect,
+      focusTarget(project, hypothesis, id) {
+        const key = JSON.stringify([project,hypothesis]);
+        focus = {key, id};
+        if (owner === key) owner = '';
+      },
       panelLibrary: guard => catalogHost(guard, new Map(), true),
       open() {
         native = '';

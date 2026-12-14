@@ -2,7 +2,12 @@
   'use strict';
   globalThis.SciLLM?.registerInterfaceTranslations?.({'阅读日历':'Reading calendar','时长（小时）':'Time (hours)','篇数':'Papers','统计指标':'Calendar metric'});
   const M = globalThis.BrevessReadingFocus;
-  let shownPendingSwitch = null;
+  let shownPendingSwitch = null, shownCompletion = '';
+  const reminder = document.createElement('dialog');
+  reminder.id = 'focusReminder';
+  reminder.setAttribute('aria-labelledby','focusReminderTitle');
+  reminder.innerHTML = `<h2 id="focusReminderTitle"></h2><p>本轮计时已结束。</p><form method="dialog">
+    <button value="dismiss">稍后</button><button id="focusAdvance" type="button"></button></form>`;
   let state = M.load(), preview = { type:'unknown', outline:[], reason:'正在识别页面结构' }, tabId, windowId, selectedMode = null, notifications = false, settingsDirty = false;
   const root = document.createElement('section'); root.id = 'readingFocusRoot'; root.setAttribute('aria-label','阅读专注');
   root.innerHTML = `<button id="focusToggle" type="button" aria-expanded="false" aria-controls="focusControls" title="自由计时 / 番茄钟" aria-label="阅读专注计时">
@@ -10,7 +15,10 @@
         <g data-idle stroke-linecap="round" stroke-linejoin="round">
           <path d="M9.5 2h5M12 2v2.4m6.8 2.3 1.6-1.6"/>
           <circle cx="12" cy="13.4" r="8.4"/>
-          <g data-clock-mark="idle"><path d="M12 13.4V6.9a6.5 6.5 0 0 1 5.65 9.7Z" fill="currentColor" stroke="none" opacity=".26"/><path d="M12 8v5.4l3.7 2.1"/></g>
+          <g data-clock-mark="idle">
+            <path id="focusMinuteHand" d="M12 13.4V7.4" stroke-width="1.55"/>
+            <path id="focusHourHand" d="M12 13.4V9.6" stroke-width="2.1"/>
+          </g>
           <path data-clock-mark="paused" d="M9.8 10.7v5.4m4.4-5.4v5.4"/>
           <path data-clock-mark="done" d="m8.2 13.2 2.6 2.6 5.2-5.3"/>
         </g>
@@ -38,7 +46,11 @@
   pane.innerHTML = `<div class="focusPreviewHeader"><span id="focusPageType">结构待确认</span><select id="focusCorrectType" aria-label="手动确认网页类型"><option value="unknown">不确定</option><option value="paper">论文</option><option value="nonpaper">非论文</option></select></div><p id="focusRecognitionReason"></p><div class="focusReadingEntry"><button type="button" id="focusActivateReading">开启研读</button><span>大纲与计时已可用</span></div><p id="focusActivationNotice" role="status" aria-live="polite"></p><div class="focusOutlineSurface"><ol id="focusPreviewOutline"></ol></div>`;
   const $ = id => document.getElementById(id);
   const format = duration => { const s=Math.floor(Math.max(0,duration)/1000);return (s>=3600 ? Math.floor(s/3600)+':'+String(Math.floor(s/60)%60).padStart(2,'0') : String(Math.floor(s/60)).padStart(2,'0'))+':'+String(s%60).padStart(2,'0'); };
-  function note(text) { $('focusNotice').textContent = text; }
+  function note(text) {
+    const node = $('focusNotice');
+    if (reminder.open) reminder.querySelector('p').textContent = text;
+    node.textContent = text;
+  }
   async function command(command, extra = {}) {
     const response = await chrome.runtime.sendMessage({type:'BREVESS_READING_FOCUS',command,windowId,...extra});
     if (!response?.success) throw Error(response?.error || '计时服务未连接');
@@ -72,8 +84,41 @@
     const selected=cells.find(d=>d.key===(pickedDay||today));$('focusDayDetail').textContent=selected?labelOf(selected):'';
   }
   function open(value) { $('focusControls').hidden=!value;$('focusToggle').setAttribute('aria-expanded',String(value)); if(value)render(); }
+  let displayedMinute = -1;
+  function renderIdleClock(now) {
+    const local = new Date(now);
+    const minute = local.getMinutes();
+    const dialMinute = (local.getHours() % 12) * 60 + minute;
+    if (displayedMinute === dialMinute) return;
+    $('focusMinuteHand').setAttribute('transform', `rotate(${minute * 6} 12 13.4)`);
+    $('focusHourHand').setAttribute('transform', `rotate(${dialMinute / 2} 12 13.4)`);
+    displayedMinute = dialMinute;
+  }
+  // A single display timer serves both the running timer and the idle clock.
+  // With the calendar closed a minute tick only needs the two SVG transforms.
+  let displayTimer;
+  function scheduleDisplay(now) {
+    clearTimeout(displayTimer);
+    if (document.hidden) return;
+    if (state.active) {
+      if (state.active.running || !$('focusControls').hidden)
+        displayTimer = setTimeout(render, 1000 - now % 1000);
+      return;
+    }
+    renderIdleClock(now);
+    displayTimer = setTimeout(idleMinute, 60000 - now % 60000);
+  }
+  function idleMinute() {
+    if (document.hidden || state.active) return;
+    const now = Date.now();
+    scheduleDisplay(now);
+    if (!$('focusControls').hidden && $('focusCalendar').open)
+      renderCalendar(M.projected(state, now).days);
+  }
   function render() {
-    const view=M.projected(state,Date.now());const s = view.active, mode=currentMode(s), done=s?.phase?.endsWith('-done');
+    const now = Date.now();
+    scheduleDisplay(now);
+    const view=M.projected(state,now);const s = view.active, mode=currentMode(s), done=s?.phase?.endsWith('-done');
     const duration = !s ? (mode==='pomodoro'?state.settings.focusMinutes*60000:0) : mode==='free' ? s.freeElapsedMs : s.phase.startsWith('break')?s.breakRemainingMs:s.focusRemainingMs;
     $('focusClock').textContent=format(duration);
     const ring=M.progress(s,state.settings);const toggle=$('focusToggle');toggle.toggleAttribute('data-counting',Boolean(ring));
@@ -102,6 +147,15 @@
     $('focusAwayVisit').textContent=format(s?.awayVisitMs||0); $('focusAwayTotal').textContent=format(s?.awayTotalMs||0);
     for(const b of root.querySelectorAll('[data-focus-mode]'))b.setAttribute('aria-pressed',String(b.dataset.focusMode===mode));
     $('focusPrimary').textContent=!s?'开始专注':done&&mode==='pomodoro'?(s.phase==='focus-done'?'开始休息':'开始下一轮'):s.running?'暂停计时':'继续计时';
+    const completed = done && mode === 'pomodoro' ? [s.id,s.phase,s.round].join(':') : '';
+    if (!completed && reminder.open) reminder.close();
+    if (completed && !document.hidden && shownCompletion !== completed) {
+      shownCompletion = completed;
+      reminder.querySelector('p').textContent = '本轮计时已结束。';
+      $('focusReminderTitle').textContent = s.phase === 'focus-done' ? '本轮专注完成' : '休息结束';
+      $('focusAdvance').textContent = $('focusPrimary').textContent;
+      if (!reminder.open) reminder.showModal();
+    }
     $('focusEnd').hidden=!s; $('focusSwitchPrompt').hidden=!s?.pendingSwitch;
     $('focusPrimary').hidden=Boolean(s?.pendingSwitch);
     $('focusUnknown').hidden=preview.type!=='unknown';
@@ -145,8 +199,17 @@
   async function enableNotifications(){try{notifications=await chrome.permissions.request({permissions:['notifications']});note(notifications?'已启用系统通知':'未授权系统通知；到点状态仍会显示在侧栏。');}catch(e){note('系统通知未启用：'+e.message);}render();}
   function init() {
     const header=$('sidePanelHeader'), app=$('sidePanelApp');if(!header||!app)return;
+    document.body.append(reminder);
+    $('focusAdvance').onclick=attempt(async()=>{
+      const s = M.projected(state,Date.now()).active;
+      if (s?.mode === 'pomodoro' && s.phase.endsWith('-done')) await command('NEXT');
+    });
+    chrome.storage?.onChanged?.addListener((changes,area)=>{
+      if(area==='local' && changes[M.STORAGE_KEY]?.newValue) accept({state:changes[M.STORAGE_KEY].newValue});
+    });
     header.insertBefore(root, $('toggleBilingualTranslation')?.nextSibling ?? $('sidePanelMoreTools'));
     const main=app.querySelector('.workspace-main');main.before(pane);
+    $('focusPhase').after($('focusNotice'));
     $('focusToggle').addEventListener('click',()=>open($('focusControls').hidden));$('focusCollapse').addEventListener('click',()=>open(false));
     root.addEventListener('keydown',e=>{if(e.key==='Escape'){open(false);$('focusToggle').focus();}});
     $('focusCalendar').addEventListener('toggle',()=>{if ($('focusCalendar').open) render();});
@@ -154,9 +217,9 @@
     for(const [id,delta] of [['focusPrevMonth',-1],['focusNextMonth',1]]) $(id).onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+delta,1);pickedDay='';render();};
     $('focusDays').onclick=e=>{const b=e.target.closest('button[data-day]');if(b){pickedDay=b.dataset.day;render();$('focusDays').querySelector(`[data-day="${pickedDay}"]`)?.focus();}};
     $('focusEnableNotifications').addEventListener('click',enableNotifications);
-    $('focusPrimary').addEventListener('click',attempt(async()=>{const s=M.projected(state,Date.now()).active;if(!s){await command('START',selectedMode?{mode:selectedMode}:{});if(!notifications)note('可点击“启用系统通知”，接收计时到点提醒。');}else await command(s.phase.endsWith('-done')&&s.mode==='pomodoro'?'NEXT':s.running?'PAUSE':'RESUME');}));
+    $('focusPrimary').addEventListener('click',attempt(async()=>{const s=M.projected(state,Date.now()).active;if(!s){await command('START',{mode:currentMode(null)});if(!notifications)note('可点击“启用系统通知”，接收计时到点提醒。');}else await command(s.phase.endsWith('-done')&&s.mode==='pomodoro'?'NEXT':s.running?'PAUSE':'RESUME');}));
     $('focusEnd').addEventListener('click',attempt(async()=>{await command('END');note('本次专注已结束，记录已保存在本机。');}));
-    for(const b of root.querySelectorAll('[data-focus-mode]'))b.addEventListener('click',attempt(async()=>{selectedMode=b.dataset.focusMode;if(state.active)await command('MODE',{mode:selectedMode});else render();}));
+    for(const b of root.querySelectorAll('[data-focus-mode]'))b.addEventListener('click',attempt(async()=>{selectedMode=b.dataset.focusMode;if(state.active)await command('MODE',{mode:selectedMode});else if(selectedMode==='free') await command('START',{mode:'free'});else render();}));
     $('focusChooseFree').addEventListener('click',attempt(()=>command('CHOOSE',{mode:'free'})));
     $('focusChooseContinue').addEventListener('click',attempt(()=>command('CHOOSE',{mode:'pomodoro'})));
     $('focusSettingsForm').addEventListener('input',()=>{settingsDirty=true;});
@@ -181,11 +244,16 @@
     chrome.tabs.onUpdated.addListener((id,change)=>{if(id===tabId&&(change.url||change.status==='complete'))void refresh();});
     render();renderPreview();chrome.windows.getCurrent().then(win=>{windowId=win.id;return refresh();}).catch(e=>note(e.message));
     const finishVisit=()=>{if(Number.isInteger(tabId))void chrome.runtime.sendMessage({type:'BREVESS_READING_FOCUS',command:'READER_CLOSED',windowId,tabId}).catch(()=>{});};
-    document.addEventListener('visibilitychange',()=>{if(document.hidden)finishVisit();else if(windowId!=null)void refresh();});
-    window.addEventListener('pagehide',finishVisit,{once:true});
+    const hide = () => { clearTimeout(displayTimer); finishVisit(); };
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden) return hide();
+      render();
+      if(windowId!=null)void refresh();
+    });
+    window.addEventListener('pagehide',hide);
+    window.addEventListener('pageshow',e=>{if(e.persisted && !document.hidden)render();});
     chrome.windows.onFocusChanged?.addListener(id=>{if(id===windowId&&!document.hidden)void refresh();});
     setInterval(()=>{if(!document.hidden&&windowId!=null&&preview.type==='paper')void refresh();},30000);
-    setInterval(()=>{if(!document.hidden)render();},1000);
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
 })();

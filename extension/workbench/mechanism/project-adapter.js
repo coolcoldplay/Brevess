@@ -5,7 +5,7 @@
   const stance = (v) => (v === 'neutral' || !v ? 'pending' : v);
   const props = (obj, keys) =>
     Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined).map((k) => [k, obj[k]]));
-  const nodeFields = ['sizeMode', 'locked', 'layoutPinned'];
+  const nodeFields = ['color', 'sizeMode', 'locked', 'layoutPinned'];
   const edgeFields = [
     'endMarker',
     'lineStyle',
@@ -27,8 +27,35 @@
       authors,
       year: String(entry.year || entry.publicationDate || '').slice(0, 4),
       journal: entry.journal || '',
+      pmid: String(entry.pmid || ''),
+      articleVersion: entry.articleVersion || entry.publicationType || '',
+      accessLabel: entry.accessLabel || '',
       doi: entry.doi || '',
-      url: entry.url || entry.canonicalUrl || ''
+      workspaceId: entry.sourceDocuments?.find(d=>d.workspaceId&&!d.inventoryOnly)?.workspaceId || '',
+      url: entry.url || entry.canonicalUrl || entry.sourceDocuments?.find(d=>/^https?:/.test(d.url))?.url ||
+        (entry.pmid ? 'https://pubmed.ncbi.nlm.nih.gov/'+entry.pmid+'/' : '')
+    };
+  }
+  // Use captured identifiers before consulting older free-text citation notes.
+  function sourceDocument(resource, link = {}, paper = resource) {
+    const d = paper.data || {}, meta = d.noteMetadata || {}, saved = resource.bibliography || paper.bibliography || {};
+    const url = saved.url || d.url || paper.source?.url || paper.url || '';
+    const keywords = Array.isArray(meta.keywords) ? meta.keywords.join(' ') : '';
+    const pmid = String(saved.pmid || meta.pmid || paper.pmid ||
+      (url+' '+keywords+' '+(link.note || '')).match(/(?:pubmed\.ncbi\.nlm\.nih\.gov\/|pmid\s*:?\s*)(\d{5,9})\b/i)?.[1] || '');
+    const doi = saved.doi || meta.doi || paper.doi || d.doi || '';
+    const version = saved.articleVersion || meta.articleType || (/\bpreprint\b|bioRxiv|medRxiv/i.test(keywords+' '+meta.journal) ? '预印本' : '');
+    const accessLabel = saved.accessLabel || d.accessLabel ||
+      (/^https?:\/\/pubmed\.ncbi\.nlm\.nih\.gov\//i.test(url) ? '摘要页' :
+        d.nodes?.some(n=>/^(methods|results|discussion)\b/i.test(n.title)) ? '有正文章节' : '仅题录或未核实全文');
+    return {
+      ...saved,
+      id: saved.id || resource.paperId || resource.source?.workspaceId ||
+        (resource.sourceKind === 'plan' ? 'plan-materials' : 'saved-materials'),
+      title: saved.title || paper.subtitle || meta.title || paper.title || '已关联材料',
+      journal: saved.journal || meta.journal || '', pmid, doi,
+      url: /^https?:\/\//i.test(url) ? url : pmid ? 'https://pubmed.ncbi.nlm.nih.gov/'+pmid+'/' : '',
+      articleVersion: version, accessLabel
     };
   }
   function sourceFromRow(row, doc, figureLabel = '') {
@@ -76,7 +103,7 @@
           ? val(d.groupConclusion) || val(d.conclusion) || val(d.established)
           : kind === 'panel'
             ? val(d.localInference) || val(d.directObservation)
-            : val(doc.title);
+            : val(d.abstract) || val(d.summary);
     const title =
       kind === 'paper'
         ? doc.title
@@ -87,6 +114,8 @@
       kind,
       title,
       locator: locator || kinds[kind],
+      anchorId: d.panelAnchorId || d.figureAnchorId || d.paragraphAnchorId || '',
+      page: d.pageNumber || row.sourceSnapshot?.inventory?.pageNumber || null,
       figureId: row.figureId || '',
       blockId: row.blockId || '',
       panelIds,
@@ -142,15 +171,14 @@
           availability: 'unavailable',
           source: link.sourceSnapshot
         };
-      const doc = resource.bibliography || {
-        id:
-          resource.paperId ||
-          resource.source?.workspaceId ||
-          (resource.sourceKind === 'plan' ? 'plan-materials' : 'saved-materials'),
-        title: resource.subtitle || '已关联材料'
-      };
-      docs.set(doc.id, doc);
-      const src = resource.mechanismSource || sourceFromRow(resource, doc, resource.figureId);
+      const workspace = resource.source?.workspaceId;
+      const paper = resources.get(resource.paperId) || (resource.type !== 'paper' && workspace &&
+        [...resources.values()].find(r => r.type === 'paper' && r.source?.workspaceId === workspace &&
+          r.source?.workspaceGeneration===resource.source?.workspaceGeneration));
+      const doc = sourceDocument({...resource,bibliography:resource.bibliography||link.citation}, link, paper || resource);
+      docs.set(doc.id, {...docs.get(doc.id), ...doc});
+      const src = resource.mechanismSource ? {...resource.mechanismSource, id:key, docId:doc.id} :
+        sourceFromRow(resource, doc, resource.figureId);
       sources.set(key, src);
       return src;
     }
@@ -166,7 +194,7 @@
           sourceId: src.id,
           obsId: l.observationId || 'finding',
           stance: stance(l.stance),
-          note: l.note || ''
+          evidenceTags: l.evidenceTags || [], note: l.note || ''
         });
       else
         nodeMaterials.push({
@@ -175,8 +203,21 @@
           sourceId: src.id,
           docId: src.docId,
           role: l.materialRole || 'background',
-          note: l.note || ''
+          evidenceTags: l.evidenceTags || [], note: l.note || ''
         });
+    }
+    // Keep historical background papers and node fields editable without converting their storage on load.
+    for(const n of h.nodes)if(n.resourceId&&!nodeMaterials.some(m=>m.nodeId===n.id&&m.sourceId===n.resourceId)){
+      const src=resolve(n.resourceId);
+      nodeMaterials.push({id:'legacy-node:'+n.id,nodeId:n.id,sourceId:src.id,docId:src.docId,
+        legacyNode:true,role:n.materialRole||'background',note:n.materialNote||'',evidenceTags:n.materialTags||[]});
+    }
+    for(const edge of h.edges)for(const [index,item] of (edge.papers||[]).entries()){
+      const key=item.resourceId||item;
+      if(bindings.some(b=>b.edgeId===edge.id&&b.sourceId===key) || edge.bindings?.some(b=>b.resourceId===key))continue;
+      const src=resolve(key),annotation=edge.paperAnnotations?.find(r=>r.resourceId===key);
+      bindings.push({id:'legacy-paper:'+edge.id+':'+index,edgeId:edge.id,sourceId:src.id,legacyPaper:true,
+        obsId:'finding',stance:stance(annotation?.stance),note:annotation?.note||'',evidenceTags:annotation?.evidenceTags||[]});
     }
     for (const e of h.edges)
       for (const [i, b] of (e.bindings || []).entries()) {
@@ -187,7 +228,7 @@
           sourceId: src.id,
           obsId: 'finding',
           stance: stance(b.stance),
-          note: b.judgement || b.note || '',
+          evidenceTags: b.evidenceTags || [], note: b.note ?? b.judgement ?? '',
           legacyIndex: i
         });
       }
@@ -307,6 +348,14 @@
         w: n.width,
         h: n.height
       };
+      const legacy=graph.nodeMaterials?.find(m=>m.nodeId===n.id&&m.legacyNode);
+      if(legacy){
+        if(legacy.note||v.materialNote)v.materialNote=legacy.note;
+        if(legacy.evidenceTags?.length||v.materialTags)v.materialTags=legacy.evidenceTags;
+        if(legacy.role!=='background'||v.materialRole)v.materialRole=legacy.role;
+      }else if(v.resourceId&&![...oldLinks.values()].some(l=>l.targetType==='node'&&l.targetId===n.id&&l.resourceId===v.resourceId) && !graph.nodeMaterials?.some(m=>m.nodeId===n.id&&m.sourceId===v.resourceId)){
+        delete v.resourceId;delete v.materialNote;delete v.materialTags;delete v.materialRole;
+      }
       for (const k of nodeFields) delete v[k];
       return Object.assign(v, props(n, nodeFields));
     });
@@ -334,12 +383,24 @@
         delete v.waypoints;
       }
       if (!Number.isFinite(e.labelFraction)) delete v.labelPosition;
+      if(prior?.papers?.length){
+        const rows=graph.bindings.filter(b=>b.edgeId===e.id&&b.legacyPaper);
+        v.papers=prior.papers.filter(item=>{
+          const id=item.resourceId||item;
+          return rows.some(b=>b.sourceId===id)||prior.bindings?.some(b=>b.resourceId===id)||
+            [...oldLinks.values()].some(l=>l.targetId===e.id&&l.targetType==='edge'&&l.resourceId===id);
+        });
+        const annotations=rows.filter(b=>b.note||b.evidenceTags?.length||b.stance!=='pending')
+          .map(b=>({resourceId:b.sourceId,note:b.note,evidenceTags:b.evidenceTags,stance:b.stance}));
+        if(annotations.length||v.paperAnnotations)v.paperAnnotations=annotations;
+      }
       v.bindings = graph.bindings
         .filter((b) => b.edgeId === e.id && b.legacyIndex !== undefined)
         .map((b) => {
           const original = prior?.bindings?.[b.legacyIndex] || {},
             kept = { ...original, resourceId: b.sourceId };
-          if (b.note !== (original.judgement || original.note || '')) kept.judgement = b.note;
+          if (b.note !== (original.note ?? original.judgement ?? '')) kept.note = b.note;
+          if (b.evidenceTags?.length || original.evidenceTags) kept.evidenceTags = b.evidenceTags || [];
           if (b.stance !== stance(original.stance))
             kept.stance = b.stance === 'pending' ? 'neutral' : b.stance;
           return kept;
@@ -359,8 +420,8 @@
     }
     const links = (project.materialLinks || []).filter((l) => l.hypothesisId !== id);
     for (const b of [
-      ...graph.bindings.filter((b) => b.legacyIndex === undefined),
-      ...(graph.nodeMaterials || [])
+      ...graph.bindings.filter((b) => b.legacyIndex === undefined && !b.legacyPaper),
+      ...(graph.nodeMaterials || []).filter(m=>!m.legacyNode)
     ]) {
       const prior = oldLinks.get(b.id);
       let s = sources.get(b.sourceId);
@@ -397,6 +458,11 @@
         sourceSnapshot: prior?.sourceSnapshot || s.origin?.source || null,
         stance: b.nodeId ? prior?.stance || 'neutral' : b.stance === 'pending' ? 'neutral' : b.stance,
         note: b.note || '',
+        ...(b.evidenceTags?.length || prior?.evidenceTags ? {evidenceTags: b.evidenceTags || []} : {}),
+        ...(!prior?.citation && docs.get(s.docId)?.pmid && prior?.note!==b.note ?
+          {citation:props(docs.get(s.docId),['pmid','doi','url','articleVersion','accessLabel'])}:{}),
+        ...(prior && (prior.note !== b.note || JSON.stringify(prior.evidenceTags||[])!==JSON.stringify(b.evidenceTags||[]))
+          ? {updatedAt:new Date().toISOString()} : {}),
         ...(b.nodeId ? { materialRole: b.role } : { observationId: b.obsId })
       });
     }
@@ -409,7 +475,7 @@
               link.needsReview = true;
     return h;
   }
-  const api = { projection, apply, sourceFromRow, bibliography };
+  const api = { sourceDocument, projection, apply, sourceFromRow, bibliography };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.BrevessProjectMechanism = api;
 })(globalThis);

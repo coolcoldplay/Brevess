@@ -118,7 +118,7 @@ test('a late save unlocks the original revision once while browsing and zoom sta
   assert.equal(await page.locator('#save-status').textContent(),'修改未确认');
   await page.evaluate(()=>window.finishSave());
   await page.locator('#host-warning').waitFor({state:'hidden',timeout:2500});
-  assert.equal(await page.locator('#save-status').textContent(),'已与工作区同步');
+  assert.equal(await page.locator('#save-status').textContent(),'工作区 r12');
   assert.deepEqual(await page.evaluate(()=>[window.calls,window.layoutHost.read().revision]),[1,12]);
   assert.equal(await page.locator('#properties').isVisible(),false);
 });

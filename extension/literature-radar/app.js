@@ -36,7 +36,7 @@
   let state, selected = null, revisionNumber = null, filter = 'new', limit = 40, editing = null, lastRender = '', background = false;
   let batch=null,trendMode='cumulative';
   const sourceQueries=window.R21RadarQueries=R.createRadarSourceQueries({document,source:$('source'),query:$('query')});
-  if(window.self!==window.top){document.body.classList.add('radar-embedded');document.querySelector('.section-label').append($('new-radar'));}
+  if(window.self!==window.top){document.body.classList.add('radar-embedded');document.querySelector('.trackers .section-label').append($('new-radar'));}
   const text = (id, value) => { $(id).textContent = value; };
   const dateTime = at => at ? new Date(at).toLocaleString(globalThis.SciLLM?.getInterfaceLanguage?.() || 'zh-CN', { hour12: false }) : '尚未检查';
   const element = (tag, className, value) => {
@@ -103,6 +103,7 @@
       button.addEventListener('click', () => { selected = radar.id; revisionNumber = null; limit = 40; void safe(() => refresh(true)); }); list.append(button);
     }
     const radar = current(); $('empty').hidden = !!radar; $('radar-detail').hidden = !radar;
+    $('tracking-info').hidden = !radar; $('no-tracking').hidden = !!radar;
     if (!radar) return;
     const latest = R.radarRevision(radar), revision = radar.revisions.find(v => v.number === revisionNumber) || latest;
     revisionNumber = revision.number;

@@ -1,16 +1,18 @@
-# BREVESS 1.0.3 RC88 · 安装与首次配置
+# BREVESS 1.0.3 RC91 · 安装与首次配置
 
 ## 安装扩展
 
 GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子目录；如果下载的是 Release 浏览器 ZIP，按下面步骤直接加载解压目录。现有已安装扩展不需要因为源码整理而重新安装。
 
-1. [下载 Chrome / Edge 公开预览包](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc88/Brevess-v1.0.3.88-rc88-Chrome-Edge.zip)，解压到长期保留的文件夹。
+1. [下载 Chrome / Edge 公开预览包](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc91/Brevess-v1.0.3.91-rc91-Chrome-Edge.zip)，解压到长期保留的文件夹。
 2. 在 Edge 打开 `edge://extensions/`，或在 Chrome 打开 `chrome://extensions/`。
 3. 开启右上角“开发人员模式”。
 4. 点击“加载解压缩的扩展程序”。
 5. 选择解压后、直接包含 `manifest.json` 的文件夹。
 6. 在论文页点击 BREVESS 图标并打开侧栏。首次进入设置可以选择本地保存目录、确认隐私提示并接入默认模型。
-7. 更新时将新包解压到原安装目录，在扩展详情页点击「重新加载」，然后刷新论文页。
+7. 更新前请先保存编辑，按需备份。将新版文件覆盖到原安装目录，在扩展管理页重新加载 BREVESS，确认版本为 **1.0.3 RC91**（`1.0.3.91`），再刷新论文页。
+
+在「设置概览」切换中英文，在「图表与 PDF」中配置图解提取。要更换保存位置，请打开「数据与备份 → 保存目录与加密备份」，选择新目录并完成浏览器授权。更换目录后请检查同步状态。
 
 ## 本机 Codex（2.4.15）
 

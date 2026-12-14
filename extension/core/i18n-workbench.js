@@ -1,6 +1,21 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SciLLM?.registerInterfaceTranslations?.(api.entries,api.patterns);})(globalThis,function(){
 'use strict';
 const entries=Object.fromEntries(`Agent · 编辑课题	Agent · Edit project
+格式刷	Format painter
+格式刷 · 复制颜色、宽度和高度	Format painter · Copy color, width and height
+填充颜色	Fill color
+恢复状态色	Restore status color
+修改组图颜色	Change figure color
+收起左侧栏	Collapse left sidebar
+收起右侧栏	Collapse right sidebar
+展开左侧栏	Expand left sidebar
+展开右侧栏	Expand right sidebar
+追踪详情	Tracking details
+选择追踪任务后查看检索式与检查记录。	Select a task to see its search query and check history.
+已跳过锁定对象	Skipped locked objects
+点选样式来源 · Esc 退出	Choose a source · Esc to exit
+点选样式来源，应用到已选对象 · Esc 退出	Choose a style for selected objects · Esc to exit
+点选或框选目标 · Esc 退出	Click or drag to paint · Esc to exit
 Agent 任务已完成	Agent task completed
 Agent 任务未完成	Agent task incomplete
 Agent 保存自有素材	Agent saved owned assets
@@ -640,6 +655,7 @@ write scope 授权窗口已关闭	Write-scope authorization window closed
 自有图片可拖入组图画布	Drag owned images onto the figure-planning canvas
 自有图片引用未在本课题解析	Owned image reference unresolved in this project
 自有素材	Owned assets
+文献材料	Literature
 自有素材已保存在课题	Owned asset saved in the project
 节点	Node
 节点名称	Node name

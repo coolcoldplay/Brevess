@@ -2,7 +2,7 @@
   'use strict';
   const M=globalThis.Workbench,connections=globalThis.BrevessAgentConnections;
   const permissions=M.agentPermissions,archive=M.createAgentConversations(),scope='settings:assistant';
-  const pages={models:'模型与连接',privacy:'隐私与权限',modes:'阅读情境',reading:'阅读与高亮',voice:'语音朗读',notes:'问答与笔记','reading-preferences':'网页滤镜',data:'数据与备份',shortcuts:'通用',about:'关于 BREVESS'};
+  const pages={models:'模型与连接',privacy:'隐私与权限',modes:'阅读情境',reading:'阅读与高亮',voice:'语音朗读',notes:'问答与笔记','reading-preferences':'网页滤镜',data:'数据与备份',overview:'设置概览',figures:'图表与 PDF',about:'关于 BREVESS'};
   let bridge,closed=false,retry,delay=300,runner,lease,active=false;
   async function context(){
     await permissions.refresh();if(!permissions.snapshot().read)return permissions.redactContext({});

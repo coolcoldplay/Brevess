@@ -689,7 +689,14 @@
     const spacing = Math.min(19, Math.max(1, n.height - 8) / lines.length);
     const x = n.width / 2,
       y = n.height / 2 - ((lines.length - 1) * spacing) / 2;
-    const size = spacing < 19 ? ` style="font-size:${(15 * spacing) / 19}px"` : '';
+    const fill = /^#[0-9a-f]{6}$/i.test(n.color) ? n.color : '';
+    const luminance = [1,3,5].reduce((sum,offset,index)=>{
+      const channel=parseInt(fill.slice(offset,offset+2),16)/255;
+      return sum+[0.2126,0.7152,0.0722][index]*(channel<=0.04045?channel/12.92:((channel+0.055)/1.055)**2.4);
+    },0);
+    const font = (spacing < 19 ? `font-size:${(15 * spacing) / 19}px;` : '') +
+      (fill ? 'fill:'+(luminance>0.179?'#000':'#fff') : '');
+    const size = font ? ` style="${font}"` : '';
     const text =
       lines.length === 1
         ? esc(lines[0])
@@ -703,7 +710,7 @@
       interactive && (n.layoutPinned || n.locked)
         ? `<g class="node-pin" aria-hidden="true" pointer-events="none" transform="translate(${n.width - 19} -5)"><rect width="16" height="15" rx="4"/><path d="M5 3h6m-1 0v3l2 3H4l2-3V3m2 6v3"/></g>`
         : '';
-    return `${accessible}<rect class="object-box" width="${n.width}" height="${n.height}" rx="8"/><text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" class="node-title"${size}>${text}</text>${pin}`;
+    return `${accessible}<rect class="object-box"${fill ? ` style="fill:${fill}"` : ''} width="${n.width}" height="${n.height}" rx="8"/><text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" class="node-title"${size}>${text}</text>${pin}`;
   }
   function canEditLabels(ui) {
     return ui.view === 'board' && ui.tool === 'select' && ['inspect', 'routing'].includes(ui.panel);
@@ -895,13 +902,18 @@
           ? state.edges.find((e) => e.id === id)?.claim
           : state.nodes.find((n) => n.id === node.dataset.node)?.caption) ?? ''
       ).trim();
-      if (!caption || gesture || ops.ui().tool === 'connect') return;
+      if (gesture || ops.ui().tool === 'connect') return;
+      const materials=ops.ui().presenting && S.presentationMaterials(state,id,node.dataset.node,caption);
+      if (!caption && !materials) return;
       tipOwner = node;
       tipPoint = id && cursor;
       tipTimer = setTimeout(() => {
         if (!node.isConnected || gesture) return hideDescription();
-        tooltip.textContent = caption;
+        tooltip.classList.toggle('material-popover',!!materials);
+        if (materials) tooltip.innerHTML=materials;
+        else tooltip.textContent = caption;
         tooltip.hidden = false;
+        tooltip.scrollTop = 0;
         node.setAttribute('aria-describedby', tooltip.id);
         const shell = tooltip.parentElement.getBoundingClientRect(),
           box = tipPoint
@@ -956,6 +968,8 @@
       if (node && !node.contains(e.relatedTarget) && !overTip(e)) leaveTip();
     });
     svg.addEventListener('pointerleave', leaveTip);
+    tooltip.addEventListener('pointerenter', () => clearTimeout(tipTimer));
+    tooltip.addEventListener('pointerleave', leaveTip);
     svg.addEventListener('focusin', (e) => {
       const n = e.target.closest(descriptionTarget);
       if (n && ops.ui().tool === 'connect') {
@@ -972,6 +986,7 @@
       (e) => {
         if (e.key === 'Escape' && !tooltip.hidden) {
           hideDescription();
+          if (ops.ui().presenting) return;
           e.stopImmediatePropagation();
           e.preventDefault();
         }
@@ -1808,6 +1823,10 @@
         ui = ops.ui(),
         n = e.target.closest('[data-node]'),
         edge = e.target.closest('[data-edge]');
+      if (ui.presenting) {
+        gesture={id:e.pointerId,start:p,original:{...view},node:null,pan:true,moved:false};
+        return;
+      }
       if (ui.tool === 'connect' && e.button === 0 && n && !ui.connectFrom) {
         pressConnection = { pointer: e.pointerId, start: p, nodeId: n.dataset.node, drag: false };
         return;
@@ -1836,7 +1855,7 @@
         if (
           !n &&
           !e.target.closest('[data-resize],[data-handle]') &&
-          (ui.tool === 'multi' || (!edge && additive(e)))
+          (ui.tool === 'multi' || e.ctrlKey || e.metaKey || (!edge && e.shiftKey))
         ) {
           gesture = {
             id: e.pointerId,
@@ -2093,6 +2112,8 @@
       if (svg.classList.contains('node-drag')) render();
     }
     svg.addEventListener('pointerup', (e) => end(e, false));
+    svg.addEventListener('contextmenu',e=>{if(e.ctrlKey)e.preventDefault();});
+    window.addEventListener('blur',()=>{if(gesture?.kind==='marquee')end({pointerId:gesture.id},true);});
     svg.addEventListener('pointercancel', (e) => end(e, true));
     svg.addEventListener('lostpointercapture', (e) => {
       if (e.target === svg) end(e, true);
@@ -2128,6 +2149,13 @@
     }).observe(svg);
     return {
       render,
+      viewport: () => ({...view}),
+      restoreViewport(previous) {
+        Object.assign(view,previous);
+        const rect=svg.getBoundingClientRect();
+        lastSize=rect.width+' '+rect.height;
+        transform();
+      },
       refreshConnection: () => drawConnection(),
       isInteracting: () => Boolean(gesture || pressConnection),
       editableRoute,
@@ -2149,7 +2177,7 @@
       routes: () => routes,
       toWorld: (clientX, clientY) => world(screen({ clientX, clientY })),
       center: () => world({ x: svg.clientWidth / 2, y: svg.clientHeight / 2 }),
-      export: () => exportSvg(ops.state(), routes)
+      export: (graph = ops.state()) => exportSvg(graph, routes)
     };
   }
   Object.assign(S, {

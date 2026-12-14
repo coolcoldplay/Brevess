@@ -407,7 +407,17 @@
     if (options.requireTableRowEvidence) {
       validateTableRowEvidence(markdown, blockId, evidenceMarkers, options.tablePublicationMetadata);
     }
-    return { type: 'answer_block', blockId, markdown, evidence };
+    // Merge only identical verified spans, after every original marker has been validated.
+    const seen = new Map(), aliases = new Map();
+    const unique = evidence.filter(item=>{
+      if(item.verification?.status!=='verified'||!item.paragraphId||!item.quote)return true;
+      const key=JSON.stringify([item.paragraphId,item.textHash,item.quote,item.verification.target?.quoteSpan]);
+      if(!seen.has(key)){seen.set(key,item.marker);return true;}
+      aliases.set(item.marker,seen.get(key));return false;
+    });
+    const display = aliases.size ? markdown.replace(/\[\[(\d{1,3})\]\]/g,(m,id)=>aliases.has(id)?'[['+aliases.get(id)+']]':m)
+      .replace(/(\[\[\d{1,3}\]\])(?:[ \t]*\1)+/g,'$1') : markdown;
+    return { type: 'answer_block', blockId, markdown:display, evidence:unique };
   }
 
   function bindUnambiguousPriorEvidence(value, blocks) {

@@ -31,7 +31,16 @@
   }
   async function importResearchWorkbenchBundle(store,input) {
     if(typeof input==='string'){try{input=JSON.parse(input);}catch{throw s.wbError('WORKBENCH_INVALID_IMPORT');}}
-    s.wbJson(input);const formal=input.kind==='brevess-research-workbench-bundle';
+    s.wbJson(input);
+    // Only the documented receipt is outside the hash. Never strip arbitrary keys.
+    const receiptKeys=['revision','changedPaths','approval','auditId'];
+    if(input?.bundle?.kind==='brevess-research-workbench-bundle' &&
+       Object.keys(input).every(k=>k==='bundle'||receiptKeys.includes(k)))input=input.bundle;
+    if(input?.kind==='brevess-research-workbench-bundle' && receiptKeys.every(k=>Object.hasOwn(input,k)) &&
+       Number.isSafeInteger(input.revision)&&Array.isArray(input.changedPaths)&&input.approval===null){
+      input={...input};for(const key of receiptKeys)delete input[key];
+    }
+    const formal=input.kind==='brevess-research-workbench-bundle';
     if(formal){if(input.schemaVersion!==1||!Array.isArray(input.projects))throw s.wbError('WORKBENCH_INVALID_IMPORT');const payload=s.wbClone(input);delete payload.contentHash;if(await s.wbSha256(s.wbJson(payload))!==input.contentHash)throw s.wbError('WORKBENCH_IMPORT_HASH_MISMATCH');}
     else if(input.version!==1||!Array.isArray(input.projects))throw s.wbError('WORKBENCH_INVALID_IMPORT');
     const incoming=formal?input.projects:input.projects.map(project=>({project,assets:[]}));
@@ -84,7 +93,10 @@
       }
       const entityViews=sourceEntityViews.map(v=>{const value=s.wbClone(v);if(v.kind==='hypothesis'){value.id=hypothesisMap.get(v.id);if(value.view?.selection)value.view.selection=value.view.selection.map(id=>nodeMaps.get(v.id)?.get(id)||edgeMaps.get(v.id)?.get(id)||id);}else if(v.kind==='figure'){value.id=figureMaps.get(v.planId)?.get(v.id);value.planId=planMap.get(v.planId);if(value.view?.selection)value.view.selection=value.view.selection.map(id=>planPanelMaps.get(v.planId)?.get(v.id)?.get(id)||id);}else throw s.wbError('WORKBENCH_INVALID_VIEW_SCOPE');if(!value.id)throw s.wbError('WORKBENCH_ENTITY_NOT_FOUND');return value;});
       const selection=formal?input.selection:input.ui;if(selection?.projectId===originalId){importedSelection=s.wbClone(selection);importedSelection.projectId=p.id;importedSelection.hypothesisId=hypothesisMap.get(selection.hypothesisId)||null;importedSelection.planId=planMap.get(selection.planId)||null;if(Object.hasOwn(selection,'figureId'))importedSelection.figureId=figureMaps.get(selection.planId)?.get(selection.figureId)||null;}
-      refs(p);for(const r of resources)refs(r);p.resources=resources;entries.push({project:p,assets:binary,view,entityViews});reports.push({originalId,projectId:p.id,demonstration:!formal,unavailableSources:resources.filter(r=>r.availability==='unavailable').length,...(skippedEntityViews?{skippedEntityViews}:{})});
+      refs(p);
+      for(const h of p.hypotheses)if(h.recordedSources)h.recordedSources=h.recordedSources.map(remapSource);
+      for(const r of resources){refs(r);if(r.mechanismSource)r.mechanismSource.id=r.id;}
+      p.resources=resources;entries.push({project:p,assets:binary,view,entityViews});reports.push({originalId,projectId:p.id,demonstration:!formal,unavailableSources:resources.filter(r=>r.availability==='unavailable').length,...(skippedEntityViews?{skippedEntityViews}:{})});
     }
     const saved=await store.importProjects(entries,{selection:importedSelection});return {projects:saved,report:reports};
   }

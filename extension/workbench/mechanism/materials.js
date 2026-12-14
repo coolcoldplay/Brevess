@@ -49,7 +49,7 @@
           m = catalog.get(key),
           role = S.materialRoles[r.role],
           id = `data-material-id="${E(r.id)}"`;
-        return `<article class="material-record"><div class="record-top">${blocks ? S.figureWorkspace.chip(m.source, 'material-origin', `data-key="${E(key)}"`) : `<button data-cmd="material-origin" data-key="${E(key)}" class="citation-title" title="${E(m.doc.title)}">${E(blocks ? m.title : m.locator || m.doc.title)} <span aria-hidden="true">↗</span></button>`}${B('edit-material', role, id + ' title="编辑材料用途与备注"', 'role-tag')}</div><div class="record-source">${blocks ? E(m.title) : m.locator ? E(m.doc.title) : '整篇文献'}${m.doc.year ? ' · ' + E(m.doc.year) : ''}</div>${r.note ? `<p class="material-note">${E(r.note)}</p>` : ''}</article>`;
+        return `<article class="material-record"><div class="record-top">${blocks ? S.figureWorkspace.chip(m.source, 'material-origin', `data-key="${E(key)}"`) : `<button data-cmd="material-origin" data-key="${E(key)}" class="citation-title" title="${E(m.doc.title)}">${E(blocks ? m.title : m.locator || m.doc.title)} <span aria-hidden="true">↗</span></button>`}${B('edit-material', role, id + ' title="编辑材料用途与备注"', 'role-tag')}</div><div class="record-source">${blocks ? E(m.title) : m.locator ? E(m.doc.title) : '整篇文献'}${m.doc.year ? ' · ' + E(m.doc.year) : ''}</div>${blocks ? (r.note ? `<p class="material-note">${E(r.note)}</p>` : '') : S.citationDetails(m.doc,m.source||{})+S.annotation(r,'nodeMaterials')}</article>`;
       })
       .join('');
     return `<div class="object-heading"><h2>${E(n.label)}</h2>${B('edit-node', '编辑节点', '', 'quiet-edit')}</div>${cap ? `<p class="object-description">${E(cap)}</p>` : ''}

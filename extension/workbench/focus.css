@@ -237,10 +237,3 @@ body .menu > div :is(button:enabled,a):hover { background: var(--wb-soft); }
     background:url("../icons/Brevess-logo.svg") center / contain no-repeat;
   }
 }
-.brandbar .mode-switch > button.active,
-.brandbar .mode-switch .r20-figure-nav > [data-action=mode-figure].active {
-  background-image:linear-gradient(var(--bv-brand-gold),var(--bv-brand-gold));
-  background-size:18px 3px;
-  background-position:center bottom;
-  background-repeat:no-repeat;
-}

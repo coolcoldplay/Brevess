@@ -14,7 +14,7 @@
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.3-reading-tools-r88';
+    '1.0.3-reading-tools-r91';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
@@ -2698,10 +2698,12 @@ function filterParagraphsForArticleAnalysis(paragraphs = []) {
     const canonical = typeof getCanonicalArticleSnapshot === 'function'
         ? getCanonicalArticleSnapshot()?.paragraphs : [];
     const sectionsBySource = new Map();
+    const excluded = new Set();
     for (const paragraph of Array.isArray(canonical) ? canonical : []) {
         const sourceKey = String(paragraph?.sourceKey || '');
         const sectionId = String(paragraph?.sectionId || '');
         if (!sourceKey || !sectionId) continue;
+        if (paragraph.sectionKind==='supplementary-metadata') excluded.add(sectionId);
         if (!sectionsBySource.has(sourceKey)) sectionsBySource.set(sourceKey, new Set());
         sectionsBySource.get(sourceKey).add(sectionId);
     }
@@ -2712,6 +2714,7 @@ function filterParagraphsForArticleAnalysis(paragraphs = []) {
             if (articleNavigatorState.analysisSectionSelection.has(canonicalSectionId)) {
                 return articleNavigatorState.analysisSectionSelection.get(canonicalSectionId) === true;
             }
+            if(excluded.has(canonicalSectionId))return false;
         }
         return articleAnalysisSectionSelected(paragraph.sectionId, paragraph.sectionKind);
     });
@@ -15371,7 +15374,7 @@ globalThis.BrevessReadingFigure = async function (number) {
     return { applied, before, after: applied ? [asset.pixelWidth, asset.pixelHeight] : [image.naturalWidth, image.naturalHeight] };
 };
 
-async function enableFigureOriginalDisplayForImage(image) {
+async function enableFigureOriginalDisplayForImage(image, onDisplayed) {
     if (!savedFigureOriginalDisplayPageActive) return false;
     if (getSavedFigureOriginalDisplayAssets().has(image)) return true;
     const figure = getFigureViewerInventory().find(item => Array.from(item.imageElements || []).includes(image));
@@ -15380,10 +15383,10 @@ async function enableFigureOriginalDisplayForImage(image) {
     const loaded = await loadSharedFigureOriginalResource({ ...figure, imageElements: [image], analysisImages: [] });
     if (!loaded.current() || !image.isConnected || identity !== figureOriginalDisplayPageIdentity() || sourceIdentity !== SciLLM.figureOriginalDisplaySourceIdentity(image)) return false;
     return promoteSavedFigureOriginalDisplay(figure, loaded.resource, [{ image, sourceIdentity,
-        imageIndex: Array.from(figure.imageElements).indexOf(image) }], { allowTransient: true });
+        imageIndex: Array.from(figure.imageElements).indexOf(image) }], { allowTransient: true, onDisplayed });
 }
 
-async function promoteSavedFigureOriginalDisplay(figure, resource, originalImages, { allowTransient = false } = {}) {
+async function promoteSavedFigureOriginalDisplay(figure, resource, originalImages, { allowTransient = false, onDisplayed } = {}) {
     if (!savedFigureOriginalDisplayPageActive || activeNativePdfStructure() || figure?.sourceExternal || !resource?.bytes?.length) return false;
     const initialPageIdentity = figureOriginalDisplayPageIdentity();
     const requested = resource.requestedSourceUrl || resource.cacheReceipt?.cacheKey;
@@ -15423,6 +15426,7 @@ async function promoteSavedFigureOriginalDisplay(figure, resource, originalImage
     let applied;
     try { applied = await promotion.promise; }
     finally { if (sharedFigureOriginalPromotions.get(selected.image) === promotion) sharedFigureOriginalPromotions.delete(selected.image); }
+    if (applied) onDisplayed?.();
     // Persist the verified bytes independently of the evictable browser cache.
     const durableSaved = await persistFigureOriginalAsset(figure, selected.image, resource, metadata).catch(error => {
         console.warn('[BREVESS] 高清原图本地保存未完成', error?.code || 'FIGURE_ORIGINAL_SAVE_FAILED');
@@ -24872,6 +24876,8 @@ function normalizeArticleChatEvidence(item = {}) {
         locatorKind: item.locatorKind === 'pdf-semantic' ? 'pdf-semantic' : '',
         documentId: String(item.documentId || '').slice(0, 300),
         sourcePageUrl: String(item.sourcePageUrl || '').slice(0, 4096),
+        quoteContext: item.quoteContext ? Object.fromEntries(['before','after','previous','next']
+            .map(key => [key, String(item.quoteContext[key] || '').slice(0, 96)])) : null,
         documentGeneration: Math.max(0, Number(item.documentGeneration) || 0),
         revision: Math.max(0, Number(item.revision) || 0),
         semanticCacheKey: String(item.semanticCacheKey || '').slice(0, 1000),
@@ -25593,6 +25599,9 @@ function attachArticleChatEvidenceIdentity(evidence, snapshot) {
         const verification = SciLLM.verifyArticleChatEvidence(candidate, snapshot);
         return {
             ...candidate,
+            quoteContext: verification.status === 'verified' && !snapshot.pdfNativeMode
+                ? SciLLM.articleChatQuoteContext?.(snapshot.paragraphs, verification.target?.paragraphId, item.quote || item.support)
+                : null,
             paragraphId: verification.target?.paragraphId || candidate.paragraphId || '',
             sourceKey: verification.target?.sourceKey || candidate.sourceKey || '',
             textHash: verification.target?.textHash || candidate.textHash || '',
@@ -32042,7 +32051,9 @@ async function readArticleWorkspaceSnapshot(request = {}, onReadable = null) {
             inventoryState === 'error' || inventoryState === 'empty';
         snapshot.figures = { ...snapshot.figures, inventoryReady };
     }
-    const accessNotice = articlePublicPreviewNotice(structure);
+    const accessNotice = structure.accessLabel && !structure.accessLabel.startsWith('正文') ?
+      {code:'ARTICLE_LIMITED_ACCESS',scope:'access',message:structure.accessLabel+'。问答、图解和笔记仅依据已取得的内容。'} :
+      articlePublicPreviewNotice(structure);
     if (accessNotice) {
         snapshot.access = { status: 'public_preview', fullTextAvailable: false };
         snapshot.warnings = [...(snapshot.warnings || []), accessNotice];
@@ -33810,6 +33821,7 @@ function buildArticleWorkspaceSnapshot({ forceRefresh = false, chatLimit = 0 } =
             SciLLM.scientificArticleDisplayTitle?.(document) || document.title,
         url: effectiveArticlePageUrl(),
         readingContentType: isWebMediaPage() ? 'web' : 'paper',
+        ...(structure.accessLabel ? {accessLabel: structure.accessLabel} : {}),
         noteMetadata: literatureNotePageMetadata(),
         agentPaper: globalThis.BrevessArticlePpt?.activePaper?.() || null,
         documentId: String((['pdf-native', 'saved-article'].includes(structure?.adapterId) ? structure.documentId : '') ||
@@ -33825,7 +33837,7 @@ function buildArticleWorkspaceSnapshot({ forceRefresh = false, chatLimit = 0 } =
         diagnostics: {
             headingCount: Number(structure.diagnostics?.headingCount) || 0,
             paragraphCount: canonicalSnapshot.bodyParagraphCount,
-            bodyParagraphCount: canonicalSnapshot.bodyParagraphCount,
+            bodyParagraphCount: canonicalSnapshot.paragraphs.filter(p=>p.sectionKind!=='supplementary-metadata').length,
             archiveParagraphCount: canonicalSnapshot.archiveParagraphCount,
             chatParagraphCount: canonicalSnapshot.chatParagraphCount,
             figureCaptionCount: Number(structure.diagnostics?.figureCaptionCount) || 0,
@@ -36957,6 +36969,7 @@ function buildArticleWorkspaceAssets() {
     const assets = new Map([
         ['article/structure.json', {
             readingContentType: isWebMediaPage() ? 'web' : 'paper',
+            ...(snapshot.accessLabel ? {accessLabel:snapshot.accessLabel} : {}),
             noteMetadata: snapshot.noteMetadata,
             documentId: snapshot.documentId,
             documentHash: snapshot.documentHash,

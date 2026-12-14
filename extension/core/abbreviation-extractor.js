@@ -886,6 +886,17 @@
     const fieldValue = (local, fallback, field) => local?.clearedFields?.includes(field)
       ? '' : local?.[field] || fallback?.[field] || '';
 
+    // Match the complete English expansion. Short forms alone are ambiguous.
+    const glossary = new Map([
+      ['focused ultrasound','聚焦超声'],['low intensity focused ultrasound','低强度聚焦超声'],
+      ['low intensity pulsed ultrasound','低强度脉冲超声'],['glioblastoma','胶质母细胞瘤'],
+      ['glioblastoma multiforme','多形性胶质母细胞瘤'],['blood brain barrier','血脑屏障'],
+      ['cerebrospinal fluid','脑脊液'],['interstitial fluid','组织间液'],
+      ['tumor microenvironment','肿瘤微环境'],['tumor immune microenvironment','肿瘤免疫微环境'],
+      ['meningeal lymphatic vessels','脑膜淋巴管'],['deep cervical lymph nodes','深颈淋巴结'],
+      ['superficial cervical lymph nodes','浅颈淋巴结'],['lymph nodes','淋巴结'],
+      ['central nervous system','中枢神经系统'],['dendritic cells','树突状细胞']
+    ]);
     automaticEntries.forEach(item => {
       const entry = normalizeUserAbbreviationEntry(item);
       const key = entry ? articleTermKey(entry.abbreviation,entry.fullName) : '';
@@ -903,6 +914,8 @@
         abbreviationPairKey(articleTranslation.abbreviation, articleTranslation.fullName) ===
           abbreviationPairKey(entry.abbreviation, entry.fullName)
         ? articleTranslation : null;
+      const hint = !matchingArticleTranslation && !exactGlobal && !entry.meaningZh &&
+        glossary.get(entry.fullName.toLowerCase().replace(/[\s‐‑–—-]+/g,' ').trim());
       composed.set(key, {
         ...item,
         ...entry,
@@ -910,11 +923,11 @@
         sourceType: exactGlobal ? 'automatic+global' : 'automatic',
         sourceTypes: exactGlobal ? ['automatic', 'global'] : ['automatic'],
         supportCount: exactGlobal?.supportCount || entry.supportCount,
-        meaningZh: fieldValue(matchingArticleTranslation, exactGlobal, 'meaningZh'),
+        meaningZh: fieldValue(matchingArticleTranslation, exactGlobal, 'meaningZh') || entry.meaningZh || hint || '',
         definitionZh: fieldValue(matchingArticleTranslation, exactGlobal, 'definitionZh'),
         definitionSource: matchingArticleTranslation?.definitionOrigin || (exactGlobal?.definitionZh ? 'global' : ''),
         meaningSource: matchingArticleTranslation?.origin ||
-          (exactGlobal?.meaningZh ? 'global' : '')
+          (exactGlobal?.meaningZh ? 'global' : hint ? 'builtin' : '')
       });
     });
 

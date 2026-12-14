@@ -103,7 +103,7 @@
       const envelope={id:project.id,revision,contentRevision:(old?.contentRevision || 0)+Number(changedContent),layoutRevision:(old?.layoutRevision || 0)+Number(changedLayout),deleted,project:s.wbClone(project)};
       maps.projects.set(project.id,envelope);
       maps.outbox.set(`${project.id}:${revision}`,{id:`${project.id}:${revision}`,projectId:project.id,revision,deleted,snapshot:s.wbClone(envelope),state:'pending',attempts:0});
-      maps.meta.set(`sync:${project.id}`,{localSaved:true,state:'pendingDir',revision,syncedRevision:maps.meta.get(`sync:${project.id}`)?.syncedRevision || 0});
+      maps.meta.set(`sync:${project.id}`,{localSaved:true,localSavedAt:Date.now(),syncedAt:maps.meta.get(`sync:${project.id}`)?.syncedAt||null,state:'pendingDir',revision,syncedRevision:maps.meta.get(`sync:${project.id}`)?.syncedRevision || 0});
       return envelope;
     }
     async function mutate(id, revision, update, precondition) { const atomic=(names,fn,selections)=>guardedAtomic(names,fn,selections,precondition);
@@ -236,7 +236,7 @@
       async getSyncStatus(projectId) { return atomic(['meta'],m=>s.wbClone(m.meta.get(`sync:${projectId}`) || {localSaved:false,state:'localSaved',revision:0,syncedRevision:0})); },
       async settleOutbox(item,state,error=null) { return atomic(['projects','outbox','meta'],m=>{
         const queued=m.outbox.get(item.id);if(!queued)return;const p=m.projects.get(item.projectId);queued.state=state;queued.attempts++;queued.error=error;m.outbox.set(item.id,queued);
-        if(p?.revision===item.revision && p.deleted===item.deleted)m.meta.set(`sync:${item.projectId}`,{localSaved:true,state:state==='synced'?'synced':state==='pending'?'pendingDir':state==='obsolete'?'pendingDir':'failed',revision:p.revision,syncedRevision:state==='synced'?p.revision:(m.meta.get(`sync:${item.projectId}`)?.syncedRevision || 0),error});
+        if(p?.revision===item.revision && p.deleted===item.deleted)m.meta.set(`sync:${item.projectId}`,{localSaved:true,localSavedAt:m.meta.get(`sync:${item.projectId}`)?.localSavedAt||null,syncedAt:state==='synced'?Date.now():m.meta.get(`sync:${item.projectId}`)?.syncedAt||null,state:state==='synced'?'synced':state==='pending'?'pendingDir':state==='obsolete'?'pendingDir':'failed',revision:p.revision,syncedRevision:state==='synced'?p.revision:(m.meta.get(`sync:${item.projectId}`)?.syncedRevision || 0),error});
       },{projects:[item.projectId],outbox:[item.id],meta:['sync:'+item.projectId]}); },
       // All validation/hash work happens before one transaction: invalid imports cannot partially appear.
       async importProjects(entries,{selection,precondition}={}) { const atomic=(names,fn,selections)=>guardedAtomic(names,fn,selections,precondition);

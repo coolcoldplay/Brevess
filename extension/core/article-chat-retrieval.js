@@ -207,6 +207,7 @@
     const eligible = index.chunks.filter(chunk =>
       referencesIntent || chunk.recordType !== 'reference');
     const requestedFigures = shared.articleChatFigureNumbers(normalizedQuery);
+    const figureEvidence = /哪(?:一|几|些)?(?:张|幅|个)?(?:结果)?图|图.{0,14}(?:证明|证实|支持|证据)|(?:which|what)\s+(?:results?\s+)?(?:fig(?:ure)?s?|panels?)\b/i.test(normalizedQuery);
     const scored = eligible.map(chunk => {
       const normalizedText = normalize(chunk.text);
       const bm25 = bm25Score(index, chunk, queryTokens);
@@ -219,7 +220,11 @@
       const headingBoost = sectionBoost(chunk, normalizedQuery);
       const captionFigures = chunk.recordType === 'figure-caption'
         ? shared.articleChatFigureNumbers(chunk.text || chunk.sectionTitle).slice(0,1) : [];
-      const figureBoost = requestedFigures.some(number => captionFigures.includes(number)) ? 12 : 0;
+      const result = /^(?:results?|findings?|结果|研究结果)/i.test(chunk.sectionKind) ||
+        /^(?:results?|findings?|结果|研究结果)/i.test(chunk.sectionTitle);
+      const figureBoost = (requestedFigures.some(number => captionFigures.includes(number)) ? 12 : 0) +
+        (figureEvidence ? result && /(?:fig(?:ure)?\.?\s*\d|图\s*\d)/i.test(chunk.text) ? 10 :
+          chunk.recordType==='figure-caption' ? 7 : result ? 4 : chunk.sectionKind==='methods' ? -2 : 0 : 0);
       return {
         ...chunk,
         score: bm25 + exactPhraseBoost + scientificPhraseBoost + headingBoost + figureBoost,

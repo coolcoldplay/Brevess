@@ -443,29 +443,21 @@ test('local storage owns Figure caching and offline article persistence controls
   assert.match(script, /saveStoragePreferences[\s\S]*saveScopedPreferences/);
 });
 
-test('settings expose a validated customizable keyboard shortcut workspace', () => {
+test('settings show language on overview and merge extraction with figures, preserving reader keys', () => {
   const html = read('options.html');
-  const script = read('options.js');
-  const css = read('options.css');
-  assert.match(html, /href="#keyboardShortcuts"/);
-  assert.match(html, /id="keyboardShortcuts"/);
-  assert.match(html, /id="keyboardShortcutGrid"/);
-  assert.match(html, /id="saveKeyboardShortcuts"/);
-  assert.match(html, /id="resetKeyboardShortcuts"/);
-  assert.match(html, /core\/keyboard-shortcuts\.js/);
-  assert.match(script, /function renderKeyboardShortcutSettings/);
-  assert.match(script, /function collectKeyboardShortcutSettings/);
-  assert.match(script, /findKeyboardShortcutConflicts/);
-  assert.match(script, /preferences:\s*\{\s*keyboardShortcuts\s*\}/);
-  assert.match(css, /\.keyboard-shortcut-grid/);
-  assert.match(css, /\.keyboard-shortcut-row/);
+  const ui = read('settings-focus.js');
+  assert.doesNotMatch(html, /id="keyboardShortcut|id="saveKeyboardShortcuts"/);
+  assert.doesNotMatch(ui, /id: '(shortcuts|extraction)'/);
+  assert.match(ui, /'界面语言', 'overview', 'globalLanguage'/);
+  assert.match(ui, /move\('figureExtractionSettings', figures\)/);
+  assert.match(read('core/keyboard-shortcuts.js'), /semanticFind.*defaultKey: 'J'/);
 });
 
 test('settings are split into top-level pages and expose full custom-category CRUD', () => {
   const html = read('options.html');
   const script = read('options.js');
   const css = read('options.css');
-  for (const page of ['categories', 'models', 'shortcuts', 'data', 'about']) {
+  for (const page of ['categories', 'models', 'data', 'about']) {
     assert.match(read('settings-focus.js'), new RegExp(`id: '${page}', label:`));
     assert.match(html, new RegExp(`data-settings-page="${page}"`));
   }
@@ -1633,7 +1625,9 @@ test('saved directory exits refresh authoritative status without overwriting por
       lastStatus: null, portableConfigStatus: { state: 'locked', pending: false }
     },
     window: { showDirectoryPicker: async () => handle },
-    SciLLM: { saveDirectoryHandle: async () => { events.push('save-handle'); } },
+    renderUserDataStatus() {}, startUserDataStatusRequest() {}, setTimeout, clearTimeout,
+    SciLLM: { directoryHandlePermission: async () => 'granted',
+      saveDirectoryHandle: async () => { events.push('save-handle'); } },
     indexedDB: {},
     setUserDataActionPending(value) { context.userDataUi.pendingAction = Boolean(value); },
     showUserDataStatus(message, type) { notices.push([message, type]); },
@@ -1671,7 +1665,7 @@ test('saved directory exits refresh authoritative status without overwriting por
   await context.choose();
   assert.deepEqual(events, ['save-handle', 'prepare', 'authoritative-refresh']);
   assert.doesNotMatch(events.join(' '), /synthetic-render:error/);
-  assert.equal(notices.at(-1)[0], '未能完成文件夹设置，请检查文件夹读写权限后重试。');
+  assert.equal(notices.at(-1)[0], '已更换目录，暂时无法确认文件同步结果。请稍后重试保存。');
   assert.doesNotMatch(notices.flat().join(' '), new RegExp(secret));
 
   events.length = 0;

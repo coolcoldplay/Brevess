@@ -631,7 +631,8 @@ function createRegistry({
   async function bridgeCall(tool, args, context) {
     const catalogCommand = tool.bridgeName === 'command_library_catalog';
     const catalogTimeout = Number.isFinite(context?.timeoutMs) && context.timeoutMs > 0 ? Math.min(context.timeoutMs, 120000) : 120000;
-    return hub.call(tool.bridgeName || tool.name, args, {
+    try {
+      return await hub.call(tool.bridgeName || tool.name, args, {
       mcpRequestId: context?.requestId,
       hostOptions: catalogCommand ? { libraryCatalogDeadlineAt: Date.now() + catalogTimeout - Math.min(1000, Math.floor(catalogTimeout / 10)) } : context?.scopeToken ? { scopeToken: context.scopeToken } : undefined,
       timeoutMs: catalogCommand ? catalogTimeout : tool.bridgeName === 'radar_check'
@@ -639,7 +640,11 @@ function createRegistry({
         : tool.bridgeName === 'local_data'
           ? Math.max(context?.timeoutMs || 0, 160000)
           : context?.timeoutMs
-    });
+      });
+    } catch(error) {
+      if (/WRITE_SCOPE|BRIDGE_INSTANCE_CHANGED/.test(error.code)) scopeManager.revoke();
+      throw error;
+    }
   }
 
   function hostOperationNames(name) {
@@ -733,6 +738,7 @@ function createRegistry({
       });
       host = scopeManager.mergeHostStatus(host);
     } catch (error) {
+      scopeManager.revoke();
       hostError = { code: error.code || 'MCP_WORKBENCH_HOST_UNAVAILABLE', message: error.message };
     }
     return {
@@ -1235,6 +1241,7 @@ function createRegistry({
     const output = {
       ok: true,
       data: stripSecretFields(data),
+      ...(hub.status?.()?.bridge?.instanceId ? {bridgeInstance:hub.status().bridge.instanceId} : {}),
       ...(receipt ? { receipt } : {}),
       ...(data && typeof data === 'object' && data.createdId !== undefined
         ? { createdId: data.createdId }

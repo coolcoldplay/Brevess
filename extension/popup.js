@@ -3586,7 +3586,7 @@ function articleWorkspaceSaveStageDetail(stage, status, progress = {}) {
     if (status === 'error') return '失败';
     if (status === 'warning') return '已跳过或需重试';
     if (status !== 'done') return '等待';
-    if (progress.browserOnly && (stage === 'permission' || stage === 'sync')) return '使用浏览器文库';
+    if (progress.browserOnly && (stage === 'permission' || stage === 'sync')) return '仅存浏览器，未获文件夹权限';
     if (stage === 'permission') return '文件夹可写';
     if (stage === 'sync') return '已写入目录';
     if (stage === 'offline' && progress.disabled === true) return '本次跳过';
@@ -5766,7 +5766,7 @@ async function activateCurrentTabFromSidePanel() {
 function setupInactiveTabClickActivation() {
     document.addEventListener('click', event => {
         // Account access does not depend on activating a paper in the current tab.
-        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#openBrevessAccount,#readingFocusRoot,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings,#sidePanelMoreToolsSummary,.mechanism-plan-preview')) return;
+        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#openBrevessAccount,#readingFocusRoot,#focusReminder,.figure-reading-trail,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings,#sidePanelMoreToolsSummary,.mechanism-plan-preview')) return;
         if (!panelUiReady || activePanelTabContext.activated ||
             inactiveTabActivationPromise) return;
         event.preventDefault();
@@ -10619,8 +10619,14 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
             const count = createWorkspaceElement(
                 'span', 'workspace-tree-count', `${sourceNode.paragraphCount || 0}`
             );
-            count.setAttribute('aria-label', `${sourceNode.paragraphCount || 0} 段正文`);
-            count.title = `${sourceNode.paragraphCount || 0} 段正文`;
+            const own = Number(sourceNode.paragraphCount)||0;
+            const total = row => (Number(row.paragraphCount)||0)+(row.children||[]).reduce((sum,c)=>sum+total(c),0);
+            const all = total(sourceNode);
+            if(all>own)count.textContent=own+' / '+all;
+            if(sourceNode.sectionKind==='supplementary-metadata')count.textContent='附属 '+own;
+            count.title = sourceNode.sectionKind==='supplementary-metadata' ? '附属信息，默认不分析。勾选后纳入。' :
+                `本节 ${own} 段，含子节共 ${all} 段`;
+            count.setAttribute('aria-label',count.title);
             summary.append(count);
         }
         details.appendChild(summary);
@@ -13211,17 +13217,6 @@ function appendFigurePanelCatalog(parent, figure, result, view) {
                 evidenceGroupLabel: evidenceGroup?.label || ''
             }
         ));
-        // Keep the real parent in view when reading a long Panel. An
-        // inferred grouping or an unassigned Panel must not invent a block.
-        if (evidenceBlock) {
-            const trail = createWorkspaceElement('div', 'workspace-panel-trail');
-            trail.setAttribute('aria-hidden', 'true');
-            const context = figureEvidenceContext(figure, evidenceBlock);
-            context.appendChild(createWorkspaceElement('span', 'workspace-evidence-index',
-                `Panel ${viewPanel.displayId || panelId}`));
-            trail.appendChild(context);
-            panelDetails.appendChild(trail);
-        }
         const badge = panelDetails.querySelector('.workspace-panel-id');
         ensureMechanismDrawingPanel().bindMaterialDrag(badge, figure.figureId, 'panel', panelId);
         badge.title = loading ? '正在解读此 Panel…' : '单击展开/收起 · 双击解读此 Panel · Shift+Enter 解读';
@@ -13619,7 +13614,7 @@ function normalizeFigureRecoveryPanelLabels(value) {
 
 function figureRecoveryInputModeBadge(inputMode, translate = t) {
     const key = {
-        caption_context: '图注/正文回退',
+        caption_context: '图注与正文（未使用图片）',
         figure_image: '整张 Figure 图片',
         panel_crop: 'Panel 裁切图'
     }[String(inputMode || '')] || '';
@@ -20203,6 +20198,64 @@ function renderReadingFigureCatalog(container, preview) {
 
 let figurePaneRenderPending = false;
 let pendingFigureCatalogRead = null;
+function bindFigureReadingTrail(container) {
+    let frame = 0, last = '';
+    const holder = createWorkspaceElement('div', 'figure-reading-trail');
+    const nav = createWorkspaceElement('nav');
+    nav.setAttribute('aria-label', '返回图解标题');
+    holder.append(nav);
+    function update() {
+        frame = 0;
+        let rows = [];
+        for (const card of container.querySelectorAll('.workspace-figure-card[open]')) {
+            const heading = card.querySelector(':scope > .workspace-figure-summary');
+            if (!heading) continue;
+            const bounds = card.getBoundingClientRect(), edge = heading.getBoundingClientRect().bottom;
+            if (!bounds.height || bounds.bottom <= edge + 26 || bounds.top >= heading.getBoundingClientRect().top - 1) continue;
+            const active = selector => Array.from(card.querySelectorAll(selector)).find(item => {
+                const rect = item.getBoundingClientRect();
+                return rect.top < edge - 1 && rect.bottom > edge + 22;
+            });
+            const panel = active('.workspace-figure-panel-card[open]');
+            const block = panel ? panel.closest('.workspace-evidence-block') : active('.workspace-evidence-block[open]');
+            const caption = (parent, selector) => parent.querySelector(selector)?.textContent?.trim() || '';
+            rows.push([card, caption(heading,'.workspace-figure-summary-heading') || card.dataset.figureId]);
+            if (block) rows.push([block, caption(block,'.workspace-evidence-block-description') || '证据块']);
+            if (panel) rows.push([panel, 'Panel ' + panel.dataset.panelId + ' ' + caption(panel,'.workspace-panel-description')]);
+            if (holder.parentElement !== card) { heading.after(holder); last = ''; }
+            break;
+        }
+        holder.hidden = !rows.length;
+        const key = JSON.stringify(rows.map(([node,label]) => [node.dataset.evidenceBlockId,node.dataset.panelId,label]));
+        if (last === key) return;
+        last = key;
+        nav.replaceChildren(...rows.map(([node,label]) => {
+            const b = createWorkspaceElement('button','',label);
+            b.type = 'button';
+            b.title = '回到顶部 · ' + label;
+            b.onclick = event => {
+                event.stopPropagation();
+                node.scrollIntoView({block:'start',behavior:'instant'});
+                node.querySelector(':scope > summary')?.focus({preventScroll:true});
+            };
+            return b;
+        }));
+    }
+    function schedule() { if (!frame) frame = requestAnimationFrame(update); }
+    document.addEventListener('scroll', schedule, true);
+    container.addEventListener('toggle', schedule, true);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(container);
+    schedule();
+    supplementalPlacementBindingCleanups.add(() => {
+        document.removeEventListener('scroll', schedule, true);
+        container.removeEventListener('toggle', schedule, true);
+        observer.disconnect();
+        cancelAnimationFrame(frame);
+        holder.remove();
+    });
+}
+
 function renderFigureWorkspaceSnapshot(
     snapshot = currentWorkspaceSnapshot,
     { coordinated = false } = {}
@@ -20237,6 +20290,7 @@ function renderFigureWorkspaceSnapshot(
     if (catalogOnly) {
         return renderReadingFigureCatalog(container, readingNavigationPreview);
     }
+    bindFigureReadingTrail(container);
     const figureWorkspaceDraft = snapshot?.figures?.draft ||
         snapshot?.figureWorkspaceDraft || null;
     const snapshotStatus = snapshot?.figures?.status || null;
@@ -20288,10 +20342,9 @@ function renderFigureWorkspaceSnapshot(
         if (!figureId) return;
         displayFigureIdCounts.set(figureId, (displayFigureIdCounts.get(figureId) || 0) + 1);
     });
-    const movableSupplementalFigureIds = new Set(displayFigures
-        .filter(figure =>
-            displayFigureIdCounts.get(String(figure?.figureId || '')) === 1)
-        .map(figure => String(figure.figureId)));
+    const displayIds = displayFigures.map(item => item.figureId);
+    const canSort = displayFigures.length <= 128 && displayFigureIdCounts.size === displayFigures.length &&
+        displayIds.every(id => typeof id === 'string' && id && displayFigureIdCounts.get(id) === 1);
     displayFigures.forEach(figure => {
         const completedResult = figure.activeDepth === 'standard' ? (figure.standard || figure.deep) : (figure.deep || figure.standard);
         const pendingResult = figure.activeDepth === 'standard'
@@ -20311,7 +20364,9 @@ function renderFigureWorkspaceSnapshot(
         const details = createWorkspaceElement('details', 'workspace-figure-card');
         applyFigureCardProgress(details, figure, progress, liveStatus);
         const displayNumber = figureBadgeNumber(figure);
-        details.classList.toggle('is-supplemental', displayNumber.startsWith('S') || figure.isSupplemental === true);
+        const supplemental = displayNumber.startsWith('S') || figure.isSupplemental === true;
+        const sortable = canSort && supplemental;
+        details.classList.toggle('is-supplemental', supplemental);
         details.id = view.figureAnchorId;
         details.dataset.figureId = figure.figureId;
         details.open = figureExpansionState.has(figure.figureId)
@@ -20360,11 +20415,13 @@ function renderFigureWorkspaceSnapshot(
         ensureMechanismDrawingPanel().bindMaterialDrag(summaryHeading, figure.figureId, 'figure');
         const localPdf = figure.sourceKind === 'pdf-page-caption';
         if (!localPdf) summaryHeading.title = `${figure.figureLabel || figure.figureId}：单击定位 · 双击解图 · 长按 0.5 秒查看原图/核对 PDF 页码；图片加载另行提示；键盘 Enter / Shift+Enter / Alt+Enter`;
-        summaryHeading.setAttribute('aria-label', localPdf ? figure.figureLabel || figure.figureId : summaryHeading.title);
+        if (sortable) summaryHeading.title = `${figure.figureLabel || figure.figureId} · 单击定位 · 双击解图 · 长按拖动补充图 · Alt+Enter 查看原图或核对页码`;
+        summaryHeading.setAttribute('aria-label', summaryHeading.title || figure.figureLabel || figure.figureId);
         summaryHeading.setAttribute('aria-keyshortcuts', 'Enter Shift+Enter Alt+Enter');
         summaryHeading.setAttribute('aria-busy', String(loading));
         const gestureContext = captureFigureWorkspaceEditContext();
         const disposeGesture = SciLLM.SidebarUI.bindFigureGesture(summaryHeading, {
+            inspectOnHold: !sortable,
             // In-page navigation is reversible; do not wait for a possible double click.
             immediateLocate: !figure.sourceExternal,
             isCurrent: () => summaryHeading.isConnected && isCurrentFigureBadgeContext(gestureContext),
@@ -20463,15 +20520,18 @@ function renderFigureWorkspaceSnapshot(
             secondaryActions.append(editSupplemental, deleteSupplemental);
             details.appendChild(secondaryActions);
         }
-        if (displayFigures.length <= 128 && movableSupplementalFigureIds.size === displayFigures.length &&
-            movableSupplementalFigureIds.has(figure.figureId)) {
+        if (sortable) {
             let ownsSortLock = false;
             const disposeSort = SciLLM.SidebarSort.bindFigureSort({
-                summary, card: details, container, ids: displayFigures.map(item => item.figureId),
+                summary, card: details, container, ids: displayIds,
                 captureContext: captureFigureWorkspaceEditContext,
                 isCurrent: context => isCurrentFigureWorkspaceEditContext(context) &&
                     (ownsSortLock || !figureWorkspaceRenderCoordinator.getState().editing),
-                persist: persistFigureDisplayOrder,
+                async persist(order, context) {
+                    if (!SciLLM.SidebarSort.isSingleFigureMove(displayIds, order, figure.figureId))
+                        throw new Error('仅可移动选中的补充图');
+                    return persistFigureDisplayOrder(order, context);
+                },
                 setEditing(value) {
                     if (value) { ownsSortLock = true; figureWorkspaceRenderCoordinator.setEditing(true); }
                     else if (ownsSortLock) {
@@ -20517,7 +20577,9 @@ function renderFigureWorkspaceSnapshot(
                     progress?.inputMode || result.inputMode ||
                     (result.basis === 'caption_context' ? 'caption_context' : '')
                 );
-                const inputBadge = inputMode === 'figure_image' ? '' : figureRecoveryInputModeBadge(inputMode);
+                const inputBadge = inputMode === 'figure_image' ? '' :
+                    inputMode === 'caption_context' && (progress?.visionFallback || result.visionFallback || result.inputBasis?.visionFallback)
+                        ? t('视觉输入失败，已回退到图注与正文') : figureRecoveryInputModeBadge(inputMode);
                 const retryPresentation = figureRecoveryRetryPresentation(
                     figure, result, progress || {}
                 );
@@ -20696,7 +20758,8 @@ function renderArticleWorkspaceSnapshot(snapshot) {
         || snapshot?.publisherFamily || '网页文献');
     if (status) status.textContent = (snapshot?.warnings || []).map(item => item.message).filter(Boolean).join(' ');
     if (statusText) {
-        statusText.dataset.layoutStatusBase = snapshot?.access?.status === 'public_preview'
+        statusText.dataset.layoutStatusBase = snapshot?.accessLabel ? `已激活 · ${snapshot.accessLabel} · ${publisher}` :
+            snapshot?.access?.status === 'public_preview'
             ? `已激活 · 仅公开预览 · ${publisher}` : `已激活 · ${publisher}`;
         statusText.textContent = statusText.dataset.layoutStatusBase;
     }
@@ -21591,6 +21654,7 @@ function createArticleChatCitationFocusTarget(item, verification, snapshot) {
             quote: item?.quote || '',
             support: item?.support || '',
             documentHash: item?.documentHash || snapshot?.documentHash || '',
+            quoteContext: item?.quoteContext,
             documentId: item?.documentId || '', sourcePageUrl: item?.sourcePageUrl || ''
         },
         documentRevision: Number(snapshot?.revision) || 0
@@ -21704,8 +21768,32 @@ function createArticleChatInlineCitation(item, evidenceIndex, snapshot, citation
     if (verification.status === 'verified' && quote) {
         button.title += `\n${quote}`;
     }
-    if (isArticleChatCitationFocusable(verification)) button.addEventListener('click', () => {
-        void focusArticleChatCitation(item, snapshot, button);
+    const retryable = Boolean(quote && item?.sourcePageUrl && !snapshot?.pdfNativeMode &&
+        item.locatorKind !== 'pdf-semantic' && !verification.semanticMigration &&
+        ['missing','stale','ambiguous'].includes(verification.status));
+    if (retryable) {
+        button.disabled = false;
+        button.title += '\n单击重新读取并核验原文';
+        button.setAttribute('aria-label',button.title);
+    }
+    if (retryable || isArticleChatCitationFocusable(verification)) button.addEventListener('click', async () => {
+        const panelContext = capturePanelContext();
+        button.disabled = true;
+        try {
+            const live = retryable ? await refreshArticleWorkspace({panelContext, forceRefresh:true}) : snapshot;
+            if (!isCurrentPanelContext(panelContext)) return;
+            const resolved = live && resolveArticleChatEvidenceTarget(item, live);
+            if (!resolved || !isArticleChatCitationFocusable(resolved)) {
+                showStatus('未找到唯一可核验的原文，请检查正文是否加载完整。','error');
+                return;
+            }
+            if (button.isConnected) applyArticleChatCitationState(button,resolved,citationNumber,label);
+            await focusArticleChatCitation(item, live, button);
+        } catch (_) {
+            if (isCurrentPanelContext(panelContext)) showStatus('原文暂时无法定位，可重试。','error');
+        } finally {
+            if (button.isConnected) button.disabled = false;
+        }
     });
     return button;
 }
@@ -22744,7 +22832,7 @@ function renderArticleChatSnapshot(snapshot = currentWorkspaceSnapshot) {
         const icon = send.querySelector('i');
         if (label) label.textContent = t(loading ? '取消回答' : '发送');
         if (icon) icon.className = loading
-            ? 'ph ph-x' : 'ph ph-paper-plane-tilt';
+            ? 'ph ph-x' : 'send-plane';
         send.setAttribute('aria-label', t(loading ? '取消回答' : '发送'));
     }
     syncArticleChatWebSearchToggle(loading);
@@ -24738,7 +24826,7 @@ async function saveCurrentArticleWorkspace() {
                 ? activePanelTabContext.activated && activePanelTabContext.key === panelContext.key
                 : isCurrentPanelContext(panelContext)
         };
-        let saved = null,classificationError='';
+        let saved = null,classificationError='',classified=false;
         let activeStage = 'permission';
         if (!sourceTab.isCurrent()) return;
         if (button) {
@@ -24783,6 +24871,7 @@ async function saveCurrentArticleWorkspace() {
                     const actual=saved.workspace?.workspaceId;
                     if(!actual||!storageChoice.classification.aliases.includes(actual))throw Error('来源身份已更新');
                     await BrevessClassification.apply(storageChoice.classification);
+                    classified=true;
                 }catch(error){classificationError=error.message;}
             }
             if (browserOnly) {
@@ -24793,8 +24882,10 @@ async function saveCurrentArticleWorkspace() {
                     const offline = saved.offlineSnapshot;
                     const detail = offline?.error ? '离线网页保存失败：' + offline.error
                         : offline?.warning ? '部分版式或网页资源未保留。' : '';
-                    const folder = permission.permission === 'unconfigured' ? '' : folderAccessMessage(permission.permission);
-                    showStatus('已保存到本机文献总库。' + detail + folder,
+                    const folder = permission.permission === 'unconfigured' ? '未设置同步文件夹。' : folderAccessMessage(permission.permission);
+                    const pageResult = offline?.saved ? '离线网页已保存。' : offline?.disabled || !storageChoice.page ?
+                        '本次未保存离线正文。' : '未确认离线副本，请重新保存并检查网页选项。';
+                    showStatus('阅读记录已保存到浏览器文献库。' + pageResult + detail + folder + '可在存储设置授权后重试。',
                         incomplete || folder ? 'warning' : 'success');
                     return;
                 }
@@ -24895,6 +24986,15 @@ async function saveCurrentArticleWorkspace() {
             if (!sourceTab.isCurrent() && activeArticleWorkspaceSaveOperationId === operationId) {
                 activeArticleWorkspaceSaveOperationId = '';
                 ensureArticleWorkspaceSaveProgress().hidden = true;
+            }
+            if(sourceTab.isCurrent()){
+                const progress=ensureArticleWorkspaceSaveProgress();
+                const summary=progress.querySelector('[data-save-progress-summary]');
+                if(summary && activeArticleWorkspaceSaveOperationId===operationId){
+                    if(classified)summary.textContent+=' · 分类已保存';
+                    if(classificationError)summary.textContent+=' · 分类失败';
+                    if(saved?.success&&!panelContext.pdfMode)summary.textContent+=saved.offlineSnapshot?.saved?' · 有网页副本':' · 本次未确认网页副本';
+                }
             }
             if(classificationError&&sourceTab.isCurrent())showStatus('资料已保存，分类未写入：'+classificationError+'。可在文献总库中补充。','warning');
             if (button) {
@@ -27048,6 +27148,7 @@ function currentLiteratureNoteExport(format) {
     const template = literatureNoteTemplates().find(item => item.id === templateId);
     const result = SciLLM.createLiteratureNoteExport({
         language: SciLLM.getInterfaceLanguage?.() || llmSettingsState?.settings?.language,
+        accessLabel: currentWorkspaceSnapshot?.accessLabel,
         template, values: literatureNoteDocumentState?.valuesByTemplate?.[templateId] || {},
         fieldEvidence: literatureNoteDocumentState?.fieldEvidenceByTemplate?.[templateId] || {}, format
     });

@@ -242,75 +242,6 @@ input[type="color"] { padding: 4px; cursor: pointer; }
 .settings-section h3, .section-heading h3 { margin: 0 0 14px; font-size: 14px; }
 .settings-section:first-of-type { border-top: 0; }
 
-.keyboard-shortcut-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-}
-
-.keyboard-shortcut-group-heading {
-  grid-column: 1 / -1;
-  margin: 10px 0 0;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line-soft);
-  color: var(--muted);
-  font-size: 12px;
-  letter-spacing: .04em;
-}
-
-.keyboard-shortcut-group-heading:first-child { margin-top: 0; }
-
-.keyboard-shortcut-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: 9px;
-  background: var(--bv-surface, #fbfcfd);
-}
-
-.keyboard-shortcut-label {
-  min-width: 0;
-  color: var(--graphite);
-  font-size: 13px;
-}
-
-.keyboard-shortcut-row input {
-  width: 42px;
-  min-width: 42px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bv-surface, #fff);
-  text-align: center;
-  font-size: 15px;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
-.keyboard-shortcut-row input:focus {
-  border-color: var(--bv-line-strong, var(--navy));
-  outline: 3px solid rgba(17, 83, 128, .12);
-}
-
-.keyboard-shortcut-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  margin-top: 18px;
-}
-
-.keyboard-shortcut-footer p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .check-field, .consent-box { display: flex; align-items: center; gap: 9px; color: var(--bv-text, #46515C); font-size: 12px; font-weight: 650; line-height: 1.55; }
 .check-field { align-self: end; min-height: 40px; }
 .check-field input, .consent-box input { flex: none; }
@@ -581,7 +512,6 @@ input[type="color"] { padding: 4px; cursor: pointer; }
   .pdf-reader-return { width: auto; max-width: 100%; }
   .settings-panel { padding: 21px 18px; }
   .settings-panel-heading { flex-direction: column; }
-  .keyboard-shortcut-grid { grid-template-columns: 1fr; }
   .keyboard-shortcut-footer { align-items: stretch; flex-direction: column; }
   .local-data-heading, .directory-identity { align-items: flex-start; flex-direction: column; gap: 7px; }
   .workspace-overview-toolbar, .article-workspace-times { grid-template-columns: 1fr; }

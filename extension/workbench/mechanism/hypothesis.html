@@ -12,6 +12,8 @@
 
 <link rel="stylesheet" href="host.css">
 <link rel="stylesheet" href="surface.css">
+<link rel="stylesheet" href="../pane-controls.css">
+<link rel="stylesheet" href="../format-painter.css">
 </head>
 <body class="mechanism-demo">
 <div id="host-warning" hidden role="alert"></div><main id="workbench">
@@ -23,16 +25,17 @@
         <button type="button" data-cmd="route" title="保留所有节点的位置，重新布线">自动布线</button>
         <button type="button" data-cmd="arrange" title="根据当前布局微调或重排，保留固定节点的位置">自动排布</button>
       </div><button type="button" id="all-sources" data-cmd="library" hidden>显示全部来源</button><button class="return-to-graph" data-cmd="board" hidden>返回机制图</button>
-      <details class="menu file-menu graph-menu"><summary>图选项</summary><div>
+      <button id="present" type="button" data-cmd="present">全屏演示</button><details class="menu file-menu graph-menu"><summary>图选项</summary><div>
         <button data-cmd="undo">撤销</button><button data-cmd="redo">重做</button>
         <button data-cmd="fit-default-nodes">默认尺寸节点适应名称</button>
-        <button data-cmd="svg-export">导出机制图 SVG</button><button data-cmd="json-export">导出图与证据 JSON</button>
+        <small id="study-count"></small><small id="export-scope"></small><button data-cmd="svg-export">导出机制图 SVG</button><button data-cmd="json-export">导出图与证据 JSON</button>
         <button id="host-tools" type="button">课题工具</button><button data-cmd="help">操作说明</button>
       </div></details><span id="save-status" class="studio-save" role="status">正在读取</span></div></div>
     <section id="canvas-shell" aria-label="机制图编辑区">
+      <button data-cmd="exit-show" id="exit-show">退出演示 · Esc</button>
       <nav id="tool-rail" aria-label="画布工具">
         <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V)"></button>
-        <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，点选或拖动框选"></button>
+        <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，点选或按 Ctrl / ⌘ 拖动框选"></button>
         <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H)"></button><hr>
         <button data-cmd="new-node" data-icon="node" aria-label="添加节点" title="添加节点"></button>
         <button data-cmd="connect" data-icon="connect" aria-label="创建关系" title="创建关系，依次选择起点和终点"></button>
@@ -52,6 +55,7 @@
   </section>
   <div id="right-split" class="split" role="separator" aria-label="调整属性栏宽度" aria-orientation="vertical" tabindex="0"></div>
   <aside id="right">
+    <button type="button" class="pane-switch r20-right-toggle" data-pane-side="right" data-action-icon="none" data-pane-memory="hypothesis" aria-controls="library inspector"></button>
     <section id="library"><div class="pane-title"><button class="pane-toggle" data-cmd="toggle-material" aria-controls="library-content" aria-expanded="true"><svg class="pane-chevron" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><strong>材料库</strong></button><button data-cmd="library" class="pane-link">查看证据</button></div><div id="library-content" class="pane-content"></div></section>
     <div class="split horizontal" id="property-split" role="separator" aria-label="调整材料库高度" aria-orientation="horizontal" tabindex="0"></div>
     <section id="inspector">
@@ -73,5 +77,7 @@
 <script src="../../core/mechanism-drawing-layout.js"></script>
 <script src="../controls.js"></script>
 <script src="../model.js"></script>
-<script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="paper-library.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="app.js"></script>
+<script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="paper-library.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="../pane-controls.js"></script>
+<script src="../format-painter.js"></script>
+<script src="app.js"></script>
 </body></html>

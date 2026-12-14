@@ -187,18 +187,23 @@ class WriteScopeManager {
 
   mergeHostStatus(value) {
     if (!value || typeof value !== 'object') return value;
-    if (value.writeScope) {
-      const hostScope = value.writeScope;
-      if (hostScope.status === 'GRANTED' && (hostScope.scopeToken || hostScope.token)) {
-        this.applyHostResult({ ...hostScope, status: 'GRANTED' }, hostScope);
-      } else if (hostScope.status === 'PENDING_HUMAN_ACTION') {
-        this.applyHostResult(hostScope, hostScope);
-      }
+    const local = this.current();
+    const host = local?.bootstrap ? value.bootstrapScope : value.writeScope;
+    // A status response cannot grant or broaden a scope.
+    if (local && (!host || (host.token || host.scopeToken) !== local.hostToken ||
+        host.projectId !== local.projectId || !(host.expiresAt > this.now()) ||
+        !Array.isArray(host.operations) || !host.operations.length)) this.revoke();
+    else if (local) {
+      local.expiresAt = Math.min(local.expiresAt, host.expiresAt);
+      local.operations = new Set([...local.operations].filter(op => host.operations.includes(op) ||
+        host.operations.includes(op.replace(/^workbench\./, ''))));
+      if (!local.operations.size) this.revoke();
     }
-    if (value.writeScope && typeof value.writeScope === 'object') {
-      delete value.writeScope.scopeToken;
-      delete value.writeScope.token;
-      delete value.writeScope.writeScopeToken;
+    for (const scope of [value.writeScope, value.bootstrapScope]) {
+      if (!scope || typeof scope !== 'object') continue;
+      delete scope.scopeToken;
+      delete scope.token;
+      delete scope.writeScopeToken;
     }
     return value;
   }

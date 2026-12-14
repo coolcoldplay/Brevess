@@ -180,6 +180,7 @@ papers.forEach(([expected,snapshot],i)=>test('publication evidence '+(i+1)+' →
 }));
 
 const cases = [
+  ['brain_tumor_immunity', {title:'Lymphatic drainage and T cell immunity in murine glioblastoma',abstract:'We compared immune endpoints in mice.'}],
   ['field_physics', {publisherFamily:'pdf-workspace',title:'doc-12345abcdef',paragraphs:['高高功功率率太太赫赫茲茲波波源源 物理研究']}],
   ['field_psychology', {title:'青少年抑郁心理与健康行为的关系'}],
   ['field_management', {title:'企业员工组织承诺与工作绩效的关系',abstract:'考察自我效能的中介作用。'}],

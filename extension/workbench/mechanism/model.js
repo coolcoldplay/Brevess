@@ -125,7 +125,7 @@
     return url.href;
   }
   function documentLink(doc) {
-    for(const candidate of [doc?.url,doc?.doi]){try{const url=sourceURL(candidate);if(url)return url;}catch{}}
+    for(const candidate of [doc?.url,doc?.doi,/^\d{5,9}$/.test(doc?.pmid)?'https://pubmed.ncbi.nlm.nih.gov/'+doc.pmid+'/':'']){try{const url=sourceURL(candidate);if(url)return url;}catch{}}
     return '';
   }
   function recordMaterial(state, { docId, title, url, year, locator, figureTitle, image }) {
