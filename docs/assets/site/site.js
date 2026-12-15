@@ -53,6 +53,63 @@
     });
   });
 
+  // Load the film on demand. Direct links show the poster until a user presses play.
+  const film = document.getElementById('film-player');
+  const entry = document.querySelector('.film-link');
+  if (entry && film?.showModal) {
+    const video = film.querySelector('video');
+    const start = film.querySelector('.film-start');
+    const chapters = [...film.querySelectorAll('[data-seconds]')];
+
+    function playFilm(seconds) {
+      if (!video.hasAttribute('src')) video.src = entry.href;
+      if (seconds !== undefined) video.currentTime = seconds;
+      video.controls = true;
+      start.hidden = true;
+      video.play().catch(() => {
+        if (film.open && video.paused) start.hidden = false;
+      });
+    }
+
+    function openFilm(play) {
+      if (film.open) return;
+      video.poster = video.dataset.poster;
+      video.controls = false;
+      start.hidden = false;
+      film.showModal();
+      if (play) playFilm();
+    }
+
+    entry.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openFilm(true);
+    });
+    start.addEventListener('click', () => playFilm());
+    chapters.forEach(button => button.addEventListener('click', () => playFilm(Number(button.dataset.seconds))));
+    video.addEventListener('timeupdate', () => {
+      const active = chapters.filter(button => video.currentTime >= Number(button.dataset.seconds)).pop();
+      for (const button of chapters) {
+        if (button === active && video.currentTime < 152) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+      }
+    });
+    film.querySelectorAll('a').forEach(link => link.addEventListener('click', () => video.pause()));
+    film.addEventListener('close', () => {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      chapters.forEach(button => button.removeAttribute('aria-current'));
+      if (location.hash === '#film') history.replaceState(history.state, '', location.pathname + location.search);
+    });
+    window.addEventListener('hashchange', () => {
+      if (location.hash === '#film') openFilm(false);
+      else if (film.open) film.close();
+    });
+    if (location.hash === '#film') openFilm(false);
+  }
+
+
   async function copyText(value) {
     if (navigator.clipboard?.writeText) {
       try { await navigator.clipboard.writeText(value); return true; } catch { /* Fall back below. */ }

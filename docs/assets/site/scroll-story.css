@@ -11,13 +11,15 @@
 .story-meaning{position:absolute;left:0;top:0;color:var(--story-muted);font-size:clamp(18px,2.3vw,34px);letter-spacing:.05em;opacity:0}
 .story-shared-letter{display:inline}
 
-/* Above-the-fold hero value proposition & CTAs inside Scene 1 */
-.story-hero-overlay{position:absolute;left:50%;top:calc(24svh + clamp(76px,12.5vw,196px));transform:translateX(-50%);width:min(860px,calc(100% - 40px));display:flex;flex-direction:column;align-items:center;gap:20px;pointer-events:auto;z-index:4}
-.story-hero-tagline{font-size:clamp(16px,2.1vw,25px);line-height:1.45;color:#e6e8ed;font-weight:450;max-width:860px;text-wrap:pretty;line-break:strict}
-.story-hero-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 10px;list-style:none;margin:0;padding:0}
-.story-hero-pills li{font-size:13px;line-height:1.3;color:#cbd0da;background:rgb(255 255 255 / 7%);border:1px solid rgb(255 255 255 / 14%);padding:6px 13px;border-radius:999px;white-space:nowrap}
-.story-hero-actions{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:14px;margin-top:4px}
-.story-scroll-cue{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;color:#8e94a0;letter-spacing:.02em;animation:cue-float 2.4s ease-in-out infinite}
+/* Keep the wordmark, caption and two actions together as the viewport changes. */
+.story-hero-overlay{position:absolute;left:50%;top:var(--brand-caption,54svh);transform:translateX(-50%);width:min(860px,calc(100% - 32px));display:flex;flex-direction:column;align-items:center;gap:32px;pointer-events:auto;z-index:4}
+.story-hero-tagline{font-size:clamp(19px,2.1vw,28px);line-height:1.42;color:#c7c9ce;font-weight:400;letter-spacing:.035em;margin:0;text-wrap:balance}
+:lang(en).story-hero-tagline{letter-spacing:0}
+.story-hero-actions{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:28px}
+.hero-demo{display:inline-flex;align-items:center;gap:7px;min-height:44px;font-size:16px;font-weight:500;color:#d4d6db}
+.hero-demo:hover{color:#fff;text-decoration:none}
+.story-hero-actions a:focus-visible{outline:2px solid white;outline-offset:5px}
+.story-scroll-cue{display:flex;margin-top:18px;color:#70747d;animation:cue-float 2.4s ease-in-out infinite}
 @keyframes cue-float{0%,100%{transform:translateY(0)}50%{transform:translateY(4px)}}
 
 /* Scene 2: Generic academic webpage + scroll-driven 5-module sidebar */
@@ -216,13 +218,12 @@ html{scroll-padding-top:88px}
 @media(max-width:640px){
   .scroll-story{height:610svh}
   .story-sticky{min-height:540px}
-  .story-hero-overlay{top:calc(20svh + 84px);gap:15px}
-  .story-hero-tagline{font-size:17px}
-  .story-hero-pills{gap:6px}
-  .story-hero-pills li{font-size:12px;padding:5px 10px}
-  .story-hero-actions{width:100%;flex-direction:column;gap:10px}
-  .story-hero-actions .button{width:min(300px,100%)}
-
+  .story-hero-overlay{gap:26px}
+  .story-hero-tagline{font-size:18px}
+  .story-hero-actions{gap:clamp(14px,5vw,22px)}
+  .hero-demo{font-size:14px;gap:5px}
+  .story-hero-actions .button{font-size:14px;min-height:44px;padding:10px 15px}
+  .story-scroll-cue{margin-top:14px}
   .story-position{padding:66px 0 38px;gap:8px}
   .story-stage-header{width:92%;height:34px}
   .stage-step-copy{font-size:12.5px;white-space:normal;line-height:1.35}

@@ -216,6 +216,8 @@
     const w = sticky.clientWidth, h = sticky.clientHeight, mobile = w <= 640;
     const start = Math.round(Math.max(60, Math.min(184, w * .115)));
     const end = Math.round(mobile ? Math.min(40, w * .095) : Math.min(68, w * .044));
+    const startY = Math.round(Math.max(90, (h - start) / 2 - (mobile ? 56 : 64)));
+    sticky.style.setProperty('--brand-caption', (startY + start + (mobile ? 16 : 18)) + 'px');
     const ratio = end / start;
     const wholeWidth = width('BREVESS', start), origin = (w - wholeWidth) / 2;
     const xs = mobile ? [w * .5, w * .5, w * .5] : [w * .195, w * .5, w * .805];
@@ -223,7 +225,7 @@
     const prefixes = ['', 'BR', 'BREV'];
     const whole = ['BREVITY', 'EVIDENCE', 'ESSENCE'];
     geometry = {
-      w, h, start, end, ratio, origin, xs, ys,
+      w, h, start, startY, end, ratio, origin, xs, ys,
       starts: prefixes.map(s => origin + width(s, start)),
       ends: whole.map((s, i) => xs[i] - (width(s, start) * ratio) / 2),
       seedStartWidths: ['BRE', 'EV', 'ESS'].map(s => width(s, start)),
@@ -271,7 +273,7 @@
     const spread = phase(p, .025, .105), reveal = phase(p, .065, .115);
     const scale = mix(1, g.ratio, spread);
     const size = mix(g.start, g.end, spread);
-    const startY = g.h * (g.mobile ? .20 : .24);
+    const startY = g.startY;
     brandScene?.classList.toggle('is-animating', spread > 0 && p < .175);
 
     seeds.forEach((seed, i) => {

@@ -17,13 +17,13 @@
   <title>BREVESS 布理维思 — 科研论文精读与课题工作台 · 开源 Research Harness</title>
   <link rel="canonical" href="https://coolcoldplay.github.io/Brevess/">
   <link rel="icon" href="assets/site/favicon.png">
-  <link rel="stylesheet" href="assets/site/homepage.css?v=20261211-v4">
+  <link rel="stylesheet" href="assets/site/homepage.css?v=20261215-film2">
   <link rel="stylesheet" href="assets/site/installed-gallery.css?v=20261214-rc88">
-  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261214-wb91">
+  <link rel="stylesheet" href="assets/site/scroll-story.css?v=20261215-film2">
   <link rel="stylesheet" href="assets/site/workbench-story.css?v=20261214-wb91">
   <script defer src="assets/site/installed-gallery.js?v=20261214-rc88"></script>
-  <script defer src="assets/site/site.js?v=20261211-v3"></script>
-  <script defer src="assets/site/scroll-story.js?v=20261214-wb91"></script>
+  <script defer src="assets/site/site.js?v=20261215-film2"></script>
+  <script defer src="assets/site/scroll-story.js?v=20261215-film2"></script>
   <script defer src="assets/site/demo-loader.js?v=20261214-rc91"></script>
 </head>
 <body>
@@ -54,20 +54,16 @@
             <span class="story-meaning" data-en="Brevity">凝练信息</span><span class="story-meaning" data-en="Evidence">定位证据</span><span class="story-meaning" data-en="Essence">发现本质</span>
           </div>
           <div class="story-hero-overlay">
-            <p class="story-hero-tagline" data-en="Open-Source Research Harness for Chrome &amp; Edge">科研精读与课题工作台 · 开源 Research Harness</p>
-            <ul class="story-hero-pills">
-              <li data-en="Panel-level figure &amp; evidence chain">逐 Panel 解图与证据链</li>
-              <li data-en="Hypothesis &amp; figure planner">精读直通假说与组图</li>
-              <li data-en="Local Agents · @module editing">直连本机 Agent · @模块协作</li>
-              <li data-en="Offline per-panel .pptx">离线逐 Panel 组会 PPTX</li>
-            </ul>
+            <p class="story-hero-tagline" data-en="From reading papers to building hypotheses">从读懂论文，到梳理假说</p>
             <div class="story-hero-actions">
-              <a class="button inverse" href="#install" data-en="Download for Chrome / Edge">免费下载 Chrome / Edge 插件</a>
-              <a class="button ghost-light" href="#features" data-en="Try live demo">在线亲手体验</a>
+              <a class="button film-link" href="assets/site/brevess-research.mp4" aria-haspopup="dialog" aria-controls="film-player">
+                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 3a1 1 0 0 1 1.54-.84l11 7a1 1 0 0 1 0 1.68l-11 7A1 1 0 0 1 4 17Z"/></svg>
+                <span data-en="Watch the film">观看宣传片</span><span class="film-duration">02:50</span>
+              </a>
+              <a class="hero-demo" href="#features"><span data-en="Live demo">在线体验</span><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
             </div>
             <div class="story-scroll-cue" aria-hidden="true">
-              <span data-en="Scroll to see how BREVESS works">向下滚动，看看插件如何在论文页工作</span>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </div>
           </div>
         </div>
@@ -607,6 +603,29 @@
   <div class="footer-main"><a class="brand" href="#"><img src="assets/site/logo.svg" width="32" height="32" alt="">BREVESS · 布理维思</a><nav aria-label="更多信息"><button type="button" data-dialog="install-guide" data-en="Help">使用帮助</button><a href="privacy-policy.html" data-en="Privacy">隐私</a><a href="https://github.com/coolcoldplay/Brevess#readme-ov-file">GitHub</a><button type="button" data-dialog="contact" data-en="Contact &amp; support">联系与支持</button></nav></div>
   <div class="footer-source"><p><a href="https://www.nature.com/articles/s41586-021-03819-2" target="_blank" rel="noopener">AlphaFold 2 · Jumper et al., Nature (2021)</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></p><button type="button" data-dialog="capture-notes" data-en="About the demos">素材说明</button></div>
 </footer>
+
+<dialog id="film-player" class="film-player" aria-labelledby="film-title">
+  <div class="film-top">
+    <h2 id="film-title" data-en="BREVESS · From paper discovery to hypotheses">BREVESS · 从文献雷达到假说梳理</h2>
+    <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div class="film-stage">
+    <video controls playsinline preload="none" data-poster="assets/site/brevess-research.png" aria-labelledby="film-title"></video>
+    <button type="button" class="film-start" autofocus><span aria-hidden="true">▶</span> <span data-en="Play film">播放宣传片</span> · 02:50</button>
+  </div>
+  <div class="film-jumps">
+    <button type="button" data-seconds="9"><span>00:09</span> <span data-en="Literature radar">文献雷达</span></button>
+    <button type="button" data-seconds="48"><span>00:48</span> <span data-en="Figure analysis">AI 解图</span></button>
+    <button type="button" data-seconds="70"><span>01:10</span> <span data-en="Evidence maps">图表梳理</span></button>
+    <button type="button" data-seconds="95"><span>01:35</span> <span data-en="Hypotheses">假说梳理</span></button>
+    <button type="button" data-seconds="131"><span>02:11</span> <span data-en="Figure planning">组图规划</span></button>
+  </div>
+  <div class="film-info">
+    <span data-en="Chinese on screen · Abridged article and preset search and AI examples.">中文演示 · 论文为摘编，检索结果与 AI 回答为预设示例。</span>
+    <span><a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC11156584/#Fig3" target="_blank" rel="noopener" data-en="Miao et al. 2024, Fig. 3 (detail)">Miao 等，2024，图 3 局部</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span>
+    <a class="film-direct" href="assets/site/brevess-research.mp4" target="_blank" rel="noopener" data-en="Open MP4 ↗">直接播放 MP4 ↗</a>
+  </div>
+</dialog>
 
 <dialog id="install-guide" class="info-dialog" aria-labelledby="guide-title">
   <button type="button" class="close-dialog icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>

@@ -57,6 +57,20 @@ async function visit(current){for(const e of await fs.readdir(current,{withFileT
  if(e.name.endsWith('.png')){let offset=8;while(offset+12<=b.length){const len=b.readUInt32BE(offset),kind=b.toString('ascii',offset+4,offset+8);check(!['eXIf','tEXt','zTXt','iTXt'].includes(kind),`Image metadata requires review: ${rel} ${kind}`);offset+=len+12;}}
 }}
 await visit(dir);
-for(const file of ['docs/index.html','README.md']){const s=await fs.readFile(path.join(root,file),'utf8');check(!/<video\b|assets\/site\/[^\s"')]+\.(?:mp4|webm|gif)/i.test(s),`Obsolete video reference: ${file}`);}
+// Only the published research film belongs on the landing page. The sandbox stays video-free.
+const film='assets/site/brevess-research.mp4', poster='assets/site/brevess-research.png';
+for(const file of ['docs/index.html','README.md']){
+  const s=await fs.readFile(path.join(root,file),'utf8');
+  const videos=s.match(/<video\b[^>]*>/gi)||[];
+  const refs=s.match(/assets\/site\/[^\s"')]+\.(?:mp4|webm|gif)/gi)||[];
+  check(refs.length>0 && refs.every(ref=>ref===film),'Missing or unexpected film link: '+file);
+  check(s.includes(poster),'Missing film poster: '+file);
+  if(file==='docs/index.html'){
+    check(videos.length===1 && videos[0].includes('preload="none"') && !/\bautoplay\b/i.test(videos[0]),'Expected one on-demand film player');
+  }else{
+    check(!videos.length && s.includes('https://coolcoldplay.github.io/Brevess/#film'),'Expected a linked film cover in the README');
+  }
+}
+for(const file of [film,poster])check((await fs.stat(path.join(root,'docs',file))).size>0,'Empty film asset: '+file);
 for(const file of ['docs/media/interactive-website.md','docs/assets/demo/licenses/mermaid-MIT.txt'])await fs.access(path.join(root,file));
 if(failures.length){console.error(failures.join('\n'));process.exitCode=1;}else console.log(JSON.stringify({status:'PASS',version:manifest.version,unchangedProductionFiles:manifest.entries.length,adapterScriptsChecked:scripts,productionBytes:bytes,credentials:'none detected',privatePaths:'none detected',imageMetadata:'clean',obsoleteVideoReferences:0},null,2));

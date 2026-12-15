@@ -1,5 +1,15 @@
 # Website demonstration media
 
+## Research film
+
+[Watch the film](https://coolcoldplay.github.io/Brevess/#film) · [MP4](brevess-research.mp4) · 02:50 · 1080p at 60 fps · Chinese on screen, music and effects only.
+
+The film follows one research question through literature tracking, figure analysis, evidence mapping and figure planning. It combines an animated introduction and transitions with captures of BREVESS 1.0.4 in an isolated browser. Pointer movements follow recorded actions. The reader shows an abridged article. The radar results, translations, AI responses and initial workspaces use prepared examples. The public download and the interactive demo have their own release versions.
+
+Figure 3 © The Author(s) 2024, Miao A., Luo T., Hsieh B. et al. [Brain clearance is reduced during sleep and anesthesia](https://doi.org/10.1038/s41593-024-01638-y), *Nature Neuroscience* 27, 1046–1050. [Original figure and caption](https://pmc.ncbi.nlm.nih.gov/articles/PMC11156584/#Fig3) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The film scales and crops the figure and adds Chinese commentary. The curves and tissue images retain the published data.
+
+The hypothesis board compares this work with [Xie et al., Science, 2013](https://doi.org/10.1126/science.1241224) and [Hauglund et al., Cell, 2025](https://doi.org/10.1016/j.cell.2024.11.027). The discussion of clearance estimates draws on [Plá et al., 2025](https://doi.org/10.1038/s41593-025-01897-3) and the [reply by Franks and Wisden](https://doi.org/10.1038/s41593-025-01898-2).
+
 ## Interactive workbench · RC91
 
 The five reading steps lead into a workflow timeline and a four-step workbench sequence. The scenes in `docs/index.html` share the sticky stage, scroll controller and reduced-motion navigation in `scroll-story.js`. The workbench artwork is styled by `workbench-story.css`. Each step opens the corresponding module through `demo-loader.js`, including when the demo has yet to load.

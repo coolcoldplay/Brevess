@@ -5,6 +5,13 @@
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
 <p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc91"><strong>1.0.3 RC91</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
+<p align="center">
+  <a href="https://coolcoldplay.github.io/Brevess/#film"><img src="docs/assets/site/brevess-research.png" width="760" alt="播放 BREVESS 宣传片，从文献雷达到假说梳理，时长 2 分 50 秒"></a>
+</p>
+<p align="center">
+  <a href="https://coolcoldplay.github.io/Brevess/#film"><strong>▶ 观看宣传片 · 02:50</strong></a>　·　<a href="https://coolcoldplay.github.io/Brevess/assets/site/brevess-research.mp4">直接播放 MP4</a>　·　<a href="docs/assets/site/README.md#research-film">论文与制作说明</a>
+</p>
+
 读论文时，划线、看图、问答和记笔记往往分散在不同工具里，关掉网页后很难再串回自己的课题。BREVESS 把**单篇精读**和**课题整理**放在同一套浏览器流程里：先在侧栏把单篇论文拆透，保存后的标注、图解和笔记会直接进入本地工作台，供后续梳理假说、规划组图时复用，每一条都能跳回原文核对。
 
 **大部分功能可纯手动完成，AI 按需开启。** 大纲导航、缩写表、离线正则、手动标注、笔记编辑和课题工作台都不需要 API Key；需要 AI 辅助时，可以填自己的模型 API，也可以连接电脑上已有的本机 Agent。
