@@ -2,7 +2,7 @@
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.3-reading-tools-r144';
+    '1.0.3-reading-tools-r145';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
