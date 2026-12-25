@@ -5,8 +5,18 @@
 })(globalThis, function() {
   'use strict';
   const clean = (x, n = 128) => Array.from(String(x || '').normalize('NFKC').replace(/\s+/gu, ' ').trim()).slice(0, n).join('');
-  const priorIntent = q => /(?:既往|以往|前期|先前|过往|之前|早期|历年|背景|启发|相关论文|previous|prior|earlier|early research|before|background|inspir|publications)/iu.test(q);
-  const authorIntent = q => /(?:作者|通讯|通信|author|corresponding|lead contact)/iu.test(q) && priorIntent(q);
+  const priorIntent = q => /(?:前作|下一棒|承接的研究|前序研究|predecessor|past work|既往|以往|前期|先前|过往|之前|早期|历年|背景|启发|相关论文|previous|prior|earlier|early research|before|background|inspir|publications)/iu.test(q);
+  const authorIntent = q => /(?:团队|研究组|课题组|作者|通讯|通信|author|team|research group|corresponding|lead contact)/iu.test(q) && priorIntent(q);
+  // Classify only the current reader instruction. A conditional fallback in
+  // a saved prompt (e.g. 无法联网时…) is neither an opt-out nor a search trigger.
+  function articleResearchIntent(question) {
+    const q = clean(question, 6000).replace(/(?:若|如(?:果)?|当)?(?:无法|不能|未能|不能够)联网(?:检索)?(?:时|则)?[^。.!?;]*|if (?:you )?can(?:not|'t) (?:browse|search)[^.!?;]*/giu, '');
+    const local = /(?:不要|不用|不准|禁止|别|无需|不得|关闭|不必|不)(?:再|去|使用)?(?:联网|上网|搜索网络|查外部|检索外部)|(?:仅|只)(?:根据|依据|限|用|使用|参考|基于)(?:本文|原文|这篇|本篇|当前(?:可见)?资料)|\b(?:do not|don't|never) (?:browse|search|go online)|\boffline only\b/iu.test(q);
+    const prior = authorIntent(q) && /前作|下一棒|前期|先前|以往|既往|之前|早期|历年|过往|prior|previous|earlier|past work|predecessor/iu.test(q);
+    const explicit = /(?:联网|上网)(?:帮我|去)?(?:搜索|检索|查|搜|核|找|了解|看看|验证)|(?:请|需要|允许|使用|开启|通过|帮我|可以)联网|(?:搜索|检索|查阅)(?:全网|互联网|网络|PubMed|最新)|深度(?:检索|搜索)|\b(?:search (?:online|the web|pubmed)|browse the (?:web|internet)|web search|look .{0,40} up online)\b/iu.test(q);
+    return {local, prior: !local && prior, explicit: !local && explicit,
+      verify: !local && (explicit || prior || /(?:核实|验证|查找|检索).{0,24}(?:doi|pmid)|(?:doi|pmid).{0,16}核实/iu.test(q))};
+  }
   const cutoff = date => { const match = /^\d{4}(?:[-/]\d{2}){0,2}/u.exec(date || ''); return match ? ' before:' + match[0].replaceAll('/', '-') : ''; };
   function authorQueries(plan, authors = plan.authors) {
     const before = cutoff(plan.date);
@@ -170,5 +180,5 @@
       return sources.map(s=>s.hostname==='pubmed.ncbi.nlm.nih.gov'?{...s,content:'UNVERIFIED SEARCH EXCERPT: '+s.content}:s);
     }
   }
-  return { planArticleAuthorResearch, authorQueries, validatedResearchQueries, balancedResearchSources, verifiedResearchAuthors, researchExcerpt, researchBibliography, enrichAuthorResearchPubmed, validateAuthorResearchTable };
+  return { articleResearchIntent, planArticleAuthorResearch, authorQueries, validatedResearchQueries, balancedResearchSources, verifiedResearchAuthors, researchExcerpt, researchBibliography, enrichAuthorResearchPubmed, validateAuthorResearchTable };
 });

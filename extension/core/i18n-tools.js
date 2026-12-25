@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('tools', install);
+})(function installCatalog() {
 (function (root, factory) {
   'use strict';
   const api = factory(root);
@@ -6,7 +11,27 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, { localizeLogicMapDemo: api.localizeLogicMapDemo });
 })(globalThis, function (root) {
   'use strict';
-  const entries = Object.fromEntries(`回答达到模型输出上限，未采用不完整回答。请缩小范围或提高模型输出额度后重试。	The answer reached the output limit and was not accepted. Narrow the request or raise the output allowance and retry.
+  const entries = Object.fromEntries(`深度检索	Deep research
+深度检索 · 多步查证	Deep research · Check multiple sources
+联网 · 公开资料检索	Search public records
+联网 · 搜索与读取链接	Search and read links
+当前隐私设置限制了外发。请检查严格本地模式、站点规则和外发开关。	Privacy settings block outbound requests. Check strict local mode, site rules and outbound controls.
+已达到设置的模型用量上限。请在隐私设置中查看额度。	The model usage limit has been reached. Review the allowance in privacy settings.
+未能判断本轮是否需要检索。可直接选择深度检索或关闭联网。	The search decision failed. Select deep research or turn off search.
+当前模型无法自动判断检索需求，请直接选择深度检索或关闭联网。	This model cannot decide whether to search. Select deep research or turn off search.
+模型拒绝了本轮输出额度，请检查模型的输出上限设置。	The model rejected the requested output allowance. Check the output limit.
+所选模型无法处理图片，请切换支持图片输入的模型。	Select a model that supports image input to use these images.
+当前选定的章节不包含论文身份信息。请取消章节限定后核验外部来源。	The selected sections exclude article metadata. Clear the section restriction to check external sources.
+未取得可核验的外部记录。请核对论文题名、DOI 或检索词，或稍后重试。	No verifiable records were retrieved. Check the title, DOI or search terms, or retry later.
+正在查询 Crossref 和 Europe PMC，交叉核对题录和引用。	Checking bibliographic records and references in Crossref and Europe PMC.
+正在检索公开题录和百科资料。	Looking up public records and reference material.
+回答达到输出上限，沿用已查来源并在允许额度内重新整合。	Reached the output limit. Reusing the retrieved sources to retry within the available allowance.
+来源与回答未能对应，正在用同一批记录重新核对。	Checking the answer against the same records again after a source mismatch.
+本轮要求仅用已有材料。	The request was limited to the supplied material.
+需要核对团队前作的作者、发表时间和引用关系。	Prior work requires checking authors, publication dates and citations.
+本轮明确要求检索或核验外部信息。	This request asks for a search or external verification.
+回答达到模型输出上限，未采用不完整回答。请缩小范围或提高模型输出额度后重试。	The answer reached the output limit and was not accepted. Narrow the request or raise the output allowance and retry.
+响应数据超过安全大小，未保存不完整的回答。	The response exceeded the size limit. No partial answer was saved.
 回答或检索来源的格式未通过校验。请展开过程查看失败阶段后重试。	The answer or search-source format was invalid. Expand the process log to inspect the failed stage.
 检索或模型服务限流。请稍后重试，已返回的检索信息可在过程中查看。	The search or model service is rate limited. Retry later; available search details remain in the process log.
 检索或模型服务响应超时。请展开过程查看已完成的步骤，再重试。	The search or model service timed out. Inspect completed steps in the process log and retry.
@@ -25,6 +50,8 @@ PDF 解图概览	PDF figure overview
 解图依据	Evidence for interpretation
 重新框选	Adjust crop
 附件来源	From an attachment
+原文尚未就绪	Source text not ready
+解图所需的原文尚未就绪。若 PDF 索引正在生成，完成后会自动复查。若仍未就绪，请核对原页并重新检查。	Source text for this figure is not ready. If PDF indexing is in progress, the check will run again automatically when indexing finishes. If the text remains unavailable, inspect the original page and retry.
 解图依据检查通过	Evidence checks passed
 图注已核验；未找到正文对该图的明确引用。	Caption verified. No explicit reference to this figure was found in the indexed article text.
 文字依据来自图注。全文索引中未找到正文对该图的明确引用。	Text evidence comes from the caption. No explicit reference to this figure was found in the indexed article text.
@@ -99,6 +126,15 @@ Brevess 双语阅读	BREVESS bilingual reading
 此页面不支持网页工具，请在普通网页中使用。	Page tools are unavailable here. Use them on a regular web page.
 无效的页面工具设置。	Invalid page tool settings.
 请先启用语义检索。	Enable semantic search first.
+自动记住	Remembered
+正常使用	Enabled
+禁用 AI	Disable AI
+禁用全部	Disable all
+已在本页停用 BREVESS。选择「正常使用」可恢复。	BREVESS is off for this page. Choose Enabled to restore it.
+本页已禁用 AI，仍可手动阅读和记笔记。	AI is off for this page. Reading and manual notes are available.
+已恢复本页原有设置。	Your usual settings are restored on this page.
+当前网页已禁用 BREVESS	BREVESS is off for this page
+当前网页已禁用 AI 功能	AI is off for this page
 无法打开语义检索，请刷新后重试。	Semantic search could not open. Refresh and retry.
 启用整页翻译工具	Enable the full-page translation tool
 请先启用整页翻译。	Enable full-page translation first.
@@ -726,6 +762,13 @@ Panel 状态未确定	Panel status undetermined
   // filename and authored note values remain unchanged; only UI errors/enums
   // are recursively translated where their source is a built-in status.
   const patterns = [
+    [/^(按需联网|联网|深度检索) · (待判断|已检索|未检索|进行中|未完成)$/u,
+      m => ({按需联网:'Automatic search',联网:'Search',深度检索:'Deep research'})[m[1]] + ' · ' +
+        ({待判断:'Decision pending',已检索:'Searched',未检索:'No search performed',进行中:'In progress',未完成:'Incomplete'})[m[2]]],
+    [/^取得 (\d+) 条去重记录，正在根据 (\d+) 条来源和本轮原文整合回答。$/u,
+      m => `Retrieved ${m[1]} unique records. Combining ${m[2]} sources with this article.`],
+    [/^前作候选 (\d+) 篇，其中 ORCID 匹配 (\d+) 篇，直接引用 (\d+) 篇。作者身份和引用关系分别核对。$/u,
+      m => `Found ${m[1]} possible earlier works. Verified ${m[2]} ORCID matches and ${m[3]} direct citations independently.`],
     // Bridge history labels contain authored node/edge text. Translate only the
     // finite command/status prefix and retain the complete captured label.
     [/^(已保存|已撤销|已重做)：(添加节点|修改节点|删除节点|移动节点|建立联系|修改联系|删除联系|添加证据|修改证据类型|移除证据|替换证据|修改论证步骤|编辑机制图)(?:：([\s\S]*))?$/u,
@@ -879,4 +922,5 @@ p16/p21 上调并伴随增殖下降。	p16/p21 increase alongside reduced prolif
   }
   const normalizedDemoEntries = Object.fromEntries(Object.entries(demoEntries).map(([key, value]) => [key.normalize('NFKC'), value]));
   return { entries, patterns, localizeLogicMapDemo };
+});
 });

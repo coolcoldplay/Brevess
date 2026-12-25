@@ -32,6 +32,8 @@
       toBase64 = shared.toBase64,
       fromBase64 = shared.fromBase64,
       normalizeSettings,
+      protectRestore = null,
+      loadRestrictions = async () => undefined,
       normalizeAbbreviations,
       normalizeMineruSettings = value => isPlainObject(value) ? { ...value } : {},
       loadSettings,
@@ -181,7 +183,8 @@
         settings,
         globalAbbreviations,
         mineruPdfSettings,
-        hasMineruPdfSettings
+        hasMineruPdfSettings,
+        restrictions:payload.restrictions
       };
     }
 
@@ -193,6 +196,10 @@
       if (mineruSettingsKey && normalized.hasMineruPdfSettings) {
         values[mineruSettingsKey] = normalized.mineruPdfSettings;
       }
+      if (protectRestore) {
+        const changes = await protectRestore(normalized, {explicit:!!cache, sameJsonValue});
+        Object.assign(values, changes, {[settingsKey]:normalized.settings});
+      }
       if (cache) values[PORTABLE_CONFIG_KEY_CACHE] = cache;
       await callStorage('set', values);
       suppressedRestoreSnapshot = normalized;
@@ -201,7 +208,11 @@
 
     function sameJsonValue(left, right) {
       try {
-        return JSON.stringify(left) === JSON.stringify(right);
+        // Chrome storage doesn't preserve insertion order of object keys.
+        const sorted = (_,value) => isPlainObject(value)
+          ? Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]]))
+          : value;
+        return JSON.stringify(left,sorted) === JSON.stringify(right,sorted);
       } catch (_) {
         return false;
       }
@@ -350,12 +361,14 @@
       settings,
       globalAbbreviations,
       mineruPdfSettings = {},
-      exportedAt = timestamp()
+      exportedAt = timestamp(),
+      restrictions
     ) {
       const payload = {
         kind: payloadKind,
         schemaVersion: 1,
         sourceVersion: String(extensionVersion || ''),
+        ...(isPlainObject(restrictions) ? {restrictions} : {}),
         exportedAt,
         settings: normalizeSettings(settings),
         globalAbbreviations: normalizeAbbreviations(globalAbbreviations),
@@ -370,7 +383,7 @@
         loadGlobalAbbreviations(storageArea),
         loadMineruSettings(storageArea)
       ]);
-      return buildPayload(settings, globalAbbreviations, mineruPdfSettings, exportedAt);
+      return buildPayload(settings, globalAbbreviations, mineruPdfSettings, exportedAt,await loadRestrictions());
     }
 
     async function writeEnvelope(envelope, { mode, expected } = {}) {
@@ -580,7 +593,8 @@
         return false;
       }
       if (suppressedRestoreSnapshot && isPlainObject(changes)) {
-        const hasRelevantChange = Object.prototype.hasOwnProperty.call(changes, settingsKey) ||
+        const hasRelevantChange = Object.prototype.hasOwnProperty.call(changes, 'brevessOutboundPolicyV1') ||
+          Object.prototype.hasOwnProperty.call(changes, settingsKey) ||
           Object.prototype.hasOwnProperty.call(changes, abbreviationKey) ||
           (mineruSettingsKey && Object.prototype.hasOwnProperty.call(
             changes, mineruSettingsKey
@@ -632,7 +646,8 @@
           normalized.settings,
           normalized.globalAbbreviations,
           mineruPdfSettings,
-          exportedAt
+          exportedAt,
+          normalized.restrictions
         );
         const salt = randomSalt();
         const newKeyBytes = await derivePortableConfigKey(newPassphrase, {
@@ -679,8 +694,9 @@
       }
     }
 
-    async function forgetKeyNow() {
-      if (privateState.backupId) await updateCache(privateState.backupId, null);
+    async function forgetKeyNow(all = false) {
+      if (all) await callStorage('set', {[PORTABLE_CONFIG_KEY_CACHE]:{}});
+      else if (privateState.backupId) await updateCache(privateState.backupId, null);
       privateState.state = 'locked';
       privateState.pending = true;
       privateState.lastError = '';
@@ -700,7 +716,8 @@
     const backupNow = () => serializeOperation(backupNowInternal);
     const rotatePassphrase = (currentPassphrase, newPassphrase) =>
       serializeOperation(() => rotatePassphraseNow(currentPassphrase, newPassphrase));
-    const forgetKey = () => serializeOperation(forgetKeyNow);
+    const forgetKey = () => serializeOperation(() => forgetKeyNow());
+    const forgetAllKeys = () => serializeOperation(() => forgetKeyNow(true));
 
     return {
       publicStatus,
@@ -711,7 +728,7 @@
       scheduleBackup,
       runWhenReady,
       rotatePassphrase,
-      forgetKey,
+      forgetKey, forgetAllKeys,
       dispose
     };
   }

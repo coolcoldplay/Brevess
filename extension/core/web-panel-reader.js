@@ -379,6 +379,10 @@
       const signal = AbortSignal.timeout(6500);
       // A publisher can serve its Figure page to the article tab while
       // declining the same request from the extension's background worker.
+      await globalThis.SciLLM.assertReadingResource(link);
+      if (!image.isConnected || key !== previewKey(figure)) return [];
+      const direct = SciLLM.jciThumbnailSources?.(image, document.baseURI, figure.figureLabel);
+      if (direct?.length) return direct;
       const response = await fetch(link, {mode:'same-origin', redirect:'error', signal});
       if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') || '')) {
         await response.body?.cancel();
@@ -659,7 +663,8 @@
           panels=positional.panels;
           if (positional.warning) warnings.push(positional.warning);
         }
-        result.push({aspect:bitmap.width/bitmap.height,panels,wholeVerified:!positional && originals.length===1 && !(figure.panelHints||[]).length,
+        result.push({aspect:bitmap.width/bitmap.height,panels,
+          wholeVerified:originals.length===1 && figure.imageElements.length===1,
           render:async panel=>{
             const r=panel.rect, x=Math.round(r.x*bitmap.width), y=Math.round(r.y*bitmap.height);
             const c=document.createElement('canvas');

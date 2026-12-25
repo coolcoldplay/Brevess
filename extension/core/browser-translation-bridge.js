@@ -107,6 +107,12 @@
         try {
           if (running) throw disconnected();
           running = {id, controller};
+          // A long-lived port can outlast a change to the current page's rule.
+          if (globalThis.BrevessPageAccess) {
+            const tab = await globalThis.chrome?.tabs?.get?.(sender.tab.id);
+            await globalThis.BrevessPageAccess.assertAI(tab?.url || sender.url);
+          }
+          if (closed || controller.signal.aborted) return;
           if (!native?.create || !native?.availability) {
             throw localError('API_UNAVAILABLE', 'The browser does not expose Translator in this extension.');
           }

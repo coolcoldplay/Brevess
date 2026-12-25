@@ -18,6 +18,8 @@ const toolInputs = {
 const searchPageButton = document.getElementById('openPageSearch');
 const translatePageButton = document.getElementById('translatePage');
 const toolsStatus = document.getElementById('pageToolsStatus');
+const accessGroup = document.getElementById('pageAccess');
+const accessButtons = accessGroup?.querySelectorAll?.('button[data-mode]') || [];
 function toolsNotice(message, tone = '') {
   if (!toolsStatus) return;
   toolsStatus.hidden = !message;
@@ -37,20 +39,35 @@ function showTranslationStatus(state) {
 }
 function renderPageTools() {
   const state = currentState?.pageTools;
+  const mode = state?.mode || 'normal';
+  const allOff = mode === 'all', aiOff = mode !== 'normal';
+  if (accessGroup) accessGroup.hidden = !state?.supported;
+  for (const button of accessButtons) {
+    button.disabled = !currentState?.pageDocumentId || pageToolsBusy || !state?.supported;
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+  startButton.disabled = !currentState?.readable || allOff || pageToolsBusy;
   for (const [key, input] of Object.entries(toolInputs)) {
     if (!input) continue;
-    input.checked = state?.preferences?.[key] === true;
-    input.disabled = !state?.supported || !currentState?.pageDocumentId || pageToolsBusy;
+    const restricted = key === 'selection' ? allOff : aiOff;
+    input.checked = !restricted && state?.preferences?.[key] === true;
+    input.disabled = restricted || !state?.supported || !currentState?.pageDocumentId || pageToolsBusy;
   }
-  if (searchPageButton) searchPageButton.disabled = !state?.supported || !currentState?.pageDocumentId || !state.preferences.semantic || pageToolsBusy;
+  if (searchPageButton) searchPageButton.disabled = aiOff || !state?.supported || !currentState?.pageDocumentId || !state.preferences.semantic || pageToolsBusy;
   if (translatePageButton) {
-    translatePageButton.disabled = !state?.supported || !currentState?.pageDocumentId || !state.preferences.pageTranslation || pageToolsBusy;
+    translatePageButton.disabled = aiOff || !state?.supported || !currentState?.pageDocumentId || !state.preferences.pageTranslation || pageToolsBusy;
     translatePageButton.title = state?.translation?.enabled ? '停止整页翻译' : '翻译当前页';
     translatePageButton.setAttribute('aria-label',translatePageButton.title);
     translatePageButton.setAttribute('aria-pressed',String(state?.translation?.enabled===true));
   }
   const shortcut = document.getElementById('semanticShortcut');
   if (shortcut) { shortcut.textContent = state?.shortcut || ''; shortcut.hidden = !state?.shortcut; }
+}
+function showPageRestriction(mode) {
+  if (mode === 'all') toolsNotice('已在本页停用 BREVESS。选择「正常使用」可恢复。');
+  else if (mode === 'ai') toolsNotice('本页已禁用 AI，仍可手动阅读和记笔记。');
+  else return false;
+  return true;
 }
 async function pageToolAction(type, fields = {}) {
   if (pageToolsBusy || !currentState?.pageTools?.supported) return;
@@ -66,6 +83,13 @@ async function pageToolAction(type, fields = {}) {
     const data = await runtimeMessage({ type, tabId: currentState.tabId, nonce: fresh.nonce, ...fields });
     currentState = fresh;
     currentState.pageTools = { ...fresh.pageTools, ...data };
+    if (type === 'PAGE_TOOLS_ACCESS') {
+      currentState.pageTools.translation = null;
+      warmDocument.delete(fresh.pageDocumentId + '|' + fresh.pageUrl);
+      if (!showPageRestriction(data.mode)) toolsNotice('已恢复本页原有设置。');
+      if (data.mode !== 'all') void loadState();
+      return;
+    }
     if (type === 'PAGE_TOOLS_OPEN_SEARCH') { window.close(); return; }
     if (type === 'PAGE_TOOLS_TRANSLATE') {
       if (!showTranslationStatus(data.translation)) {
@@ -83,6 +107,10 @@ async function pageToolAction(type, fields = {}) {
     renderPageTools();
   }
 }
+for (const button of accessButtons) button.addEventListener('click', () => {
+  const mode = button.dataset.mode;
+  if (mode !== currentState?.pageTools?.mode) void pageToolAction('PAGE_TOOLS_ACCESS', {mode});
+});
 for (const [tool, input] of Object.entries(toolInputs)) input?.addEventListener('change', () => {
   void pageToolAction('PAGE_TOOLS_SET', { tool, enabled: input.checked });
 });
@@ -92,6 +120,7 @@ translatePageButton?.addEventListener('click', () => void pageToolAction('PAGE_T
 }));
 
 chrome.runtime.onMessage?.addListener((message, sender) => {
+  if (currentState?.pageTools?.mode && currentState.pageTools.mode !== 'normal') return;
   if (message?.type !== 'BREVESS_TRANSLATION_STATE' || !currentState?.pageDocumentId ||
       sender.tab?.id !== currentState.tabId || sender.documentId !== currentState.pageDocumentId || sender.frameId !== 0) return;
   if (currentState.pageTools) currentState.pageTools.translation = message.state;
@@ -168,7 +197,8 @@ async function loadState() {
       toolsNotice('请在普通网页使用；浏览器内部页面及 PDF 请使用对应阅读入口。');
       return;
     }
-    if (!showTranslationStatus(next.pageTools.translation)) toolsNotice('');
+    if (!showPageRestriction(next.pageTools.mode) && !showTranslationStatus(next.pageTools.translation)) toolsNotice('');
+    if (next.pageTools.mode === 'all') return;
     // A confirmed document and its saved preferences are enough to edit a switch.
     // Installing the content tools can continue while the popup remains interactive.
     const key = next.pageDocumentId + '|' + next.pageUrl;

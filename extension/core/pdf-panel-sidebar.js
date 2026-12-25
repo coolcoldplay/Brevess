@@ -42,10 +42,13 @@
   }
   async function scanNext(state) {
     if (scan !== state || view.hidden || !scopeValid(state.scope)) return;
+    // Ordinary web cards already reuse the page images. Only the paper
+    // gallery needs to prepare full-resolution images for panel detection.
+    if (view.querySelector('.brevess-web-media-card')) return stopScan();
     try {
       if (!state.items) state.items = await request(state.scope, 'listWebPanelFigures');
       if (scan !== state || view.hidden) return;
-      if (!state.items.length) {
+      if (!state.items.length || view.querySelector('.brevess-web-media-card')) {
         stopScan();
         return;
       }
@@ -117,7 +120,7 @@
         : {})
     });
     if (!scopeValid(scope)) throw Error('当前文献已切换');
-    if (!response?.success) throw Error(response?.error?.message || '无法读取 Panel');
+    if (!response?.success) throw Error(response?.error?.message || (typeof response?.error === 'string' && response.error) || '无法读取 Panel');
     if (isWeb(scope)) {
       if (
         !response.documentIdentity ||
@@ -224,7 +227,7 @@
     for (const item of pinned.values()) dismiss(item);
     pinned.clear();
   });
-  function attach(p) {
+  function attach(p, preserveDraft = false) {
     const name = [p.name, p.label].filter(Boolean).join(' ');
     const extension = {'image/jpeg':'.jpg','image/webp':'.webp','image/png':'.png'}[p.mediaType] || '.png';
     const file = {
@@ -248,35 +251,49 @@
       p.ambiguous ? '此裁图的自动定位待核对。' : '',
       '我的问题：'
     ].filter(Boolean);
-    if (!wasAttached) {
-      input.value = [input.value.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
+    if (!preserveDraft && !wasAttached && !input.value) {
+      input.value = lines.join('\n');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
     if (activeWorkspaceView === 'chat') input.focus();
   }
-  async function askWithImage(scope, figureId, label, index) {
+  function imageChatEnabled() {
+    return !globalThis.BrevessPageAccess || document.body.dataset.pageAccess === 'normal';
+  }
+  async function askWithImage(scope, figureId, label, index, quick = null) {
+    const failure = (message, type = 'error') => { showStatus(message, type); return message; };
+    if (!imageChatEnabled()) return failure('当前网页已禁用 AI 功能');
     const button = document.getElementById('addArticleChatAttachment');
     if (button.getAttribute('aria-busy') === 'true') {
-      showStatus('正在读取附件，请稍候。', 'info'); return;
+      return failure('正在读取附件，请稍候。', 'info');
     }
+    closeLiteratureNoteDrawer();
     switchWorkspaceView('chat');
     hide();
     document.getElementById('articleChatQuestion').focus();
+    const existing = quick && articleChatAttachments.some(file => file.attachmentId === quick.attachmentId);
+    if (quick && !existing && articleChatAttachments.length >= SciLLM.ARTICLE_CHAT_ATTACHMENT_LIMITS.maxAttachments) {
+      return failure('每轮最多添加 4 个附件。');
+    }
     const sequence = ++articleChatAttachmentReadSequence;
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
-    showStatus(label ? '正在添加 Panel 图片…' : '正在添加 Figure 整图…', 'info');
+    showStatus(quick ? '正在添加图片…' : label ? '正在添加 Panel 图片…' : '正在添加 Figure 整图…', 'info');
     try {
       const action = label ? (scope.pdfMode ? 'readPdfPanelCrop' : 'readWebPanelCrop') : 'readWholeFigureAttachment';
-      const image = await request(scope, action, {figureId, label, index, edge:1400});
-      if (!scopeValid(scope) || sequence !== articleChatAttachmentReadSequence) return;
-      attach(image);
+      const image = quick ? await request(scope, 'readQuickFigureAttachment', {token:quick.token})
+        : await request(scope, action, {figureId, label, index, edge:1400});
+      if (!scopeValid(scope) || sequence !== articleChatAttachmentReadSequence || !imageChatEnabled()) return;
+      if (quick && (image.attachmentId !== quick.attachmentId || !isCurrentPanelContext(scope))) return;
+      attach(image, Boolean(quick));
       showStatus('已添加图片，可继续输入问题。', 'success');
     } catch (error) {
-      if (scopeValid(scope) && sequence === articleChatAttachmentReadSequence) showStatus(error.message, 'error');
+      if (scopeValid(scope) && sequence === articleChatAttachmentReadSequence) return failure(error.message);
     } finally {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+      if (sequence === articleChatAttachmentReadSequence) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
     }
   }
   async function editor(scope, figureId, label, index, redrawFigure = false) {
@@ -285,6 +302,19 @@
     await request(scope, 'openArticleFigureGallery', { figureId, label, index, token, redrawFigure });
   }
   open.onclick = () => editor(capturePanelContext()).catch((e) => showStatus(e.message, 'error'));
+  chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
+    if (m?.type !== 'BREVESS_QUICK_FIGURE_ASK' || sender.id !== chrome.runtime.id ||
+        sender.frameId !== 0 || document.hidden || !imageChatEnabled() ||
+        typeof m.token !== 'string' || !m.token || !m.documentIdentity ||
+        !/^figure-quick:[a-f0-9]{16}$/.test(m.attachmentId)) return;
+    const scope = capturePanelContext();
+    if (!isWeb(scope) || !isCurrentPanelContext(scope) || scope.tabId !== sender.tab?.id ||
+        (scope.browserDocumentId && sender.documentId !== scope.browserDocumentId)) return;
+    scope.panelDocumentIdentity = m.documentIdentity;
+    askWithImage(scope, null, null, null, m).then(
+      error => sendResponse({accepted:true, error}), () => sendResponse({accepted:true, error:'无法添加图片，请重试。'}));
+    return true;
+  });
   chrome.runtime.onMessage.addListener((m, sender) => {
     if (m?.type !== 'BREVESS_FIGURE_SURFACE_ACTION' || sender.id !== chrome.runtime.id) return;
     const item = [selection, gallery, pinned.get(m.token)].find(

@@ -1,20 +1,8 @@
-(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.BrevessPageStoragePolicy=api;})(globalThis,function(){
- 'use strict';
- function sourceMetadata(value){return{...structuredClone(value),nodes:[]};}
- function selectSourceAsset(path,content,{includePage=false,existing=null}={}){
-  if(includePage)return{content};
-  if(path==='article/paragraphs.json')return{skip:true};
-  if(path==='article/structure.json')return existing?.nodes?.length?{skip:true}:{content:sourceMetadata(content)};
-  return{content};
- }
- return{sourceMetadata,selectSourceAsset};
-});
-
 // 内容脚本 - 在网页上执行高亮
 const takingOverReadingDocument = Boolean(document.documentElement.dataset.sciLlmContentRevision);
 if (takingOverReadingDocument) document.dispatchEvent(new Event('brevess:selection-reader-replaced'));
 document.documentElement.dataset.sciLlmContentRevision =
-    '1.0.3-reading-tools-r91';
+    '1.0.3-reading-tools-r144';
 
 function canonicalArticlePreindexUrl(value = globalThis.location?.href || '') {
     return String(value || '').replace(/#.*/, '');
@@ -102,7 +90,7 @@ function applyPublisherReaderLayout() {
     const dataset = document.documentElement.dataset;
     const saved = activeSavedArticleDocument();
     const localRule=globalThis.SciLLM?.publisherPageAdaptation?.has(document);
-    const enabled = publisherReaderLayoutPreference === 'focus' && (Boolean(saved) || localRule || (
+    const enabled = globalThis.BrevessPageAccess?.mode !== null && globalThis.BrevessPageAccess?.mode !== 'all' && publisherReaderLayoutPreference === 'focus' && (Boolean(saved) || localRule || (
         publisherReaderLayoutScopeEnabled && publisherReaderLayoutSupported() &&
         (SciLLM.classifyLiteratureUrl?.(location.href)?.recognized ||
             Boolean(document.querySelector('meta[name="citation_title" i][content]:not([content=""]),article[typeof~="ScholarlyArticle"],[itemtype$="/ScholarlyArticle"]')))
@@ -157,7 +145,7 @@ function applyPublisherReaderLayoutMessage(request, sender) {
 // Preindexing and page tools can run without an active reader sidebar.
 applyPublisherReaderLayout();
 if(/^https?:$/.test(location.protocol) && globalThis.SciLLM?.publisherPageAdaptation){
-    const restoreLayout=()=>SciLLM.publisherPageAdaptation.restore(document)?.then(()=>{
+    const restoreLayout=()=>globalThis.BrevessPageAccess?.mode !== null && globalThis.BrevessPageAccess?.mode !== 'all' && SciLLM.publisherPageAdaptation.restore(document)?.then(()=>{
         if(SciLLM.publisherPageAdaptation.has(document))applyPublisherReaderLayout();
     });
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restoreLayout,{once:true});
@@ -1050,6 +1038,7 @@ class SciPaperHighlighter {
     bindAnnotationTooltip(mark, readAnnotation) {
         const show = event => {
             const annotation = readAnnotation();
+            if (mark.matches?.('.pdf-native-note-badge.is-note-editing')) return;
             if (!annotation || (annotation.categoryId === null && !String(annotation.note || '').trim())) return;
             this.showTooltip(mark, { annotation }, event);
         };
@@ -1089,6 +1078,7 @@ class SciPaperHighlighter {
         const x = Number.isFinite(point?.clientX) ? point.clientX : (line.left + line.right) / 2;
         tooltip.style.left = Math.max(10, Math.min(x - tooltip.offsetWidth / 2, window.innerWidth - tooltip.offsetWidth - 10)) + 'px';
         tooltip.style.top = Math.max(6, down ? line.bottom + 6 : line.top - tooltip.offsetHeight - 6) + 'px';
+        if (element.matches?.('.pdf-native-note-badge')) SciLLM.placePdfNotePreview?.(tooltip, card, element, manualVisibleViewport());
         this.tooltip = { host: tooltip, owner: element, scrollable: card.scrollHeight > card.clientHeight };
         if (this.tooltip.scrollable) {
             tooltip.style.pointerEvents = 'auto';
@@ -1605,6 +1595,7 @@ const articleWorkspaceExplicitSaveState = {
     pendingAutosave: false
 };
 let articleWorkspaceGenerationOverride = 1;
+let clearedWebPageUrl = '';
 let articleWorkspaceLifecycleGeneration = 0;
 let bodyTranslationLifecycle = initialTranslationBinding?.workspaceLifecycle ?? 0;
 let articleWorkspaceSourceRestoreTail = Promise.resolve();
@@ -1613,6 +1604,7 @@ const figureWorkspaceLifecycleTransitions = [];
 let figureWorkspaceLifecycleSyncPromise = null;
 let articleWorkspaceRestoreAuthorization = null;
 let pendingExternalWorkspaceDeletionId = '';
+let externalWorkspaceFreeze = null;
 let articleWorkspaceSidePanelUiState = null;
 let restoredWorkspaceLlmTask = null;
 const articleWorkspaceAssetFingerprints = new Map();
@@ -2416,6 +2408,9 @@ let articleChatState = {
     memoryNeedsRebuild: false
 };
 let articleChatGeneration = 0;
+// Order live sidebar snapshots against events issued by this document only.
+// The serial is independent of model, turn, workspace and persisted versions.
+let articleChatStateRevision = 0;
 let articleChatTurnSequence = 0;
 let articleChatPumpPromise = null;
 const articleChatMutationLocks = new Set();
@@ -6024,7 +6019,11 @@ function buildPageConfidenceDistribution() {
     return result;
 }
 
-function renderLlmAnalysis(rawAnalysis, paragraphs, threshold, extractionDiagnostics) {
+function renderLlmAnalysis(providerAnalysis, paragraphs, threshold, extractionDiagnostics) {
+    // Semantic PDF hit targets belong to this rendering. Preserve the model
+    // response verbatim for archive verification and rebind after reopening.
+    const rawAnalysis = globalThis.__brevessNativePdfDocument && typeof bindCurrentPdfSemanticAnnotations === 'function'
+        ? bindCurrentPdfSemanticAnnotations(providerAnalysis) : providerAnalysis;
     const filtered = SciLLM.filterAnnotationGroupsByConfidence(
         rawAnalysis.annotations,
         threshold
@@ -6042,7 +6041,7 @@ function renderLlmAnalysis(rawAnalysis, paragraphs, threshold, extractionDiagnos
         ...rawAnalysis,
         paragraphs
     });
-    lastLlmAnalysis = { rawAnalysis, paragraphs, extractionDiagnostics, threshold: filtered.threshold };
+    lastLlmAnalysis = { rawAnalysis: providerAnalysis, paragraphs, extractionDiagnostics, threshold: filtered.threshold };
     lastLlmDiagnostics = {
         extraction: extractionDiagnostics,
         stage: 'complete',
@@ -6375,6 +6374,7 @@ let nativePdfSelectionGeneration = 0;
 let nativePdfSelectionKey = '';
 let currentManualRebindId = '';
 let manualSelectionTimer = null;
+let initialWebSelection = null;
 let manualPrepareTimer = null;
 let manualPreparePromise = null;
 let manualPreparedHref = '';
@@ -6409,6 +6409,7 @@ function restoreSidePanelFromUserGesture(event) {
 }
 
 function armSidePanelRestore() {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return false;
     if (sidePanelRestoreArmed) return true;
     sidePanelRestoreArmed = true;
     document.addEventListener('pointerdown', restoreSidePanelFromUserGesture, true);
@@ -6428,6 +6429,7 @@ function armSidePanelRestore() {
 }
 
 function activatePageReadingTools() {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     globalThis.__brevessPageToolsReaderActivated = true;
     articleReadingPosition?.start();
     globalThis.__brevessBilingualTranslation?.preloadForReader?.();
@@ -6435,6 +6437,7 @@ function activatePageReadingTools() {
 }
 
 function announceSidePanelDocumentReady() {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     chrome.runtime.sendMessage({
         type: 'SIDE_PANEL_DOCUMENT_READY',
         url: location.href
@@ -6451,29 +6454,36 @@ globalThis.__brevessFigureMagnifier?.destroy();
 globalThis.__brevessFigureQuickControls?.destroy();
 if (takingOverReadingDocument) SciLLM.retireLegacyFigureTools?.(document);
 const figureMagnifierEnabledImages = new WeakSet();
-const bodyFigureToolsActive = () => Boolean(globalThis.chrome?.runtime?.id) &&
+const bodyFigureToolsActive = () => globalThis.BrevessPageAccess?.mode !== null && globalThis.BrevessPageAccess?.mode !== 'all' && Boolean(globalThis.chrome?.runtime?.id) &&
     /^https?:/i.test(location.protocol) && !activeNativePdfStructure() && !document.getElementById(FIGURE_IMAGE_VIEWER_ID);
-globalThis.__brevessFigureMagnifier = SciLLM.createFigureMagnifier?.({
-    document,
-    isActive: bodyFigureToolsActive,
-    getDisplaySource: image => getSavedFigureOriginalDisplayAssets().get(image),
-    acceptImage: image => globalThis.__brevessFigureQuickControls?.magnifies(image)
-});
-globalThis.__brevessFigureQuickControls = SciLLM.createFigureQuickControls?.({ document,
-    isActive: bodyFigureToolsActive,
-    acceptImage: image => isWebMediaPage() || Boolean(image.closest('figure,[role="figure"],.figure,.fig,.figure-wrap,.figure-container,.article-figure,.fig-inline-img-set,.c-article-section__figure')) || /^(?:figure|fig\.?)\s*\d/i.test(image.alt || ''),
-    onOpenNotes: image => { void openFigureQuickNote(image).catch(error=>showManualStatus(error.message,'error')); },
-    isHighResolution: image => getSavedFigureOriginalDisplayAssets().has(image),
-    isMagnifierEnabled: image => figureMagnifierEnabledImages.has(image),
-    onToggleMagnifier: image => { if (figureMagnifierEnabledImages.has(image)) figureMagnifierEnabledImages.delete(image); else figureMagnifierEnabledImages.add(image); globalThis.__brevessFigureMagnifier?.hide(); },
-    onHighResolution: enableFigureOriginalDisplayForImage,
-    onToggleAnnotations: toggleBodyFigureAnnotations,
-    isAnnotationsVisible: image => bodyFigureAnnotationLayers.has(image),
-    onOpenAnnotations: image => {
-        const figure = getFigureViewerInventory().find(item => Array.from(item.imageElements || []).includes(image));
-        if (figure) void showFigureImageViewer(figure.figureId);
-    }
-});
+function startPageFigureTools() {
+    globalThis.__brevessFigureMagnifier = SciLLM.createFigureMagnifier?.({
+        document,
+        // Do not schedule a frame and repeat the publisher hit test on every
+        // pointer move until the reader has actually enabled this image's lens.
+        isActive: () => globalThis.__brevessFigureQuickControls?.lensArmed && bodyFigureToolsActive(),
+        getDisplaySource: image => getSavedFigureOriginalDisplayAssets().get(image),
+        acceptImage: image => globalThis.__brevessFigureQuickControls?.magnifies(image)
+    });
+    globalThis.__brevessFigureQuickControls = SciLLM.createFigureQuickControls?.({ document,
+        isActive: bodyFigureToolsActive,
+        acceptImage: image => isWebMediaPage() || Boolean(image.closest('figure,[role="figure"],.figure,.fig,.figure-wrap,.figure-container,.article-figure,.fig-inline-img-set,.c-article-section__figure')) || /^(?:figure|fig\.?)\s*\d/i.test(image.alt || ''),
+        onOpenNotes: image => { void openFigureQuickNote(image).catch(error=>showManualStatus(error.message,'error')); },
+        onAskImage: openQuickFigureQuestion,
+        canAskImage: canAskQuickFigureQuestion,
+        isHighResolution: image => getSavedFigureOriginalDisplayAssets().has(image),
+        isMagnifierEnabled: image => figureMagnifierEnabledImages.has(image),
+        onToggleMagnifier: image => { if (figureMagnifierEnabledImages.has(image)) figureMagnifierEnabledImages.delete(image); else figureMagnifierEnabledImages.add(image); globalThis.__brevessFigureMagnifier?.hide(); },
+        onHighResolution: enableFigureOriginalDisplayForImage,
+        onToggleAnnotations: toggleBodyFigureAnnotations,
+        isAnnotationsVisible: image => bodyFigureAnnotationLayers.has(image),
+        onOpenAnnotations: image => {
+            const figure = getFigureViewerInventory().find(item => Array.from(item.imageElements || []).includes(image));
+            if (figure) void showFigureImageViewer(figure.figureId);
+        }
+    });
+}
+if (globalThis.BrevessPageAccess?.mode !== null && globalThis.BrevessPageAccess?.mode !== 'all') startPageFigureTools();
 
 window.addEventListener('pageshow', announceSidePanelDocumentReady, true);
 setTimeout(announceSidePanelDocumentReady, 0);
@@ -6486,8 +6496,10 @@ const sidePanelShortcutScopePorts = new Map();
 
 function setSidePanelShortcutScope(scope = {}) {
     if (scope?.enabled === true) {
+        // The split reader already fits on resize when requested. A shortcut
+        // reconnect does not mean the user asked to discard their zoom.
         if (!sidePanelShortcutScope.enabled && SciLLM.isPdfReaderUrl?.(location.href) &&
-            document.body?.dataset.pdfView === 'original') {
+            document.body?.dataset.pdfView === 'original' && !document.querySelector('#pdfOriginalViewer.pdf-bilingual-open')) {
             globalThis.__brevessPdfReaderBridge?.command('fitWidth');
         }
         activatePageReadingTools();
@@ -6575,6 +6587,7 @@ function isPageShortcutEditableTarget(target) {
 }
 
 function handleSidePanelGlobalShortcut(event) {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     if (globalThis.BrevessInputTools?.isEditingEvent(event)) return;
     // Closed-shadow editors retarget keyboard events to their host. Keep typed
     // comments out of page/side-panel shortcut handlers without exposing shadow contents.
@@ -6926,7 +6939,7 @@ function getManualDocumentInputAndBlocks({forceRefresh = false} = {}) {
     };
 }
 
-async function sendManualMessage(message) {
+async function sendManualMessage(message, settingsDeadline = null) {
     sendManualMessage.restoreOperationSequence =
         (sendManualMessage.restoreOperationSequence || 0) + 1;
     sendManualMessage.restorePendingOperations =
@@ -6934,7 +6947,11 @@ async function sendManualMessage(message) {
     try {
         if (['ANNOTATION_UPSERT', 'ANNOTATION_UPDATE', 'ANNOTATION_REANCHOR'].includes(message?.type) &&
             message.annotation?.sourceType !== 'regex') await admitArticleWorkspacePersistence();
-        const response = await chrome.runtime.sendMessage(message);
+        const reply = chrome.runtime.sendMessage(message);
+        // A stalled settings read cannot mutate annotations. Keep the write
+        // barrier on actual document operations until their receipts arrive.
+        const response = settingsDeadline && message.type === 'LLM_GET_SETTINGS'
+            ? await Promise.race([reply,settingsDeadline]) : await reply;
         if (!response?.success) {
             const error = new Error(response?.error?.code === 'STALE_ANNOTATION' ? '原批注已在另一处修改，请重新打开后编辑' : response?.error?.message || '手动标注操作失败');
             error.code = String(response?.error?.code || 'MANUAL_MESSAGE_FAILED');
@@ -7153,7 +7170,7 @@ function publishNativePdfAnnotations(records = currentManualDocument?.record?.an
 function syncNativePdfAnnotationSources(records = currentManualDocument?.record?.annotations || []) {
     const sources = new Map(records.map(item => [String(item.annotationId || ''),
         ['regex', 'llm', 'semantic'].includes(item.sourceType) ? item.sourceType : 'manual']));
-    document.querySelectorAll('.pdf-native-annotation-hit').forEach(mark => {
+    document.querySelectorAll('.pdf-native-annotation-hit,.pdf-native-note-badge').forEach(mark => {
         mark.dataset.source = sources.get(mark.dataset.annotationId) || 'manual';
     });
 }
@@ -7297,11 +7314,23 @@ async function prepareManualDocument({ force = false, throwOnError = false } = {
         scheduleManualSelectionInspection(0);
         return currentManualDocument;
     }
-    let preparation = manualPreparePromise?.articleHref === href
+    // A PDF may be replaced at the same reader URL. Never share a pending
+    // acknowledgement with another file, reader generation or workspace.
+    const nativeKey = nativeDocumentHash ? [nativeDocumentHash,
+        globalThis.__brevessNativePdfDocument?.documentGeneration, articleWorkspaceLifecycleGeneration].join(':') : '';
+    if (nativeKey && prepareManualDocument.timedOut?.key === nativeKey) {
+        if (throwOnError) throw prepareManualDocument.timedOut.error;
+        return;
+    }
+    let preparation = manualPreparePromise?.articleHref === href &&
+        manualPreparePromise.nativeKey === nativeKey &&
+        (!nativeKey || manualPreparePromise.sequence === manualPrepareSequence)
         ? manualPreparePromise : null;
     if (!preparation) {
         preparation = prepareManualDocumentFresh(href);
         preparation.articleHref = href;
+        preparation.nativeKey = nativeKey;
+        if (nativeKey) preparation.sequence = manualPrepareSequence;
         manualPreparePromise = preparation;
     }
     try {
@@ -7356,6 +7385,15 @@ async function prepareManualDocumentFresh(href) {
         currentManualBlocks = [];
         manualPreparedHref = '';
     }
+    // Resolve old annotations before writing an ID derived from revised publisher text.
+    if (!previousRecord && !nativeIdentity && !htmlAtStart && globalThis.location?.href === href &&
+        /^https?:\/\/(?:www\.)?spandidos-publications\.com\/10\.3892\/[a-z]+\.\d{4}\.\d+\/?(?:[?#]|$)/i.test(href)) {
+        await restoreSavedPageAnnotations(true);
+        if (manualPageRestoreCheckedHref !== href || manualPageSourceLookup?.isPending(href) ||
+            requestNumber !== manualPrepareSequence || effectiveArticlePageUrl() !== href ||
+            workspaceLifecycle !== articleWorkspaceLifecycleGeneration ||
+            contentSequence !== articleStructureChangeSequence || !manualUiLifecycle.isCurrent(token, requestKey)) return;
+    }
     let extracted;
     try {
         extracted = getManualDocumentInputAndBlocks();
@@ -7372,11 +7410,21 @@ async function prepareManualDocumentFresh(href) {
     currentManualBlocks = extracted.blocks;
     manualUiLifecycle.retain({ blocks: currentManualBlocks });
     scheduleManualSelectionInspection(0);
+    let deadline;
     try {
         if (typeof deferChangedFigureSourceRead === 'function') deferChangedFigureSourceRead();
+        // Match the sidebar's one-minute preparation budget. Bound only this
+        // reader's wait. An unacknowledged document write still participates in
+        // the existing restore/deletion barrier until its actual receipt arrives.
+        const timeout = nativeIdentity && new Promise((_,reject) => {
+            deadline = setTimeout(() => reject(Object.assign(
+                new Error('批注定位准备超时，请在侧栏点击大纲刷新。'),
+                {code:'PDF_MANUAL_PREPARE_TIMEOUT'})),60000);
+        });
+        const pending = sendManualMessage({ type: 'DOCUMENT_PREPARE', document: extracted.input, previewOnly: clearedWebPageUrl === location.href });
         const [prepared, publicState] = await Promise.all([
-            sendManualMessage({ type: 'DOCUMENT_PREPARE', document: extracted.input }),
-            sendManualMessage({ type: 'LLM_GET_SETTINGS' })
+            timeout ? Promise.race([pending,timeout]) : pending,
+            sendManualMessage({ type: 'LLM_GET_SETTINGS' }, timeout)
         ]);
         const currentNative = globalThis.__brevessNativePdfDocument;
         const nativeIdentityCurrent = Boolean(nativeIdentity &&
@@ -7417,9 +7465,18 @@ async function prepareManualDocumentFresh(href) {
             articleWorkspaceLifecycleGeneration !== workspaceLifecycle ||
             (nativeIdentity ? !nativeIdentityCurrent
                 : articleStructureChangeSequence !== contentSequence)) return;
+        if (nativeIdentity && error?.code === 'PDF_MANUAL_PREPARE_TIMEOUT') {
+            manualPrepareSequence++;
+            prepareManualDocument.timedOut = {
+                key:[nativeIdentity.documentHash,nativeIdentity.documentGeneration,workspaceLifecycle].join(':'),
+                error, sequence:requestNumber
+            };
+        }
         showManualStatus(`手动标注暂不可用：${error.message}`, 'error');
         if (!error.code) error.code = 'ARTICLE_DOCUMENT_PREPARE_FAILED';
         throw error;
+    } finally {
+        if (deadline !== undefined) clearTimeout(deadline);
     }
 }
 
@@ -7718,7 +7775,8 @@ function manualVisibleViewport() {
     const left=view?.offsetLeft || 0, top=view?.offsetTop || 0;
     const width=Math.min(view?.width || window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
     const height=Math.min(view?.height || window.innerHeight, window.innerHeight);
-    return {left:left+8, top:top+8, right:left+Math.max(8,width-8), bottom:top+Math.max(8,height-8)};
+    const area = {left:left+8, top:top+8, right:left+Math.max(8,width-8), bottom:top+Math.max(8,height-8)};
+    return globalThis.SciLLM?.pdfReadingBounds?.(document,area) || area;
 }
 
 function fitSelectionAxis(start, size, low, high, minimum) {
@@ -7814,6 +7872,7 @@ function positionManualFloating(element, rect) {
         clampManualFloating(element,current.left,current.top);
         return;
     }
+    if (element.id === 'sci-manual-toolbar' && currentManualSelectionUi?.placement) return currentManualSelectionUi.placement.place();
     const left=Math.max(area.left,Math.min((rect.left+rect.right-current.width)/2,area.right-current.width));
     const below=rect.bottom+8;
     const top=below+current.height<=area.bottom ? below : rect.top-current.height-8;
@@ -7962,7 +8021,8 @@ function buildAutomaticAnnotation(block, startOffset, endOffset, options = {}) {
     return {
         annotationId: automaticAnnotationId(options.sourceType),
         categoryId: category.categoryId,
-        categorySnapshot: { name: category.name, color: category.color },
+        categorySnapshot: { name: category.name, color: options.sourceType === 'semantic' &&
+            /^#[0-9a-f]{6}$/i.test(options.categoryColor) ? options.categoryColor : category.color },
         quote,
         prefix: blockText.slice(Math.max(0, startOffset - 180), startOffset),
         suffix: blockText.slice(endOffset, endOffset + 180),
@@ -7991,7 +8051,7 @@ async function saveAutomaticAnnotation(block, startOffset, endOffset, options = 
     );
     if (duplicate) {
         if (duplicate.categoryId !== candidate.categoryId ||
-            duplicate.sourceQuery !== candidate.sourceQuery) {
+            duplicate.sourceQuery !== candidate.sourceQuery || duplicate.categorySnapshot?.color !== candidate.categorySnapshot.color) {
             await saveManualAnnotation({
                 ...duplicate,
                 categoryId: candidate.categoryId,
@@ -8354,7 +8414,7 @@ function locateSharedHighlightNote(source, { scroll = true } = {}) {
     return block;
 }
 
-const crossFormatLocalView = { sequence: 0, generation: 0, rows: [], documentId: '', navigation: '', view: null, sourceReads: new Map(), sourceRevisions: new Map() };
+const crossFormatLocalView = { sequence: 0, generation: 0, rows: [], documentId: '', navigation: '', view: null, sourceReads: new Map(), sourceRevisions: new Map(), webKeys: new WeakMap(), webSequence: 0 };
 
 function stopCrossFormatLocalView() {
     crossFormatLocalView.sequence++;
@@ -8380,30 +8440,11 @@ async function crossFormatTargetBlocks() {
         currentManualBlocks = getManualDocumentInputAndBlocks({forceRefresh:true}).blocks;
         manualUiLifecycle.retain({blocks:currentManualBlocks});
     }
-    const seen = new Set();
-    const blocks = currentManualBlocks.filter(block => block.element?.isConnected && !seen.has(block.element) && seen.add(block.element));
-    const containers = new Set();
-    for (const {element} of blocks) {
-        for (let parent=element.parentElement;parent;parent=parent.parentElement) {
-            if (containers.has(parent)) break;
-            if (seen.has(parent)) containers.add(parent);
-        }
-    }
-    return blocks.filter(block => !containers.has(block.element))
-        .sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
-        .map(block => ({ ...block, text: manualReadableText(block.element), separatorBefore: '\n\n' }));
+    return SciLLM.projectCrossFormatWebBlocks(currentManualBlocks, crossFormatLocalView, manualReadableText);
 }
 
 function paperTextIndex(blocks) {
-    const owner = currentManualDocument?.documentId;
-    const cached = crossFormatLocalView.textIndex;
-    if (cached && cached.owner === owner && cached.blocks.length === blocks.length &&
-        cached.blocks.every((old,i)=>old.blockId===blocks[i].blockId && old.text===blocks[i].text && old.separatorBefore===blocks[i].separatorBefore)) {
-        return cached.index;
-    }
-    const index = SciLLM.prepareCrossFormatText(blocks);
-    crossFormatLocalView.textIndex = {owner,index,blocks:blocks.map(({blockId,text,separatorBefore})=>({blockId,text,separatorBefore}))};
-    return index;
+    return SciLLM.cachedCrossFormatText(crossFormatLocalView, currentManualDocument?.documentId, blocks);
 }
 
 async function resolveCrossFormatRow(row, blocks, relations = new Map(), index = null, previous = null) {
@@ -8674,7 +8715,7 @@ function crossFormatRowParts(row) {
             const layer = globalThis.__brevessPdfReaderBridge?.command?.('getPageProjection',Number(match[1]))?.textLayer;
             range = SciLLM.pdfCrossFormatFragmentRange(layer, { pageNumber: Number(match[1]), fragment });
         } else {
-            const block = currentManualBlocks.find(item => item.blockId === fragment.blockId);
+            const block = SciLLM.findCrossFormatWebBlock(currentManualBlocks, crossFormatLocalView.webKeys, fragment);
             if (block?.element?.isConnected) range = SciLLM.crossFormatRangeFromNodes(document, collectManualTextNodes(block.element), fragment);
         }
         return range ? [{ range, quote: fragment.quote }] : [];
@@ -9015,7 +9056,7 @@ function openManualAnnotationSurface(annotation, mark, llmMark, paperRow = null)
     showManualSelectionToolbar({
         documentId: currentManualDocument?.documentId || '', existingAnnotation: { ...annotation },
         existingMembers: members, text: members.map(row => row.quote).join(' ').replace(/ +([,.;:!?，。；：！？)\]])/gu,'$1') || annotation.quote || '', anchor: fragment ? { ...fragment, quote:annotation.quote } : { ...annotation },
-        blockId:fragment?.blockId, openNote: true, llmMark, paperRow,
+        blockId:fragment?.blockId, openNote: true, llmMark, paperRow, sourceMark:mark,
         pdfDocumentGeneration: Number(globalThis.__brevessNativePdfDocument?.documentGeneration) || 0,
         rect: mark.getBoundingClientRect(), validation: { valid: true }
     });
@@ -9038,7 +9079,7 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
     glyph.setAttribute('d', movePath);
     icon.append(glyph);
     handle.replaceChildren(icon);
-    let pinned = false, resizeStart = null, pointer = null, candidate = null, timer = 0;
+    let pinned = false, autoBeforePin = false, resizeStart = null, pointer = null, candidate = null, timer = 0;
     let captured = null, painted = null;
     const highlightName = 'brevess-pinned-paragraph';
     const sourceApi = globalThis.BrevessTranslationSource;
@@ -9114,9 +9155,11 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
     document.addEventListener('scroll',track,{capture:true,passive:true,signal});
     window.addEventListener('blur',leave,{signal});
     function setPin(value) {
+        if (value && globalThis.BrevessPageAccess?.mode === 'ai') return;
         pinned = value;
         const rect = toolbar.getBoundingClientRect();
         if (pinned) {
+            autoBeforePin = toolbar.dataset.manualPositioned !== 'true';
             toolbar.dataset.manualPositioned = 'true';
             if (typeof toolbar.showPopover === 'function') { toolbar.setAttribute('popover','manual'); toolbar.showPopover(); }
         } else {
@@ -9129,6 +9172,9 @@ function bindSelectionReaderControls(toolbar, handle, resize, onPin, onParagraph
         handle.setAttribute('aria-label',handle.title);
         glyph.setAttribute('d', pinned ? pinPath : movePath);
         clampManualFloating(toolbar,rect.left,rect.top); onPin(pinned);
+        if (!pinned && autoBeforePin && !toolbar.dataset.resized) {
+            delete toolbar.dataset.manualPositioned; currentManualSelectionUi?.placement?.place();
+        }
         handle.focus({preventScroll:true});
     }
     const disposeDrag = bindManualFloatingDrag(toolbar, handle, () => setPin(!pinned));
@@ -9338,6 +9384,8 @@ async function focusReadingQuote(quote) {
 }
 
 function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
+    const allowAi = () => !globalThis.BrevessPageAccess || globalThis.BrevessPageAccess.mode === 'normal';
     if (currentManualSelectionUi?.dismissPending) {
         currentManualSelectionUi.nextSelection = {descriptor, event:selectionEvent};
         return;
@@ -9346,12 +9394,12 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         (typeof llmPresentationState === 'undefined' ? 'zh-CN' : llmPresentationState.language || 'zh-CN');
     const translateUi = value => selectionInterfaceLanguage === 'en' ?
         SciLLM.translateInterfaceText?.(String(value || ''),selectionInterfaceLanguage) || String(value || '') : String(value || '');
-    const previousPin = currentManualSelectionUi?.pinnedLayout?.();
+    const previousPin = !(descriptor.openNote && descriptor.existingAnnotation?.pdfAnchor) && currentManualSelectionUi?.pinnedLayout?.();
     closeManualSelectionToolbar();
     const toolbarDescriptor = { ...descriptor,
         manualAnalysisModeId: currentManualAnalysisModeId || descriptor.manualAnalysisModeId || '' };
     currentManualSelection = toolbarDescriptor;
-    stageArticleChatReadingSelection(toolbarDescriptor);
+    if (allowAi()) stageArticleChatReadingSelection(toolbarDescriptor);
     manualUiLifecycle.retain({ selection: toolbarDescriptor });
     const ranges = descriptor.sourceRanges || (descriptor.selectionRange ? [descriptor.selectionRange] : []);
     const selectionMark = ranges.length && globalThis.Highlight && globalThis.CSS?.highlights
@@ -9413,9 +9461,24 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     } : toolbarDescriptor.initialCategory || null;
     let savedNote = existingAnnotation?.note || '';
     let requestedCategory = selectedCategory, colorChosen = false, hasSavedAnnotation = Boolean(existingAnnotation), saveTask;
+    let selectionLookup, translationPicker;
     const surface = {
         descriptor: toolbarDescriptor, annotations: existingAnnotation ? (toolbarDescriptor.existingMembers?.length ? toolbarDescriptor.existingMembers : [existingAnnotation]).map(row => ({...row})) : [],
         dismissOutside,
+        applyAccess(mode) {
+            const restricted = mode !== 'normal';
+            if (restricted) {
+                translationPicker?.close();
+                surface.cancelTasks();
+                if (toolbar.dataset.pinned === 'true') controls?.setPin(false);
+            }
+            toolbar.hidden = mode === 'all';
+            speech.hidden = restricted;
+            speech.disabled = restricted || !speechController;
+            tabs.translation.hidden = restricted;
+            tabs.translation.disabled = restricted || !opening.translationAllowed;
+            if (mode === 'ai' && toolbar.dataset.mode === 'translation') switchMode('note');
+        },
         syncReadingMode() {
             toolbarDescriptor.manualAnalysisModeId=currentManualAnalysisModeId;
             updateModes();renderCategories();
@@ -9454,7 +9517,7 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         },
         pinnedLayout: () => toolbar.dataset.pinned === 'true' && {left:toolbar.style.left, top:toolbar.style.top,
             width:toolbar.style.width, height:toolbar.style.height, font:toolbar.style.getPropertyValue('--sci-selection-font'), mode:toolbar.dataset.mode},
-        dispose: options => { clearSelectionMark(); globalThis.__brevessBilingualTranslation?.releaseSelectionPreparation?.(); unlinkTranslation?.(); controls?.dispose(options); cancelAfterPaint(); surface.cancelTasks(); speechController?.destroy(); clearInterval(leaseTimer); }
+        dispose: options => { surface.placement?.dispose(); translationPicker?.dispose(); selectionLookup?.dispose(); clearSelectionMark(); globalThis.__brevessBilingualTranslation?.releaseSelectionPreparation?.(); unlinkTranslation?.(); controls?.dispose(options); cancelAfterPaint(); surface.cancelTasks(); speechController?.destroy(); clearInterval(leaseTimer); }
     };
     currentManualSelectionUi = surface;
     // No editor timeout. Only an actual document/navigation lease change retires the surface.
@@ -9623,11 +9686,12 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     });
     const body = node('div', 'sci-selection-body');
     const content = node('div', 'sci-selection-content');
-    const rail = node('div', 'sci-selection-rail'); rail.setAttribute('role', 'tablist');
+    const tools = node('div', 'sci-selection-rail');
+    const rail = node('div', 'sci-selection-tabs'); rail.setAttribute('role', 'tablist');
     rail.setAttribute('aria-label', translateUi('选区工具模式')); rail.setAttribute('aria-orientation', 'vertical');
     const panes = {}, tabs = {};
     for (const [mode, label, icon] of [
-        ['translation', '本地翻译', 'translate'], ['note', '手写备注', 'note-pencil'],
+        ['translation', '划句翻译', 'translate'], ['note', '手写备注', 'note-pencil'],
         ['addition', '缩略词表与高亮规则', 'glossary']
     ]) {
         const pane = node('section', 'sci-selection-pane');
@@ -9653,15 +9717,25 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         tabs[mode] = tab; rail.appendChild(tab);
         if (mode === 'translation' && !opening.translationAllowed) tab.disabled = true;
         if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation && mode !== 'translation') tab.disabled = true;
-        tab.addEventListener('click', () => switchMode(mode));
+        if (mode !== 'translation') tab.addEventListener('click', () => switchMode(mode));
     }
-    body.append(content, rail); toolbar.append(top, speechStatus, body, status);
+    const lookup = button('', 'sci-selection-lookup');
+    const lens = speakerSvg.cloneNode(true);
+    lens.querySelector('path').setAttribute('d', 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6');
+    lookup.append(lens);
+    tools.append(rail, lookup);
+    body.append(content, tools); toolbar.append(top, speechStatus, body, status);
+    selectionLookup = SciLLM.bindSelectionLookup({
+        trigger: lookup, content, current: () => !surface.dismissPending && surface.validSource(),
+        selectedText: toolbarDescriptor.text, language: selectionInterfaceLanguage, announce,
+        relayout: () => positionManualFloating(toolbar, toolbarDescriptor.rect)
+    });
 
-    const translationResult = node('div', 'sci-selection-translation-result', '仅翻译所选文字，论文文本在本机处理。');
+    const translationResult = node('div', 'sci-selection-translation-result');
     translationResult.setAttribute('aria-live', 'polite');
     const translate = button('重新翻译', 'sci-selection-translate');
     translate.hidden = true;
-    const translateHint = node('p', 'sci-selection-hint', '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
+    const translateHint = node('p', 'sci-selection-hint');
     const meter = node('div', 'sci-selection-progress'), meterLabel = node('span'), meterDetail = node('span');
     const track = document.createElement('progress'); track.max = 1;
     const meterLine = node('div', 'sci-selection-progress-line');
@@ -9688,8 +9762,8 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         tabs.translation.title = translateUi('译文选区');
     }
     let selectedProjection = toolbarDescriptor.selectionProjection;
-    const runTranslation = async () => {
-        if (!opening.translationAllowed && !hoverSource) return;
+    const runTranslation = async ({trusted = false, preference} = {}) => {
+        if (!allowAi() || (!opening.translationAllowed && !hoverSource)) return;
         if (translationController) return;
         const reading = hoverSource;
         const valid = () => reading ? surface.current() && reading === hoverSource && reading.element.isConnected && (!reading.isCurrent || reading.isCurrent()) &&
@@ -9739,7 +9813,8 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             else if (elapsed >= 2) detail.push(translateUi('已用时间')+' '+duration(elapsed));
             meterDetail.textContent = detail.join(' · ');
         }
-        renderMeter();
+        let modelTranslation = false, requests = 0;
+        renderMeter({phase:'translating'});
         meterTimer = setInterval(() => renderMeter(), 1000);
         const stopMeter = () => {
             clearInterval(meterTimer);
@@ -9748,11 +9823,22 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         stopTranslationMeter = stopMeter;
         let translationOutcome = 'cancelled';
         try {
+            // Never send hovering, scripted selections or an already translated
+            // selection to a model. Only a real selection or toolbar action opts in.
+            const useDefault = !reading && !toolbarDescriptor.translationSelection && (trusted || selectionEvent?.isTrusted);
+            const choice = useDefault ? preference || await translationPicker.preference().catch(() => null) : null;
+            if (!valid() || ticket !== epoch || controller.signal.aborted || !allowAi()) return;
+            modelTranslation = Boolean(choice?.revision);
+            if (!modelTranslation && selectionEvent?.isTrusted) {
+                adapter.prepareSelection?.(selectionEvent);
+            }
             const result = await adapter.translateSelection(source.text, {
                 scientificContext:source.scientificContext,
+                selectionRevision:choice?.revision, isCurrent:() => ticket === epoch && allowAi() && valid(),
                 signal: controller.signal,
                 onProgress: progress => {
                     if (!valid() || ticket !== epoch || controller.signal.aborted) return;
+                    if (modelTranslation) requests = progress?.requests || 0;
                     renderMeter({...progress, phase:progress?.phase === 'queued' ? 'queued' : 'translating'});
                     if (progress?.translatedText && progress.sourceEnd > 0) {
                         const end = progress.sourceEnd;
@@ -9778,11 +9864,12 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
                 translate.hidden = false; translateHint.hidden = false;
                 translate.textContent = translateUi('重试翻译');
                 const unavailable = ['API_UNAVAILABLE', 'LANGUAGE_UNAVAILABLE', 'NATIVE_UNAVAILABLE'].includes(error.code);
-                const message = unavailable ? '当前浏览器无法启动本机英译中模型。'
+                const message = modelTranslation ? translationPicker.errorMessage(error) :
+                    unavailable ? '当前浏览器无法启动本机英译中模型。'
                     : globalThis.BrevessBilingualTranslationContent?.localTranslationErrorMessage(error) || '本地翻译失败';
                 paint(translationResult,(error.partialTranslation?.translatedText
                     ? error.partialTranslation.translatedText + '\n' + translateUi('其余内容未完成，可重试。') + '\n' : '') + translateUi(message), source.scientificContext);
-                translateHint.textContent = translateUi(unavailable
+                translateHint.textContent = modelTranslation ? translationPicker.hint : translateUi(unavailable
                     ? '可在浏览器右键菜单中翻译选区，或稍后重试本地翻译。'
                     : '首次使用或资源缺失时，浏览器可能需要下载翻译资源。');
 
@@ -9792,14 +9879,35 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
             if (!reading && surface.current() && ticket === epoch) void chrome.runtime.sendMessage({
                 type: 'ARTICLE_NOTIFICATION', timestamp: Date.now(), pageUrl: effectiveArticlePageUrl(), documentIdentity: contentDocumentIdentity,
                 level: translationOutcome === 'failed' ? 'error' : translationOutcome === 'success' ? 'success' : 'info',
-                task: { label: '划句翻译', engine: '浏览器本地翻译', models: [], requests: 0,
+                task: { label: '划句翻译', engine: modelTranslation ? '模型翻译' : '浏览器本地翻译', models: [], requests,
                     elapsedMs: Math.max(0, Date.now() - translationStartedAt), status: translationOutcome,
                     usageState: 'unavailable' }
             }).catch(() => {});
             if (ticket === epoch) { translationController = null; translate.disabled = false; translate.removeAttribute('aria-busy'); }
         }
     };
-    translate.addEventListener('click', runTranslation);
+    translate.addEventListener('click', event => runTranslation({trusted:event.isTrusted}));
+    translationPicker = SciLLM.bindSelectionTranslationPicker({
+        trigger:tabs.translation, content, language:selectionInterfaceLanguage, announce,
+        current:() => allowAi() && !surface.dismissPending && !tabs.translation.disabled && surface.validSource(),
+        relayout:() => positionManualFloating(toolbar, toolbarDescriptor.rect),
+        beforeOpen:() => selectionLookup.close(),
+        activate:() => {
+            switchMode('translation');
+            if (!toolbarDescriptor.translationSelection && !translationResult.textContent && !translationController) {
+                void runTranslation({trusted:true});
+            }
+        },
+        onSelect:preference => {
+            stopHover();
+            surface.cancelTasks({stopSpeech:false});
+            if (!opening.translationAllowed || toolbarDescriptor.translationSelection) return;
+            switchMode('translation');
+            void runTranslation({trusted:true, preference});
+        }
+    });
+    lookup.addEventListener('click', () => translationPicker.close());
+    lookup.addEventListener('keydown', event => { if (event.key === 'ArrowDown') translationPicker.close(); });
 
     const note = node('textarea', 'sci-selection-note');
     note.rows = 5; note.maxLength = 4000; note.placeholder = translateUi('写下判断、疑问或后续线索');
@@ -10007,7 +10115,9 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         renderCategories(); positionManualFloating(toolbar, toolbarDescriptor.rect);
     });
     function switchMode(mode) {
-        if (tabs[mode]?.disabled) return;
+        translationPicker?.close();
+        selectionLookup?.close();
+        if (tabs[mode]?.disabled || (mode === 'translation' && !allowAi())) return;
         if (toolbarDescriptor.readOnly && !toolbarDescriptor.pendingAnnotation && mode !== 'translation') return;
         if (toolbar.dataset.mode && toolbar.dataset.mode !== mode) {
             stopHover();
@@ -10034,15 +10144,18 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
     }
     rail.addEventListener('keydown', event => {
         const keys = Object.keys(tabs).filter(key => !tabs[key].disabled), index = keys.indexOf(event.target.dataset.selectionMode);
-        if (index < 0 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        if (index < 0 || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 :
-            (index + (event.key === 'ArrowDown' ? 1 : -1) + keys.length) % keys.length;
+            (index + (['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 : -1) + keys.length) % keys.length;
         switchMode(keys[next]); tabs[keys[next]].focus();
     });
     toolbar.addEventListener('keydown', event => { if (globalThis.BrevessInputTools?.isEditingEvent(event)) return; if (event.key === 'Escape') { event.preventDefault(); closeManualSelectionToolbar(); } });
     toolbar.addEventListener('toggle', () => positionManualFloating(toolbar, toolbarDescriptor.rect), true);
     controls = bindSelectionReaderControls(toolbar,dragHandle,resize, pinned => {
+        translationPicker?.close();
+        selectionLookup?.close();
+        if (!allowAi()) { stopHover(); tabs.translation.disabled = true; return; }
         if (!pinned) {
             stopHover(); tabs.translation.disabled=!opening.translationAllowed;
             if (!opening.translationAllowed) switchMode('note');
@@ -10057,10 +10170,10 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
         void runTranslation();
     }, translateUi);
     renderCategories();
-    switchMode(opening.mode);
-    if (opening.mode === 'translation' && selectionEvent?.isTrusted && !toolbarDescriptor.translationSelection) {
-        globalThis.__brevessBilingualTranslation?.prepareSelection?.(selectionEvent);
-    }
+    if (!allowAi()) surface.applyAccess('ai');
+    switchMode(!allowAi() && opening.mode === 'translation' ? 'note' : opening.mode);
+    surface.placement = SciLLM.bindSelectionPlacement?.(toolbar, {ranges, mark:descriptor.sourceMark, editing:existingAnnotation, annotations:() => surface.annotations,
+        fallback:toolbarDescriptor.rect, viewport:manualVisibleViewport, event:selectionEvent});
     document.documentElement.appendChild(toolbar);
     positionManualFloating(toolbar,toolbarDescriptor.rect);
     if (previousPin) {
@@ -10084,11 +10197,11 @@ function showManualSelectionToolbar(descriptor, { event: selectionEvent } = {}) 
                 applyManualAnalysisSettings(settings); updateModes(); renderCategories();
             }).catch(()=>{});
         }
-        if (manualSelectionAutoRead !== false && selectionEvent?.isTrusted === true && !existingAnnotation && speechController) {
+        if (allowAi() && manualSelectionAutoRead !== false && selectionEvent?.isTrusted === true && !existingAnnotation && speechController) {
             const preference = manualSelectionAutoRead ?? sendManualMessage({type:'TTS_GET_PUBLIC_SETTINGS'})
                 .then(settings => manualSelectionAutoRead ??= settings?.autoPlay === true, () => false);
             void Promise.resolve(preference).then(enabled => {
-                if (enabled && manualSelectionAutoRead !== false && !speechButtonUsed && surface.validSource()) {
+                if (allowAi() && enabled && manualSelectionAutoRead !== false && !speechButtonUsed && surface.validSource()) {
                     void speechController.speak({ text: speechText(), event: selectionEvent, automatic: true });
                 }
             });
@@ -10276,7 +10389,15 @@ function inspectManualSelection(event, scope) {
     showManualSelectionToolbar(descriptor, { event });
 }
 
+function waitForInitialWebSelection() {
+    initialWebSelection = SciLLM.watchInitialWebSelection(window, () => {
+        if (!manualPointerSelecting && !document.getSelection()?.isCollapsed) inspectManualSelection();
+    });
+    initialWebSelection.signal.addEventListener('abort', () => { initialWebSelection = null; }, { once: true });
+}
+
 function scheduleManualSelectionInspection(delay = 0) {
+    if (initialWebSelection) return;
     clearTimeout(manualSelectionTimer);
     manualSelectionTimer = setTimeout(() => {
         manualSelectionTimer = null;
@@ -10555,8 +10676,7 @@ function appendAuditWarningEvidence(card, sample, category) {
 
 function showHighlightContextPopover(mark, options = {}) {
     closeHighlightContextPopover();
-    const manualMark = mark?.matches?.('.sci-manual-highlight,.pdf-native-annotation-hit')
-        ? mark : mark?.closest?.('.sci-manual-highlight,.pdf-native-annotation-hit');
+    const manualMark = mark?.closest?.('.sci-manual-highlight,.pdf-native-annotation-hit,.pdf-native-note-badge');
     const llmCandidate = mark?.matches?.('.sci-llm-highlight')
         ? mark
         : manualMark?.querySelector?.('.sci-llm-highlight') || mark?.closest?.('.sci-llm-highlight');
@@ -10785,7 +10905,8 @@ function beginPdfPick(event) {
 function pdfVisualDragPart(from, to) {
     const projection = globalThis.SciLLM?.readPdfVisualSelection?.(from,to);
     if (!projection?.text.trim()) return null;
-    const ranges = globalThis.BrevessTranslationSource.sourceRanges(document,projection.segments,0,projection.text.length);
+    const pieces = globalThis.BrevessTranslationSource.sourceRanges(document,projection.segments,0,projection.text.length);
+    const ranges = globalThis.SciLLM.coalescePdfVisualRanges?.(pieces) || pieces;
     if (!ranges.length) return null;
     return {...projection,ranges};
 }
@@ -10985,6 +11106,8 @@ function handleManualSelectionChange() {
 }
 
 function handleManualKeyDown(event) {
+    // Escape inside the site picker dismisses that layer, retaining the selection.
+    if (event.target?.closest?.('#sci-manual-toolbar .sci-selection-sites')) return;
     if (globalThis.BrevessInputTools?.isEditingEvent(event)) return;
     if (event.key !== 'Escape') return;
     highlighter.hideTooltip();
@@ -11039,19 +11162,22 @@ function handleManualViewportChange(event) {
     // Reading/zooming must not dismiss an editor or lose unsaved text.
     for (const panel of [toolbar, popover]) {
         if (!panel) continue;
+        if (panel === toolbar && panel.dataset.manualPositioned !== 'true' && currentManualSelectionUi?.placement) {
+            currentManualSelectionUi.placement.schedule(); continue;
+        }
         const rect = panel.getBoundingClientRect();
         clampManualFloating(panel, rect.left, rect.top);
     }
 }
 
 function handleNativePdfAnnotationActivate(event) {
-    if (isManualSelectionDismissalClick(event)) return;
+    if (isManualSelectionDismissalClick(event) && !event.target?.closest?.('.pdf-native-note-badge')) return;
     const annotationId = String(event?.detail?.annotationId || '');
     const documentHash = String(event?.detail?.documentHash || '');
     const currentHash = String(currentManualDocument?.record?.documentHash || '');
-    const target = event?.target?.closest?.('.pdf-native-annotation-hit');
+    const target = event?.target?.closest?.('.pdf-native-annotation-hit,.pdf-native-note-badge');
     const annotation = manualAnnotationById(annotationId);
-    if (!target || !annotation || !currentHash ||
+    if (!target || target.dataset.annotationId !== annotationId || !annotation || !currentHash ||
         (!Number.isSafeInteger(event.detail.documentGeneration) || event.detail.documentGeneration < 1 ||
             event.detail.documentGeneration !== Number(globalThis.__brevessNativePdfDocument?.documentGeneration)) ||
         documentHash.replace(/^sha256:/, '') !== currentHash.replace(/^sha256:/, '') ||
@@ -11060,6 +11186,7 @@ function handleNativePdfAnnotationActivate(event) {
 }
 
 function disableManualAnnotationUi() {
+    initialWebSelection?.abort();
     cancelPdfPick();
     stopSharedHighlightNotes();
     stopManualPageRestoreObserver();
@@ -11095,6 +11222,7 @@ function disableManualAnnotationUi() {
 }
 
 function initializeManualAnnotationUi() {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return false;
     // On a retained document the invalidated extension can still handle DOM
     // events. Read the actual range before a previous toolbar moves focus.
     const releaseTarget = takingOverReadingDocument ? window : document;
@@ -11125,7 +11253,13 @@ function initializeManualAnnotationUi() {
     ]);
     // A selection may finish while the lazy content-script bundle is loading.
     // Inspect that still-current range once when listeners become available.
-    if (initialized && document.getSelection?.()?.toString().trim()) scheduleManualSelectionInspection(0);
+    const selection = initialized && document.getSelection?.();
+    if (selection && globalThis.__brevessNativePdfDocument) {
+        if (selection.toString().trim()) scheduleManualSelectionInspection(0);
+    } else if (selection?.rangeCount) {
+        // A mouse press creates a collapsed range before its first move.
+        waitForInitialWebSelection();
+    }
     return initialized;
 }
 
@@ -11133,11 +11267,12 @@ function initializeManualAnnotationUi() {
 // remains gated by the prepared document and the original annotation anchors.
 initializeManualAnnotationUi();
 
+function resumeManualPage() {
+    initializeManualAnnotationUi();
+    if (typeof restoreSavedPageAnnotations === 'function') void restoreSavedPageAnnotations();
+}
 function handleManualPageShow(event) {
-    if (event.persisted) {
-        initializeManualAnnotationUi();
-        if (typeof restoreSavedPageAnnotations === 'function') void restoreSavedPageAnnotations();
-    }
+    if (event.persisted) resumeManualPage();
 }
 // pagehide tears down the lifecycle listeners. Keep this restore listener outside
 // that lifecycle so Back/Forward cache restoration can attach them again.
@@ -11155,11 +11290,14 @@ document.addEventListener('brevess:selection-reader-replaced', function retireIn
 });
 
 function pageToolEnabled(tool) {
+    const access = globalThis.BrevessPageAccess?.mode;
+    if (access === null || access === 'all' || (access === 'ai' && tool !== 'selection')) return false;
     return globalThis.__brevessPageToolsReaderActivated === true ||
         globalThis.__brevessPageToolsPreferences?.[tool] !== false;
 }
 function configurePageTools(preferences) {
     globalThis.__brevessPageToolsPreferences = SciLLM.normalizePageToolsSettings(preferences);
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     if (!pageToolEnabled('selection')) closeManualSelectionToolbar();
     if (!pageToolEnabled('semantic')) globalThis.__brevessSemanticFind?.close();
     void restoreSavedPageAnnotations();
@@ -11226,27 +11364,34 @@ function startManualPageRestoreObserver() {
     });
     manualPageRestoreObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
 }
-async function restoreSavedPageAnnotations() {
-    const href = effectiveArticlePageUrl();
-    if (!/^(https?:|file:)/.test(href) || manualPageRestoreCheckedHref === href) return;
-    manualPageRestoreCheckedHref = href;
-    startManualPageRestoreObserver();
-    if (manualPreparedHref && manualPreparedHref !== href && currentManualDocument) {
-        freezeManualDocumentInteraction({ preserveReadOnly: true });
-        manualPreparedHref = '';
-    }
-    try {
-        const paperDoi = pageMetadataPaperDoi();
-        const response = await sendManualMessage({ type: 'DOCUMENT_FIND_ANNOTATED_SOURCE', sourceUrl: href, paperDoi });
-        if (effectiveArticlePageUrl() !== href || manualPageRestoreCheckedHref !== href) return;
-        if (!response?.record?.annotations?.length && !response?.hasPaperAnnotations) return;
-        if (response.record) manualPageRestoreHint = { href, record: response.record };
-        await prepareManualDocument({ force: true, throwOnError: true });
-        if (effectiveArticlePageUrl() === href) startManualPageRestoreObserver();
-    } catch (_) { /* Read-only lookup failure never blocks the selection tools. */ }
+let manualPageSourceLookup = null;
+async function restoreSavedPageAnnotations(lookupOnly = false) {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
+    manualPageSourceLookup ??= SciLLM.createPageAnnotationRestore({
+        url: effectiveArticlePageUrl, checked: () => manualPageRestoreCheckedHref,
+        begin(href) {
+            manualPageRestoreCheckedHref = href;
+            startManualPageRestoreObserver();
+            if (manualPreparedHref && manualPreparedHref !== href && currentManualDocument) {
+                freezeManualDocumentInteraction({ preserveReadOnly: true });
+                manualPreparedHref = '';
+            }
+        },
+        read: sourceUrl => sendManualMessage({ type: 'DOCUMENT_FIND_ANNOTATED_SOURCE', sourceUrl, paperDoi: pageMetadataPaperDoi() }),
+        hint(href, record) { manualPageRestoreHint = { href, record }; },
+        async prepare(href) {
+            await prepareManualDocument({ force: true, throwOnError: true });
+            if (effectiveArticlePageUrl() === href) startManualPageRestoreObserver();
+        }
+    });
+    return manualPageSourceLookup.restore(lookupOnly);
 }
-SciLLM.publicPageStorage.get('sciPageToolsV1').then(stored => configurePageTools(stored.sciPageToolsV1)).catch(() => {});
+function readPageToolPreferences() {
+    SciLLM.publicPageStorage.get('sciPageToolsV1').then(stored => configurePageTools(stored.sciPageToolsV1)).catch(() => {});
+}
+if (globalThis.BrevessPageAccess?.mode !== null && globalThis.BrevessPageAccess?.mode !== 'all') readPageToolPreferences();
 SciLLM.onPublicPreferencesChanged((changes, areaName) => {
+    if (globalThis.BrevessPageAccess?.mode === 'all') return;
     if (areaName === 'local' && changes?.sciPageToolsV1) configurePageTools(changes.sciPageToolsV1.newValue);
     if (areaName !== 'local' || !changes?.sciLlmSettingsV2) return;
     manualSelectionAutoRead = undefined;
@@ -11459,9 +11604,13 @@ async function analyzeArticleWithLLM(options = {}) {
         // The page archive belongs to the canonical document. Its selected LLM
         // input may have a different hash; keep both identities through the ACK.
         const source = operation.sidebarDocumentSource;
-        const archiveDocumentProof = !globalThis.__brevessNativePdfDocument && source
+        const archiveDocumentProof = source
             ? { documentId: source.sourceDocumentId, documentHash: source.sourceDocumentHash }
             : null;
+        if (archiveDocumentProof) {
+            operation.archiveBinding = Object.freeze({ operationId: operation.operationId, workspaceLifecycle,
+                ...archiveDocumentProof, navigationIdentity: source.navigationIdentity });
+        }
         const assertArchiveSourceCurrent = () => {
             if (archiveDocumentProof && !isSidebarRuntimeDocumentSourceCurrent(operation)) {
                 throw Object.assign(new Error('论文内容已变化，未提交旧分析结果。'), { code: 'STALE_OPERATION' });
@@ -11512,7 +11661,7 @@ async function analyzeArticleWithLLM(options = {}) {
         }
         await waitForLocalOperation(operation);
         operation.epoch=response.data.runtimeTask?.epoch;
-        const analysisData = bindCurrentPdfSemanticAnnotations(response.data);
+        const analysisData = response.data;
         const applied = renderLlmAnalysis(
             analysisData,
             paragraphs,
@@ -12783,6 +12932,7 @@ async function fetchFigureImage(
         }
         if (!response && expectedSavedReceipt) throw figureImageError('FIGURE_IMAGE_INVALID');
         if (!response) response = await runBeforeDeadline(async () => {
+            if (/^https?:/i.test(source)) await globalThis.SciLLM.assertReadingResource(source);
             try {
                 const fetched = await fetch(source, { credentials, signal: controller.signal,
                     ...(expectedDimensions ? { redirect: 'error' } : {}) });
@@ -13342,7 +13492,7 @@ async function loadPreparedFigureSource(imageElement, deadline =
         assertCurrentSource();
         if (boundSource || Date.now() >= normalizedDeadline) throw error;
         candidates = typeof SciLLM.collectFigureImageSources === 'function'
-            ? SciLLM.collectFigureImageSources({ imageElements: [imageElement] }, document.baseURI) : [];
+            ? SciLLM.collectFigureImageSources({ imageElements: [imageElement], figureLabel: figure?.figureLabel }, document.baseURI) : [];
     } finally {
         if (timer !== null) clearTimeout(timer);
     }
@@ -13387,8 +13537,10 @@ async function loadPreparedFigureSource(imageElement, deadline =
         const discoveryOnly = typeof SciLLM.isUsefulFigureImage === 'function' &&
             !SciLLM.isUsefulFigureImage(imageElement);
         if (discoveryOnly && source === fallbackSource) throw figureImageError('FIGURE_IMAGE_UNAVAILABLE');
+        // A responsive image may expose a fallback src that is not the
+        // decoded bitmap. Bind reusable pixels to their actual selected URL.
         if (!discoveryOnly && imageElement.complete && imageElement.naturalWidth &&
-            (imageElement.currentSrc === source || imageElement.src === source)) {
+            (imageElement.currentSrc || imageElement.src) === source) {
             admitFigureImageDimensions(
                 imageElement.naturalWidth || imageElement.width,
                 imageElement.naturalHeight || imageElement.height
@@ -13851,6 +14003,7 @@ async function ensureNativeTiffFigureImage(figure, options = {}) {
         if (options.requireDirectoryPersistence !== true && proofReceipt?.saved !== true && proofReceipt?.unchanged !== true)
             throw Object.assign(new Error('TIFF_PROOF_NOT_DURABLE'), { code: 'TIFF_PROOF_NOT_DURABLE' });
         figure.tiffPreparedBinding=signature;
+        rememberPreparedSupplement(figure);
         return options.requireDirectoryPersistence === true ? proofReceipt : undefined;
     } catch(error) {
         if(/^TIFF_/.test(error?.code || ''))error.message =
@@ -13894,6 +14047,61 @@ async function prepareFigureTiffSource(request = {}) {
         persistence };
 }
 
+// Refreshes re-read the publisher DOM, which does not contain the pixels
+// already admitted for EPS/TIFF attachments. Preserve only those pixels and
+// their provenance for the very same element, document and workspace.
+const preparedPublisherSupplements = new WeakMap();
+
+function publisherSupplementKey(figure) {
+    return JSON.stringify([articleWorkspaceLifecycleGeneration, currentFigureWorkspaceRefreshBinding(),
+        effectiveArticlePageUrl(), figure.figureId, figure.caption, figure.plosEpsSource || '',
+        figure.nativeTiffSource || null]);
+}
+
+function rememberPreparedSupplement(figure) {
+    if (!figure.element || !figure.analysisImages?.length) return;
+    const pixels = { analysisImages: figure.analysisImages.slice() };
+    if (figure.nativeTiffSource) {
+        for (const key of ['tiffPreparedBinding', 'tiffOriginalDataUrl', 'tiffDerivation', 'sourceFingerprint'])
+            pixels[key] = figure[key];
+    }
+    preparedPublisherSupplements.set(figure.element, { key: publisherSupplementKey(figure), pixels });
+}
+
+function restorePreparedSupplement(figure) {
+    if (!figure.element || !(figure.plosEpsSource || figure.nativeTiffSource) || figure.analysisImages?.length) return figure;
+    const entry = preparedPublisherSupplements.get(figure.element);
+    if (entry && entry.key === publisherSupplementKey(figure)) {
+        Object.assign(figure, entry.pixels, { analysisImages: entry.pixels.analysisImages.slice() });
+    }
+    return figure;
+}
+
+async function ensurePlosEpsPreview(figure) {
+    if (!figure?.plosEpsSource || figure.analysisImages?.length) return;
+    const owner = effectiveArticlePageUrl(), lifecycle = articleWorkspaceLifecycleGeneration;
+    const parent = figureOperationState.active;
+    const check = () => {
+        if (parent?.cancelled || owner !== effectiveArticlePageUrl() || lifecycle !== articleWorkspaceLifecycleGeneration)
+            throw cancelledOperationError();
+    };
+    check();
+    const result = await requestArticleExportResource('EXPORT_FETCH_IMAGE_RESOURCE', null, {
+        url:figure.plosEpsSource, documentUrl:owner, plosEpsPreview:true
+    }, parent?.controller?.signal);
+    check();
+    if (result?.sourceUrl !== figure.plosEpsSource || result.previewSource !== 'PLOS Figshare' ||
+        !/^data:image\/jpeg;base64,/.test(result.dataUrl)) throw figureImageError('FIGURE_IMAGE_INVALID');
+    const decoded = await loadFigureImage(result.dataUrl, 10000);
+    try {
+        const admitted = await admitFigureProviderImages([encodeFigureImage(decoded)], 1, Date.now() + 10000);
+        check();
+        if (admitted.images.length !== 1) throw figureImageError('FIGURE_IMAGE_INVALID');
+        figure.analysisImages = admitted.images;
+        rememberPreparedSupplement(figure);
+    } finally { releaseFigureImage(decoded); }
+}
+
 async function prepareFigureImages(figure, admission, expectedTaskId, sourceBindings = null, preparationMs = FIGURE_IMAGE_PREPARATION_TIMEOUT_MS) {
     const observe = typeof observeFigureRuntimePhase === 'function'
         ? observeFigureRuntimePhase : (_phase, run) => run();
@@ -13901,6 +14109,7 @@ async function prepareFigureImages(figure, admission, expectedTaskId, sourceBind
     requireFigureTaskAdmission(admission, expectedTaskId);
     if (admission.route.capabilityMode === 'caption_text_only') return [];
     await ensureNativeTiffFigureImage(figure);
+    if (figure?.plosEpsSource) await ensurePlosEpsPreview(figure);
     const pdfImages = await ensureNativePdfFigureImages(figure);
     const adoptedViewerImages =
         typeof getAdoptedFigureViewerAnalysisImages === 'function'
@@ -14865,6 +15074,41 @@ async function navigateFigureImageViewer(direction, figureNumber = 0) {
     });
 }
 
+function arrangeFigureViewerHeader(title, close, controls, figure) {
+    const doc = title.ownerDocument;
+    const icon = name => SciLLM.figureAnnotationToolIcon(doc, name);
+    const original = title.textContent;
+    const label = figure.figureLabel || figure.figureId || 'Figure';
+    const tag = doc.createElement('span');
+    tag.className = 'sci-figure-viewer-tag';
+    tag.textContent = String(label).replace(/^Figure\s+/i, 'Fig ');
+    title.title = original;
+    title.replaceChildren(tag);
+    const description = original.startsWith(label + '：') ? original.slice(label.length + 1) : '';
+    if (description) {
+        const summary = doc.createElement('span');
+        summary.className = 'sci-figure-viewer-summary';
+        summary.textContent = description;
+        title.append(summary);
+    }
+    const quality = controls.querySelector('.sci-figure-viewer-quality');
+    if (quality) title.append(quality);
+    const [minus, percentage, plus, fit] = controls.children;
+    const zoom = doc.createElement('div');
+    zoom.className = 'sci-figure-zoom';
+    controls.prepend(zoom);
+    zoom.append(minus, percentage, plus);
+    minus.replaceChildren(icon('minus'));
+    plus.replaceChildren(icon('plus'));
+    fit.classList.add('sci-figure-fit');
+    fit.prepend(icon('fit'));
+    controls.querySelector('.sci-figure-viewer-caption-toggle')?.prepend(icon('caption'));
+    close.replaceChildren(icon('close'));
+    for (const button of [...controls.querySelectorAll('button'), close]) {
+        button.title = button.getAttribute('aria-label');
+    }
+}
+
 function legacyFigureImageViewer(figureId) {
     const figure = findFigureAnalysisTarget(figureId);
     if (!figure) return { success: false, code: 'FIGURE_NOT_FOUND' };
@@ -14939,6 +15183,7 @@ function legacyFigureImageViewer(figureId) {
     const imageControls = document.createElement('div');
     imageControls.className = 'sci-figure-viewer-header-controls';
     imageControls.append(...controls.childNodes); header.insertBefore(imageControls, close);
+    arrangeFigureViewerHeader(title, close, imageControls, figure);
 
     figureImageViewerMagnifierCleanup = bindFigureViewerMagnifier(viewer, image, controls);
     figureImageViewerPointerCleanup = bindFigureViewerPointerControls(canvas, image, () => scale, applyScale);
@@ -15453,6 +15698,7 @@ async function rememberFigureOriginalDisplay(metadata, pageIdentity, image) {
 }
 
 async function restoreSavedFigureOriginalDisplays() {
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     if (!savedFigureOriginalDisplayPageActive || savedFigureOriginalDisplayRestore || activeNativePdfStructure()) return savedFigureOriginalDisplayRestore;
     const savedReader = activeSavedArticleDocument();
     if (savedReader && !savedReader.ready) return;
@@ -15744,12 +15990,13 @@ async function showFigureImageViewer(figureId, {
         () => {
             const visible = viewer.dataset.captionVisible !== 'true';
             viewer.dataset.captionVisible = String(visible);
-            captionControl.textContent = visible ? '隐藏图注' : '查看图注';
+            captionControl.lastChild.textContent = visible ? '隐藏图注' : '查看图注';
             captionControl.setAttribute(
                 'aria-label',
                 visible ? '隐藏当前 Figure 图注' : '查看当前 Figure 图注'
             );
             captionControl.setAttribute('aria-pressed', String(visible));
+            captionControl.title = captionControl.getAttribute('aria-label');
             publishFigureImageViewerState(getFigureImageViewerState());
         }
     );
@@ -15763,6 +16010,7 @@ async function showFigureImageViewer(figureId, {
         captionControl,
         qualityLabel
     );
+    arrangeFigureViewerHeader(title, close, imageControls, figure);
 
     figureImageViewerMagnifierCleanup = bindFigureViewerMagnifier(viewer, image, controls);
     figureImageViewerPointerCleanup = bindFigureViewerPointerControls(canvas, image, () => scale, applyScale);
@@ -15780,6 +16028,8 @@ async function showFigureImageViewer(figureId, {
             ? (event.key === '0' ? 10 : Number(event.key)) : 0;
         if (event.key === 'Escape') {
             event.preventDefault();
+            const help = controls.querySelector('[data-annotation-tool="shortcuts"][aria-expanded="true"]');
+            if (help) { help.click(); return; }
             closeFigureImageViewer();
             return;
         }
@@ -15984,6 +16234,7 @@ function buildFigureInputHash(figure, images) {
         panelHints: figure?.panelHints || [],
         contextParagraphs: figure?.contextParagraphs || [],
         sourceFingerprint: compactText(figure?.sourceFingerprint, 100).toLowerCase(),
+        ...(figure.plosEpsSource ? { plosEpsSource: figure.plosEpsSource } : {}),
         ...(figure.nativeTiffSource ? {nativeTiffSource:figure.nativeTiffSource,
             originalTiffSha256:figure.tiffDerivation?.originalSha256 || ''} : {}),
         imageIdentities: Array.from({
@@ -16067,7 +16318,11 @@ function figureWorkspaceCompletedModelResult(figure = {}) {
         const candidates = [figure?.[depth], figure?.[depth === 'deep' ? 'modelDeep' : 'modelStandard']];
         const result = candidates.find(candidate =>
             isUsableFigureAnalysisResult(candidate, figure, depth));
-        if (result) return result;
+        // On disk the base model and the human patch may be stored separately.
+        // Rebuild group summaries and argument steps from the same effective
+        // result as the sidebar, including during PDF inventory refresh.
+        if (result) return figure.manualEdits?.[depth]
+            ? applyUserFigureResultEdits(result, figure.manualEdits[depth]) : result;
     }
     return null;
 }
@@ -16121,6 +16376,7 @@ async function mergeCompletedFigureResultIntoWorkspaceDraft(
         throw error;
     }
     const result = await controller.mergeModel(figure, modelResult, {
+        ...(options.review ? { review: options.review } : {}),
         ...(options.panelOnly === true ? { panelOnly: true } : {}),
         expectedInputHash: String(options.expectedInputHash || ''),
         preCommit: typeof options.preCommit === 'function' ? options.preCommit : null
@@ -17068,7 +17324,11 @@ async function persistFigureInventoryWithCasMutation(incomingInventory = {}, opt
                             const incomingCompleted = completedDepthResult(
                                 incomingById.get(figureId), depth
                             );
+                            // Equal model output is not proof that this is a retry of
+                            // the saved operation. Older archives can lack an ID.
                             if (!isRecord(durableCompleted) ||
+                                (durableCompleted.operationId &&
+                                    durableCompleted.operationId !== completionOperationId) ||
                                 completedPayloadFingerprint(durableCompleted) !==
                                     completedPayloadFingerprint(incomingCompleted)) {
                                 fail('FIGURE_CHECKPOINT_CONFLICT');
@@ -18329,7 +18589,7 @@ function extractCurrentArticleFigures(paragraphs) {
     }
     const native = activeNativePdfStructure();
     if (!native && isWebMediaPage()) return SciLLM.collectWebMedia(document);
-    if (!native) return SciLLM.extractArticleFigures(document, paragraphs);
+    if (!native) return SciLLM.extractArticleFigures(document, paragraphs).map(restorePreparedSupplement);
     const catalog = globalThis.__brevessNativePdfFigures;
     if (catalog?.documentHash !== native.documentHash) return [];
     return catalog.figures.map(figure => {
@@ -20448,7 +20708,7 @@ function isNonPaperConversationOrFeedUrl(value = globalThis.location?.href) {
         'kimi.com', 'kimi.moonshot.cn', 'gemini.google.com', 'grok.com', 'chatglm.cn', 'chat.z.ai', 'claude.ai', 'chat.qwen.ai', 'qwen.ai',
         'www.qianwen.com', 'qianwen.com', 'tongyi.aliyun.com', 'www.perplexity.ai', 'perplexity.ai',
         'copilot.microsoft.com', 'poe.com', 'chat.mistral.ai', 'lechat.mistral.ai', 'yiyan.baidu.com', 'yiyanapp.baidu.com', 'chat.baidu.com']);
-    return chatHosts.has(url.hostname) || url.hostname === 't.bilibili.com' ||
+    return chatHosts.has(url.hostname) || globalThis.BrevessWebReadingPage?.siteInfo?.(url.href)?.feed || url.hostname === 't.bilibili.com' ||
         (url.hostname === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(url.pathname));
 }
 
@@ -22504,7 +22764,7 @@ function prepareFigureDeletionAsset(asset, targets, current, clearedAt, primary)
 
 let figureResultDeletionInProgress = false;
 
-async function clearFigureAnalysisResults(request) {
+async function clearFigureAnalysisResults(request, assertLease) {
     if (figureResultDeletionInProgress) throw Error('正在删除，请稍候。');
     const { workspaceTarget, workspaceLifecycle, targets: entries } = request;
     if (!workspaceTarget || !Array.isArray(entries) || !entries.length || entries.length > 300 ||
@@ -22515,6 +22775,7 @@ async function clearFigureAnalysisResults(request) {
     const targets = new Map(entries.map(entry => [entry.figureId, entry]));
     const ids = [...targets.keys()];
     const assertCurrent = () => {
+        assertLease?.();
         assertCurrentArticleWorkspaceLifecycle(workspaceLifecycle);
         assertCurrentFigureWorkspaceEditTarget(workspaceTarget, currentArticleWorkspace);
         if (figureOperationState.active || crossFigureLogicPromise ||
@@ -22613,10 +22874,33 @@ async function clearFigureAnalysisResults(request) {
     }
 }
 
+// The canvas and its AI catalog read the workspace draft. Merge through its
+// revision guard, preserving existing inline annotations and manual groups.
+async function syncReviewedFigure(state, depth, patch, request) {
+    const original = state[depth];
+    const lifecycle = articleWorkspaceLifecycleGeneration;
+    const target = request.workspaceTarget;
+    const workspace = await admitArticleWorkspacePersistence(target);
+    if (target) assertCurrentFigureWorkspaceEditTarget(target, workspace);
+    assertCurrentArticleWorkspaceLifecycle(lifecycle);
+    const guard = () => {
+        assertCurrentArticleWorkspaceLifecycle(lifecycle);
+        if (state[depth] !== original || (request.expectedRevision !== undefined &&
+            request.expectedRevision !== figureWorkspaceDraftController?.getDraft()?.revision)) {
+            throw new Error('图表已更新，请重新打开修订。');
+        }
+    };
+    await mergeCompletedFigureResultIntoWorkspaceDraft(state.figure,
+        applyUserFigureResultEdits(original, patch), {
+            preCommit: guard, review: {previous: state.manualEdits?.[depth], next: patch}
+        });
+    assertCurrentArticleWorkspaceLifecycle(lifecycle);
+}
+
 async function updateFigureAnalysisResultEdits(
     figureId,
     analysisDepth,
-    editedResult
+    editedResult, request = {}
 ) {
     const state = ensureFigureWalkthroughState(String(figureId || ''));
     const depth = analysisDepth === 'deep' ? 'deep' : 'standard';
@@ -22627,6 +22911,7 @@ async function updateFigureAnalysisResultEdits(
         throw error;
     }
     const patch = createUserFigureResultEdits(baseResult, editedResult);
+    await syncReviewedFigure(state, depth, patch, request);
     state.manualEdits ||= {};
     if (patch) state.manualEdits[depth] = patch;
     else delete state.manualEdits[depth];
@@ -22655,7 +22940,7 @@ async function updateFigureAnalysisResultEdits(
 
 async function restoreFigureAnalysisResult(
     figureId,
-    analysisDepth
+    analysisDepth, request = {}
 ) {
     const state = ensureFigureWalkthroughState(String(figureId || ''));
     const depth = analysisDepth === 'deep' ? 'deep' : 'standard';
@@ -22664,6 +22949,7 @@ async function restoreFigureAnalysisResult(
         error.code = 'FIGURE_RESULT_NOT_FOUND';
         throw error;
     }
+    await syncReviewedFigure(state, depth, null, request);
     state.manualEdits ||= {};
     delete state.manualEdits[depth];
     state.activeDepth = depth;
@@ -25103,7 +25389,7 @@ function publicArticleChatTurn(turn = {}) {
                 figureMapEvidence: SciLLM.normalizeR16FigureMapProof(turn.inputContext.figureMapEvidence)
             } : {}) } : null,
         ...(selectionEvidence ? { selectionEvidence } : {}),
-        matchCount: Math.max(0, Number(turn.matchCount) || 0),
+        matchCount: Math.max(0, Number(turn.matchCount) || 0), waitingForSemantic: turn.waitingForSemantic === true,
         degradedCount: Math.max(0, Number(turn.degradedCount) || 0),
         unresolvedCount: Math.max(0, Number(turn.unresolvedCount) || 0),
         highlightReasonCodes: [...new Set(Array.isArray(turn.highlightReasonCodes)
@@ -25132,16 +25418,12 @@ function publicArticleChatTurn(turn = {}) {
             capabilityMode: String(route.capabilityMode || '').slice(0, 40),
             fallbackReason: String(route.fallbackReason || '').slice(0, 120)
         },
-        usage: usage ? {
-            inputTokens: Math.max(0, Number(usage.inputTokens) || 0),
-            outputTokens: Math.max(0, Number(usage.outputTokens) || 0),
-            cacheHitTokens: Math.max(0, Number(usage.cacheHitTokens) || 0)
-        } : null,
+        usage: usage ? SciLLM.normalizeChatUsage(usage) : null,
         plan: publicArticleChatPlan(turn.plan),
         coverage: turn.coverage && typeof turn.coverage === 'object'
             ? { ...turn.coverage } : null,
         webSearch: {
-            ...(['off', 'on', 'auto'].includes(turn.webSearch?.mode) ? { mode: turn.webSearch.mode } : {}),
+            ...(['off', 'on', 'deep', 'auto'].includes(turn.webSearch?.mode) ? { mode: turn.webSearch.mode } : {}),
             ...(turn.webSearch?.decision ? { decision: turn.webSearch.decision } : {}),
             enabled: webSearchEnabled,
             searched: Boolean(webGrounding),
@@ -25166,6 +25448,7 @@ function getPublicArticleChatState(options = {}) {
         ? Math.max(0, totalTurns - requestedLimit) : 0;
     const visibleTurns = articleChatState.turns.slice(windowStart);
     return {
+        ...(requestedLimit ? { liveDocument: contentDocumentIdentity, stateRevision: articleChatStateRevision } : {}),
         turns: visibleTurns.map(publicArticleChatTurn),
         totalTurns,
         returnedTurns: visibleTurns.length,
@@ -25216,8 +25499,10 @@ function cloneArticleChatTurnForMutation(turn) {
 }
 
 function notifyArticleChatStateChanged(kind, turn = null, extra = {}) {
+    if (kind !== 'answer_preview' && kind !== 'process_updated') articleChatStateRevision++;
     const event = {
         kind, navigationIdentity:contentNavigationIdentity(), documentIdentity:contentDocumentIdentity,
+        stateRevision: articleChatStateRevision,
         pdfDocumentHash:globalThis.__brevessNativePdfDocument?.structure?.documentHash || '',
         turnId: String(turn?.turnId || extra.turnId || ''),
         turn: turn ? publicArticleChatTurn(turn) : null,
@@ -25785,6 +26070,8 @@ function applyArticleChatProgress(progress = {}) {
     const process = candidate && ['stage', 'summary', 'public_reasoning', 'search'].includes(candidate.kind) &&
         typeof candidate.text === 'string' && Number.isSafeInteger(candidate.sequence) && candidate.sequence > 0
         ? { kind: candidate.kind, text: candidate.text.slice(0, 8192), sequence: candidate.sequence,
+            ...(candidate.kind === 'search' && ['in_progress','searching','reading','completed'].includes(candidate.stage)
+                ? {stage:candidate.stage} : {}),
             append: candidate.append === true, truncated: candidate.truncated === true || candidate.text.length > 8192 } : null;
     if (process && ['chat_public_process', 'chat_search_deciding', 'chat_search_decided',
         'chat_repairing_format', 'chat_json_fallback', 'chat_search_retry'].includes(phase)) {
@@ -25819,8 +26106,10 @@ function applyArticleChatProgress(progress = {}) {
             changed = true;
         }
     } else if (phase === 'chat_usage') {
+        // A stream update describes one attempt. Only the terminal task
+        // receipt can count all retries and continuations for this answer.
         turn.usage = progress.usage && typeof progress.usage === 'object'
-            ? { ...progress.usage } : null;
+            ? SciLLM.normalizeChatUsage({ ...progress.usage, usageState: 'partial' }) : null;
         changed = true;
     } else if (phase === 'chat_continuing') {
         turn.status = 'generating';
@@ -25957,7 +26246,7 @@ function articleChatFailureMessage(error) {
         CHAT_PERMISSION_TIMEOUT: '等待论文发送权限确认超时，本次未调用模型。',
         OUTPUT_TRUNCATED: '模型连续达到输出上限。插件已自动提高额度并续写，但仍未形成完整回答；请把问题拆成两个更具体的问题，或检查当前 Profile 的“自动上限”是否过低。',
         INVALID_RESPONSE: '回答格式或引用校验未通过，自动修复未成功。可以重新生成本轮，或将较长的表格、清单分成几次提问；此前已完成的回答会保留。',
-        CONTEXT_BUDGET_EXCEEDED: '当前模型上下文不足以同时容纳问题、证据和回答，请提高该 Profile 的上下文窗口设置或缩小问题范围。',
+        CONTEXT_BUDGET_EXCEEDED: '模型的上下文容不下问题、证据和回答。请缩小提问范围，或换用支持更长上下文的模型。',
         CODEX_NOT_AUTHENTICATED: '插件专用 Codex 会话未登录或已过期。请打开设置 → 模型设置，在“本机 Codex”中点击“登录 / 重新登录”。',
         CODEX_NOT_INSTALLED: '未找到本机 Codex。请先安装 Codex，并重新安装本机桥。',
         CODEX_BRIDGE_UNAVAILABLE: '本机 Codex 桥未安装、未注册或已断开。请重新安装本机桥并重载扩展。',
@@ -26129,6 +26418,7 @@ function articleChatRequestQuestion(turn) {
         '你正在执行“全文语义检索并高亮”，不是普通问答。',
         `用户的自然语言检索意图是：${turn.question}`,
         '请找出正文中所有直接匹配该意图的重要原文句子。',
+        '每句独立引用完整原文。没有匹配时，明确说明未找到，证据列表留空，不要引用反例。',
         '回答要简短；每个匹配必须附带可逐字回定位的原文证据 citation。',
         '不要用推测补足证据，不要返回只在标题、作者、导航、参考文献或附加界面中出现的内容。'
     ].map(readerInterfaceText).join('\n');
@@ -26272,8 +26562,8 @@ function restoreNativePdfSemanticChatHighlights() {
         .forEach(turn => { void createSemanticAnnotationsFromTurn(turn); });
 }
 
-async function createSemanticAnnotationsFromTurn(turn) {
-    if (turn?.intent !== 'highlight') return 0;
+async function createSemanticAnnotationsFromTurn(turn, current = () => true) {
+    if (turn?.intent !== 'highlight' || !current()) return 0;
     const semanticState = typeof currentNativePdfSemanticHighlightState === 'function'
         ? currentNativePdfSemanticHighlightState()
         : { required: false, ready: false, context: null };
@@ -26291,37 +26581,17 @@ async function createSemanticAnnotationsFromTurn(turn) {
         return renderNativePdfSemanticAnnotationsFromTurn(turn, semanticContext);
     }
     await (manualPreparePromise || prepareManualDocument());
-    const evidenceItems = (Array.isArray(turn.answerBlocks) ? turn.answerBlocks : [])
-        .flatMap(block => Array.isArray(block?.evidence) ? block.evidence : [])
-        .filter(item => item?.verificationStatus === 'verified' && item.quote)
-        .slice(0, 80);
-    const seen = new Set();
-    let matched = 0;
-    for (const evidence of evidenceItems) {
-        const element = findManualBlockElement(evidence.paragraphId) ||
-            findManualBlockElement(evidence.sourceKey);
-        const block = findManualBlock(element);
-        if (!block) continue;
-        const sourceText = manualReadableText(block.element);
-        const span = SciLLM.findCanonicalQuoteSourceSpan?.(sourceText, evidence.quote);
-        if (!span || span.sourceEnd <= span.sourceStart) continue;
-        const key = `${block.blockId}:${span.sourceStart}:${span.sourceEnd}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const mark = await saveAutomaticAnnotation(
-            block,
-            span.sourceStart,
-            span.sourceEnd,
-            {
-                sourceType: 'semantic',
-                sourceQuery: turn.question,
-                categoryId: turn.highlightCategoryId || 'semantic_match',
-                categoryName: turn.highlightCategoryName || '智能检索匹配',
-                categoryColor: turn.highlightColor || '#2F80ED'
-            }
-        );
-        if (mark) matched += 1;
-    }
+    const owner = currentManualDocument?.documentId;
+    const matched = await SciLLM.articleChatHighlight.saveWeb(turn, {
+        current: () => current() && owner && owner === currentManualDocument?.documentId,
+        getBlock: item => findManualBlock(findManualBlockElement(item.paragraphId) || findManualBlockElement(item.sourceKey)),
+        textOf: manualReadableText, api: SciLLM,
+        persist: (block, start, end) => saveAutomaticAnnotation(block, start, end, {
+            sourceType: 'semantic', sourceQuery: turn.question, categoryId: turn.highlightCategoryId || 'semantic_match',
+            categoryName: turn.highlightCategoryName || '智能检索匹配', categoryColor: turn.highlightColor || '#2F80ED'
+        })
+    });
+    if (!current()) return matched;
     turn.matchCount = matched;
     scheduleArticleWorkspaceArtifactsSave({ immediate: true });
     return matched;
@@ -26330,8 +26600,7 @@ async function createSemanticAnnotationsFromTurn(turn) {
 function renderNativePdfSemanticAnnotationsFromTurn(turn, semanticContext, options = {}) {
     const evidenceItems = (Array.isArray(turn.answerBlocks) ? turn.answerBlocks : [])
         .flatMap(block => Array.isArray(block?.evidence) ? block.evidence : [])
-        .filter(item => item?.quote)
-        .slice(0, 80);
+        .filter(item => item?.verificationStatus === 'verified' && item.quote);
     const entry = {
         turnId: String(turn.turnId || ''),
         documentHash: semanticContext.documentHash,
@@ -26370,6 +26639,7 @@ function renderNativePdfSemanticAnnotationsFromTurn(turn, semanticContext, optio
     new Set(entry.items.flatMap(item => item.pageNumbers))
         .forEach(pageNumber => paintNativePdfSemanticChatPage(entry, pageNumber));
     turn.matchCount = entry.items.length;
+    turn.waitingForSemantic = false;
     turn.degradedCount = diagnostics.degradedCount;
     turn.unresolvedCount = diagnostics.unresolvedCount;
     turn.highlightReasonCodes = diagnostics.highlightReasonCodes;
@@ -26385,6 +26655,23 @@ function currentArticleChatAuthorContext(scopedContext) {
     return authorMetadata?.authors?.length || authorMetadata?.notes?.length || authorMetadata?.doi || authorMetadata?.journal
         ? { authorMetadata, authorMetadataStatus: 'available' }
         : { authorMetadataStatus: 'unavailable' };
+}
+
+async function currentArticleChatFigureEvidence(snapshot, needsDraft, includeBlocks = true) {
+    if (!needsDraft && !(typeof figureWorkspaceDraftController !== 'undefined' && figureWorkspaceDraftController)) return null;
+    try {
+        const before = currentFigureWorkspaceRefreshBinding();
+        const controller = needsDraft ? await ensureFigureWorkspaceDraftController() : figureWorkspaceDraftController;
+        const draft = controller.getDraft();
+        const after = currentFigureWorkspaceRefreshBinding();
+        if (sameFigureWorkspaceRefreshBinding(before, after) &&
+            sameFigureWorkspaceRefreshBinding(draft?.binding, after) && after.documentHash === snapshot.documentHash) {
+            return SciLLM.r16FigureMap.evidence(draft, snapshot.documentHash, null, includeBlocks);
+        }
+    } catch (_) {
+        // Missing optional interpretations must never block body-only chat.
+    }
+    return null;
 }
 
 async function currentArticleChatDocumentInputs(turn, snapshot, scopedContext, minimize = false) {
@@ -26468,25 +26755,10 @@ async function currentArticleChatDocumentInputs(turn, snapshot, scopedContext, m
             captionSourceKey: record?.sourceKey || '', documentHash: snapshot.documentHash,
             dataUrl: image.dataUrl, mediaType: image.mediaType || image.mimeType || image.dataUrl.slice(5, image.dataUrl.indexOf(';')) });
     }
-    let figureEvidenceContext = null;
     const needsDraft = requested.size || referringToOpenFigure ||
         /图解|机制图|证据块|图表梳理|证据表|mechanism (?:map|diagram)|figure (?:map|evidence)/i.test(turn.question);
-    if (!minimize && !scopedContext.resolution.requested &&
-            (needsDraft || (typeof figureWorkspaceDraftController !== 'undefined' && figureWorkspaceDraftController))) {
-        try {
-            const before = currentFigureWorkspaceRefreshBinding();
-            const controller = needsDraft ? await ensureFigureWorkspaceDraftController() : figureWorkspaceDraftController;
-            const draft = controller.getDraft();
-            const after = currentFigureWorkspaceRefreshBinding();
-            if (sameFigureWorkspaceRefreshBinding(before, after) &&
-                sameFigureWorkspaceRefreshBinding(draft?.binding, after) && after.documentHash === snapshot.documentHash) {
-                figureEvidenceContext = SciLLM.r16FigureMap.evidence(draft, snapshot.documentHash);
-            }
-        } catch (_) {
-            // Optional auxiliary interpretations must never block body-only chat.
-            // Missing context makes graph generation request fresh interpretations.
-        }
-    }
+    const figureEvidenceContext = !minimize && !scopedContext.resolution.requested
+        ? await currentArticleChatFigureEvidence(snapshot, needsDraft, Boolean(SciLLM.r16FigureMap?.isChatPrompt?.(turn.question))) : null;
     return { typedRecords, images, figureEvidenceContext };
 }
 
@@ -26499,6 +26771,8 @@ async function runArticleChatTurn(turn) {
         workspaceLifecycle === articleWorkspaceLifecycleGeneration && articleChatState === ownerState &&
         turn.operationId === operationId && ownerState.turns.includes(turn);
     let terminalDraft = null;
+    const priorUsage = turn.agentDialogue ? turn.usage : null;
+    turn.usage = null;
     turn.status = 'generating';
     turn.operationId = operationId;
     turn.error = '';
@@ -26549,7 +26823,7 @@ async function runArticleChatTurn(turn) {
         const scopedContext = resolveCurrentArticleChatScope(turn.contextScope, snapshot);
         const selectedSectionIds = new Set(scopedContext.resolution.sectionIds);
         turn.contextScope = scopedContext.contextScope;
-        const paragraphs = scopedContext.paragraphs
+        const paragraphs = (turn.intent === 'highlight' ? SciLLM.articleChatHighlight.body(scopedContext.paragraphs) : scopedContext.paragraphs)
             .map(item => ({
                 paragraphId: String(item?.paragraphId || ''),
                 sourceKey: String(item?.sourceKey || ''),
@@ -26595,11 +26869,16 @@ async function runArticleChatTurn(turn) {
         const privacy = await preflight(chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[effectiveArticlePageUrl()]}), 10000, 'CHAT_PERMISSION_TIMEOUT');
         if (!isCurrentTurn()) return;
         if (!privacy?.allowed) throw Object.assign(new Error('隐私设置已禁止发送这篇文献。'), {code:'OUTBOUND_DENIED'});
+        if (turn.intent === 'highlight' && privacy.minimize && !scopedContext.resolution.requested) throw Object.assign(Error('OUTBOUND_DENIED'), {code:'OUTBOUND_DENIED'});
         const history = privacy.minimize || turn.readingQuote || turn.intent === 'highlight' || scopedContext.resolution.requested
             ? [] : articleChatHistoryForTurn(turn.turnId);
         const textOnlyQuote = turn.readingQuote && !scopedContext.resolution.requested;
+        // Rasterising several PDF panels can legitimately take longer than
+        // fetching a single web image on a machine under memory pressure.
+        const imageDeadline = globalThis.__brevessPdfPanels && SciLLM.articleChatFigureNumbers?.(turn.question)?.length
+            ? 60000 : 25000;
         const documentInputs = textOnlyQuote || turn.intent === 'highlight' ? {} :
-            await preflight(currentArticleChatDocumentInputs(turn, snapshot, scopedContext, privacy.minimize), 25000, 'CHAT_SOURCE_TIMEOUT');
+            await preflight(currentArticleChatDocumentInputs(turn, snapshot, scopedContext, privacy.minimize), imageDeadline, 'CHAT_SOURCE_TIMEOUT');
         if (!isCurrentTurn()) return;
         turn.chatStage = 'waiting';
         notifyArticleChatStateChanged('turn_updated', turn, {phase:'chat_dispatching'});
@@ -26641,6 +26920,7 @@ async function runArticleChatTurn(turn) {
                     ...(textOnlyQuote ? [] : paragraphs)] : paragraphs
             }
         });
+        const dispatchedAt = Date.now();
         const response = selectionTurnGuard
             ? await selectionTurnGuard.run(requestArticleChat)
             : await requestArticleChat();
@@ -26657,6 +26937,8 @@ async function runArticleChatTurn(turn) {
             error.code = 'CANCELLED';
             throw error;
         }
+        const result = response?.success ? response.data : response?.error;
+        turn.usage = SciLLM.chatUsageForReply(result, operationId, Date.now() - dispatchedAt, turn.usage, priorUsage);
         if (!response?.success || !response.data?.message) {
             const error = new Error(response?.error?.message || 'ARTICLE_CHAT_FAILED');
             error.code = response?.error?.code || 'ARTICLE_CHAT_FAILED';
@@ -26729,7 +27011,7 @@ async function runArticleChatTurn(turn) {
             terminalTurn.webGrounding = webGrounding;
             terminalTurn.answerProvenance = answerProvenance;
             terminalTurn.webSearch = {
-                ...(['off', 'on', 'auto'].includes(turn.webSearch?.mode) ? { mode: turn.webSearch.mode } : {}),
+                ...(['off', 'on', 'deep', 'auto'].includes(turn.webSearch?.mode) ? { mode: turn.webSearch.mode } : {}),
                 ...(answer.webSearch?.decision ? { decision: answer.webSearch.decision } : {}),
                 enabled: true,
                 searched: Boolean(webGrounding),
@@ -26739,13 +27021,12 @@ async function runArticleChatTurn(turn) {
             terminalTurn.webSearch = { mode: turn.webSearch.mode, enabled: false, searched: false,
                 ...(answer.webSearch?.decision ? { decision: answer.webSearch.decision } : {}) };
         }
-        terminalTurn.usage = response.data.notificationUsage || response.data.usage ||
-            terminalTurn.usage;
         terminalTurn.plan = publicArticleChatPlan(response.data.plan);
         terminalTurn.coverage = response.data.coverage || terminalTurn.coverage;
         if (terminalTurn.intent === 'highlight') {
             try {
-                await createSemanticAnnotationsFromTurn(terminalTurn);
+                SciLLM.articleChatHighlight.limitToBody(terminalTurn, paragraphs);
+                await createSemanticAnnotationsFromTurn(terminalTurn, isCurrentTurn);
                 terminalTurn.highlightError = '';
             } catch (error) {
                 terminalTurn.highlightError = String(
@@ -26823,12 +27104,15 @@ async function runArticleChatTurn(turn) {
 }
 
 function pumpArticleChatQueue() {
+    const canSend = () => !globalThis.BrevessPageAccess || globalThis.BrevessPageAccess.mode === 'normal';
+    if (!canSend()) return Promise.resolve();
     if (articleChatPumpPromise) return articleChatPumpPromise;
     const workspaceLifecycle = articleWorkspaceLifecycleGeneration;
     let pumpPromise;
     pumpPromise = (async () => {
         while (!articleChatClearInFlight && !articleChatState.loading &&
             workspaceLifecycle === articleWorkspaceLifecycleGeneration) {
+            if (!canSend()) break;
             const nextTurn = articleChatState.turns.find(turn => turn.status === 'queued' &&
                 !articleChatMutationLocks.has(turn.turnId));
             if (!nextTurn) break;
@@ -27071,7 +27355,7 @@ async function regenerateArticleChatTurn(turnId, profileId = '', webSearch, read
     stagedTurn.answerBlocks = [];
     stagedTurn.summary = '';
     clearArticleChatWebGrounding(stagedTurn);
-    stagedTurn.usage = null;
+    stagedTurn.usage = readerReply ? turn.usage : null;
     stagedTurn.plan = null;
     stagedTurn.coverage = null;
     stagedTurn.route = null;
@@ -28726,6 +29010,22 @@ function isTerminalFigureProviderError(error) {
     ]).includes(String(error?.code || ''));
 }
 
+function readFigureBatchChoices(request, sender) {
+    if (!Object.hasOwn(request, 'figureChoices')) return null;
+    const { figureChoices: choices, figureIds } = request;
+    if (sender?.id !== chrome.runtime.id ||
+        !SciLLM.isPopupUiDocumentUrl(sender.url, chrome.runtime.getURL('popup.html')) ||
+        !Array.isArray(figureIds) || !figureIds.length || new Set(figureIds).size !== figureIds.length ||
+        !Array.isArray(choices) || choices.length !== figureIds.length ||
+        choices.some((row, index) => row?.id !== figureIds[index] ||
+            typeof row.useImage !== 'boolean' || typeof row.refresh !== 'boolean')) {
+        throw Object.assign(new Error('解图范围有变，请重新选择图表。'), { code: 'FIGURE_SELECTION_STALE' });
+    }
+    // The queue reorders pending work. Resolve each grant by stable id,
+    // never by the eventual order of execution.
+    return new Map(choices.map(row => [row.id, row]));
+}
+
 function selectFigureBatchTargets(figures, options = {}) {
     if (!Object.hasOwn(options, 'figureIds')) return figures;
     const ids = Array.isArray(options.figureIds) ? [...new Set(options.figureIds)] : [];
@@ -28996,471 +29296,9 @@ function createFigureContentSourceOwner(operation, sourceTarget, options = {}) {
     };
 }
 
-function createFigureSourceJournalBridge({ target: sourceTarget, sendMessage, assertCurrent }) {
-    const target = structuredClone(sourceTarget);
-    const stable = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-        ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
-    const unknown = cause => Object.assign(new Error('来源保存结果待核验；请双击“核验/恢复来源”，确认前不会重复保存。'), {
-        code: 'WRITE_OUTCOME_UNKNOWN', reasonCode: 'SOURCE_WRITE_RECEIPT_UNCONFIRMED', retryable: false, cause });
-    const query = async (entry, type = 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_STATUS', acknowledge = false) => {
-        assertCurrent();
-        const response = await figureBulkAwaitRead(sendMessage({ type, workspaceId: target.workspaceId,
-            workspaceGeneration: target.workspaceGeneration, target, relativePath: entry.message.relativePath,
-            contentHash: entry.message.contentHash, ...(entry.writeId ? { figureSourceWriteId: entry.writeId } : {}),
-            ...(acknowledge ? { acknowledge: true } : {}) }), null, { timeoutMs: 30000 });
-        assertCurrent();
-        return response;
-    };
-    const matches = (entry, response) => {
-        const data = response?.data, receipt = data?.figureSourceWriteReceipt;
-        return response?.success === true && receipt?.relativePath === entry.message.relativePath &&
-            receipt.workspaceGeneration === target.workspaceGeneration &&
-            (!entry.writeId || data.figureSourceWriteId === entry.writeId) &&
-            receipt.writeId === data.figureSourceWriteId && /^figure-source-write-[A-Za-z0-9-]{8,100}$/.test(receipt.writeId);
-    };
-    const confirmed = (entry, response) => matches(entry, response) && response.data.confirmed === true &&
-        response.data.saved === true && response.data.directoryPersisted === true &&
-        ['committed', 'acknowledged'].includes(response.data.figureSourceWriteReceipt.status) &&
-        response.data.asset?.relativePath === entry.message.relativePath &&
-        Number.isSafeInteger(response.data.asset.revision) && response.data.asset.revision >= 1 &&
-        response.data.asset.contentHash === entry.message.contentHash &&
-        response.data.asset.revision === response.data.figureSourceWriteReceipt.committedRevision &&
-        response.data.asset.contentHash === response.data.figureSourceWriteReceipt.committedContentHash;
-    const confirmAndAck = async (entry, response) => {
-        if (!confirmed(entry, response)) return null;
-        entry.writeId = response.data.figureSourceWriteId;
-        const read = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET', target,
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration,
-            relativePath: entry.message.relativePath }), null, { timeoutMs: 15000 });
-        assertCurrent();
-        const asset = read?.data?.asset;
-        if (read?.success !== true || read.data.workspaceGeneration !== target.workspaceGeneration || !asset || asset.revision !== response.data.asset.revision ||
-            asset.contentHash !== entry.message.contentHash || stable(asset.content) !== entry.content) return null;
-        const acknowledged = await query(entry, 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_STATUS', true);
-        if (!confirmed(entry, acknowledged) || acknowledged.data.asset.revision !== asset.revision ||
-            acknowledged.data.figureSourceWriteReceipt.status !== 'acknowledged') return null;
-        return acknowledged;
-    };
-    return {
-        async save(message, entry) {
-            entry.journalSourceWrite = true;
-            entry.message = structuredClone(message);
-            entry.content = stable(message.content);
-            try {
-                const existing = await query(entry);
-                if (existing?.success === true) {
-                    if (!matches(entry, existing)) throw unknown();
-                    entry.writeId = existing.data.figureSourceWriteId;
-                    entry.journalObserved = true;
-                    const recovered = await confirmAndAck(entry, existing);
-                    if (recovered) return recovered;
-                    if (existing.data.figureSourceWriteReceipt.status !== 'fenced') throw unknown();
-                    // Only an already persisted local fence permits a new write on this path.
-                    entry.writeId = null;
-                } else if (existing?.error?.code !== 'FIGURE_SOURCE_WRITE_NOT_FOUND') throw unknown();
-                assertCurrent();
-                entry.writeId = 'figure-source-write-' + (crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid());
-                entry.message.figureSourceWriteId = entry.writeId;
-                entry.dispatched = true;
-                let response;
-                try { response = await figureBulkAwaitRead(sendMessage(entry.message), null, { timeoutMs: 30000, mutation: true }); }
-                catch (_) { /* A lost callback is resolved only by independent journal evidence below. */ }
-                if (response?.success === false && response.data == null &&
-                    !response.error?.writeOutcomeUnknown && !response.error?.cleanupPending &&
-                    ['ASSET_REVISION_CONFLICT', 'ASSET_HASH_CONFLICT', 'FIGURE_SOURCE_BASE_CONFLICT'].includes(response.error?.code)) {
-                    throw Object.assign(new Error(response.error.message || response.error.code), {
-                        code: response.error.code, sourceConflict: true, retryable: false });
-                }
-                const status = await query(entry);
-                const verified = await confirmAndAck(entry, status);
-                if (!verified) throw unknown();
-                return verified;
-            } catch (error) {
-                if (error?.sourceConflict === true) throw error;
-                throw unknown(error);
-            }
-        },
-        async reconcile(entry, { explicitRecovery = false } = {}) {
-            let response = await query(entry);
-            if (!matches(entry, response)) return false; // Absence never proves a dispatched write was unwritten.
-            entry.writeId ||= response.data.figureSourceWriteId;
-            if (response.data.figureSourceWriteReceipt.status === 'fenced') return true;
-            if (explicitRecovery && response.data.figureSourceWriteReceipt.status === 'intent') {
-                response = await query(entry, 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_FENCE');
-                if (matches(entry, response) && response.data.status === 'fenced' && response.data.unwritten === true) return true;
-            }
-            return Boolean(await confirmAndAck(entry, response));
-        }
-    };
-}
-
-function figureBulkSourceError(detail = '') {
-    return Object.assign(new Error('补充来源尚未准备完整，已保存结果保留。' + detail),
-        { code: 'FIGURE_SOURCE_PREPARATION_REQUIRED' });
-}
-
-function figureBulkDeclaredPdfMaterials(materials = [], options = {}) {
-    const byId = new Map();
-    for (const material of materials) {
-        // Known Word sources cannot be certified by the native PDF-only proof.
-        // Query values do not identify the attachment format.
-        if (/^(?:docx?|word)$/i.test(String(material?.sourceFormat || '')) ||
-            /\.docx?$/i.test(String(material?.url || '').split(/[?#]/u)[0])) {
-            if (!options.allowDocx) throw figureBulkSourceError('已声明的 Word 补充附件尚未具备逐图来源证明，请先准备该附件。');
-        }
-        // Opaque discovered attachments include publisher PDF wrapper pages.
-        if (!['pdf', 'attachment'].includes(material?.kind) && material?.sourceMode !== 'pdf' &&
-            !material?.sourceWrapper && !(options.allowDocx && (/^(?:docx?|word)$/i.test(String(material?.sourceFormat || '')) ||
-            /\.docx?$/i.test(String(material?.url || '').split(/[?#]/u)[0])))) continue;
-        if (!material.materialId || !material.url) throw figureBulkSourceError('补充材料缺少来源标识。');
-        const prior = byId.get(material.materialId);
-        if (prior && prior.url !== material.url) throw figureBulkSourceError('补充材料来源发生冲突。');
-        byId.set(material.materialId, Object.freeze({ ...material }));
-    }
-    return [...byId.values()];
-}
-
-function figureBulkAwaitRead(promise, signal, { timeoutMs = 30000, mutation = false } = {}) {
-    return new Promise((resolve, reject) => {
-        let timer = null;
-        const cleanup = () => { if (timer !== null) clearTimeout(timer); signal?.removeEventListener('abort', abort); };
-        const finish = (handler, value) => { cleanup(); handler(value); };
-        const abort = () => finish(reject, Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }));
-        if (timeoutMs > 0) timer = setTimeout(() => finish(reject, Object.assign(new Error('来源读取超过等待上限'), {
-            code: 'FIGURE_SOURCE_TIMEOUT', reasonCode: mutation ? 'SOURCE_WRITE_RECEIPT_TIMEOUT' : 'SOURCE_READ_TIMEOUT', retryable: true })), timeoutMs);
-        if (signal?.aborted) abort();
-        else signal?.addEventListener('abort', abort, { once: true });
-        // Retain both handlers so a late rejected reply is drained after timeout.
-        Promise.resolve(promise).then(value => finish(resolve, value), error => finish(reject, error));
-    });
-}
-
-async function figureBulkReadAuxiliarySource(material, target, dependencies) {
-    const { assertCurrent, signal, sendMessage } = dependencies;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    const relativePath = SciLLM.supplementalFigureAssetPath(material.materialId);
-    const read = async () => {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target }), signal);
-        check();
-        if (!response?.success) throw figureBulkSourceError('补充附件检查记录无法读取。');
-        return response.data?.asset;
-    };
-    const stored = await read(), asset = stored?.content;
-    if (!asset?.sourceInspection && !asset?.sourceWrapper) return null;
-    if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || !stored.contentHash ||
-        asset.materialId !== material.materialId || asset.sourceUrl !== material.url ||
-        asset.parentWorkspaceId !== target.workspaceId || asset.parentWorkspaceGeneration !== target.workspaceGeneration ||
-        asset.parentCanonicalUrl !== target.canonicalUrl || asset.parentDocumentHash !== target.documentHash)
-        throw figureBulkSourceError('附件检查记录不属于当前论文。');
-    let projected = SciLLM.projectSupplementalDocxNoFigureMaterial(material, asset, target);
-    if (!projected && asset.sourceWrapper) {
-        const wrapper = asset.sourceWrapper;
-        if (wrapper.parentWorkspaceId !== target.workspaceId || wrapper.parentWorkspaceGeneration !== target.workspaceGeneration ||
-            wrapper.parentCanonicalUrl !== target.canonicalUrl || wrapper.parentDocumentHash !== target.documentHash)
-            throw figureBulkSourceError('附件下载页归属已变化。');
-        try { projected = SciLLM.projectSupplementalJciWrapperMaterial(material, wrapper, target); }
-        catch (_) { throw figureBulkSourceError('附件下载页检查记录未通过核验。'); }
-        if (!['xlsx','csv'].includes(projected.sourceFormat) || !Array.isArray(asset.figures) || asset.figures.length) return null;
-    }
-    if (!projected) return null;
-    // GET_ASSET reads the database. Force the existing mirror/readback path so a
-    // previous directory failure cannot turn into a cache success on retry.
-    check();
-    const flushed = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_SAVE_ASSET',
-        workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target,
-        content: asset, expectedRevision: stored.revision, expectedContentHash: stored.contentHash,
-        contentHash: stored.contentHash, requireDirectoryPersistence: true }), signal, { mutation: true });
-    check();
-    if (flushed?.success !== true || flushed.data?.saved !== true || flushed.data.directoryPersisted !== true ||
-        flushed.data.asset?.relativePath !== relativePath) throw figureBulkSourceError('附件检查记录尚未保存到本地目录。');
-    const after = await read();
-    if (after?.revision !== flushed.data.asset.revision || after?.contentHash !== flushed.data.asset.contentHash ||
-        JSON.stringify(after?.content) !== JSON.stringify(asset))
-        throw figureBulkSourceError('附件检查记录在核验时发生变化。');
-    return { materialId: material.materialId, sourceUrl: material.url, figureIds: [],
-        projectedMaterial: projected, relativePath, revision: after.revision, contentHash: after.contentHash,
-        sourceFormat: projected.sourceFormat, complete: true };
-}
-
-async function figureBulkReadNativeSource(material, target, dependencies) {
-    const { assertCurrent, signal, sendMessage } = dependencies;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    check();
-    const relativePath = SciLLM.supplementalFigureAssetPath(material.materialId);
-    const getAsset = async () => {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target }), signal);
-        check();
-        if (!response?.success) throw figureBulkSourceError(response?.error?.message || '无法读取补充目录。');
-        return response.data?.asset || null;
-    };
-    const stored = await getAsset();
-    const asset = stored?.content;
-    if (asset?.sourceFormat === 'docx' && asset.docxFigureManifest) {
-        if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || !stored.contentHash)
-            throw figureBulkSourceError('DOCX 保存身份未确认。');
-        SciLLM.validateSupplementalDocxFigureAsset(asset,material,target);check();
-        const flushed=await figureBulkAwaitRead(sendMessage({type:'ARTICLE_WORKSPACE_SAVE_ASSET',
-            workspaceId:target.workspaceId,workspaceGeneration:target.workspaceGeneration,relativePath,target,
-            content:asset,expectedRevision:stored.revision,expectedContentHash:stored.contentHash,
-            contentHash:stored.contentHash,requireDirectoryPersistence:true}),signal,{mutation:true});check();
-        if(flushed?.success!==true || flushed.data?.saved!==true || flushed.data.directoryPersisted!==true ||
-            flushed.data.asset?.relativePath!==relativePath)throw figureBulkSourceError('DOCX 目录尚未完成本地保存。');
-        const directoryStored=await getAsset();
-        if(directoryStored?.revision!==flushed.data.asset.revision || directoryStored?.contentHash!==flushed.data.asset.contentHash ||
-            JSON.stringify(directoryStored?.content)!==JSON.stringify(asset))throw figureBulkSourceError('DOCX 目录在保存核验时发生变化。');
-        const proof=await SciLLM.verifySupplementalDocxFigureAsset(directoryStored.content,material,target,async image=>{
-            check();const response=await figureBulkAwaitRead(sendMessage({type:'ARTICLE_WORKSPACE_GET_BINARY_ASSET',
-                workspaceId:target.workspaceId,workspaceGeneration:target.workspaceGeneration,target,
-                relativePath:image.relativePath,mimeType:image.mimeType}),signal);check();
-            if(response?.success!==true)throw figureBulkSourceError('DOCX 原图读取失败。');return response.data;
-        },check);
-        const after=await getAsset();
-        if(after?.revision!==directoryStored.revision || after?.contentHash!==directoryStored.contentHash ||
-            JSON.stringify(after?.content)!==JSON.stringify(directoryStored.content))
-            throw figureBulkSourceError('DOCX 目录在核验期间发生变化。');
-        return {...proof,figureIds:asset.figures.map(f=>SciLLM.normalizeSupplementalFigure(f,asset).figureId)};
-    }
-    const manifest = asset?.parsedDocument?.pdfFigureManifest;
-    if (!manifest || manifest.source !== 'pdffigures2') return null;
-    if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || typeof stored.contentHash !== 'string' || !stored.contentHash) {
-        throw figureBulkSourceError('补充目录保存身份未确认。');
-    }
-    if (asset.materialId !== material.materialId || asset.sourceUrl !== material.url ||
-        asset.parentWorkspaceId !== target.workspaceId || asset.parentWorkspaceGeneration !== target.workspaceGeneration ||
-        asset.parentCanonicalUrl !== target.canonicalUrl || (asset.parentDocumentHash || '') !== (target.documentHash || '')) {
-        throw Object.assign(figureBulkSourceError('补充目录不属于当前论文。'), { sourceConflict: true });
-    }
-    // Existing source fingerprints must agree even for an incomplete manifest.
-    const knownFingerprint = String(manifest.documentFingerprint || '').replace(/^sha256:/, '');
-    if (knownFingerprint && (!/^[a-f0-9]{64}$/.test(knownFingerprint) || asset.parsedDocument.originalDocumentHash &&
-        String(asset.parsedDocument.originalDocumentHash).replace(/^sha256:/, '') !== knownFingerprint))
-        throw Object.assign(figureBulkSourceError('补充 PDF 原始文件指纹未确认。'), { sourceConflict: true });
-    // The native manifest completion state is ready; the parent image count is conservative.
-    // Verified cached bytes do not override pending/partial/cancelled/error parsing state.
-    if (manifest.status !== 'ready' || manifest.error != null) {
-        throw Object.assign(figureBulkSourceError('补充 PDF 解析尚未完成或存在解析错误。'), { retryableSource: true, sourceReason: 'incomplete-manifest', sourceState: manifest.status });
-    }
-    if (!Array.isArray(manifest.figures) || !manifest.figures.length || manifest.figures.length > 300) {
-        throw Object.assign(figureBulkSourceError('补充图目录仍不完整。'), { retryableSource: true, sourceReason: Array.isArray(manifest.figures) && !manifest.figures.length ? 'zero-figures' : 'incomplete-manifest' });
-    }
-    const sourceSha256 = String(manifest.documentFingerprint || '').replace(/^sha256:/, '');
-    if (!/^[a-f0-9]{64}$/.test(sourceSha256) || asset.parsedDocument.originalDocumentHash &&
-        String(asset.parsedDocument.originalDocumentHash).replace(/^sha256:/, '') !== sourceSha256)
-        throw Object.assign(figureBulkSourceError('补充 PDF 原始文件指纹未确认。'), { sourceConflict: true });
-    const expected = new Map(), keys = new Set(), figureIds = [];
-    for (const entry of SciLLM.supplementalPdfSourceImageEntries(manifest)) {
-        const path = String(entry?.image?.workspacePath || ''), hash = String(entry?.image?.sha256 || '').toLowerCase();
-        if (!/^pdf\/figures\/supplemental\/[^/]+\.(?:png|jpe?g|webp)$/i.test(path) || path.includes('\\') ||
-            path.includes('..') || !/^[a-f0-9]{64}$/.test(hash) || expected.has(path) && expected.get(path) !== hash) {
-            throw Object.assign(figureBulkSourceError('补充图片清单发生冲突。'), { sourceConflict: true });
-        }
-        expected.set(path, hash);
-    }
-    for (const entry of SciLLM.supplementalPdfLogicalEntries(manifest)) {
-        const key = SciLLM.supplementalFigureKey(entry.figureLabel || entry.label || entry.name || entry.figureId);
-        const source = SciLLM.matchSupplementalPdfInventoryEntry(asset, entry);
-        if (!key || keys.has(key) || typeof source?.caption !== 'string' || !source.caption.trim()) {
-            throw figureBulkSourceError('补充图注与图像未能逐项对应。');
-        }
-        keys.add(key);
-        const normalized = SciLLM.normalizeSupplementalFigure(source, asset);
-        if (!normalized?.figureId) throw figureBulkSourceError('补充 Figure 身份未确认。');
-        figureIds.push(normalized.figureId);
-    }
-    const verifiedAssets = [];
-    for (const [path, hash] of expected) {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_BINARY_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration,
-            relativePath: path, mimeType: 'image/png', target }), signal);
-        check();
-        const data = response?.data;
-        const match = /^data:image\/(?:png|jpeg|webp);base64,([a-z0-9+/=]+)$/i.exec(String(data?.dataUrl || ''));
-        if (!response?.success || !data?.found || data.relativePath !== path || String(data.sha256 || '').toLowerCase() !== hash || !match) {
-            throw Object.assign(figureBulkSourceError('补充图片尚未在当前论文目录中核实。'), { retryableSource: !data?.found, sourceConflict: data?.found === true });
-        }
-        const bytes = Uint8Array.from(atob(match[1]), character => character.charCodeAt(0));
-        const digest = typeof SciLLM.sha256FigureBytes === 'function'
-            ? await SciLLM.sha256FigureBytes(bytes)
-            : Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map(value=>value.toString(16).padStart(2,'0')).join('');
-        if (!bytes.byteLength || digest !== hash) throw Object.assign(figureBulkSourceError('补充图片字节校验未通过。'), { sourceConflict: true });
-        check();
-        verifiedAssets.push({ relativePath: path, sha256: hash, byteLength: bytes.byteLength, verified: true });
-    }
-    const after = await getAsset();
-    if (after?.revision !== stored.revision || after?.contentHash !== stored.contentHash) throw Object.assign(figureBulkSourceError('补充目录在核验期间发生变化。'), { sourceConflict: true });
-    const proof = { materialId: material.materialId, sourceUrl: material.url, sourceSha256, figureIds,
-        sourceImagePersistence: { complete: true, workspaceId: target.workspaceId,
-            workspaceGeneration: target.workspaceGeneration, canonicalUrl: target.canonicalUrl,
-            documentHash: target.documentHash || '', verifiedAssets } };
-    // Derive PDF completeness from this read of every image, never an old inspection flag.
-    const inspection = SciLLM.supplementalMaterialInspectionFromAsset(material, { ...asset, sourceInspection: undefined }, target, proof);
-    if (!inspection) throw figureBulkSourceError('补充 PDF 图目录与当前来源证明不一致。');
-    return { ...proof, inspection };
-}
-
-function figureBulkRequireImportReceipt(result, target, expected) {
-    const proof = result?.sourceImagePersistence;
-    // needsAttention covers the entire parent, including materials not yet imported.
-    // This receipt certifies only this material; final coverage is checked after the loop.
-    if (result?.stage !== 'complete' || result.cancelled || proof?.complete !== true ||
-        proof.workspaceId !== target.workspaceId || proof.workspaceGeneration !== target.workspaceGeneration ||
-        proof.canonicalUrl !== target.canonicalUrl || (proof.documentHash || '') !== (target.documentHash || '') ||
-        !Array.isArray(proof.verifiedAssets) || expected.sourceImagePersistence.verifiedAssets.some(required =>
-            !proof.verifiedAssets.some(actual => actual?.relativePath === required.relativePath &&
-                String(actual.sha256 || '').toLowerCase() === required.sha256 && actual.verified === true &&
-                Number.isSafeInteger(actual.byteLength) && actual.byteLength === required.byteLength))) {
-        throw figureBulkSourceError('补充导入尚未取得完整保存回执。');
-    }
-}
-
-async function prepareFigureBulkSourcePreflight(context, options = {}) {
-    const { target, assertCurrent, signal, sendMessage, readSnapshot, importMaterial } = context;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    const wait = promise => figureBulkAwaitRead(promise, signal, { timeoutMs: 120000 });
-    check();
-    let snapshot = await wait(readSnapshot()); check();
-    const initialMaterials = figureBulkDeclaredPdfMaterials(snapshot?.figures?.supplemental?.materials || [], { allowDocx: true });
-    const materialsKey = values => JSON.stringify(values.map(m => [m.materialId, m.url]));
-    if (options.expectedDeclaredSources && materialsKey(initialMaterials) !== materialsKey(options.expectedDeclaredSources))
-        throw figureBulkSourceError('已声明补充来源发生变化。');
-    const deferredSource = id => options.deferSourceWork === true ||
-        Array.isArray(options.recoveryMaterialIds) && !options.recoveryMaterialIds.includes(id);
-    const initialInventory = snapshot?.figures?.figures || [];
-    const independentUnfinished = initialInventory.some(figure =>
-        !SciLLM.figureBulkSourceDependencyIds(figure, initialMaterials).length &&
-        !figure.standard && !figure.modelStandard && !figure.deep && !figure.modelDeep);
-    // Scheduling only: saved results do not certify reusable inputs. The
-    // existing per-Figure cache/input checks still decide that in the queue.
-    const deferUnrelated = options.deferUnrelatedSources === true && independentUnfinished &&
-        options.forceSourceRecovery !== true;
-    const deferredReadDeadline = Date.now() + 30000;
-    const proofs = [], auxiliarySources = [], tiffSources = [], materialInspections = [], sourceIssues = [];
-    const recordIssue = (material, error, deferred = false) => {
-        check();
-        if (['CANCELLED', 'WRITE_OUTCOME_UNKNOWN'].includes(error?.code) || error?.code === 'FIGURE_SOURCE_TIMEOUT' &&
-            (error.reasonCode !== 'SOURCE_READ_TIMEOUT' || context.hasPendingSourceWork?.())) throw error;
-        const unresolved = deferred || error?.sourceReason === 'zero-figures' ||
-            /PDF_FIGURE_NONE_FOUND/.test(String(error?.code || '') + ' ' + String(error?.message || ''));
-        sourceIssues.push({ materialId: material.materialId, title: material.title || material.materialId,
-            url: material.url || '', status: unresolved ? 'pending' : 'failed',
-            code: String(error?.code || 'SOURCE_PREPARATION_FAILED'),
-            message: unresolved && !deferred ? 'PDF 尚未确认有无图，需补提取或完成格式分类。' : String(error?.message || '附件准备失败'),
-            retryable: error?.sourceConflict !== true, deferred,
-            retryAction: error?.sourceConflict ? 'resolve-source-conflict' : 'retry-source-preparation' });
-    };
-    for (const figure of initialInventory.filter(item => item.nativeTiffSource)) {
-        check();
-        if (deferUnrelated || deferredSource(figure.nativeTiffSource.materialId || figure.figureId)) {
-            recordIssue({ materialId: figure.nativeTiffSource.materialId || figure.figureId,
-                title: figure.figureLabel, url: figure.nativeTiffSource.sourceUrl },
-                figureBulkSourceError('先解读可用网页图；TIFF 来源待核验，有明确依赖的目标将在本次操作内补来源，已有结果保留。'), true);
-            continue;
-        }
-        try {
-            if (typeof context.prepareTiffSource !== 'function') throw figureBulkSourceError('TIFF 来源尚未核验。');
-            const result = await wait(context.prepareTiffSource(figure)); check();
-            if (result?.success !== true || result.figureId !== figure.figureId ||
-                result.sourceUrl !== figure.nativeTiffSource.sourceUrl || result.materialId !== figure.nativeTiffSource.materialId ||
-                ['workspaceId', 'workspaceGeneration', 'canonicalUrl', 'documentHash', 'targetArticleTabId'].some(key => result.target?.[key] !== target[key]) ||
-                result.persistence?.verified !== true || !/^[a-f0-9]{64}$/.test(result.persistence?.sha256 || '') ||
-                !Number.isSafeInteger(result.persistence?.byteLength) || result.persistence.byteLength < 1 ||
-                !/^[a-f0-9]{64}$/.test(result.sourceSha256 || '') || !Number.isSafeInteger(result.sourceByteLength) || result.sourceByteLength < 5)
-                throw figureBulkSourceError(result?.message || 'TIFF 来源未取得完整保存回执。');
-            const matches = (snapshot?.figures?.supplemental?.materials || []).filter(m => m.url === result.sourceUrl);
-            if (matches.length !== 1) throw figureBulkSourceError('TIFF 与附件目录未能唯一对应。');
-            const material = matches[0], sourceSha256 = result.sourceSha256;
-            const record = SciLLM.createSupplementalMaterialInspection({ material, target, sourceSha256,
-                sourceFormat: 'tiff', byteLength: result.sourceByteLength });
-            const inspection = { sourceSha256, record: SciLLM.completeSupplementalMaterialInspection(record, {
-                material, target, sourceSha256, inventoryComplete: true, classification: 'figure-material',
-                figureKeys: [SciLLM.supplementalFigureKey(figure.figureLabel || figure.figureId)] }) };
-            tiffSources.push(result); materialInspections.push(inspection);
-        } catch (error) {
-            recordIssue({ materialId: figure.nativeTiffSource.materialId || figure.figureId,
-                title: figure.figureLabel, url: figure.nativeTiffSource.sourceUrl }, error);
-        }
-    }
-    for (const material of initialMaterials) {
-        check();
-        if (independentUnfinished && (deferUnrelated || deferredSource(material.materialId)) && Date.now() >= deferredReadDeadline) {
-            recordIssue(material, figureBulkSourceError('本轮附件读取预算已用完；先解读可用图，依赖此来源的图保留待补源。'), true);
-            continue;
-        }
-        try {
-            let auxiliary, proof, priorError;
-            const cachedController = new AbortController();
-            const cancelCached = () => cachedController.abort();
-            if (signal?.aborted) cancelCached();
-            else signal?.addEventListener('abort', cancelCached, { once: true });
-            try {
-                const cached = (async () => {
-                    const dependencies = { assertCurrent, signal: cachedController.signal, sendMessage };
-                    const auxiliary = await figureBulkReadAuxiliarySource(material, target, dependencies);
-                    return { auxiliary, proof: auxiliary ? null : await figureBulkReadNativeSource(material, target, dependencies) };
-                })();
-                ({ auxiliary, proof } = await figureBulkAwaitRead(cached, signal, { timeoutMs:
-                    independentUnfinished && (deferUnrelated || deferredSource(material.materialId))
-                        ? Math.max(1, deferredReadDeadline - Date.now()) : 120000 }));
-            } catch (error) {
-                cachedController.abort();
-                check();
-                if (error?.code === 'CANCELLED' || error?.sourceConflict || error?.retryableSource !== true) throw error;
-                priorError = error;
-            } finally {
-                signal?.removeEventListener('abort', cancelCached);
-            }
-            check();
-            if (auxiliary) { auxiliarySources.push(auxiliary); continue; }
-            if (!proof) {
-                if (deferUnrelated || deferredSource(material.materialId)) {
-                    recordIssue(material, figureBulkSourceError('先解读可用网页图；附件来源待补齐，有明确依赖的目标将在本次操作内补来源，已有结果保留。'), true);
-                    continue;
-                }
-                if (!options.allowImport || typeof importMaterial !== 'function') throw priorError || figureBulkSourceError(material.title || '缺少已声明的补充来源。');
-                const result = await wait(importMaterial(material, target, null, { signal, assertCurrent: check })); check();
-                if (result?.cancelled === true) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' });
-                auxiliary = await wait(figureBulkReadAuxiliarySource(material, target, { assertCurrent, signal, sendMessage })); check();
-                if (auxiliary) {
-                    if (result?.success !== true || result.directoryPersisted !== true || result.relativePath !== auxiliary.relativePath)
-                        throw figureBulkSourceError('附件检查尚未取得完整保存回执。');
-                    auxiliarySources.push(auxiliary); continue;
-                }
-                proof = await wait(figureBulkReadNativeSource(material, target, { assertCurrent, signal, sendMessage })); check();
-                if (!proof) {
-                    const error = figureBulkSourceError(`补充来源尚未生成可核验目录。import stage=${String(result?.stage || '')}; cancelled=${result?.cancelled === true}; notStarted=${result?.notStarted === true}; path=${String(result?.relativePath || '')}`);
-                    if ([result?.code, result?.error?.code].includes('PDF_FIGURE_NONE_FOUND')) error.sourceReason = 'zero-figures';
-                    throw error;
-                }
-                figureBulkRequireImportReceipt(result, target, proof);
-            }
-            proofs.push(proof); materialInspections.push(proof.inspection);
-        } catch (error) { recordIssue(material, error); }
-    }
-    snapshot = await wait(readSnapshot()); check();
-    const materials = snapshot?.figures?.supplemental?.materials || [];
-    if (materialsKey(figureBulkDeclaredPdfMaterials(materials, { allowDocx: true })) !== materialsKey(initialMaterials))
-        throw figureBulkSourceError('已声明补充来源发生变化。');
-    const inventory = snapshot?.figures?.figures || [];
-    if (proofs.some(proof => proof.figureIds.some(id => !inventory.some(figure => figure.figureId === id))) ||
-        tiffSources.some(proof => !inventory.some(figure => figure.figureId === proof.figureId && figure.nativeTiffSource?.sourceUrl === proof.sourceUrl)))
-        throw figureBulkSourceError('来源准备期间 Figure 目录发生变化。');
-    const projectedMaterials = materials.map(material => auxiliarySources.find(proof => proof.materialId === material.materialId)?.projectedMaterial || material);
-    const coverage = SciLLM.buildSupplementalCoverage({ materials: projectedMaterials,
-        references: snapshot?.figures?.supplemental?.references || [], figures: inventory, parentTarget: target, materialInspections });
-    const plan = SciLLM.buildFigureBulkSourcePlan({ inventory, materials: initialMaterials, proofs, auxiliarySources,
-        tiffSources, sourceIssues, coverage, priorCoverage: snapshot?.figures?.supplemental?.coverage || {} });
-    if (!plan.readyFigureIds.length && options.allowEmpty !== true) {
-        const error = figureBulkSourceError(SciLLM.formatFigureBulkSourceSummary(plan) || '没有已取得来源证明的可解读 Figure。');
-        error.sourcePlan = plan; throw error;
-    }
-    return { target, declaredSources: initialMaterials, materials: proofs, auxiliarySources, tiffSources, coverage,
-        ...plan, figureIds: plan.readyFigureIds, inventoryFigureIds: inventory.map(figure => figure.figureId) };
-}
+const { createFigureSourceJournalBridge, figureBulkSourceError, figureBulkDeclaredPdfMaterials,
+        figureBulkAwaitRead, prepareFigureBulkSourcePreflight } =
+    SciLLM.createFigureSourcePreflight({ SciLLM, createWriteId: () => (crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid()) });
 
 function selectFigureExecutionWindowTargets(figures, sourceInventory, plan, window) {
     if (window === undefined) return figures;
@@ -29742,7 +29580,12 @@ async function analyzeFiguresWithLLM(options = {}) {
                     requestOperationId = createFigureOperationId();
                     operation.requestOperationByFigure.set(figure.figureId, requestOperationId);
                 }
-                if (options.figureInputMode === 'text') {
+                const choice = options.figureChoices?.get(figure.figureId);
+                const textOnly = options.figureChoices ? choice?.useImage !== true : options.figureInputMode === 'text';
+                if (textOnly && options.figureChoices) {
+                    // A batch can have vision and text jobs running concurrently.
+                    recordExplicitFigureTextGrant(figure, visionAdmission, analysisDepth, true);
+                } else if (options.figureInputMode === 'text' && !options.figureChoices) {
                     recordExplicitFigureTextGrant(figure, visionAdmission, analysisDepth);
                 }
                 const currentFigure = index + 1;
@@ -29770,10 +29613,10 @@ async function analyzeFiguresWithLLM(options = {}) {
                 try {
                     const preparedFigureInput = typeof preparePdfFigureProductionInput === 'function'
                         ? await preparePdfFigureProductionInput(figure, visionAdmission, analysisDepth, {
-                            forceTextOnly: options.figureInputMode === 'text',
+                            forceTextOnly: textOnly,
                             skipMissingImage: figures.length > 1, autoFigures:options.figureInputMode === 'auto'
                         })
-                        : { images: options.figureInputMode === 'text' ? [] : await prepareFigureImages(
+                        : { images: textOnly ? [] : await prepareFigureImages(
                             figure, visionAdmission, 'figure_walkthrough'
                         ), envelope: null };
                     const images = preparedFigureInput.images;
@@ -29868,10 +29711,14 @@ async function analyzeFiguresWithLLM(options = {}) {
                         await discardFigureResumeCheckpoint(figureState, analysisDepth);
                         figureResumeCheckpoint = undefined;
                     }
+                    // An explicit re-selection of a completed result requests
+                    // a fresh read. A pending checkpoint still resumes normally.
+                    const refresh = choice?.refresh === true && !figureResumeCheckpoint &&
+                        isCompleteFigureAnalysisResult(reusableResult, figure, analysisDepth);
                     const retainedCommitted = await withFigureCommit(async () => {
                         if (!isCompleteFigureAnalysisResult(
                             reusableResult, figure, analysisDepth
-                        ) || options.forceRefresh === true ||
+                        ) || refresh || options.forceRefresh === true ||
                             !SciLLM.figureResultMatchesInput(figureState, analysisDepth, figureInputHash) ||
                             !SciLLM.figureResultMatchesPolicy(figureState, analysisDepth, visionAdmission.figureReusePolicySignature) ||
                             !await confirmRuntimeFigureRetained(operation, figureState, reusableResult,
@@ -29932,12 +29779,12 @@ async function analyzeFiguresWithLLM(options = {}) {
                     const requestPayload = {
                         type: 'LLM_ANALYZE_FIGURES',
                         figureReusePolicySignature: visionAdmission.figureReusePolicySignature,
-                        ...(figureUserResumeIntent ? { figureUserResumeIntent,
+                        ...(refresh ? { forceRefresh: true } : figureUserResumeIntent ? { figureUserResumeIntent,
                             figureUserResumeBinding: options.figureUserResumeBinding } : {}),
                         operationScope: 'figure',
                         workspaceLifecycle,
                         analysisDepth,
-                        figureInputMode: options.figureInputMode === 'text' ||
+                        figureInputMode: textOnly ||
                             (options.figureInputMode === 'auto' && !images.length &&
                                 figureTextGrantFor(figure,visionAdmission,analysisDepth)?.explicitTextChoice)
                             ? 'text' : 'vision',
@@ -30235,7 +30082,8 @@ async function analyzeFiguresWithLLM(options = {}) {
                 return Math.max(1, figure.panelHints?.length || 0);
             });
             await SciLLM.runFigureBatchQueue(figures.length, figureBatchWorkerLimit, processFigure, 40, {
-                costs, pipeline: (options.figureInputMode === 'auto' || options.figureInputMode === 'text') &&
+                costs, pipeline: (options.figureInputMode === 'auto' ||
+                    options.figureInputMode === 'text' && !figures.some(f => options.figureChoices?.get(f.figureId)?.useImage)) &&
                     !activeNativePdfStructure()
             });
             results.sort((left, right) =>
@@ -30258,7 +30106,8 @@ async function analyzeFiguresWithLLM(options = {}) {
             // A scoped text choice is not necessarily a provider fallback.
             // Include restored results, and count each completed Figure once.
             if (options.figureInputMode === 'auto') {
-                visionFallbacks = results.filter(r => r.basis === 'caption_context').length;
+                visionFallbacks = results.filter(r => r.basis === 'caption_context' &&
+                    (!options.figureChoices || options.figureChoices.get(r.figureId)?.useImage === true)).length;
             }
             lastFigureAnalysis = {
                 figures: results.length,
@@ -30621,9 +30470,11 @@ async function prepareNativePdfWorkspace() {
             if (control) { control.dataset.state = 'error'; control.hidden = false; }
             const unconfirmed = /(?:message (?:port|channel) closed|channel closed before a response)/i.test(error?.message || '');
             const title = document.getElementById('pdfReaderStatusTitle');
-            if (title) title.textContent = unconfirmed ? '文字索引保存待确认' : '文字索引保存失败';
+            const manualTimeout = error?.code === 'PDF_MANUAL_PREPARE_TIMEOUT';
+            if (title) title.textContent = manualTimeout ? '批注定位准备超时' : unconfirmed ? '文字索引保存待确认' : '文字索引保存失败';
             const status = document.getElementById('pdfReaderStatus');
-            if (status) status.textContent = unconfirmed ? `${preparation.stage}时浏览器消息通道关闭，PDF 原页仍可阅读。`
+            if (status) status.textContent = manualTimeout ? '原页仍可阅读。请在侧栏点击大纲刷新，重新准备批注定位。'
+                : unconfirmed ? `${preparation.stage}时浏览器消息通道关闭，PDF 原页仍可阅读。`
                 : error?.code === 'PDF_WORKSPACE_SOURCE_CHANGED'
                 ? '此地址的 PDF 已更换，或旧记录缺少原文件校验信息。原页仍可阅读；请先导出旧记录，再清除这篇文献的工作区后重新分析。'
                 : `PDF 文字索引保存失败：${error.message}。原页仍可阅读。`;
@@ -30632,30 +30483,6 @@ async function prepareNativePdfWorkspace() {
         }
     });
     return preparation.promise;
-}
-
-function nativePdfRegexRestoreReadiness(pending, native, options = {}) {
-    if (!pending?.request?.categories || !pending.expectedDocumentHash) return 'missing';
-    const documentHash = String(native?.structure?.documentHash || '');
-    const documentGeneration = Number(native?.documentGeneration) || 0;
-    if (Number(options.workspaceLifecycle) !== Number(pending.workspaceLifecycle)) return 'stale';
-    if (documentHash && documentHash !== pending.expectedDocumentHash) return 'stale';
-    if (!documentHash || !documentGeneration ||
-        !['text-ready', 'partial-index'].includes(String(native?.phase || '')) ||
-        options.workspaceReady !== true || options.workspaceIndexed !== true) return 'waiting';
-    const projection = options.projection;
-    if (!projection || String(projection.documentHash || '') !== documentHash ||
-        Number(projection.documentGeneration) !== documentGeneration) return 'waiting';
-    if (typeof native?.resolveSemanticHighlight === 'function') {
-        const semanticContext = options.semanticContext;
-        if (!semanticContext || semanticContext.documentHash !== documentHash ||
-            Number(semanticContext.documentGeneration) !== documentGeneration ||
-            !Number.isSafeInteger(Number(semanticContext.revision)) ||
-            Number(semanticContext.revision) < 1 ||
-            !String(semanticContext.semanticCacheKey || '') ||
-            !String(semanticContext.semanticProvenanceKey || '')) return 'waiting';
-    }
-    return 'ready';
 }
 
 async function loadNativePdfWorkspaceCheckpoint(workspace, structure, native, preparationCurrent = () => true) {
@@ -30677,6 +30504,21 @@ async function loadNativePdfWorkspaceCheckpoint(workspace, structure, native, pr
         }
     };
     assertCurrent();
+    // The file and workspace can stay unchanged while an analysis or an
+    // individual review paragraph is replaced during the asynchronous read.
+    const priorAnalysis = lastLlmAnalysis;
+    const priorOutline = lastReviewOutline;
+    const priorStudy = lastPreparedStudy;
+    const priorSummaries = new Map(standaloneReviewParagraphSummaries);
+    const preserveProgress = pendingNativePdfLlmRestore?.expectedDocumentHash === expectedHash &&
+        pendingNativePdfLlmRestore.workspaceLifecycle === expectedLifecycle &&
+        Boolean(priorSummaries.size || priorAnalysis || priorOutline || priorStudy);
+    // A review chunk can autosave before EXPORT replies. Reserve just this
+    // analysis file until the read confirms whether there is anything to protect.
+    if (!pendingNativePdfLlmRestore && !priorAnalysis && !priorOutline) {
+        pendingNativePdfLlmRestore = { expectedDocumentHash: expectedHash,
+            workspaceLifecycle: expectedLifecycle, blocked: 'waiting' };
+    }
     // This reads this exact document's browser storage, without requiring a
     // separately configured filesystem directory. Turn files are authoritative
     // when the aggregate index was interrupted during its last save.
@@ -30689,37 +30531,17 @@ async function loadNativePdfWorkspaceCheckpoint(workspace, structure, native, pr
         throw error;
     });
     assertCurrent();
-    const checkpoint = response?.data;
-    const saved = checkpoint?.workspace;
-    if (response?.success !== true || !saved || saved.deletionPending ||
-        saved.workspaceId !== workspace.workspaceId ||
-        Number(saved.workspaceGeneration || 1) !== Number(workspace.workspaceGeneration || 1) ||
-        saved.canonicalUrl !== workspace.canonicalUrl) {
-        throw articleWorkspaceRestoreError('PDF_WORKSPACE_CHECKPOINT_INVALID');
-    }
-    // Legacy archive imports have their own authorization/identity flow. Local
-    // re-opening hydrates only the current workspace's dedicated checkpoints.
-    const assets = (Array.isArray(checkpoint.assets) ? checkpoint.assets : [])
-        .filter(asset => asset?.relativePath !== 'legacy/archive.json');
-    const sourceAsset = assets.find(asset => asset?.relativePath === 'article/structure.json');
-    const savedHash = String((sourceAsset?.content ?? sourceAsset?.data)?.documentHash || '');
-    const localHashBound = String(workspace.canonicalUrl || '')
-        .startsWith(`file:///brevess-local-pdf/${expectedHash}/`);
-    const hasSavedResults = checkpoint.hasSavedResults === true || (checkpoint.turns || []).length > 0 || assets.some(asset =>
-        !['article/structure.json', 'article/paragraphs.json'].includes(asset.relativePath));
-    if ((savedHash && savedHash !== expectedHash) ||
-        (!savedHash && hasSavedResults && !localHashBound)) {
-        throw articleWorkspaceRestoreError('PDF_WORKSPACE_SOURCE_CHANGED');
-    }
-    // A partial text index gets a new content hash as more pages arrive. The
-    // stored original-file hash remains authoritative across those revisions.
-    if (saved.contentHash !== workspace.contentHash && savedHash !== expectedHash && !localHashBound) {
-        throw articleWorkspaceRestoreError('PDF_WORKSPACE_CHECKPOINT_INVALID');
-    }
+    const { assets, turns, code } = SciLLM.readNativePdfCheckpointAssets(response, workspace, expectedHash);
+    if (code) throw articleWorkspaceRestoreError(code);
     validateNativePdfWorkspaceCheckpointAssets(assets);
     const result = await applyArticleWorkspaceAssetsUnsafe({
-        assets, turns: checkpoint.turns, match: 'exact', persistRestored: false,
-        preserveNativePdfAnalysisSelection: true
+        assets, turns, match: 'exact', persistRestored: false,
+        preserveNativePdfAnalysisSelection: true,
+        preserveLivePdfAnalysis: preserveProgress || lastLlmAnalysis !== priorAnalysis ||
+            lastReviewOutline !== priorOutline || lastPreparedStudy !== priorStudy ||
+            standaloneReviewParagraphSummaries.size !== priorSummaries.size ||
+            Array.from(priorSummaries).some(([id, summary]) =>
+                standaloneReviewParagraphSummaries.get(id) !== summary)
     });
     assertCurrent();
     return result;
@@ -30779,7 +30601,7 @@ function restorePendingNativePdfRegexHighlights() {
     const pending = pendingNativePdfRegexRestore;
     if (!pending) return { status: 'missing', count: 0 };
     const native = globalThis.__brevessNativePdfDocument;
-    const readiness = nativePdfRegexRestoreReadiness(pending, native, {
+    const readiness = !pending.request?.categories ? 'missing' : SciLLM.nativePdfRestoreReadiness(pending, native, {
         workspaceLifecycle: articleWorkspaceLifecycleGeneration,
         workspaceReady: document.documentElement.dataset.pdfWorkspaceReady === 'true',
         workspaceIndexed: document.documentElement.dataset.pdfWorkspaceIndexed === 'true',
@@ -30836,125 +30658,80 @@ function stageNativePdfRegexRestore(request, expectedDocumentHash) {
     return { status: 'staged', count: 0 };
 }
 
-function stageNativePdfLlmRestore(savedLlm, expectedDocumentHash) {
+function stageNativePdfLlmRestore(savedAnalysis, expectedDocumentHash, renderHighlights) {
+    const savedLlm = savedAnalysis?.llm;
     pendingNativePdfLlmRestore = savedLlm?.rawAnalysis &&
         Array.isArray(savedLlm.paragraphs) && expectedDocumentHash ? {
-            savedLlm,
+            savedAnalysis, renderHighlights,
             expectedDocumentHash: String(expectedDocumentHash),
             workspaceLifecycle: articleWorkspaceLifecycleGeneration
         } : null;
 }
 
-function nativePdfSavedLlmMatchesCurrentText(savedLlm, structure) {
-    if (!savedLlm?.rawAnalysis || !Array.isArray(savedLlm.paragraphs) ||
-        !savedLlm.paragraphs.length || !Array.isArray(structure?.paragraphs)) return false;
-    const paragraphs = new Map(structure.paragraphs.map(paragraph => [
-        paragraph.paragraphId, paragraph.text
-    ]));
-    return savedLlm.paragraphs.every(paragraph =>
-        paragraphs.get(paragraph.paragraphId) === paragraph.text
-    );
-}
-
-function rebindNativePdfSavedLlmToCurrentSemantic(savedLlm, semanticContext) {
-    const rawAnalysis = savedLlm?.rawAnalysis;
-    const annotations = Array.isArray(rawAnalysis?.annotations)
-        ? rawAnalysis.annotations : [];
-    let candidateCount = 0;
-    let reboundCount = 0;
-    const reasonCodes = [];
-    const reboundAnnotations = annotations.map(annotation => {
-        const quote = String(annotation?.quote ||
-            annotation?.expectedNormalizedQuote || '').trim();
-        if (!quote) return annotation;
-        candidateCount += 1;
-        const focused = resolvePdfSemanticHighlightFocus(annotation, semanticContext);
-        const locator = focused.target && focused.selection
-            ? createPdfSemanticHighlightLocator(focused.target, focused.selection) : null;
-        const resolved = locator
-            ? resolvePdfSemanticHighlightLocator(locator)
-            : { status: 'unresolved', reasonCode: focused.reasonCode ||
-                'PDF_HIGHLIGHT_LOCATOR_UNRESOLVED' };
-        if (resolved.status !== 'resolved') {
-            const reasonCode = String(resolved.reasonCode ||
-                'PDF_HIGHLIGHT_LOCATOR_UNRESOLVED');
-            if (!reasonCodes.includes(reasonCode)) reasonCodes.push(reasonCode);
-            return { ...annotation, locatorKind: 'pdf-semantic' };
-        }
-        reboundCount += 1;
-        return { ...annotation, ...locator,
-            paragraphId: focused.target.paragraphId,
-            quote: focused.selection.expectedNormalizedQuote };
-    });
-    return Object.freeze({
-        savedLlm: {
-            ...savedLlm,
-            rawAnalysis: { ...rawAnalysis, annotations: reboundAnnotations }
-        },
-        candidateCount,
-        reboundCount,
-        unresolvedCount: Math.max(0, candidateCount - reboundCount),
-        highlightReasonCodes: Object.freeze(reasonCodes)
-    });
-}
-
-function nativePdfSavedLlmSemanticLocatorsMatch(savedLlm) {
-    const annotations = Array.isArray(savedLlm?.rawAnalysis?.annotations)
-        ? savedLlm.rawAnalysis.annotations : [];
-    const semantic = annotations.filter(annotation =>
-        annotation?.locatorKind === 'pdf-semantic' &&
-        !String(annotation?.paragraphId || '').startsWith('pdf-page-'));
-    return semantic.length > 0 && semantic.every(locator =>
-        resolvePdfSemanticHighlightLocator(locator).status === 'resolved');
-}
-
-function nativePdfSavedLlmHasSemanticLocators(savedLlm) {
-    const annotations = Array.isArray(savedLlm?.rawAnalysis?.annotations)
-        ? savedLlm.rawAnalysis.annotations : [];
-    return annotations.some(annotation => annotation?.locatorKind === 'pdf-semantic' &&
-        !String(annotation?.paragraphId || '').startsWith('pdf-page-'));
-}
-
-function resolveSavedArticleLlmCheckpoint(savedAnalysis, match, nativeStructure) {
+function applySavedArticleLlmCheckpoint(savedAnalysis, match) {
     const savedLlm = savedAnalysis?.llm;
-    const nativeTextChanged = Boolean(nativeStructure && savedLlm?.rawAnalysis &&
-        Array.isArray(savedLlm.paragraphs) &&
-        !nativePdfSavedLlmMatchesCurrentText(savedLlm, nativeStructure) &&
-        !nativePdfSavedLlmHasSemanticLocators(savedLlm));
-    const analysis = !nativeTextChanged && savedLlm?.rawAnalysis &&
-        Array.isArray(savedLlm.paragraphs) ? {
-            rawAnalysis: savedLlm.rawAnalysis,
-            paragraphs: savedLlm.paragraphs,
-            extractionDiagnostics: savedLlm.extractionDiagnostics || null,
-            threshold: Number(savedLlm.confidenceThreshold) || 0.8
+    const analysis = savedLlm?.rawAnalysis && Array.isArray(savedLlm.paragraphs) ? {
+        rawAnalysis: savedLlm.rawAnalysis,
+        paragraphs: savedLlm.paragraphs,
+        extractionDiagnostics: savedLlm.extractionDiagnostics || null,
+        threshold: Number(savedLlm.confidenceThreshold) || 0.8
+    } : null;
+    lastPreparedStudy = match === 'content-changed' ? null : savedAnalysis?.preparedStudy || null;
+    lastLlmAnalysis = analysis;
+    lastLlmDiagnostics = savedAnalysis ? {
+        ...(savedAnalysis.diagnostics || {}),
+        ...(match === 'content-changed' ? { restoredWithoutRanges: true } : {})
+    } : null;
+    lastReviewOutline = savedAnalysis?.reviewOutline || null;
+    standaloneReviewParagraphSummaries.clear();
+    (Array.isArray(savedAnalysis?.paragraphSummaries) ? savedAnalysis.paragraphSummaries : []).forEach(item => {
+        const paragraphId = String(item?.paragraphId || '').trim();
+        if (paragraphId) standaloneReviewParagraphSummaries.set(paragraphId, item);
+    });
+    const savedTask = savedAnalysis?.task;
+    restoredWorkspaceLlmTask = savedTask?.running === true ||
+        ['analyzing', 'paused', 'retrying'].includes(savedTask?.phase)
+        ? {
+            ...savedTask,
+            running: false,
+            paused: false,
+            canPause: false,
+            operationId: '',
+            phase: 'interrupted',
+            message: '上次全文分析在浏览器关闭或页面离开时中断，请手动重新开始。'
         } : null;
-    return {
-        nativeTextChanged,
-        preparedStudy: match === 'content-changed' || nativeTextChanged
-            ? null : savedAnalysis?.preparedStudy || null,
-        analysis,
-        diagnostics: nativeTextChanged ? null : {
-            ...(savedAnalysis?.diagnostics || {}),
-            ...(match === 'content-changed' ? { restoredWithoutRanges: true } : {})
-        },
-        reviewOutline: nativeTextChanged ? null : savedAnalysis?.reviewOutline || null,
-        paragraphSummaries: nativeTextChanged ? []
-            : Array.isArray(savedAnalysis?.paragraphSummaries)
-                ? savedAnalysis.paragraphSummaries : [],
-        task: nativeTextChanged ? null : savedAnalysis?.task,
-        restorableNativePdfLlm: nativeStructure && analysis ? savedLlm : null
-    };
+}
+
+function nativePdfLlmCheckpointSuperseded() {
+    // A paragraph checkpoint can supersede the display, but cannot replace
+    // the entire analysis asset with null LLM and outline fields.
+    return Boolean(lastReviewOutline || (lastLlmAnalysis &&
+        !['streaming', 'cancelled', 'error'].includes(lastLlmDiagnostics?.stage)));
 }
 
 function restorePendingNativePdfLlmHighlights() {
     const pending = pendingNativePdfLlmRestore;
     if (!pending) return { status: 'missing', count: 0 };
     const native = globalThis.__brevessNativePdfDocument;
+    if (nativePdfLlmCheckpointSuperseded() ||
+        pending.workspaceLifecycle !== articleWorkspaceLifecycleGeneration ||
+        (native?.structure?.documentHash && native.structure.documentHash !== pending.expectedDocumentHash)) {
+        pendingNativePdfLlmRestore = null;
+        return { status: 'stale', count: 0 };
+    }
+    if (pending.blocked) return { status: pending.blocked, count: 0 };
+    const hold = status => {
+        // Keep only the guard. The original result remains in the workspace.
+        pending.blocked = status;
+        pending.savedAnalysis = null;
+        return { status, count: 0 };
+    };
+    if (lastLlmAnalysis || lastPreparedStudy || standaloneReviewParagraphSummaries.size) {
+        return hold('stale');
+    }
     const semanticContext = typeof readPdfSemanticNavigationContext === 'function'
         ? readPdfSemanticNavigationContext() : null;
-    const readiness = nativePdfRegexRestoreReadiness({
-        ...pending, request: { categories: {} }
-    }, native, {
+    const readiness = SciLLM.nativePdfRestoreReadiness(pending, native, {
         workspaceLifecycle: articleWorkspaceLifecycleGeneration,
         workspaceReady: document.documentElement.dataset.pdfWorkspaceReady === 'true',
         workspaceIndexed: document.documentElement.dataset.pdfWorkspaceIndexed === 'true',
@@ -30966,30 +30743,39 @@ function restorePendingNativePdfLlmHighlights() {
         pendingNativePdfLlmRestore = null;
         return { status: readiness, count: 0 };
     }
-    let saved = pending.savedLlm;
-    const paragraphs = new Map((native.structure.paragraphs || [])
-        .map(paragraph => [paragraph.paragraphId, paragraph.text]));
-    // The binary PDF may be unchanged while a later OCR index has changed its
-    // text. Never attach old ranges to a different canonical paragraph.
+    const saved = pending.savedAnalysis.llm;
+    const status = SciLLM.nativePdfSavedLlmTextStatus(saved, native.structure,
+        semanticContext ? pdfSemanticParagraphTargets(semanticContext.navigation) : null);
+    if (status === 'waiting') return { status, count: 0 };
+    if (status !== 'matched') return hold(status);
+    if (!pending.renderHighlights) {
+        applySavedArticleLlmCheckpoint(pending.savedAnalysis, 'exact');
+        pendingNativePdfLlmRestore = null;
+        return { status: 'inactive', count: 0 };
+    }
+    let renderAnalysis = saved.rawAnalysis;
     if (typeof native?.resolveSemanticHighlight === 'function') {
-        const rebound = rebindNativePdfSavedLlmToCurrentSemantic(saved, semanticContext);
+        const rebound = SciLLM.rebindNativePdfSavedLlmToCurrentSemantic(saved, semanticContext, {
+            resolvePdfSemanticHighlightFocus, createPdfSemanticHighlightLocator, resolvePdfSemanticHighlightLocator
+        });
         if (rebound.candidateCount > 0 && rebound.reboundCount === 0) {
-            pendingNativePdfLlmRestore = null;
-            return { status: 'unresolved', count: 0,
+            return { ...hold('unresolved'),
                 unresolvedCount: rebound.unresolvedCount,
                 highlightReasonCodes: [...rebound.highlightReasonCodes] };
         }
-        saved = rebound.savedLlm;
-    } else if (!nativePdfSavedLlmSemanticLocatorsMatch(saved) &&
-        (!saved.paragraphs.length || saved.paragraphs.some(paragraph =>
-            paragraphs.get(paragraph.paragraphId) !== paragraph.text))) {
-        pendingNativePdfLlmRestore = null;
-        return { status: 'text-changed', count: 0 };
+        renderAnalysis = rebound.savedLlm.rawAnalysis;
     }
-    const rendered = renderLlmAnalysis(saved.rawAnalysis, saved.paragraphs,
+    const rendered = renderLlmAnalysis(renderAnalysis, saved.paragraphs,
         Number(saved.confidenceThreshold ?? saved.threshold) || 0.8,
         saved.extractionDiagnostics || null);
-    if (rendered.waitingForSemantic === true) return { status: 'waiting', count: 0 };
+    if (rendered.waitingForSemantic === true) {
+        applySavedArticleLlmCheckpoint(null, 'exact');
+        return { status: 'waiting', count: 0 };
+    }
+    // Rebound geometry belongs to this paint only, never to the provider record.
+    const diagnostics = lastLlmDiagnostics;
+    applySavedArticleLlmCheckpoint(pending.savedAnalysis, 'exact');
+    if (diagnostics) lastLlmDiagnostics = diagnostics;
     if (pendingNativePdfLlmRestore === pending) pendingNativePdfLlmRestore = null;
     return { status: 'applied',
         restoredModeIds: [String(saved.rawAnalysis?.readingViewId || 'llm-default')],
@@ -32188,6 +31974,30 @@ function clearArticleChatCitationHighlight() {
     articleChatCitationHighlightSource = null;
 }
 
+// Outline markers are bound to a complete source paragraph. Never widen a
+// citation to its container, or trust a matching prefix of an edited paragraph.
+function focusArticleParagraph(paragraph, target) {
+    if (!paragraph || !target.paragraphId || paragraph.paragraphId !== target.paragraphId ||
+        !target.sourceKey || target.sourceKey !== paragraph.sourceKey) return false;
+    const expected = normalizeArticleNavigatorText(paragraph.text);
+    if (!expected || normalizeArticleNavigatorText(target.quote) !== expected) return false;
+    const source = resolveArticleAnchor(paragraph.anchor);
+    if (!source?.isConnected || canonicalArticleElementText(source) !== expected.replace(/<\/?(?:sup|sub)>/gi, '')) {
+        return false;
+    }
+    // Include all source glyphs, even when the publisher splits a sentence
+    // across links or scripts. A single DOM Range could also paint embedded
+    // reference flyouts, translation widgets and other excluded descendants.
+    const ranges = [];
+    for (const node of collectArticleSourceTextNodes(source)) {
+        if (!node.data.trim() || SciLLM.isScientificInlineTextExcluded?.(node)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        ranges.push(range);
+    }
+    return ranges.length > 0 && highlightArticleSourceRange(source, ranges[0], true, ranges.slice(1));
+}
+
 function focusArticleSourceQuote(anchor, quote) {
     const source = resolveArticleAnchor(anchor);
     const requestedQuote = String(quote || '').trim();
@@ -32806,7 +32616,7 @@ function buildFigureWorkspaceSnapshot({
                 figure.sourceKind === 'pdf-page-caption'
                     ? SciLLM.extractFigureCaptionTitle?.(figure.caption, figure) : {}),
             ...(figure.figureSeries ? { figureSeries: figure.figureSeries } : {}),
-            ...(figure.webMedia ? {webMedia:{...figure.webMedia}} : {}),
+            ...(figure.webMedia ? {webMedia: webMediaForSnapshot(figure)} : {}),
             ...(figure.nativeTiffSource ? {nativeTiffSource:{...figure.nativeTiffSource},
                 tiffDerivation:figure.tiffDerivation || (
                     (source.caption || source.figure?.caption)===figure.caption &&
@@ -33505,8 +33315,8 @@ function bindR16ChatMapMutation(mutation) {
     const proof = SciLLM.normalizeR16FigureMapProof(turn.inputContext?.figureMapEvidence);
     if (!proof) fail('CHAT_MAP_EVIDENCE_MISSING');
     if (proof.documentHash !== currentFigureWorkspaceRefreshBinding()?.documentHash) fail('CHAT_MAP_SOURCE_CHANGED');
-    const matches = turn.answerBlocks.some(block => Array.from(String(block.markdown || '').matchAll(/\x60\x60\x60brevess-map\s*\n([\s\S]*?)\x60\x60\x60/gu))
-        .some(match => match[1].trim() === mutation.jsonText.trim()));
+    const matches = turn.answerBlocks.some(block => SciLLM.r16FigureMap.mapFences(block.markdown, proof)
+        .some(match => match.text.trim() === mutation.jsonText.trim()));
     if (!matches) fail('CHAT_MAP_TURN_GRAPH_MISMATCH');
     // UI proof fields are not authoritative. Rebind to the verified current
     // document's completed turn, including after asynchronous admission/load.
@@ -33770,7 +33580,8 @@ function literatureNotePageMetadata() {
         return '';
     };
     const info = {
-        title: meta('citation_title'), journal: meta('citation_journal_title', 'prism.publicationName'),
+        title: meta('citation_title').replace(/<\/?(?:i|em|b|strong)>/giu, ''),
+        journal: meta('citation_journal_title', 'prism.publicationName'),
         articleType: meta('citation_article_type', 'citation_publication_type', 'citation_type', 'prism.genre', 'dc.type'),
         section: meta('prism.section', 'article:section'), doi: pageMetadataPaperDoi()
     };
@@ -33779,12 +33590,20 @@ function literatureNotePageMetadata() {
     const conference = meta('citation_conference_title');
     if (!info.title && !info.journal && !conference) return info;
     if (conference) info.conference = conference;
+    const date = meta('citation_publication_date', 'citation_date', 'citation_online_date', 'prism.publicationDate', 'dc.date.issued');
+    const year = date.match(/\b(?:1[5-9]|20)\d{2}\b/u)?.[0];
+    if (year) info.year = year;
+    const authors = new Set();
     const terms = new Set();
     let abstract = '', dcAbstract = '', remaining = 1200;
     const tags = document.head?.querySelectorAll?.('meta[name][content],meta[property][content]') || [];
     for (let i = 0; i < Math.min(256, tags.length); i++) {
         const tag = tags[i];
         const name = (tag.getAttribute('name') || tag.getAttribute('property') || '').toLowerCase();
+        if (name === 'citation_author' && authors.size < 64) {
+            const author = tag.content.slice(0, 180).replace(/\s+/gu, ' ').trim();
+            if (author) authors.add(author);
+        }
         if (name === 'citation_abstract' || name === 'dc.description') {
             const text = tag.content.slice(0, 3000).replace(/<[^>]{1,120}>/g, ' ').replace(/\s+/gu, ' ').trim();
             if (name === 'citation_abstract') abstract ||= text;
@@ -33799,6 +33618,11 @@ function literatureNotePageMetadata() {
             remaining -= text.length;
         }
     }
+    if (!authors.size && info.doi && info.doi === meta('citation_doi')) {
+        const repeated = SciLLM.extractRepeatedCitationAuthors?.(document) || [];
+        for (const name of repeated.slice(0, 64)) authors.add(name);
+    }
+    if (authors.size) info.authors = [...authors];
     if (terms.size) info.keywords = [...terms];
     if (abstract || dcAbstract) info.abstract = abstract || dcAbstract;
     return info;
@@ -33999,6 +33823,11 @@ async function ensureCurrentArticleWorkspace({ forceRefresh = false, persist = f
     }
     await refreshUnifiedReadingSourceKind(forceRefresh);
     if (articleWorkspaceSaveFrozen) throw new Error('WORKSPACE_WRITES_FROZEN');
+    if (persist && !currentArticleWorkspace && /^https?:/.test(location.protocol)) await ensureCurrentArticleWorkspace();
+    if (persist && clearedWebPageUrl === location.href) {
+        clearedWebPageUrl = '';
+        await prepareManualDocument({ force: true, throwOnError: true });
+    }
     // The admitted workspace is publication authority until this exact Figure
     // operation settles. Never rebuild its identity from a candidate DOM.
     const figureSource = typeof activeFigureSourceLease === 'function' ? activeFigureSourceLease() : null;
@@ -36353,8 +36182,9 @@ function paragraphNoteProjectionEndRange(projection, rawRange, documentObject) {
 function paragraphNoteHtmlEndRange(paragraph) {
     const element = resolveArticleAnchor(paragraph?.anchor || {});
     if (!element || element.isConnected === false ||
-        normalizeArticleNavigatorText(canonicalArticleElementText(element)) !== normalizeArticleNavigatorText(paragraph.text)) return null;
-    const node = collectArticleSourceTextNodes(element).findLast(item => String(item.textContent || '').trimEnd());
+        canonicalArticleElementText(element) !== normalizeArticleNavigatorText(paragraph.text).replace(/<\/?(?:sup|sub)>/gi, '')) return null;
+    const node = collectArticleSourceTextNodes(element).findLast(item =>
+        String(item.textContent || '').trimEnd() && !SciLLM.isScientificInlineTextExcluded?.(item));
     if (!node || node.isConnected === false) return null;
     const end = node.textContent.trimEnd().length;
     let start = end - 1;
@@ -36366,7 +36196,7 @@ function paragraphNoteHtmlEndRange(paragraph) {
 
 function resolveArticleParagraphNoteMarkerAnchor(entry) {
     if (!isCurrentArticleParagraphNoteEntry(entry)) return null;
-    let range;
+    let range, source;
     if (entry.pdfSemanticTarget) {
         const resolved = resolvePdfSemanticHighlightLocator(createPdfSemanticHighlightLocator(entry.pdfSemanticTarget));
         if (resolved.status !== 'resolved') return null;
@@ -36381,6 +36211,7 @@ function resolveArticleParagraphNoteMarkerAnchor(entry) {
             articleParagraphNoteProjectionCache.set(projection.textLayer, text);
         }
         range = paragraphNoteProjectionEndRange(text, raw, document);
+        source = projection.pageElement;
     } else {
         const paragraph = SciLLM.resolveArticleStructureParagraph(currentArticleStructure, entry);
         if (!paragraph || paragraph.paragraphId !== entry.paragraphId) return null;
@@ -36388,7 +36219,7 @@ function resolveArticleParagraphNoteMarkerAnchor(entry) {
     }
     if (!range || range.startContainer?.isConnected === false || range.endContainer?.isConnected === false) return null;
     const rect = Array.from(range.getClientRects()).filter(item => item.width > 0 && item.height > 0).at(-1);
-    return rect ? { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } } : null;
+    return rect ? { range, source: source || range.startContainer.parentElement, rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } } : null;
 }
 
 function readPendingArticleParagraphNoteReveal() {
@@ -36423,6 +36254,25 @@ function requestArticleParagraphNoteReveal(entry, event) {
     return true;
 }
 
+async function saveInlineParagraphNote(entry, note, event) {
+    if (!event?.isTrusted || !note.trim() || !isCurrentArticleParagraphNoteEntry(entry)) {
+        throw Object.assign(new Error('PARAGRAPH_STALE'), { code: 'PARAGRAPH_STALE' });
+    }
+    const result = await updateArticleParagraphNote({
+        paragraphId: entry.paragraphId, sourceKey: entry.sourceKey,
+        navigationRevision: entry.navigationRevision,
+        ...(entry.pdfSemanticTarget ? { pdfSemanticTarget: entry.pdfSemanticTarget } : {}),
+        expectedNote: entry.note, note
+    });
+    const saved = result.paragraphNotes?.find(item => item.paragraphId === entry.paragraphId);
+    if (!result.saved || !saved || !isCurrentArticleParagraphNoteEntry(entry)) {
+        throw Object.assign(new Error('PARAGRAPH_STALE'), { code: 'PARAGRAPH_STALE' });
+    }
+    void chrome.runtime.sendMessage({ type: 'ARTICLE_PARAGRAPH_NOTE_EDITED',
+        documentHash: entry.documentHash, entry: saved }).catch(() => {});
+    return saved.note;
+}
+
 function scheduleArticleParagraphNoteMarkers() {
     if (articleParagraphNoteMarkerSyncPending) return;
     articleParagraphNoteMarkerSyncPending = true;
@@ -36435,7 +36285,7 @@ function scheduleArticleParagraphNoteMarkers() {
         if (!entries.length && !articleParagraphNoteMarkerManager) return;
         withArticleStructureInternalRewriteRoots([document.documentElement], () => {
             articleParagraphNoteMarkerManager ||= SciLLM.createParagraphNoteMarkerManager({ document,
-                resolveAnchor: resolveArticleParagraphNoteMarkerAnchor,
+                resolveAnchor: resolveArticleParagraphNoteMarkerAnchor, onSave: saveInlineParagraphNote,
                 isCurrent: isCurrentArticleParagraphNoteEntry, onActivate: requestArticleParagraphNoteReveal,
                 onMove: (entry, offset) => updateArticleParagraphNoteMarkerOffset({
                     paragraphId: entry.paragraphId, sourceKey: entry.sourceKey,
@@ -37063,6 +36913,13 @@ function buildArticleWorkspaceAssets() {
             sidePanel: articleWorkspaceSidePanelUiState
         }]
     ]);
+    // A deferred or rejected PDF checkpoint is not an instruction to erase it.
+    // Leave manual assets writable and allow a fresh analysis to supersede it.
+    if (pendingNativePdfLlmRestore?.workspaceLifecycle === articleWorkspaceLifecycleGeneration &&
+        pendingNativePdfLlmRestore.expectedDocumentHash === snapshot.documentHash &&
+        !nativePdfLlmCheckpointSuperseded()) {
+        assets.delete('analysis/full-analysis.json');
+    }
     const bodyTranslations = captureCurrentBodyTranslations();
     if (bodyTranslations) assets.set('translations/body.json', bodyTranslations);
     const bibliography = typeof SciLLM.extractArticleBibliography === 'function'
@@ -37411,6 +37268,7 @@ async function fetchOfflineArticleSnapshotResource(request, operation, assertSou
             { url: request.url, kind: request.kind, documentUrl: operation.binding.url }, request.signal);
         assertSource(); return resource;
     }
+    await globalThis.SciLLM.assertReadingResource(url.href);
     const response = await fetch(url.href, { credentials: 'same-origin', redirect: 'error', signal: request.signal });
     assertSource();
     if (!response.ok) throw Object.assign(new Error('离线资源下载失败'), { code: `HTTP_${response.status}` });
@@ -39065,37 +38923,20 @@ async function applyArticleWorkspaceAssetsUnsafe(input = {}) {
     }
 
     const savedAnalysis = byPath.get('analysis/full-analysis.json');
-    let restorableNativePdfLlm = null;
-    if (!archiveResult && savedAnalysis && typeof savedAnalysis === 'object') {
-        // A content-changed restore may reuse annotations and notes, but its
-        // former prepared-study hash must not become the identity of the live
-        // publisher page.
-        const nativeStructure = match === 'exact' ? activeNativePdfStructure() : null;
-        const restoredLlm = resolveSavedArticleLlmCheckpoint(
-            savedAnalysis, match, nativeStructure
-        );
-        lastPreparedStudy = restoredLlm.preparedStudy;
-        lastLlmAnalysis = restoredLlm.analysis;
-        lastLlmDiagnostics = restoredLlm.diagnostics;
-        lastReviewOutline = restoredLlm.reviewOutline;
-        restorableNativePdfLlm = restoredLlm.restorableNativePdfLlm;
-        standaloneReviewParagraphSummaries.clear();
-        restoredLlm.paragraphSummaries.forEach(item => {
-            const paragraphId = String(item?.paragraphId || '').trim();
-            if (paragraphId) standaloneReviewParagraphSummaries.set(paragraphId, item);
-        });
-        const savedTask = restoredLlm.task;
-        restoredWorkspaceLlmTask = savedTask?.running === true ||
-            ['analyzing', 'paused', 'retrying'].includes(savedTask?.phase)
-            ? {
-                ...savedTask,
-                running: false,
-                paused: false,
-                canPause: false,
-                operationId: '',
-                phase: 'interrupted',
-                message: '上次全文分析在浏览器关闭或页面离开时中断，请手动重新开始。'
-            } : null;
+    const nativeStructure = !archiveResult && match === 'exact' ? activeNativePdfStructure() : null;
+    if (nativeStructure) {
+        stageNativePdfLlmRestore(savedAnalysis, nativeStructure.documentHash,
+            savedHighlights?.activeEngine !== 'regex');
+        if (input.preserveLivePdfAnalysis === true && pendingNativePdfLlmRestore) {
+            pendingNativePdfLlmRestore.blocked = 'stale';
+            pendingNativePdfLlmRestore.savedAnalysis = null;
+        }
+    }
+    if (!archiveResult && !(nativeStructure && input.preserveLivePdfAnalysis === true) &&
+        savedAnalysis && typeof savedAnalysis === 'object') {
+        // Never publish a native checkpoint before checking its actual input.
+        applySavedArticleLlmCheckpoint(nativeStructure && pendingNativePdfLlmRestore
+            ? null : savedAnalysis, match);
     }
 
     const savedFigures = byPath.get('figures/inventory.json');
@@ -39306,12 +39147,7 @@ async function applyArticleWorkspaceAssetsUnsafe(input = {}) {
     articleChatState.operationId = '';
     articleChatState.activeTurnId = '';
     restorePendingNativePdfRegexHighlights();
-    if (!archiveResult && match === 'exact' && activeNativePdfStructure() &&
-        savedHighlights?.activeEngine !== 'regex') {
-        stageNativePdfLlmRestore(restorableNativePdfLlm,
-            activeNativePdfStructure().documentHash);
-        restorePendingNativePdfLlmHighlights();
-    }
+    if (nativeStructure && activeNativePdfStructure()) restorePendingNativePdfLlmHighlights();
     // Rewrite the aggregate index only after turn-file recovery has completed.
     // This makes the self-healed history durable for the next browser start.
     if (input.persistRestored !== false) {
@@ -39653,6 +39489,10 @@ async function resetArticleWorkspaceState({ workspaceGeneration = 1, prepareDocu
     articleWorkspaceGenerationOverride = Math.max(1, Number(workspaceGeneration) || 1);
     articleWorkspaceSaveFrozen = false;
     if (!prepareDocument) {
+        if (workspaceGeneration > 1 && /^https?:/.test(location.protocol)) {
+            clearedWebPageUrl = location.href;
+            manualPageRestoreHint = null;
+        }
         articleExtractionCache = null;
         lastSuccessfulExtraction = null;
         lastSuccessfulStructure = null;
@@ -39684,7 +39524,29 @@ document.addEventListener('brevess:pdf-source-changing', () => {
     });
 });
 
-function prepareExternalArticleWorkspaceDeletion(workspaceId, modules) {
+function articleWorkspaceDeletionBlocker(modules) {
+    const translation = !Array.isArray(modules) || modules.includes('reading')
+        ? globalThis.__brevessBilingualTranslation?.getState?.() : null;
+    if (figureOperationState.active || llmOperationState.active || llmAnalysisPromise ||
+        figureAnalysisPromise || figureDepthAnalysisPromise || articleChatState.loading ||
+        articleChatPumpPromise || crossFigureLogicRuntime || crossFigureLogicAdmissions.size ||
+        reviewOutlinePromise || paperMetaAnalysisPromises.size ||
+        ['checking', 'translating', 'stopping', 'pending-receipt'].includes(translation?.phase)) {
+        return 'WORKSPACE_OPEN_TAB_TASK';
+    }
+    if (sendManualMessage.restorePendingOperations || mutateFigureWorkspaceDraft.restorePendingOperations ||
+        articleWorkspaceExplicitSaveState.active || articleWorkspaceMutationTail.restorePending ||
+        articleWorkspaceSourceRestorePending.size || figureWorkspaceDraftControllerPromise ||
+        figureWorkspaceDraftController?.restorePendingOperations || articleChatClearInFlight ||
+        articleChatMutationLocks.size || articleWorkspaceEnsurePromise) return 'WORKSPACE_OPEN_TAB_SAVING';
+    if (hasUnsavedFigureAnnotations() || document.querySelector('#sci-highlight-context-popover select') ||
+        ((figureWorkspaceDraftDirty || figureWorkspaceDraftController?.isDirty()) &&
+        SciLLM.hasWorkspaceDeletionDraft(figureWorkspaceDraftController?.getDraft() || figureWorkspaceDraft,
+            SciLLM.createFigureWorkspaceDraft))) return 'WORKSPACE_OPEN_TAB_DRAFT';
+    return '';
+}
+
+async function prepareExternalArticleWorkspaceDeletion(workspaceId, modules, request = {}) {
     const normalizedWorkspaceId = String(workspaceId || '');
     if (!normalizedWorkspaceId || (
         currentArticleWorkspace?.workspaceId !== normalizedWorkspaceId &&
@@ -39692,25 +39554,46 @@ function prepareExternalArticleWorkspaceDeletion(workspaceId, modules) {
     )) {
         return { success: true, matched: false };
     }
-    if (pendingExternalWorkspaceDeletionId !== normalizedWorkspaceId) {
-        if (Array.isArray(modules) && (figureOperationState.active || llmOperationState.active ||
-            articleChatState.loading || articleChatPumpPromise || crossFigureLogicRuntime ||
-            hasUnsavedFigureAnnotations() || figureWorkspaceDraftDirty || figureWorkspaceDraftController?.isDirty() ||
-            sendManualMessage.restorePendingOperations || mutateFigureWorkspaceDraft.restorePendingOperations ||
-            articleWorkspaceExplicitSaveState.active || articleWorkspaceMutationTail.restorePending)) {
-            return { success: false, matched: true, error: 'WORKSPACE_OPEN_TAB_BUSY' };
-        }
+    const reject = error => ({success: false, matched: true, error});
+    if (request.coordinationDeadline && Date.now() >= request.coordinationDeadline) return reject('WORKSPACE_OPEN_TAB_TIMEOUT');
+    const generation = currentArticleWorkspace?.workspaceGeneration || 1;
+    if (request.workspaceGeneration && request.workspaceGeneration !== generation) return reject('WORKSPACE_DELETION_CONFLICT');
+    if (figureOperationState.active?.releasePending) {
+        const lifecycle = articleWorkspaceLifecycleGeneration;
+        try { await recoverPendingFigureOperationRelease(); }
+        catch (_) { return reject('WORKSPACE_OPEN_TAB_SAVING'); }
+        if (lifecycle !== articleWorkspaceLifecycleGeneration || currentArticleWorkspace?.workspaceId !== normalizedWorkspaceId ||
+            generation !== (currentArticleWorkspace.workspaceGeneration || 1)) return reject('WORKSPACE_DELETION_CONFLICT');
+    }
+    if (articleWorkspaceSaveFrozen && (pendingExternalWorkspaceDeletionId !== normalizedWorkspaceId ||
+        externalWorkspaceFreeze?.id !== (request.coordinationId || ''))) return reject('WORKSPACE_OPEN_TAB_BUSY');
+    const blocker = articleWorkspaceDeletionBlocker(modules);
+    if (blocker) return reject(blocker);
+    if (request.coordinationDeadline && Date.now() >= request.coordinationDeadline) return reject('WORKSPACE_OPEN_TAB_TIMEOUT');
+    if (!externalWorkspaceFreeze) {
+        // Do not tear down the editors or cancel an operation until commit.
+        externalWorkspaceFreeze = {id: request.coordinationId || '', generation,
+            autosave: Boolean(articleWorkspaceSaveTimer || articleArchiveSaveTimer)};
         pendingExternalWorkspaceDeletionId = normalizedWorkspaceId;
         articleWorkspaceSaveFrozen = true;
         clearTimeout(articleWorkspaceSaveTimer);
         clearTimeout(articleArchiveSaveTimer);
         articleWorkspaceSaveTimer = null;
         articleArchiveSaveTimer = null;
-        // Selective deletion keeps the other modules' draft controllers,
-        // source bindings and generation intact.
-        if (!Array.isArray(modules)) invalidateArticleWorkspaceLifecycle();
     }
     return { success: true, matched: true, frozen: true };
+}
+
+function resumeExternalArticleWorkspaceDeletion(workspaceId, coordinationId = '', committed = false) {
+    const matched = pendingExternalWorkspaceDeletionId === workspaceId && externalWorkspaceFreeze?.id === coordinationId;
+    if (matched) {
+        const autosave = externalWorkspaceFreeze.autosave;
+        pendingExternalWorkspaceDeletionId = '';
+        externalWorkspaceFreeze = null;
+        articleWorkspaceSaveFrozen = false;
+        if (!committed && autosave && currentArticleWorkspace?.workspaceId === workspaceId) scheduleArticleWorkspaceArtifactsSave();
+    }
+    return {success:true, matched};
 }
 
 function clearSelectedWorkspaceModules(modules) {
@@ -39801,7 +39684,7 @@ function clearSelectedWorkspaceModules(modules) {
     canonicalArticleSnapshotCache = null;
 }
 
-async function finalizeExternalArticleWorkspaceDeletion(workspaceId, workspaceGeneration, modules) {
+async function finalizeExternalArticleWorkspaceDeletion(workspaceId, workspaceGeneration, modules, coordinationId = '', removeOfflineCopy = false) {
     const normalizedWorkspaceId = String(workspaceId || '');
     if (!normalizedWorkspaceId || (
         currentArticleWorkspace?.workspaceId !== normalizedWorkspaceId &&
@@ -39809,24 +39692,31 @@ async function finalizeExternalArticleWorkspaceDeletion(workspaceId, workspaceGe
     )) {
         return { success: true, matched: false };
     }
-    if (Array.isArray(modules)) {
-        if (pendingExternalWorkspaceDeletionId !== normalizedWorkspaceId ||
-            currentArticleWorkspace?.workspaceGeneration !== workspaceGeneration) {
-            return {success: false, matched: true, error: 'WORKSPACE_DELETION_CONFLICT'};
-        }
-        try {
-            clearSelectedWorkspaceModules(modules);
-        } finally {
-            pendingExternalWorkspaceDeletionId = '';
-            articleWorkspaceSaveFrozen = false;
-        }
-        if (modules.includes('chat')) notifyArticleChatStateChanged('workspace_cleared');
-        if (modules.includes('figures')) notifyFigureWorkspaceStateChanged('workspace_cleared');
-        return { success: true, matched: true };
+    const scoped = Array.isArray(modules);
+    const generation = externalWorkspaceFreeze?.generation;
+    if (pendingExternalWorkspaceDeletionId !== normalizedWorkspaceId ||
+        externalWorkspaceFreeze?.id !== coordinationId || currentArticleWorkspace?.workspaceId !== normalizedWorkspaceId ||
+        generation !== (currentArticleWorkspace.workspaceGeneration || 1) ||
+        (workspaceGeneration !== generation && (scoped || workspaceGeneration !== generation + 1))) {
+        return {success: false, matched: true, error: 'WORKSPACE_DELETION_CONFLICT'};
     }
-    const reset = await resetArticleWorkspaceState({ workspaceGeneration });
-    pendingExternalWorkspaceDeletionId = '';
-    return { ...reset, matched: true };
+    try {
+        const blocker = articleWorkspaceDeletionBlocker(modules);
+        if (blocker) return {success:false, matched:true, error:blocker};
+        clearSelectedWorkspaceModules(scoped ? modules : ['highlights', 'figures', 'chat', 'reading']);
+        const saved = (!scoped || removeOfflineCopy) && activeSavedArticleDocument();
+        if (saved) saved.active = false;
+        if (!scoped) {
+            currentManualDocument = lastPreparedStudy = null;
+            await resetArticleWorkspaceState({workspaceGeneration: generation + 1, prepareDocument:false});
+        }
+        if (!scoped || modules.includes('chat')) notifyArticleChatStateChanged('workspace_cleared');
+        if (!scoped || modules.includes('figures')) notifyFigureWorkspaceStateChanged('workspace_cleared');
+        if (saved) saved.onDeleted?.(scoped);
+        return { success: true, matched: true };
+    } finally {
+        resumeExternalArticleWorkspaceDeletion(normalizedWorkspaceId, coordinationId, true);
+    }
 }
 
 function navigationTranslationContextError() {
@@ -39845,7 +39735,7 @@ function captureNavigationTranslationContext() {
     const semantic = readPdfSemanticNavigationContext();
     const navigation = semantic?.navigation || null;
     const sourceKind = navigation ? 'pdf' : 'html';
-    const documentId = String((structure.adapterId === 'pdf-native' ? structure.documentId : '') ||
+    const documentId = String((['pdf-native','saved-article'].includes(structure.adapterId) ? structure.documentId : '') ||
         currentManualDocument?.documentId || lastPreparedStudy?.documentId || '');
     const documentHash = String(canonical.documentHash || '');
     if (!documentHash || (navigation && (navigation.documentId !== documentId ||
@@ -39855,7 +39745,8 @@ function captureNavigationTranslationContext() {
         const sectionId = String(node?.sectionId || '');
         const sourceTitle = sourceKind === 'pdf' ? String(node?.title || '') :
             (normalizeArticleNavigatorText(node?.title) || '未命名章节');
-        const realHeading = sourceKind === 'pdf' ? ['outline', 'embedded-outline'].includes(node?.source)
+        const realHeading = sourceKind === 'pdf' ? ['outline', 'embedded-outline'].includes(node?.source) ||
+            globalThis.BrevessLocalTranslator?.isPrintedPdfNavigationHeading?.(node, navigation) === true
             : !['paragraph', 'paragraph-wrapper'].includes(node?.kind || node?.type);
         if (sectionId && sourceTitle.trim() && !seen.has(sectionId) &&
             realHeading) {
@@ -39867,6 +39758,17 @@ function captureNavigationTranslationContext() {
     };
     (navigation?.outlineSections?.length ? navigation.outlineSections :
         navigation?.sections || structure.nodes || []).forEach(node => visit(node));
+    // Recheck the page's extracted titles and edits for every relay and save.
+    // A cached panel snapshot or a supplied caption cannot authorize a request.
+    if (globalThis.SciLLM?.figureNavigationTitleTargets && figureWorkspaceInventoryInitialized) {
+        const figures = getFigureWorkspaceInventory({ deferSeed: true });
+        for (const target of SciLLM.figureNavigationTitleTargets(figures, figureWorkspaceDraft,
+            figureWalkthroughState, restoredFigureWorkspaceSnapshot)) {
+            if (seen.has(target.sectionId)) continue;
+            seen.add(target.sectionId);
+            targets.push(target);
+        }
+    }
     const semanticIdentity = navigation ? [navigation.documentId, navigation.documentHash,
         navigation.documentGeneration, navigation.revision, String(navigation.semanticCacheKey || ''),
         String(navigation.semanticProvenanceKey || '')].join('\u0000') : '';
@@ -40606,19 +40508,7 @@ function resolvePdfSemanticQuoteFocus(input = {}, context = activePdfSemanticNav
             reasonCode: 'PDF_FOCUS_QUOTE_REQUIRED' });
     }
     const pool = explicitTargets.length ? explicitTargets : targets;
-    const matches = pool.flatMap(target => {
-        const text = target.expectedNormalizedQuote;
-        const count = SciLLM.countCanonicalTextMatches?.(text, quote) || 0;
-        const exactStart = text.indexOf(quote);
-        const uniqueExact = count === 1 && exactStart >= 0 &&
-            text.indexOf(quote, exactStart + 1) < 0;
-        // A verified full sentence can end with spaced citation punctuation.
-        // Token-based fallback would drop that suffix and change its raw proof.
-        const span = uniqueExact
-            ? { sourceStart: exactStart, sourceEnd: exactStart + quote.length }
-            : count ? SciLLM.findCanonicalQuoteSourceSpan?.(text, quote) : null;
-        return count && span ? [{ target, count, span }] : [];
-    });
+    const matches = SciLLM.findPdfSemanticQuoteMatches?.(pool, quote) || [];
     const selected = matches.length === 1 ? matches[0] : null;
     if (!selected) {
         return Object.freeze({ target: null, selection: null, candidateCount: matches.length,
@@ -40749,7 +40639,7 @@ function focusArticleChatCaptionRecord(record) {
         ? (SciLLM.collectArticleCaptionSources?.(document) || [])
         : Array.from(document.querySelectorAll('caption')).map(element => ({
             element, text: canonicalArticleElementText(element)
-        }));
+        })).concat(SciLLM.collectPublisherTableCaptionSources?.(document) || []);
     const matches = sources.filter(source => source.element.getClientRects().length &&
         !source.element.closest('[hidden],[aria-hidden="true"],nav,aside,#sci-reading-panel,[data-sci-plugin-ui]') &&
         (source.parts || [source.element]).every(element => element.getClientRects().length) &&
@@ -40757,9 +40647,10 @@ function focusArticleChatCaptionRecord(record) {
     if (matches.length !== 1) return false;
     clearArticleChatCitationHighlight();
     const element = matches[0].element;
+    articleChatCitationHighlightSource = element;
     element.scrollIntoView({ behavior: 'smooth', block: 'center' });
     element.classList.add('sci-article-source-focus');
-    setTimeout(() => element.classList.remove('sci-article-source-focus'), 1800);
+    articleChatCitationHighlightTimer = setTimeout(clearArticleChatCitationHighlight, 1800);
     return true;
 }
 
@@ -41034,12 +40925,50 @@ function revealFigureSourceAncestors(element) {
     }
 }
 
+// A Science article can retain an old figure catalog while its image nodes
+// are replaced. Resolve the numbered graphic in the live article body, never
+// the graphical abstract, a lightbox clone or a citation in the text.
+async function focusScienceArticleGraphic(figureId) {
+    const number = /^figure-([1-9]\d*)$/.exec(figureId)?.[1];
+    if (!number) return false;
+    const selector = '#bodymatter [id="F' + number + '"]';
+    for (const anchor of document.querySelectorAll(selector)) {
+        if (!anchor.matches('.graphic,figure,.figure-wrap') && !anchor.closest('.figure-wrap')) continue;
+        const image = anchor.matches('img') ? anchor : anchor.querySelector('img');
+        const label = image?.alt?.match(/^\s*fig(?:ure)?\.?\s*(\d+)\b/i);
+        if (label && label[1] !== number) continue;
+        revealFigureSourceAncestors(anchor);
+        const element = [anchor, image, anchor.closest('.figure-wrap')].find(isFigureSourceElementVisible);
+        if (!element) continue;
+        // Start above a tall plate and leave room for the fixed site header.
+        // Waiting for layout also catches a detached or unscrollable graphic.
+        try {
+            element.scrollIntoView({behavior:'instant', block:'start', inline:'nearest'});
+            const inset = Math.min(172, Math.round(innerHeight * .23));
+            const top = element.getBoundingClientRect().top;
+            if (top < inset) window.scrollBy({top:top - inset, behavior:'instant'});
+            await new Promise(resolve => setTimeout(resolve, 48));
+            const rect = element.getBoundingClientRect();
+            if (!isFigureSourceElementVisible(element) || rect.top >= innerHeight || rect.bottom <= 0 ||
+                rect.right <= 0 || rect.left >= innerWidth) continue;
+            element.classList.add('sci-article-source-focus');
+            setTimeout(() => element.classList.remove('sci-article-source-focus'), 1800);
+            return true;
+        } catch (_) { /* Try the next copy or the generic publisher locator. */ }
+    }
+    return false;
+}
+
 async function focusHtmlFigureWorkspaceSource(target = {}) {
     const figureId = String(target.figureId || '');
     const catalog = target.kind === 'html-reading-figure';
     if (catalog && (target.documentIdentity !== contentDocumentIdentity ||
         target.sequence !== articleStructureChangeSequence || target.url !== currentArticleWorkspaceReadUrl())) {
         return { focused: false, figureId, reasonCode: 'ARTICLE_SOURCE_CHANGED' };
+    }
+    if (/^(?:www\.)?science\.org$/i.test(globalThis.location?.hostname || '') &&
+        await focusScienceArticleGraphic(figureId)) {
+        return { focused: true, focusedGranularity: 'figure', figureId };
     }
     let foundFigure = false;
     for (let attempt = 0; attempt < (catalog ? 1 : 2); attempt += 1) {
@@ -41244,6 +41173,7 @@ async function focusArticleWorkspaceSource(target = {}, options = {}) {
         const focusParagraph = () => {
             const paragraph = resolveWorkspaceParagraph(target);
             if (!paragraph) return false;
+            if (!native && target.wholeParagraph === true) return focusArticleParagraph(paragraph, target);
             return quote
                 ? focusArticleSourceQuote(paragraph.anchor, quote)
                 : focusArticleSource(paragraph.anchor);
@@ -41352,12 +41282,26 @@ function queueArticleWorkspaceSourceRestore(kind, run) {
     return pending;
 }
 
+function workbenchPdfSourceReady(request) {
+    if (location.protocol !== 'chrome-extension:' || location.pathname !== '/pdf-reader.html') return true;
+    const native = globalThis.__brevessNativePdfDocument;
+    // The viewer publishes incremental structures before it has restored the
+    // durable workspace. Do not start a parallel materialization from the DOM.
+    if (!native?.structure?.documentHash || !['text-ready', 'partial-index'].includes(native.phase) ||
+        document.documentElement.dataset.pdfWorkspaceReady !== 'true' || !currentArticleWorkspace ||
+        currentArticleWorkspace.transient === true || articleWorkspaceEnsurePromise) return false;
+    if (!['figure', 'panel'].includes(request.target?.kind) &&
+        request.source?.relativePath !== 'figures/inventory.json') return true;
+    const catalog = globalThis.__brevessNativePdfFigures;
+    return catalog?.documentHash === native.structure.documentHash && Array.isArray(catalog.figures);
+}
+
 async function handleWorkbenchSource(request, sender) {
     const failure = code => { throw Object.assign(new Error(code), { code }); };
     if (sender?.id !== chrome.runtime.id) failure('WORKBENCH_SENDER_INVALID');
     const lifecycle = articleWorkspaceLifecycleGeneration;
     const native = globalThis.__brevessNativePdfDocument;
-    if(document.readyState==='loading')return {success:true,ready:false};
+    if(document.readyState==='loading' || !workbenchPdfSourceReady(request))return {success:true,ready:false};
     const workspace = currentArticleWorkspace || await ensureCurrentArticleWorkspace({persist:false});
     const source = request.source;
     const navigationIdentity = contentNavigationIdentity();
@@ -42356,6 +42300,14 @@ async function queryContentRuntimeTask(request = {}, cancel = false) {
 
 function validateNavigationArchiveContext(request, sender) {
     if (sender?.id !== chrome.runtime.id) return { success: false };
+    const highlight = analyzeArticleWithLLM.runtimeOperation;
+    if (highlight?.archiveBinding && request?.binding?.operationId === highlight.operationId) {
+        const binding = highlight.archiveBinding;
+        if (highlight.cancelled || !isSidebarRuntimeDocumentSourceCurrent(highlight) ||
+            Object.keys(request.binding).length !== Object.keys(binding).length ||
+            Object.keys(binding).some(key => binding[key] !== request.binding[key])) return { success: false };
+        return { success: true, binding: { ...binding } };
+    }
     // A new URL cannot rebind an earlier manual preparation from the same frame.
     if (currentManualDocument?.documentId && typeof manualPreparedHref === 'string' && manualPreparedHref &&
         contentNavigationIdentity(manualPreparedHref) !== contentNavigationIdentity(effectiveArticlePageUrl())) return { success: false };
@@ -42714,6 +42666,7 @@ async function fetchExportImageDirect(sourceUrl, options = {}) {
     if (options.signal?.aborted) abort(); else options.signal?.addEventListener?.('abort', abort, { once: true });
     const timer = setTimeout(abort, 45000);
     try {
+    await globalThis.SciLLM.assertReadingResource(sourceUrl);
     const response = await fetch(sourceUrl, {
         signal: controller.signal,
         method: 'GET',
@@ -42777,7 +42730,7 @@ async function fetchExportImageSource(sourceUrl, options = {}) {
             documentUrl: effectiveArticlePageUrl(),
             cacheMode,
             ...(options.requireExactSource === true ? { requireExactSource: true } : {}),
-            ...(options.webMediaPreview === true ? { webMediaPreview: true } : {})
+            ...(options.webMediaPreview === true ? { webMediaPreview: true, autoPreview: options.autoPreview === true } : {})
         }, options.signal);
         if (data?.dataUrl) {
             const decoded = decodeExportDataUrl(data.dataUrl);
@@ -44768,6 +44721,25 @@ function applyAndPublishFigureProgressEvent(progress = {}) {
 }
 
 chrome.runtime.onMessage.addListener(function handleArticleMessage(request, sender, sendResponse, admitted = false) {
+    const access = globalThis.BrevessPageAccess?.mode;
+    if (access !== undefined && access !== 'normal') {
+        const action = request?.action;
+        if (access !== 'ai' && request?.type && !action) return false;
+        const ai = /^(?!cancel).*WithLLM$/.test(action) || [
+            'createArticlePresentation', 'answerArticleAgentQuestion', 'openSemanticFind', 'extractArticleForLLM',
+            'beginConnectedArticleChat', 'checkConnectedReadingAccess', 'getConnectedFigureReview', 'getReadingAgentSnapshot',
+            'listConnectedReadingItems', 'getConnectedReadingItem', 'inspectPublisherReadingPage', 'updatePublisherReadingPage',
+            'inspectPublisherFigurePanels', 'verifyConnectedArticleOwner', 'forwardNavigationTranslationRequest',
+            'regenerateArticleChatTurn', 'agentPptMaterials', 'prepareFigurePdfTextContinuation', 'readQuickFigureAttachment'
+        ].includes(action);
+        if (ai || (access !== 'ai' && action && !['getContentScriptRevision', 'disarmSidePanelRestore',
+            'finishConnectedArticleChat', 'cancelArticleChatWithLLM', 'cancelCrossFigureLogicWithLLM',
+            'cancelRuntimeTask', 'cancelArticleContentExport', 'controlLlmOperation', 'llmTaskFinished'].includes(action))) {
+            sendResponse({success:false,code:access === 'all' ? 'PAGE_DISABLED' : 'PAGE_AI_DISABLED',
+                error:access === 'all' ? '当前网页已禁用 BREVESS' : '当前网页已禁用 AI 功能'});
+            return false;
+        }
+    }
     if (request?.type === 'BREVESS_PAPER_ANNOTATIONS_CHANGED') {
         if (sender?.id === chrome.runtime.id) void receivePaperAnnotationChange(request).catch(() => {});
         sendResponse({success:sender?.id === chrome.runtime.id}); return false;
@@ -44938,6 +44910,22 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         }).catch(error => sendResponse({success:false,error:{message:error.message}}));
         return true;
     }
+    if (request.action === 'readQuickFigureAttachment') {
+        const pending = pendingQuickFigureQuestion;
+        if (sender?.id !== chrome.runtime.id || sender.tab ||
+            sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html') ||
+            !pending || pending.read || request.token !== pending.token ||
+            request.expectedDocumentIdentity !== contentDocumentIdentity ||
+            !request.pageUrl || contentNavigationIdentity(request.pageUrl) !== pending.page) {
+            sendResponse({success:false,error:{message:'图片来源已变化，请重新选择。'}});
+            return false;
+        }
+        pending.read = true;
+        readQuickFigureAttachment(pending)
+            .then(data => sendResponse({success:true,data,documentIdentity:contentDocumentIdentity}))
+            .catch(error => sendResponse({success:false,error:{message:error.message}}));
+        return true;
+    }
     if (request.action === 'readFigureHoverPreview' || request.action === 'readWholeFigureAttachment') {
         const pdf = location.protocol === 'chrome-extension:' && location.pathname === '/pdf-reader.html';
         const web = /^(?:https?|file):$/.test(location.protocol);
@@ -45004,6 +44992,12 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
     if(request.action==='validateFigureVisionConfirmation') {
         sendResponse(validateFigureVisionConfirmation(request,sender));return;
     }
+    return dispatchPageToolsAndRuntime(request, sender, sendResponse);
+});
+
+// The listener above admits the sender, document and receipt exactly once.
+// Keep the fall-through order and the original sendResponse channel.
+function dispatchPageToolsAndRuntime(request, sender, sendResponse) {
     if (request.action === 'configurePageTools') {
         if (sender.id !== chrome.runtime.id) { sendResponse({ success: false }); return; }
         configurePageTools(request.preferences);
@@ -45088,9 +45082,24 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         const native = globalThis.__brevessNativePdfDocument;
         const error = document.documentElement.dataset.pdfWorkspaceIndexError;
         if (sender?.id !== chrome.runtime.id || !error || error === 'PDF_WORKSPACE_SOURCE_CHANGED' ||
+            (request.manualRetrySequence !== undefined && error !== 'PDF_MANUAL_PREPARE_TIMEOUT') ||
             !native?.structure?.documentHash || request.documentHash !== native.structure.documentHash ||
             request.readerGeneration !== native.documentGeneration) {
             sendResponse({ success: false });
+        } else if (error === 'PDF_MANUAL_PREPARE_TIMEOUT') {
+            const expired = prepareManualDocument.timedOut;
+            const key = [request.documentHash,request.readerGeneration,articleWorkspaceLifecycleGeneration].join(':');
+            if (!expired || expired.key !== key || expired.sequence !== request.manualRetrySequence ||
+                request.workspaceLifecycle !== articleWorkspaceLifecycleGeneration) {
+                sendResponse({success:false});
+                return false;
+            }
+            // Consume a single explicit refresh for this timeout. Delayed or
+            // duplicate messages cannot retry a newer attempt on the same PDF.
+            prepareManualDocument.timedOut = null;
+            prepareNativePdfWorkspace().then(() => sendResponse({success:true}),
+                () => sendResponse({success:false}));
+            return true;
         } else {
             prepareNativePdfWorkspace().then(() => sendResponse({ success: true }),
                 () => sendResponse({ success: false }));
@@ -45109,6 +45118,7 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             rendered: document.documentElement.dataset.pdfWorkspaceRendered === 'true',
             indexed: document.documentElement.dataset.pdfWorkspaceIndexed === 'true',
             indexError: document.documentElement.dataset.pdfWorkspaceIndexError || '',
+            manualRetrySequence: prepareManualDocument.timedOut?.sequence || 0,
             nativeFailed: document.getElementById('pdfNativeViewer')?.dataset.state === 'error',
             nativePhase: globalThis.__brevessNativePdfDocument?.phase || '',
             statusDetail: document.getElementById('pdfReaderStatus')?.textContent || '',
@@ -45137,7 +45147,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             success: true,
             visibleSources: setHighlightSourceVisibility(request.visibleSources)
         });
-    } else if (request.action === 'llmFigureCheckpoint') {
+    } else {
+        return dispatchTaskProgress(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchTaskProgress(request, sender, sendResponse) {
+    if (request.action === 'llmFigureCheckpoint') {
         const checkpoint = request.checkpoint && typeof request.checkpoint === 'object'
             ? request.checkpoint : {};
         if (!Number.isInteger(checkpoint.workspaceLifecycle) ||
@@ -45475,7 +45492,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
                 : 'LLM 正在分析正文分块…');
         }
         sendResponse({ success: true });
-    } else if (request.action === 'getReviewOutlineStatus') {
+    } else {
+        return dispatchReadingAndOutline(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchReadingAndOutline(request, sender, sendResponse) {
+    if (request.action === 'getReviewOutlineStatus') {
         sendResponse({
             success: true,
             status: getPublicReviewOutlineStatus(),
@@ -45580,7 +45604,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         )
             .then(abbreviations => sendResponse({ success: true, abbreviations }))
             .catch(error => sendResponse({ success: false, error: error.message }));
-    } else if (request.action === 'ensureArticleWorkspace') {
+    } else {
+        return dispatchWorkspaceMutations(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchWorkspaceMutations(request, sender, sendResponse) {
+    if (request.action === 'ensureArticleWorkspace') {
         (request.persist === true ? admitArticleWorkspacePersistence() :
             ensureCurrentArticleWorkspace({ forceRefresh: request.forceRefresh === true }))
             .then(workspace => sendResponse(createArticleWorkspaceEnsureResponse(workspace)))
@@ -45648,7 +45679,7 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         updateFigureAnalysisResultEdits(
             request.figureId,
             request.analysisDepth,
-            request.result
+            request.result, request
         ).then(sendResponse)
             .catch(error => sendResponse({
                 success: false,
@@ -45658,7 +45689,7 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
     } else if (request.action === 'restoreFigureAnalysisResult') {
         restoreFigureAnalysisResult(
             request.figureId,
-            request.analysisDepth
+            request.analysisDepth, request
         ).then(sendResponse)
             .catch(error => sendResponse({
                 success: false,
@@ -45691,19 +45722,22 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             sidePanel: articleWorkspaceSidePanelUiState
         }).then(() => sendResponse({ success: true }))
             .catch(error => sendResponse({ success: false, error: error.message }));
+    } else if (request.action === 'queryOpenArticleWorkspace') {
+        sendResponse(sender.id === chrome.runtime.id ? {success:true, workspaceId:currentArticleWorkspace?.workspaceId} : {success:false});
     } else if (request.action === 'prepareExternalArticleWorkspaceDeletion') {
-        sendResponse(prepareExternalArticleWorkspaceDeletion(request.workspaceId, request.deleteModules));
+        prepareExternalArticleWorkspaceDeletion(request.workspaceId, request.deleteModules, request)
+            .then(sendResponse, () => sendResponse({success:false, matched:true, error:'WORKSPACE_OPEN_TAB_BUSY'}));
     } else if (request.action === 'finalizeExternalArticleWorkspaceDeletion') {
         finalizeExternalArticleWorkspaceDeletion(
             request.workspaceId,
             request.workspaceGeneration,
-            request.deleteModules
+            request.deleteModules,
+            request.coordinationId,
+            request.removeOfflineCopy === true
         ).then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, matched: true }));
     } else if (request.action === 'resumeExternalArticleWorkspaceDeletion') {
-        const matched=pendingExternalWorkspaceDeletionId===request.workspaceId;
-        if(matched){pendingExternalWorkspaceDeletionId='';articleWorkspaceSaveFrozen=false;}
-        sendResponse({success:true,matched});
+        sendResponse(resumeExternalArticleWorkspaceDeletion(request.workspaceId, request.coordinationId, request.committed));
     } else if (request.action === 'freezeArticleWorkspaceWrites') {
         articleWorkspaceSaveFrozen = true;
         clearTimeout(articleWorkspaceSaveTimer);
@@ -45724,7 +45758,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         resetArticleWorkspaceState({ workspaceGeneration: request.workspaceGeneration })
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message }));
-    } else if (request.action === 'getArticleArchiveSnapshot') {
+    } else {
+        return dispatchArchivesAndExports(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchArchivesAndExports(request, sender, sendResponse) {
+    if (request.action === 'getArticleArchiveSnapshot') {
         try {
             sendResponse({ success: true, archive: buildCurrentArticleArchive() });
         } catch (error) {
@@ -45841,7 +45882,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
                 failedFigures: lastFigureAnalysis.failedFigures
             } : null
         });
-    } else if (request.action === 'prepareManualAnnotations') {
+    } else {
+        return dispatchAnnotationsAndExtraction(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchAnnotationsAndExtraction(request, sender, sendResponse) {
+    if (request.action === 'prepareManualAnnotations') {
         initializeManualAnnotationUi();
         prepareManualDocument()
             .then(() => {
@@ -45924,7 +45972,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         } catch (error) {
             sendResponse({ success: false, error: error.message });
         }
-    } else if (request.action === 'applyLlmConfidenceThreshold') {
+    } else {
+        return dispatchHighlightPresentation(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchHighlightPresentation(request, sender, sendResponse) {
+    if (request.action === 'applyLlmConfidenceThreshold') {
         if (!lastLlmAnalysis) {
             sendResponse({ success: true, applied: false, reason: 'NO_ANALYSIS_ON_PAGE' });
         } else {
@@ -46056,7 +46111,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         )
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
-    } else if (request.action === 'analyzeFiguresWithLLM') {
+    } else {
+        return dispatchFigureAnalysis(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchFigureAnalysis(request, sender, sendResponse) {
+    if (request.action === 'analyzeFiguresWithLLM') {
         if (request.rejectIfBusy && figureAnalysisPromise) {
             sendResponse({success:false,code:'READING_FIGURE_BUSY',error:'This paper already has a running figure task.'});
             return true;
@@ -46065,9 +46127,16 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             sendResponse({ success: false, code: 'FIGURE_SELECTION_STALE', error: '本次继续的页面绑定已变化' });
             return true;
         }
-        const autoFigures = request.figureInputMode === 'auto' && sender?.id === chrome.runtime.id &&
+        let figureChoices;
+        try { figureChoices = readFigureBatchChoices(request, sender); }
+        catch (error) {
+            sendResponse({success:false, code:error.code, error:error.message});
+            return true;
+        }
+        const autoFigures = (request.figureInputMode === 'auto' || (figureChoices && request.allowTextFallback === true)) &&
+            sender?.id === chrome.runtime.id &&
             SciLLM.isPopupUiDocumentUrl(sender.url,chrome.runtime.getURL('popup.html'));
-        analyzeFiguresWithLLM({ operationId:request.operationId,analysisDepth: request.analysisDepth,
+        analyzeFiguresWithLLM({ operationId:request.operationId,analysisDepth: request.analysisDepth, figureChoices,
             figureInputMode: autoFigures ? 'auto' : request.figureInputMode === 'text' ? 'text' : 'vision',
             ...(request.allFigures === true ? { allFigures: true } : {}),
             ...(Object.hasOwn(request, 'figureSourcePreflight') ? { figureSourcePreflight: request.figureSourcePreflight } : {}),
@@ -46172,12 +46241,19 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         )
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
-    } else if (request.action === 'highlightArticleMatchesWithLLM') {
+    } else {
+        return dispatchChatAndCitations(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchChatAndCitations(request, sender, sendResponse) {
+    if (request.action === 'highlightArticleMatchesWithLLM') {
         askArticleWithLLM(
             String(request.question || ''),
             String(request.profileId || ''),
             {
-                intent: 'highlight',
+                intent: 'highlight', agentOptions: request.agentOptions,
                 categoryId: String(request.categoryId || 'semantic_match'),
                 categoryName: String(request.categoryName || ''),
                 highlightColor: String(request.highlightColor || ''),
@@ -46266,7 +46342,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         clearArticleChat()
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
-    } else if (request.action === 'prepareFigureTiffSource') {
+    } else {
+        return dispatchImagesAndResearchLogic(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchImagesAndResearchLogic(request, sender, sendResponse) {
+    if (request.action === 'prepareFigureTiffSource') {
         if (sender?.id !== chrome.runtime.id) {
             sendResponse({ success: false, code: 'TIFF_SOURCE_BINDING' });
             return false;
@@ -46340,7 +46423,14 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
         })
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
-    } else if (request.action === 'readLiteratureNoteCheckpoint') {
+    } else {
+        return dispatchNotesAndSummaries(request, sender, sendResponse);
+    }
+    return true;
+}
+
+function dispatchNotesAndSummaries(request, sender, sendResponse) {
+    if (request.action === 'readLiteratureNoteCheckpoint') {
         readLiteratureNoteCheckpoint(request).then(sendResponse)
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
     } else if (request.action === 'autofillLiteratureNoteWithLLM') {
@@ -46387,9 +46477,8 @@ chrome.runtime.onMessage.addListener(function handleArticleMessage(request, send
             .then(result => sendResponse(result))
             .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
     }
-    
     return true; // 保持消息通道开放
-});
+}
 
 // The injector owns the document-wide claim until all scripts finish loading.
 if (globalThis.__brevessDeferArticlePreindex !== true) {
@@ -46403,7 +46492,7 @@ console.log('Brevess 已加载');
 // The outline marker follows the reading position. Keep the last crossed
 // heading so a small scroll in a long paper only measures its neighbours.
 var articleReadingPosition = (() => {
-    let listening = false, timer = 0, structure = null, rows = [], cursor = 0, last = '';
+    let listening = false, timer = 0, structure = null, rows = [], cursor = 0, last = '', resize;
     function update() {
         timer = 0;
         if (document.hidden || !currentArticleStructure || SciLLM.isPdfReaderUrl?.(location.href)) return;
@@ -46455,11 +46544,22 @@ var articleReadingPosition = (() => {
             document.addEventListener('scroll', schedule, {capture:true, passive:true});
             document.addEventListener('visibilitychange', schedule);
             window.addEventListener('resize', schedule, {passive:true});
-            if (window.ResizeObserver && document.body) new ResizeObserver(schedule).observe(document.body);
+            if (window.ResizeObserver && document.body) {
+                resize = new ResizeObserver(schedule);
+                resize.observe(document.body);
+            }
         }
         schedule();
     }
-    return {start, schedule};
+    function stop() {
+        listening = false;
+        clearTimeout(timer); timer = 0;
+        resize?.disconnect();
+        document.removeEventListener('scroll', schedule, true);
+        document.removeEventListener('visibilitychange', schedule);
+        window.removeEventListener('resize', schedule);
+    }
+    return {start, schedule, stop};
 })();
 if (globalThis.__brevessPageToolsReaderActivated) articleReadingPosition.start();
 
@@ -46488,8 +46588,9 @@ async function receivePaperAnnotationChange(request) {
 }
 
 function reconcileVisiblePaper() {
-    if (document.hidden) return;
+    if (document.hidden || (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null)) return;
     if (!currentManualDocument && pageMetadataPaperDoi()) {
+        if (manualPageSourceLookup?.isPending(effectiveArticlePageUrl())) return;
         manualPageRestoreCheckedHref = '';
         void restoreSavedPageAnnotations();
     } else if (SciLLM.paperReadingKey(currentManualDocument?.record)) {
@@ -46533,22 +46634,107 @@ function previewFigureTools(figureId) {
         } catch(error) { showManualStatus(error.message,'error'); }
     };
 }
+// A click grants the active sidebar one pull of this exact <img>. Do not
+// broadcast pixels, persist the selection or substitute a sibling panel.
+let pendingQuickFigureQuestion = null;
+function canAskQuickFigureQuestion() {
+    return !globalThis.BrevessPageAccess || globalThis.BrevessPageAccess.mode === 'normal';
+}
+function assertQuickFigureSource(pending) {
+    if (!canAskQuickFigureQuestion()) throw Error('当前网页已禁用 AI 功能');
+    if (pending !== pendingQuickFigureQuestion || document.hidden || !pending.image.isConnected ||
+        pending.page !== contentNavigationIdentity() ||
+        pending.source !== SciLLM.figureOriginalDisplaySourceIdentity(pending.image)) {
+        throw Error('图片来源已变化，请重新选择。');
+    }
+}
+async function openQuickFigureQuestion(image) {
+    if (pendingQuickFigureQuestion || !canAskQuickFigureQuestion() || document.hidden) return;
+    const source = SciLLM.figureOriginalDisplaySourceIdentity(image);
+    const page = contentNavigationIdentity();
+    const attachmentId = 'figure-quick:' + hashArticleChatParagraphText(contentDocumentIdentity + page + source);
+    const token = crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid();
+    const pending = pendingQuickFigureQuestion = { image, page, source, token, attachmentId };
+    try {
+        if (![...sidePanelShortcutScopePorts.values()].some(lease => lease.enabled)) {
+            const opened = await chrome.runtime.sendMessage({type:'BREVESS_OPEN_FIGURE_CHAT'}).catch(() => null);
+            if (!opened?.success) throw Error('无法打开研读侧栏，请先打开侧栏再试。');
+        }
+        // A newly opened native sidebar binds to its active tab asynchronously.
+        // Retry only the offer; an accepted pull consumes the token exactly once.
+        const until = Date.now() + 8000;
+        for (let delay = 50; Date.now() < until; delay = Math.min(400, delay * 2)) {
+            assertQuickFigureSource(pending);
+            const reply = await chrome.runtime.sendMessage({
+                type:'BREVESS_QUICK_FIGURE_ASK', token, documentIdentity:contentDocumentIdentity, attachmentId
+            }).catch(() => null);
+            if (reply?.accepted) {
+                if (reply.error) throw Error(reply.error);
+                return;
+            }
+            if (pending.read) break;
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
+        throw Error('侧栏尚未就绪，请重新点击带图提问。');
+    } catch (error) {
+        if (!document.hidden && canAskQuickFigureQuestion() && contentNavigationIdentity() === page) {
+            showManualStatus(error.message, 'error');
+        }
+    } finally {
+        pendingQuickFigureQuestion = null;
+    }
+}
+async function readQuickFigureAttachment(pending) {
+    await globalThis.BrevessPageAccess?.assertAI(pending.page);
+    assertQuickFigureSource(pending);
+    const {image, source, attachmentId} = pending;
+    const lifecycle = articleWorkspaceLifecycleGeneration;
+    const url = image.currentSrc || image.src;
+    const saved = getSavedFigureOriginalDisplayAssets().get(image);
+    const cache = saved?.sourceIdentity === source && saved.pageIdentity === figureOriginalDisplayPageIdentity()
+        ? saved : webMediaPreviewFiles?.get(image, url, lifecycle);
+    let raster = image, encoded;
+    try {
+        if (cache?.dataUrl) {
+            raster = await loadFigureImage(cache.dataUrl, 10000);
+        } else if (!isFigureDomImageOriginClean(image)) {
+            // Use only the permission-checked, exact URL from the displayed IMG.
+            // A redirect or denied request must not fall back to a credentialed fetch.
+            const resource = await requestArticleExportResource('EXPORT_FETCH_IMAGE_RESOURCE', null,
+                {url, documentUrl:effectiveArticlePageUrl(), cacheMode:'none', requireExactSource:true});
+            assertQuickFigureSource(pending);
+            raster = await loadFigureImage(resource.dataUrl, 10000);
+        }
+        encoded = encodeFigureImageVariant(raster, 1600);
+    } catch {
+        assertQuickFigureSource(pending);
+        throw Error('无法读取这张图片，请检查图片访问权限，或下载后作为附件添加。');
+    } finally {
+        if (raster !== image) releaseFigureImage(raster);
+    }
+    assertQuickFigureSource(pending);
+    if (lifecycle !== articleWorkspaceLifecycleGeneration) throw Error('当前文献已切换');
+    const figure = figureWorkspaceInventory.find(f => f.element === image || Array.from(f.imageElements || []).includes(image));
+    const name = String(figure?.figureLabel || image.alt || '图片').replace(/\s+/g, ' ').trim().slice(0, 80) || '图片';
+    return {...encoded, name, attachmentId};
+}
 async function openFigureQuickNote(image) {
     const source=SciLLM.figureOriginalDisplaySourceIdentity(image);
     const figure=getFigureViewerInventory().find(f=>Array.from(f.imageElements||[]).includes(image));
     if(!figure)throw Error('图片目录尚未就绪，请刷新侧栏');
     return openFigureNoteForTarget(figure,()=>{
         if(!image.isConnected||source!==SciLLM.figureOriginalDisplaySourceIdentity(image))throw Error('图片来源已变化，草稿已保留');
-    });
+    }, image);
 }
-async function openFigureNoteForTarget(figure,assertSource) {
+async function openFigureNoteForTarget(figure,assertSource,anchor) {
     const lifecycle=articleWorkspaceLifecycleGeneration;
     await admitArticleWorkspacePersistence();const controller=await ensureFigureWorkspaceDraftController();
     assertCurrentArticleWorkspaceLifecycle(lifecycle);
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) return;
     assertSource();
     let revision=controller.getDraft().revision;
     const row=controller.getDraft().figures[figure.figureId];
-    SciLLM.openFigureNoteEditor({document,title:figure.figureLabel+' · 图片笔记',value:row?.overview?.note?.value||'',onSave:async value=>{
+    SciLLM.openFigureNoteEditor({document,figureLabel:figure.figureLabel,anchor,value:row?.overview?.note?.value||'',onSave:async value=>{
         assertCurrentArticleWorkspaceLifecycle(lifecycle);
         assertSource();
         if(controller!==figureWorkspaceDraftController)throw Error('图片来源已变化，草稿已保留');
@@ -46558,6 +46744,33 @@ async function openFigureNoteForTarget(figure,assertSource) {
     }});
 }
 let webMediaPreviewFiles;
+function webMediaForSnapshot(figure) {
+    const media = { ...figure.webMedia };
+    if (media.kind === 'image' && media.thumbnail === media.source && figure.element?.isConnected) {
+        const cached = webMediaPreviewFiles?.get(figure.element, media.source, articleWorkspaceLifecycleGeneration);
+        if (cached?.thumbnail && (figure.element.currentSrc || figure.element.src) === media.source) {
+            media.thumbnail = cached.thumbnail;
+        }
+    }
+    return media;
+}
+
+// Lazy image loads (and srcset switches) need not mutate the DOM. Coalesce
+// them through the existing inventory notification, without waking lazy images.
+document.addEventListener('load', event => {
+    const image = event.target;
+    if ((globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) || image?.tagName !== 'IMG' || unifiedReadingKind !== 'web' || !image.isConnected ||
+        image.closest('[data-sci-plugin-ui],[data-brevess-magnifier],#sci-figure-image-viewer') ||
+        !image.naturalWidth || !image.naturalHeight || !isWebMediaPage()) return;
+    if (Math.max(image.naturalWidth, image.naturalHeight) < 32) {
+        const rect = image.getBoundingClientRect();
+        if (Math.max(rect.width, rect.height) < 32) return;
+    }
+    SciLLM.invalidateWebMediaThumbnail(image);
+    webMediaPreviewFiles?.remove(image);
+    markFigureWorkspaceInventoryDirty({notify:true});
+}, true);
+
 async function handleWebMediaRequest(request,sender) {
     if(sender?.id!==chrome.runtime.id||sender?.tab||String(sender?.url||'').split(/[?#]/)[0]!==chrome.runtime.getURL('popup.html'))throw Error('WEB_MEDIA_SOURCE_INVALID');
     const lifecycle=articleWorkspaceLifecycleGeneration,workspace=await ensureCurrentArticleWorkspace();
@@ -46569,13 +46782,16 @@ async function handleWebMediaRequest(request,sender) {
         if (figure.webMedia.kind !== 'image') throw Error('仅图片支持下载');
         const source = figure.webMedia.source;
         const element = figure.element;
+        const autoPreview = preview && request.autoPreview === true;
+        if (autoPreview && (!figure.webMedia.loaded || !/^https:\/\//i.test(source) ||
+            document.hidden || !/^https?:$/.test(location.protocol))) return {success:true};
         // Browser-native image display handles other thumbnail URLs and local-origin media.
         if (preview && (!/^https?:/i.test(source) || new URL(source).origin === location.origin ||
             figure.webMedia.thumbnail !== source)) return {success:true};
         const cached = webMediaPreviewFiles?.get(element, source, lifecycle);
         if (cached) return cached;
         const resource = source.startsWith('data:') ? await fetchExportImageDirect(source) :
-            await fetchExportImageSource(source, {cacheMode:'none', webMediaPreview:preview});
+            await fetchExportImageSource(source, {cacheMode:'none', webMediaPreview:preview, autoPreview});
         assertSource();
         if (element !== figure.element) throw Error('图片来源已变化，请刷新后重试');
         if (!resource.bytes?.length || !/^image\//i.test(resource.contentType)) throw Error('地址未返回图片');
@@ -46584,7 +46800,16 @@ async function handleWebMediaRequest(request,sender) {
             dataUrl:resource.dataUrl || encodeSnapshotImageDataUrl(resource.bytes, resource.contentType)};
         if (preview && resource.publicPreviewLifetimeMs > 0) {
             webMediaPreviewFiles ||= SciLLM.createWebMediaPreviewCache();
-            webMediaPreviewFiles.set(element, source, lifecycle, file, resource.publicPreviewLifetimeMs);
+            // Cache only a small local thumbnail for the next sidebar snapshot.
+            // The original and its preview share one element, source and expiry.
+            const started = Date.now();
+            try {
+                const image = await loadFigureImage(file.dataUrl, 2000);
+                file.thumbnail = SciLLM.webMediaThumbnail(document, image, source);
+            } catch { /* An undecodable preview must not break a valid download. */ }
+            assertSource();
+            if (element !== figure.element) throw Error('图片来源已变化，请刷新后重试');
+            webMediaPreviewFiles.set(element, source, lifecycle, file, resource.publicPreviewLifetimeMs - (Date.now() - started));
         }
         return file;
     }
@@ -46613,6 +46838,7 @@ async function handleWebMediaRequest(request,sender) {
 chrome.runtime.onConnect.addListener(port => {
     if (port.name !== 'brevess-note-citation' || port.sender?.id !== chrome.runtime.id ||
         port.sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return;
+    if (globalThis.BrevessPageAccess?.mode === 'all' || globalThis.BrevessPageAccess?.mode === null) { port.disconnect(); return; }
     globalThis.__brevessCancelNoteCitation?.();
     closeManualTransientUi();
     const owner = getCanonicalArticleSnapshot();
@@ -46682,119 +46908,6 @@ chrome.runtime.onConnect.addListener(port => {
     document.addEventListener('brevess:pdf-source-changing',cancel);port.onDisconnect.addListener(finish);
 });
 
-// These records are built from the active paper's owners. Only one requested record
-// or a small directory page crosses the content-script boundary. No model selects a tab or path.
-function connectedReadingRecords(module, job) {
-    const records = [];
-    const add = (id, label, data, editable = [], change) =>
-        records.push({id, label, data, editable, change});
-    if (module === 'figures') {
-        const collection = buildFigureWorkspaceSnapshot();
-        for (const f of collection.figures || []) {
-            const fid = f.figureId, title = f.figureLabel || fid;
-            const draftRow = collection.draft?.figures?.[fid]?.overview || {};
-            const savedAnalysis = {};
-            for (const depth of ['standard','deep']) {
-                const result = f[depth], partial = f[depth==='standard' ? 'pendingStandard' : 'pendingDeep'];
-                const analysis = result || partial;
-                if (!analysis) continue;
-                savedAnalysis[depth] = {
-                    complete: Boolean(result && isCompleteFigureAnalysisResult(result,f,depth)),
-                    overviewItem: JSON.stringify([fid,depth]),
-                    coreConclusion: analysis.coreConclusion || '',
-                    panels: (analysis.panels || []).map(panel => panel.panel)
-                };
-            }
-            add(JSON.stringify([fid]), title, {sourceTitle: f.figureTitle || '', displayName:draftRow.displayName?.value || '',
-                note:draftRow.note?.value || '', caption: f.caption, labels: f.panelHints || [], captionPages: f.captionPageNumbers,
-                savedAnalysis, standardError: f.standardError, deepError: f.deepError,
-                separatePanelFollowups: f.panelFollowupHistories, separatePanelAnalyses: f.panelAnalyses},
-                ['displayName','note'], async (field,value,previous) => {
-                    await admitArticleWorkspacePersistence();
-                    const controller = await ensureFigureWorkspaceDraftController();
-                    assertCurrentArticleWorkspaceLifecycle(job.owner);
-                    const draft = controller.getDraft(), row = draft.figures[fid];
-                    if (!job.active || !row || (row.overview?.[field]?.value || '')!==previous) throw Error('图名或笔记已变化，请重新读取。');
-                    const saved = await mutateFigureWorkspaceDraft({type:'set_figure_field',figureId:fid,field,value,expectedRevision:draft.revision});
-                    if (saved?.success===false) throw Error(saved.error || '图名或笔记保存失败。');
-                    await flushFigureWorkspaceDraft();
-                });
-            for (const depth of ['standard','deep']) {
-                const result = f[depth], partial = f[depth === 'deep' ? 'pendingDeep' : 'pendingStandard'];
-                const analysis = result || partial;
-                if (!analysis) continue;
-                const {panels, ...overview} = analysis;
-                const name = title + (depth === 'deep' ? ' · 深度' : ' · 标准');
-                const update = (panel, field, value, prior) => {
-                    const state = ensureFigureWalkthroughState(fid);
-                    const current = getFigureAnalysisAtDepth(state, depth);
-                    const target = panel ? current?.panels?.find(row => row.panel === panel) : current;
-                    if (!target || String(target[field] || '') !== prior) throw Error('图解已更新，请重新读取。');
-                    target[field] = value;
-                    return updateFigureAnalysisResultEdits(fid, depth, current);
-                };
-                add(JSON.stringify([fid,depth]), name, {...overview, partial: !result},
-                    result ? USER_EDITABLE_FIGURE_FIELDS : [], (k,v,prior) => update('',k,v,prior));
-                for (const panel of panels || []) {
-                    add(JSON.stringify([fid,depth,panel.panel]), name + ' · Panel ' + panel.panel, panel,
-                        result ? USER_EDITABLE_PANEL_FIELDS : [], (k,v,prior) => update(panel.panel,k,v,prior));
-                }
-            }
-        }
-    } else if (module === 'highlights') {
-        const manual = currentManualDocument?.record?.annotations || [];
-        for (const item of manual) {
-            add('annotation:'+item.annotationId, item.quote?.slice(0,70), {quote:item.quote, category:item.categorySnapshot?.name,
-                section:item.sectionTitle, note:item.note || '',categoryId:item.categoryId || '',
-                categories:currentManualCategories.map(({categoryId,name})=>({categoryId,name}))}, ['note','categoryId'], async (field,value) => {
-                const category=field==='categoryId' ? manualCategoryById(value) : null;
-                if (field==='categoryId' && !category) throw Error('请选择目录中已有的高亮类别。');
-                const change=category ? {categoryId:category.categoryId,categorySnapshot:{name:category.name,color:category.color}} : {note:value};
-                const updated = await saveManualAnnotation({...item,...change}, {expectedUpdatedAt:item.updatedAt});
-                if (!updated) throw Error('高亮已变化，请重新读取。');
-            });
-        }
-        for (const item of collectPageHighlightOccurrences(getCanonicalArticleSnapshot().structure)) {
-            if (manual.some(a => a.annotationId === item.annotationId)) continue;
-            add(JSON.stringify([item.highlightId,item.categoryId]), item.categoryName || '高亮', item);
-        }
-    } else if (module === 'abbreviations') {
-        for (const item of getPublicArticleAbbreviationSnapshot().entries) {
-            add(JSON.stringify([item.abbreviation || '',item.fullName]), item.abbreviation || item.fullName, {abbreviation:item.abbreviation, fullName:item.fullName,
-                meaningZh:item.meaningZh || '', definitionZh:item.definitionZh || '', source:item.source, paragraphId:item.paragraphId},
-                ['meaningZh','definitionZh'], (key,value,prior) => updateCurrentArticleAbbreviationTranslations(
-                    [{abbreviation:item.abbreviation,fullName:item.fullName,[key]:value}],
-                    {expectedDocumentHash:getCanonicalArticleSnapshot().documentHash, requirePrevious:{abbreviation:item.abbreviation,fullName:item.fullName,key,value:prior}, localToArticle:true}));
-        }
-    } else if (module === 'translations') {
-        for (const row of captureCurrentBodyTranslations()?.translations || []) {
-            add(row.sourceKey, row.sourceText.slice(0,76), {sourceText:row.sourceText, translatedText:row.translatedText,
-                sourceLanguage:row.sourceLanguage, targetLanguage:row.targetLanguage, partial:row.partial===true},
-                ['translatedText'], (_,value,prior) => globalThis.__brevessBilingualTranslation.editSavedTranslation(
-                    row.sourceKey, row.sourceText, prior, value));
-        }
-    } else if (module === 'chat') {
-        for (const turn of articleChatState.turns) {
-            if (turn === job.turn) continue;
-            const presentation = publicArticleChatTurn(turn);
-            add(turn.turnId, turn.question, {question:presentation.question, status:presentation.status, answer:presentation.answerBlocks,
-                summary:presentation.summary, error:presentation.error, correction:turn.readerCorrection || ''},
-                turn.status === 'completed' ? ['correction'] : [], async (_,value) => {
-                    if (articleChatMutationLocks.has(turn.turnId)) throw Error('这条问答正在更新。');
-                    articleChatMutationLocks.add(turn.turnId);
-                    try {
-                        const updated={...turn,readerCorrection:value,updatedAt:Date.now()};
-                        await persistArticleChatCheckpoint(updated, {force:true, requireTurnSave:true,indexState:articleChatIndexStateWithStagedTurn(updated)});
-                        assertCurrentArticleWorkspaceLifecycle(job.owner);
-                        Object.assign(turn,updated);
-                        notifyArticleChatStateChanged('turn_updated',turn);scheduleCurrentArticleArchiveSave();
-                    } finally {articleChatMutationLocks.delete(turn.turnId);}
-                });
-        }
-    } else throw Error('未知的阅读模块。');
-    return records;
-}
-
 function connectedReadingPaperKey() {
     const metadata = articleWorkspaceMetadata();
     const immutable = activeNativePdfStructure()?.documentHash || activeSavedArticleDocument()?.source?.documentHash ||
@@ -46804,12 +46917,32 @@ function connectedReadingPaperKey() {
 }
 
 async function connectedReadingAccess(request, job) {
-    if (!job.moduleMode) throw Error('本轮仅能访问所选正文范围。');
+    const checkingResearch = job.research && request.research === true && !request.edit &&
+        request.action === 'checkConnectedReadingAccess';
+    if (!job.moduleMode && !checkingResearch) throw Error('本轮仅能访问所选正文范围。');
     const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[effectiveArticlePageUrl()]});
-    if (!policy?.allowed || policy.minimize) throw Error('隐私设置限制了本篇阅读资料。');
+    if (!policy?.allowed || (checkingResearch ? (policy.minimize === true) !== job.minimize : policy.minimize)) {
+        throw Error('隐私设置限制了本篇阅读资料。');
+    }
     if (!job.active || job.owner!==articleWorkspaceLifecycleGeneration || job.paperKey!==connectedReadingPaperKey())
         throw Error('论文或问答已切换，请重新读取。');
     if (request.edit && (job.moduleMode!=='edit' || !job.writableModules?.includes(request.module))) throw Error('本轮未指定修改这个模块。');
+    if (request.module==='figureMap') {
+        const access=SciLLM.articleChatModuleAccess(job.turn.question);
+        if (request.action!=='checkConnectedReadingAccess' || !access.mentioned.includes('figureMap') ||
+            job.turn.turnId!==articleChatState.activeTurnId ||
+            (request.edit && !access.figureMapActions?.includes(request.operation))) {
+            throw Error('本轮没有授权这项图表梳理操作。');
+        }
+        const draft=figureWorkspaceDraftController?.getDraft() || figureWorkspaceDraft;
+        if (request.edit || request.binding) {
+            if (request.workspaceLifecycle!==job.owner || request.revision!==draft?.revision ||
+                !sameFigureWorkspaceRefreshBinding(draft?.binding,request.binding) ||
+                !sameFigureWorkspaceRefreshBinding(request.binding,currentFigureWorkspaceRefreshBinding())) {
+                throw Error('图表梳理或文献已变化，请重新读取。');
+            }
+        }
+    }
     if (request.action==='checkConnectedReadingAccess') return {success:true};
     if (request.action==='getConnectedFigureReview') {
         if (request.edit || request.module!=='figures' || !SciLLM.figureReview.intent(job.turn.question))
@@ -46875,20 +47008,7 @@ async function connectedReadingAccess(request, job) {
         if(receipt.changed.length)void chrome.runtime.sendMessage({type:'ARTICLE_STRUCTURE_CHANGED',revision:currentArticleStructure?.revision||0}).catch(()=>{});
         return {success:true,...receipt};
     }
-    const records=connectedReadingRecords(request.module,job);
-    if (request.action==='listConnectedReadingItems') {
-        const offset=Number.isSafeInteger(request.offset) && request.offset>=0 ? request.offset : 0;
-        return {success:true,total:records.length,items:records.slice(offset,offset+20).map(row=>({id:row.id,label:String(row.label||'').slice(0,120),editable:row.editable}))};
-    }
-    const matches=records.filter(row=>row.id===request.item);
-    if (matches.length!==1) throw Error('未找到唯一的阅读条目，请重新列出目录。');
-    const row=matches[0];
-    if (!request.edit) return {success:true,label:row.label,data:row.data,editable:row.editable};
-    if (job.moduleMode!=='edit' || !row.editable.includes(request.field) || typeof request.value!=='string' ||
-        !request.value.trim() || request.value.length>6000 || String(row.data[request.field]||'')!==request.previous)
-        throw Error('字段不可写或原值已变化，请重新读取。');
-    const saved = await row.change(request.field,request.value,request.previous);
-    return {success:true,item:request.module==='translations' && saved?.sourceKey || row.id};
+    return SciLLM.connectedReadingItems.dispatch(request,job);
 }
 
 // The public turn and the archive each allow 64 Ki characters per Markdown
@@ -46950,12 +47070,12 @@ globalThis.BrevessConnectedArticleChat = (() => {
     },async handle(request) {
         const snapshot=getCanonicalArticleSnapshot();
         if(request.action==='beginConnectedArticleChat') {
-            const source=effectiveArticlePageUrl();
+            const source=effectiveArticlePageUrl(), owner=articleWorkspaceLifecycleGeneration, key=connectedReadingPaperKey();
             const policy=await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[source],articleIdentity:true});
             if (!policy?.allowed) throw Error('隐私设置已禁止发送这篇文献。');
+            if (owner!==articleWorkspaceLifecycleGeneration || key!==connectedReadingPaperKey()) throw Error('论文已切换，请重新发送。');
             if(articleChatState.loading)throw Error('请等待当前问答完成。');
             const readingQuote=submittedReadingQuote(request.readingQuoteId);
-            const owner=articleWorkspaceLifecycleGeneration;
             let previous=null, expectedTurnRevision;
             if (request.resumeTurnId) {
                 const ws=await admitArticleWorkspacePersistence();
@@ -46970,21 +47090,49 @@ globalThis.BrevessConnectedArticleChat = (() => {
                     articleChatState.loading) throw Error('这条提问已变化，请重新查看原记录。');
                 previous=stored;expectedTurnRevision=reply.data.revision;
             }
+            const highlight=request.highlight && SciLLM.articleChatHighlight.parse(request.question)?.query ? request.highlight : null;
+            if (request.highlight && (!highlight || readingQuote || request.attachments?.length || request.moduleMode)) throw Error('INVALID_HIGHLIGHT_REQUEST');
+            const research = request.webSearch?.enabled === true;
+            if (research && (!['codex-local','deepseek-harness'].includes(request.source) ||
+                !['on','deep','auto'].includes(request.webSearch?.mode) || !request.model ||
+                request.moduleMode || highlight || readingQuote)) throw Error('本轮未获联网检索授权。');
             const turn=createArticleChatTurn(request.question,'profile_connected_agent',{turnId:previous?.turnId,
+                webSearch:research || request.webSearch?.mode === 'auto' ? request.webSearch : undefined,
+                ...(highlight ? { intent:'highlight',categoryId:highlight.categoryId,categoryName:highlight.categoryName,highlightColor:highlight.highlightColor } : {}),
                 contextScope:request.contextScope,attachments:request.attachments,readingQuote});
             if(previous)turn.createdAt=Number(previous.createdAt) || Date.parse(previous.createdAt) || turn.createdAt;
             const scope=resolveCurrentArticleChatScope(turn.contextScope,snapshot);
+            if (research && scope.resolution.requested) throw Error('本轮仅能访问所选正文范围。');
+            const publication = research ? currentArticleChatAuthorContext(scope) : null;
+            if (research) turn.webSearch.enabled = true;
+            if (highlight && policy.minimize && !scope.resolution.requested) throw Error('当前隐私设置仅允许发送选中内容。');
+            const body=highlight ? SciLLM.articleChatHighlight.body(scope.paragraphs) : null;
             const id=(crypto.randomUUID?.() ?? globalThis.BrevessDocumentUuid());
             turn.status='generating';turn.operationId='connected-'+id;turn.route={providerId:request.source,model:request.model,reasoningEffort:String(request.reasoningEffort||'auto').slice(0,64)};
-            const history=(policy.minimize||readingQuote||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
-            const mentionedModules = SciLLM.articleChatMentionedModules(turn.question);
-            const writableModules = SciLLM.publisherWritableModules?.(turn.question,mentionedModules) ?? mentionedModules;
+            const history=(highlight||policy.minimize||readingQuote||scope.resolution.requested?[]:articleChatState.turns.filter(t=>t.status==='completed').slice(-10)).map(t=>({question:t.question,answer:t.answerBlocks?.map(b=>b.markdown).join('\n')||t.summary}));
+            const access = SciLLM.articleChatModuleAccess(turn.question);
+            const writableModules = SciLLM.publisherWritableModules?.(turn.question,access.writable) ?? access.writable;
             const moduleMode = !policy.minimize && !readingQuote && !scope.resolution.requested &&
-                (request.moduleMode==='read' || (request.moduleMode==='edit' && mentionedModules.length)) ? request.moduleMode : '';
+                (request.moduleMode==='read' || (request.moduleMode==='edit' && (access.mentioned.length || writableModules.length))) ? request.moduleMode : '';
             if (request.moduleMode && !moduleMode) throw Error('当前选区、限定范围或隐私模式仅允许发送所选正文。');
+            const diagramTask = !moduleMode && !research && !highlight && !readingQuote && !policy.minimize &&
+                !scope.resolution.requested && ['codex-local','deepseek-harness'].includes(request.source) &&
+                SciLLM.r16FigureMap?.builtinTask?.(turn.question);
+            let figureContext;
+            if (diagramTask) {
+                const context = await currentArticleChatFigureEvidence(snapshot, true);
+                if (owner!==articleWorkspaceLifecycleGeneration || key!==connectedReadingPaperKey() ||
+                    getCanonicalArticleSnapshot().documentHash!==snapshot.documentHash || articleChatState.loading)
+                    throw Error('文献或问答已变化，请重新发送。');
+                figureContext = SciLLM.r16FigureMap.normalize(context,snapshot.documentHash);
+                if (diagramTask==='map' && figureContext) {
+                    turn.inputContext={...turn.inputContext,figureMapEvidence:SciLLM.r16FigureMapProof(figureContext)};
+                }
+            }
             const pos=previous?articleChatState.turns.findIndex(t=>t.turnId===previous.turnId):-1;
             if(pos>=0)articleChatState.turns[pos]=turn;else articleChatState.turns.push(turn);
-            jobs.set(id,{turn,owner,paperKey:connectedReadingPaperKey(),moduleMode,writableModules,active:true});
+            jobs.set(id,{turn,owner,body,startedAt:Date.now(),paperKey:connectedReadingPaperKey(),moduleMode,writableModules,
+                research,diagramTask,minimize:policy.minimize===true,active:true});
             articleChatState.loading=true;articleChatState.activeTurnId=turn.turnId;articleChatState.operationId='connected-'+id;
             try{await persistArticleChatCheckpoint(turn,{append:!previous,force:true,requireTurnSave:true,expectedTurnRevision});}
             catch(error){
@@ -46996,9 +47144,12 @@ globalThis.BrevessConnectedArticleChat = (() => {
             }
             clearReadingQuote(readingQuote?.id);
             notifyArticleChatStateChanged('turn_added',turn);
-            return {success:true,id,turnId:turn.turnId,source,moduleMode,browserDocumentId:policy.browserDocumentId,strictHash:Boolean(activeNativePdfStructure() || activeSavedArticleDocument() || activeLibraryHtmlDocument()),documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,...(readingQuote?{selected_passage:readingQuote.text}:{}),paragraphs:(moduleMode
+            return {success:true,id,turnId:turn.turnId,source,moduleMode,...(diagramTask ? {diagramTask} : {}),...(research ? {
+                question:turn.question,minimize:policy.minimize===true,...publication
+            } : {}),
+                browserDocumentId:policy.browserDocumentId,strictHash:Boolean(activeNativePdfStructure() || activeSavedArticleDocument() || activeLibraryHtmlDocument()),documentHash:snapshot.documentHash,images:turn.attachments.filter(a=>a.kind==='image'),materials:{title:document.title,...(figureContext?{figure_analysis_context:figureContext}:{}),...(readingQuote?{selected_passage:readingQuote.text}:{}),paragraphs:(moduleMode
                 ? (request.mechanismBrief===true ? SciLLM.mechanismBriefParagraphs(scope.paragraphs) : [])
-                :readingQuote && !scope.resolution.requested?[readingQuoteParagraph(readingQuote)]:scope.paragraphs).map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history:moduleMode?history.map(({question})=>({question})):history,question:request.question}};
+                :readingQuote && !scope.resolution.requested?[readingQuoteParagraph(readingQuote)]:body||scope.paragraphs).map(p=>({id:p.paragraphId,text:p.text})),attachments:turn.attachments.filter(a=>a.kind==='text'),history:moduleMode?history.map(({question})=>({question})):history,question:request.question}};
         }
         const job=jobs.get(request.id);
         if(!job||job.owner!==articleWorkspaceLifecycleGeneration||job.paperKey!==connectedReadingPaperKey()){
@@ -47006,22 +47157,50 @@ globalThis.BrevessConnectedArticleChat = (() => {
             throw Error('论文已切换，本次回复未写入其他论文。');
         }
         if(request.action!=='finishConnectedArticleChat')return connectedReadingAccess(request,job);
-        jobs.delete(request.id);release(job);
-        const text=String(request.answer||'').slice(0,262144);
+        jobs.delete(request.id);
+        if (!job.body) release(job);
+        const text=job.body || job.research ? '' : String(request.answer||'').slice(0,262144);
+        job.turn.usage=SciLLM.normalizeChatUsage(request.usage, Date.now() - job.startedAt);
         job.turn.status=request.cancelled===true?'cancelled':request.error?'error':'completed';
         job.turn.error=request.cancelled===true?'':request.error||'';
         job.turn.summary=text;
         job.turn.answerBlocks=connectedArticleChatBlocks(request.id,text);
-        job.turn.updatedAt=Date.now();
+        let bindingFailed = false;
+        if (job.research && job.turn.status === 'completed') {
+            // Recompute the binding with the paper-owned question, route and lease.
+            // Never make an unverified answer visible, even for one checkpoint.
+            const markdown = typeof request.answer === 'string' ? request.answer : '';
+            const answerBlocks = [{blockId:'block-1',markdown,evidence:[]}];
+            const webSearch = {...job.turn.webSearch, searched:true, completedOperationId:job.turn.operationId};
+            const webGrounding = markdown.trim() && markdown.length <= 65536 &&
+                normalizeArticleChatWebGroundingForTurn({...job.turn, answerBlocks, webSearch, webGrounding:request.webGrounding});
+            if (webGrounding && webGrounding.grounding.sources.every(s => s.blockIds.length === 1 && s.blockIds[0] === 'block-1')) {
+                Object.assign(job.turn,{answerBlocks,summary:markdown.slice(0,2000),webSearch,webGrounding});
+            } else {
+                bindingFailed = true;
+                Object.assign(job.turn,{status:'error',errorCode:'WEB_SEARCH_GROUNDING_MISSING',
+                    error:'联网来源与当前提问或回答不匹配，未保存未经核验的内容。'});
+            }
+        } else if ((job.research || job.diagramTask) && job.turn.status === 'error' && /^[A-Z_]{1,80}$/u.test(request.errorCode || '')) {
+            job.turn.errorCode = request.errorCode;
+        }
+        const current=()=>job.owner===articleWorkspaceLifecycleGeneration && job.paperKey===connectedReadingPaperKey() && articleChatState.turns.includes(job.turn);
         try {
+            if (job.body && job.turn.status==='completed') await SciLLM.articleChatHighlight.completeAgent({
+                turn:job.turn,raw:request.answer,paragraphs:job.body,snapshot,attach:attachArticleChatEvidenceIdentity,
+                apply:createSemanticAnnotationsFromTurn,current,api:SciLLM,translate:readerInterfaceText
+            });
+            if (!current()) throw Error('论文已切换，本次回复未写入其他论文。');
+            job.turn.updatedAt=Date.now();
             await persistArticleChatCheckpoint(job.turn,{force:true,requireTurnSave:true});
         } finally {
+            if (job.body) release(job);
             // A failed disk acknowledgement must not leave the sidebar in Cancel mode.
             if(job.owner===articleWorkspaceLifecycleGeneration && articleChatState.turns.includes(job.turn))
                 notifyArticleChatStateChanged('turn_updated',job.turn);
         }
         if(job.owner===articleWorkspaceLifecycleGeneration) scheduleCurrentArticleArchiveSave();
-        return {success:true};
+        return bindingFailed ? {success:false,error:job.turn.error} : {success:true};
     }};
 })();
 
@@ -47046,3 +47225,65 @@ function installReadingControlModality(doc) {
     }, true);
 }
 installReadingControlModality(document);
+
+// A change of page permissions must not delete saved annotations or discard a
+// private editor's draft. Suspend the page UI independently of workspace data.
+globalThis.BrevessPageAccess?.observePage?.((mode, previous) => {
+    if (mode !== 'normal') {
+        globalThis.__brevessSemanticFind?.close();
+        if (llmOperationState.active) void controlLlmOperation('highlight', 'cancel', 'llm').catch(() => {});
+        if (figureOperationState.active) void controlLlmOperation('figure', 'cancel').catch(() => {});
+        if (crossFigureLogicRuntime || crossFigureLogicAdmissions.size) invalidateCrossFigureMechanismOperations();
+        if (articleChatState.loading) void cancelArticleChatWithLLM().catch(() => {});
+    }
+    currentManualSelectionUi?.applyAccess(mode);
+    if (mode === 'all') {
+        disarmSidePanelRestore();
+        globalThis.__brevessPageToolsReaderActivated = false;
+        articleReadingPosition.stop();
+        sidePanelShortcutScope.enabled = false;
+        publisherReaderLayoutScopeEnabled = false;
+        readerWidthFit?.setActive(false);
+        applyPublisherReaderLayout();
+        globalThis.__brevessCancelNoteCitation?.();
+        stopArticleStructureObserver();
+        closeArticleNavigationPanels();
+        globalThis.__brevessFigureMagnifier?.destroy();
+        globalThis.__brevessFigureQuickControls?.destroy();
+        closeFigureImageViewer({notify:false});
+        for (const layer of bodyFigureAnnotationLayers.values()) layer.destroy();
+        bodyFigureAnnotationLayers.clear();
+        savedFigureOriginalDisplayPageActive = false;
+        savedFigureOriginalDisplayPageGeneration++;
+        savedFigureOriginalVisibilityObserver?.disconnect();
+        savedFigureOriginalVisible.clear();
+        savedFigureOriginalDisplayManager?.dispose();
+        savedFigureOriginalDisplayManager = null;
+        articleParagraphNoteMarkerManager?.dispose();
+        articleParagraphNoteMarkerManager = null;
+        mechanismDrawingHost?.destroy();
+        highlighter.cancelRegexOperation();
+        clearAutomaticHighlights();
+        stopCrossFormatLocalView();
+        stopSharedHighlightNotes();
+        stopManualPageRestoreObserver();
+        clearTimeout(manualSelectionTimer);
+        clearTimeout(manualPrepareTimer);
+        manualPrepareSequence++;
+        manualPageRestoreCheckedHref = '';
+        manualUiLifecycle.disable();
+        clearManualHighlightMarks({preserveUi:true});
+        closeHighlightContextPopover();
+        showManualStatus(null);
+        globalThis.CSS?.highlights?.delete('brevess-active-selection');
+    } else if (previous === 'all' || !globalThis.__brevessFigureQuickControls) {
+        savedFigureOriginalDisplayPageActive = true;
+        readPageToolPreferences();
+        startPageFigureTools();
+        SciLLM.publisherPageAdaptation?.restore(document)?.then(applyPublisherReaderLayout);
+        applyPublisherReaderLayout();
+        resumeManualPage();
+        void restoreSavedFigureOriginalDisplays().catch(() => {});
+        announceSidePanelDocumentReady();
+    }
+});

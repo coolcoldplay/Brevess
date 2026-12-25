@@ -9,7 +9,11 @@
     pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 15l11-11a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3L9 20l-6 1zM4 15l5 5"/></svg>',
     notes: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>'
   });
-  const railImages = new WeakSet();
+  // Use the entire rendered image, even when only part of it is visible.
+  function inFigureToolsCorner(box, x, y) {
+    return x >= box.left + box.width * 2 / 3 && x <= box.right &&
+      y >= box.top && y < box.top + box.height / 3;
+  }
   // Older injected worlds can keep receiving pointer events after an extension
   // reload. Their closed-shadow lens is recreated if removed. Leave that host
   // connected but inert and retire its rail. Only upgraded documents need this.
@@ -45,7 +49,7 @@
     created.observe(root,{childList:true});
     doc.addEventListener('pointermove',event => {point={x:event.clientX,y:event.clientY};},{capture:true,passive:true});
   }
-  const eligibleFigureBox = (image, box) => box.width >= (railImages.has(image) ? 1 : 100) && box.height >= (railImages.has(image) ? 36 : 60);
+  const eligibleFigureBox = (image, box) => box.width >= 100 && box.height >= 60;
   function figureImageAtPoint(doc, x, y, hit = doc.elementFromPoint?.(x, y)) {
     if (hit?.tagName === 'IMG') return hit;
     if (!hit || hit.closest?.('[data-sci-plugin-ui],[data-brevess-magnifier],#sci-logic-panel,#sci-article-navigator')) return null;
@@ -198,6 +202,7 @@
       if (!frame) frame = win.requestAnimationFrame(paint);
     }
     function leave(event) {
+      if (!pointer && !current && !dismissed) return;
       if (!event.relatedTarget) { dismissed = null; hide(); return; }
       const next = figureImageAtPoint(doc, event.clientX, event.clientY, event.relatedTarget);
       if (!next || (next !== current && next !== dismissed)) { dismissed = null; hide(); }
@@ -233,16 +238,17 @@
   }
   function createFigureQuickControls({ document: doc = globalThis.document, isActive = () => false,
     onHighResolution, onToggleMagnifier, onToggleAnnotations, onOpenAnnotations, onOpenNotes, acceptImage,
+    onAskImage, canAskImage = () => true,
     isHighResolution = () => false, isMagnifierEnabled = () => false, isAnnotationsVisible = () => false } = {}) {
     const win = doc.defaultView, host = doc.createElement('div');
     host.dataset.sciPluginUi = ''; host.dataset.brevessFigureTools = '';
     host.style.cssText = 'all:initial!important;position:fixed!important;z-index:2147483000!important;display:none!important;';
     const shadow = host.attachShadow({ mode: 'open' }), style = doc.createElement('style');
-    style.textContent = ':host{font:12px system-ui}.tools{box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:4px;width:46px;background:var(--bv-surface,#fffffff2);border:1px solid var(--bv-line,#cbd5e1);border-radius:9px;box-shadow:0 2px 8px #0002;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 36px;font:700 13px system-ui;width:100%;height:36px;padding:2px;border:0;border-radius:6px;background:var(--bv-raised,#f1f5f9);color:var(--bv-text,#334155);cursor:pointer}button svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}button:focus-visible{outline:2px solid #25634d;outline-offset:-2px}button[aria-pressed="true"]{background:#d7eee5;color:#145a43}button:disabled{opacity:.6}output{position:absolute;right:0;top:100%;box-sizing:border-box;font:12px system-ui;width:210px;max-width:calc(100vw - 16px);padding:6px;background:var(--bv-surface,#fff);color:#644;display:block}output:empty{display:none}';
+    style.textContent = ':host{font:12px system-ui}.tools{box-sizing:border-box;display:flex;flex-direction:column;gap:3px;padding:3px;width:38px;background:var(--bv-surface,#fffffff2);border:1px solid var(--bv-line,#cbd5e1);border-radius:9px;box-shadow:0 2px 8px #0002;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 30px;font:700 12px system-ui;width:100%;height:30px;padding:2px;border:0;border-radius:6px;background:var(--bv-raised,#f1f5f9);color:var(--bv-text,#334155);cursor:pointer}button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}button:focus-visible{outline:2px solid #25634d;outline-offset:-2px}button[aria-pressed="true"]{background:#d7eee5;color:#145a43}button:disabled{opacity:.6}output{position:absolute;right:0;top:100%;box-sizing:border-box;font:12px system-ui;width:210px;max-width:calc(100vw - 16px);padding:6px;background:var(--bv-surface,#fff);color:#644;display:block}output:empty{display:none}';
     style.textContent += 'button{position:relative;overflow:hidden}button[data-holding]::after{content:"";position:absolute;left:3px;right:3px;bottom:2px;height:3px;background:var(--bv-blue,#20558a);transform-origin:left;animation:figure-pen-hold .5s linear forwards}@keyframes figure-pen-hold{from{transform:scaleX(0)}to{transform:scaleX(1)}}';
     style.textContent += `
       button[aria-busy="true"] { opacity: 1; cursor: progress; }
-      button[aria-busy="true"] .hr-label { display: none; }
+      button[aria-busy="true"] .hr-label, button[aria-busy="true"] svg { display: none; }
       button[aria-busy="true"]::before {
         content: "";
         box-sizing: border-box;
@@ -274,35 +280,30 @@
     const sizeButton=doc.createElement('button');sizeButton.type='button';sizeButton.title='调整图片显示大小；双击还原';sizeButton.setAttribute('aria-label',sizeButton.title);sizeButton.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 17 17 7M11 7h6v6M7 11v6h6"/></svg>';bar.append(sizeButton);sizeButton.addEventListener('click',()=>{if(image)resizeControl.toggle(image);});sizeButton.setAttribute('aria-pressed','false');sizeButton.addEventListener('dblclick',event=>{event.preventDefault();if(image)resizeControl.reset(image);});
     if(onOpenNotes){const notes=doc.createElement('button');notes.type='button';notes.title='图片笔记';notes.setAttribute('aria-label',notes.title);notes.innerHTML=figureQuickIcons.notes;bar.append(notes);notes.addEventListener('click',()=>{if(image)onOpenNotes(image);});}
     let image = null, busy = false, destroyed = false, hold = null, held = false, frame = 0, hideTimer = 0, hovering = false;
-    const reservations = new Map(), rail = 50;
-    function releaseSpace() {
-      for (const [target, properties] of reservations) {
-        railImages.delete(target);
-        for (const [key, item] of Object.entries(properties)) {
-          if (target.style.getPropertyValue(key) !== item.applied || target.style.getPropertyPriority(key) !== 'important') continue;
-          if (item.value) target.style.setProperty(key, item.value, item.priority); else target.style.removeProperty(key);
+    const ask = doc.createElement('button');
+    if (onAskImage && globalThis.BrevessArticleFigures?.askIcon) {
+      ask.type = 'button';
+      ask.title = '带图提问';
+      ask.setAttribute('aria-label', ask.title);
+      ask.innerHTML = globalThis.BrevessArticleFigures.askIcon;
+      bar.append(ask);
+      ask.addEventListener('click', async event => {
+        if (!event.isTrusted || destroyed || busy || !isActive() || !canAskImage() || !visibleFigure(image)) return;
+        busy = true;
+        ask.setAttribute('aria-busy', 'true');
+        status.textContent = '';
+        refresh();
+        try { await onAskImage(image); }
+        catch (error) { status.textContent = error.message || '无法添加图片，请重试。'; }
+        finally {
+          busy = false;
+          ask.removeAttribute('aria-busy');
+          if (!destroyed) refresh();
         }
-      }
-      reservations.clear();
+      });
     }
-    function reserveSpace(target, box, right, neighbourBound) {
-      if (reservations.has(target)) return;
-      const maxWidth = win.getComputedStyle(target).maxWidth;
-      const limits = [maxWidth && maxWidth !== 'none' ? maxWidth : null, `calc(100% - ${rail}px)`];
-      // Percentages alone refer to the whole Figure, not a sibling image's slot.
-      if (neighbourBound) limits.push(Math.max(0, right - box.left - rail) + 'px');
-      const properties = {}, values = { 'max-width': `min(${limits.filter(Boolean).join(', ')})`, 'min-width': '0', 'margin-right': rail + 'px', height: 'auto', 'align-self': 'flex-start' };
-      // Reserve room only where the page cannot already fit the external rail.
-      // Keep the image node and its source identity intact for HR and annotations.
-      if (box.right + rail <= right) return;
-      for (const [key, value] of Object.entries(values)) {
-        properties[key] = { value: target.style.getPropertyValue(key), priority: target.style.getPropertyPriority(key), applied: value };
-        target.style.setProperty(key, value, 'important');
-        properties[key].applied = target.style.getPropertyValue(key);
-      }
-      reservations.set(target, properties);
-      railImages.add(target);
-    }
+    const railWidth = 38;
+    const railGap = 4;
     function rightBoundary(box, container) {
       const viewportRight = Math.min(win.innerWidth, doc.documentElement.clientWidth || win.innerWidth) - 8;
       const containerRight = container?.getBoundingClientRect().right;
@@ -317,7 +318,7 @@
         if (peer.width <= 0 || peer.height <= 0 || peer.bottom <= top || peer.top >= bottom || peer.right <= box.left) continue;
         right = Math.min(right, Math.max(box.left, peer.left));
       }
-      return { right, neighbourBound: right < outerRight };
+      return right;
     }
     function scheduleRefresh() { if (!frame && !destroyed) frame = win.requestAnimationFrame(() => { frame = 0; refresh(); }); }
     const resize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(scheduleRefresh) : null;
@@ -332,57 +333,86 @@
     }
     function selectImage(candidate) {
       if (image === candidate) return;
-      resize?.disconnect(); releaseSpace(); image = candidate; status.textContent = '';
+      resize?.disconnect(); image = candidate; status.textContent = '';
       if (image) { resize?.observe(image); if (image.parentElement) resize?.observe(image.parentElement); }
     }
     function refresh() {
-      if (destroyed || !isActive()) { host.style.setProperty('display', 'none', 'important'); releaseSpace(); return; }
+      if (destroyed || !isActive()) { host.style.setProperty('display', 'none', 'important'); return; }
       // No automatic nearest-image selection: controls only follow an intentional hover.
       if (!hovering && !busy && !hold && !shadow.activeElement?.matches(':focus-visible')) { host.style.setProperty('display', 'none', 'important'); return; }
       if (!image?.isConnected) { host.style.setProperty('display', 'none', 'important'); return; }
       let r = image.getBoundingClientRect();
       if (r.bottom < 0 || r.top > win.innerHeight || !eligibleFigureBox(image, r)) { host.style.setProperty('display', 'none', 'important'); return; }
-      const container = image.closest(FIGURE), boundary = rightBoundary(r, container);
-      if (boundary.right - r.left <= rail) { host.style.setProperty('display', 'none', 'important'); return; }
-      // Never shrink a paper figure merely to make space for hover controls.
-      const { right } = rightBoundary(r, container);
+      const right = rightBoundary(r, image.closest(FIGURE));
+      if (right - r.left <= railWidth) { host.style.setProperty('display', 'none', 'important'); return; }
       const top = Math.max(8, r.top), availableHeight = Math.min(r.bottom, win.innerHeight - 8) - top;
-      // Never clamp a rail back on top of the image when a publisher fixes its size.
+      // Prefer the outside edge without resizing the image or covering a neighbour.
       if (availableHeight < 36) { host.style.setProperty('display', 'none', 'important'); return; }
       bar.style.maxHeight = availableHeight + 'px';
-      host.style.setProperty('left', Math.max(8, r.right + rail <= right + 1 ? r.right + 4 : Math.min(r.right, win.innerWidth - 8) - 46) + 'px', 'important');
+      host.style.setProperty('left', Math.max(8, r.right + railGap + railWidth <= right + 1 ? r.right + railGap : Math.min(r.right, win.innerWidth - 8) - railWidth) + 'px', 'important');
       host.style.setProperty('top', top + 'px', 'important');
       host.style.setProperty('display', 'block', 'important');
       hr.setAttribute('aria-pressed', String(isHighResolution(image))); lens.setAttribute('aria-pressed', String(isMagnifierEnabled(image)));
       pen.setAttribute('aria-pressed', String(isAnnotationsVisible(image))); hr.disabled = pen.disabled = busy;
+      ask.disabled = busy || !canAskImage();
+      ask.title = canAskImage() ? '带图提问' : '当前网页已禁用 AI 功能';
     }
     function hideSoon() {
       hovering = false; if (hideTimer) return;
       hideTimer = win.setTimeout(() => { hideTimer = 0; if (!hovering && !busy && !hold && !shadow.activeElement?.matches(':focus-visible')) { host.style.setProperty('display','none','important'); selectImage(null); } }, 220);
     }
     function over(event) {
-      if (event.target === host || event.composedPath?.().includes(host)) { hovering = true; win.clearTimeout(hideTimer); hideTimer = 0; refresh(); return; }
       if (!isActive()) return;
+      if (event.target === host || event.composedPath?.().includes(host)) {
+        // Keep every button reachable after crossing the image edge.
+        if (!hovering) { hovering = true; win.clearTimeout(hideTimer); hideTimer = 0; refresh(); }
+        return;
+      }
       const candidate = figureImageAtPoint(doc, event.clientX, event.clientY, event.target);
-      if (!visibleFigure(candidate)) { hideSoon(); return; }
+      const box = visibleFigure(candidate);
+      if (!box) {
+        if (image && hovering) hideSoon();
+        return;
+      }
+      if (!inFigureToolsCorner(box, event.clientX, event.clientY)) {
+        // Moving within this image must not leave the rail over the data.
+        // Keep the selected image while the lens is being used elsewhere on it.
+        if (hovering || hideTimer) {
+          hovering = false;
+          win.clearTimeout(hideTimer);
+          hideTimer = 0;
+          if (!hold && !shadow.activeElement?.matches(':focus-visible')) {
+            host.style.setProperty('display', 'none', 'important');
+            if (!busy && (image !== candidate || !isMagnifierEnabled(image))) selectImage(null);
+          }
+        }
+        return;
+      }
+      if (image !== candidate && (busy || hold)) return;
+      if (image === candidate && hovering) return;
       hovering = true; win.clearTimeout(hideTimer); hideTimer = 0;
-      if (image !== candidate && !busy && !hold) selectImage(candidate);
+      selectImage(candidate);
       refresh();
     }
     const out = event => { if (!event.relatedTarget) hideSoon(); };
-    const blurred = () => {
+    const blurred = event => {
+      // Window capture also observes blur on a child button. Switching tools
+      // must not remove the next button between pointerdown and click.
+      if (event.type === 'blur' && event.target !== win) return;
+      if (event.type === 'scroll' && event.composedPath?.().includes(host)) return;
       cancelHold();
       // Keep the in-flight control attached to its image during focus or
       // scroll changes. Refresh also hides it if the image leaves the viewport.
       if (busy) {
-        hovering = host.matches(':hover') || Boolean(image?.matches(':hover'));
+        hovering = host.matches(':hover');
         scheduleRefresh();
         return;
       }
       hovering = false;
       if (host.style.display !== 'none') host.style.setProperty('display','none','important');
     };
-    shadow.addEventListener('focusout', () => {
+    shadow.addEventListener('focusout', event => {
+      if (event.relatedTarget && shadow.contains(event.relatedTarget)) return;
       // Disabling the active HR button blurs it even while the pointer is on the rail.
       if (!host.matches(':hover') && !image?.matches(':hover')) hideSoon();
     });
@@ -422,15 +452,18 @@
       catch (error) { status.textContent = error?.message || '标注读取失败，可重试。'; }
       finally { busy = false; refresh(); }
     });
-    const resized = () => { releaseSpace(); refresh(); };
+    const resized = scheduleRefresh;
     const listeners = [[doc, 'pointerover', over], [doc, 'pointermove', over], [doc, 'pointerout', out], [doc, 'scroll', blurred], [win, 'blur', blurred], [win, 'resize', resized], [doc, 'load', scheduleRefresh]];
     for (const [node, type, fn] of listeners) node.addEventListener(type, fn, true);
     // Content callbacks reference state initialized later in the same script.
     Promise.resolve().then(refresh);
     return { refresh,
+      get lensArmed() {
+        return !destroyed && Boolean(image?.isConnected) && lens.getAttribute('aria-pressed') === 'true' && isMagnifierEnabled(image);
+      },
       magnifies: candidate => !destroyed && candidate === image && host.isConnected &&
-        host.style.display !== 'none' && lens.getAttribute('aria-pressed') === 'true' && isMagnifierEnabled(candidate),
-      destroy() { destroyed = true; win.clearTimeout(hideTimer); resizeControl.destroy(); cancelHold(); if (frame) win.cancelAnimationFrame(frame); resize?.disconnect(); releaseSpace(); for (const [node, type, fn] of listeners) node.removeEventListener(type, fn, true); host.remove(); } };
+        isActive() && lens.getAttribute('aria-pressed') === 'true' && isMagnifierEnabled(candidate),
+      destroy() { destroyed = true; win.clearTimeout(hideTimer); resizeControl.destroy(); cancelHold(); if (frame) win.cancelAnimationFrame(frame); resize?.disconnect(); for (const [node, type, fn] of listeners) node.removeEventListener(type, fn, true); host.remove(); } };
   }
-  return { figureQuickIcons, figureImageGeometry, figureMagnifierDisplaySource, createFigureDisplayResize, createFigureMagnifier, createFigureQuickControls, retireLegacyFigureTools };
+  return { figureQuickIcons, inFigureToolsCorner, figureImageGeometry, figureMagnifierDisplaySource, createFigureDisplayResize, createFigureMagnifier, createFigureQuickControls, retireLegacyFigureTools };
 });

@@ -43,6 +43,8 @@
     function read(){const t=target(),view=api.createMechanismCanvasView(options.getDraft()),studio=view.drawing?.studio;
       if(workflow){
         for(const edge of view.edges){
+          if(api.mechanismCanvasEvidence)edge.evidence=api.mechanismCanvasEvidence(view,edge).map(
+            ({knowledgeClaim,sourceClaimId,sourceKey,sourceBlockId,...publicRef})=>publicRef);
           const display=studio?.edges?.find(s=>s.id===edge.id);
           if(display){
             for(const key of ['lineStyle','endMarker','evidenceLimit'])if(display[key]!=null)edge[key]=display[key];
@@ -61,8 +63,9 @@
           catalogToken={id:makeId(),revision:draft.revision,identity:cat.identity};
         result.catalogId=catalogToken.id;
         result.catalog=cat.rows;result.figuresWithoutBlocks=cat.withoutBlocks;result.planFormat=workflow.format;
+        if(args.compact!==true)result.sources=[...cat.refs.values()];
       }
-      if(args.compact!==true)result.sources=api.mechanismCanvasSources(draft.figures);
+      else if(args.compact!==true)result.sources=api.mechanismCanvasSources(draft.figures);
       return result;
     }
     function preview(args){
@@ -71,14 +74,22 @@
         draft.revision!==args.expectedRevision||draft.revision!==catalogToken.revision||
         workflow.catalog(draft).identity!==catalogToken.identity)throw fault('DOCUMENT_EVIDENCE_STALE');
       if(new TextEncoder().encode(JSON.stringify(args)).length>131072)throw fault('DOCUMENT_COMMAND_LIMIT');
-      const built=workflow.compile(draft,args.plan,{title:options.getTitle?.()});
-      const previewId=makeId(), prior=built.summary.prior;
-      const operations=['edit','layout'];
-      if(prior.nodes||prior.edges||prior.bindings)operations.push('delete');
-      if(previews.size>=3)previews.delete(previews.keys().next().value);
-      previews.set(previewId,{...built,t,operations,revision:draft.revision,identity:catalogToken.identity,
-        before:api.getMechanismCanvasSnapshot(draft.mechanismChain),expires:now()+900000});
-      return {status:'PREVIEW_ONLY',previewId,revision:draft.revision,operations,...built.summary};
+      const finish=knowledgeCatalog=>{
+        check(t);
+        const current=options.getDraft();
+        if(!catalogToken||args.catalogId!==catalogToken.id||current.revision!==draft.revision||
+          workflow.catalog(current).identity!==catalogToken.identity)throw fault('DOCUMENT_EVIDENCE_STALE');
+        const built=workflow.compile(draft,args.plan,{title:options.getTitle?.(),knowledgeCatalog});
+        const previewId=makeId(), prior=built.summary.prior;
+        const operations=['edit','layout'];
+        if(prior.nodes||prior.edges||prior.bindings)operations.push('delete');
+        if(previews.size>=3)previews.delete(previews.keys().next().value);
+        previews.set(previewId,{...built,t,operations,revision:draft.revision,identity:catalogToken.identity,
+          before:api.getMechanismCanvasSnapshot(draft.mechanismChain),expires:now()+900000});
+        return {status:'PREVIEW_ONLY',previewId,revision:draft.revision,operations,...built.summary};
+      };
+      return workflow.prepareKnowledge && globalThis.BrevessKnowledge ?
+        workflow.prepareKnowledge(workflow.catalog(draft),{readOnly:true,plan:args.plan}).then(finish) : finish(null);
     }
     function checkedPlan(id,draft,t){
       const plan=previews.get(id);
@@ -127,7 +138,12 @@
         meta?.assertCurrent?.();await options.flush();check(t);requireScope(t,meta?.scopeToken,permissions);meta?.assertCurrent?.();
         const draft=options.getDraft(),revision=draft?.revision;
         if(!Number.isSafeInteger(args.expectedRevision)||args.expectedRevision!==revision)throw fault('DOCUMENT_REVISION_CONFLICT');
-        if(plan)checkedPlan(items[0].command.previewId,draft,t);
+        if(plan?.catalogRevision!==undefined){
+          const current=await workflow.prepareKnowledge(workflow.catalog(draft),{readOnly:true});
+          check(t);requireScope(t,meta?.scopeToken,permissions);meta?.assertCurrent?.();
+          if(current?.revision!==plan.catalogRevision)throw fault('DOCUMENT_PLAN_STALE');
+        }
+        if(plan)checkedPlan(items[0].command.previewId,options.getDraft(),t);
         let next=clone(draft.mechanismChain);
         if(plan)next=api.applyMechanismCanvasCommand(next,plan.command,{figures:draft.figures});
         const commands=plan?[plan.command]:items.map(({command})=>{verifyEvidence(command,next,draft.figures);const clean=clone(command);delete clean.evidence;next=api.applyMechanismCanvasCommand(next,clean,{figures:draft.figures,now:now()});return clean;});

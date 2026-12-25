@@ -12,6 +12,10 @@
     const group=!prefix ? 0 : /^(?:e|扩展)/i.test(prefix) ? 1 : 2;
     return [group,Number(match[3]),match[4].toLowerCase()];
   }
+  function compareFigureLabels(left, right) {
+    const a = figureOrder(left), b = figureOrder(right);
+    return a[0]-b[0] || a[1]-b[1] || a[2].localeCompare(b[2]);
+  }
   function create(host, actions) {
     const pane = document.createElement('div');
     pane.className = 'paper-picker';
@@ -19,6 +23,14 @@
     const [scope, field] = pane.querySelectorAll('select'),
       input = pane.querySelector('input'),
       body = pane.lastElementChild;
+    if (actions.paper && !actions.panelsOnly) {
+      const manual = document.createElement('button');
+      manual.type = 'button';
+      manual.dataset.cmd = 'cite-identifier';
+      manual.textContent = '＋ 输入 PMID / DOI';
+      manual.title = '选择节点或关系后，可直接关联总库外的文献';
+      input.parentElement.append(manual);
+    }
     const cached = new Map(),
       addDoc = (doc) => ({
         id: 'paper:' + doc.id,
@@ -93,8 +105,7 @@
       }
       ordered = [...groups.values()];
       if (scope.value !== 'plan') {
-        for (const group of ordered) group.order = figureOrder(group.fig?.locator || group.id);
-        ordered.sort(({order:a},{order:b}) => a[0]-b[0] || a[1]-b[1] || a[2].localeCompare(b[2]));
+        ordered.sort((a,b) => compareFigureLabels(a.fig?.locator || a.id, b.fig?.locator || b.id));
       }
       return ordered.map(({id, fig, blocks, panels}, i) => {
         const count = `<small> ${blocks.length} 块 · ${panels.length} Panel</small>`;
@@ -105,7 +116,7 @@
       if (opened) {
         const doc = opened.doc,
           s = addDoc(doc);
-        body.innerHTML = `<button class="paper-back" type="button" data-back>‹ 返回检索结果</button><div class="paper-detail"><div class="paper-title"><strong>${E(doc.title)}</strong>${opened.canAttach ? button(s, '整篇 ＋') : ''}</div><small>${E([doc.authors, doc.year, doc.journal, doc.doi].filter(Boolean).join(' · '))}</small></div>${opened.versions.length > 1 ? `<select data-version aria-label="选择文献版本">${opened.versions.map((v) => `<option value="${E(v.id)}" ${v.id === version ? 'selected' : ''}>${E(v.name)}</option>`).join('')}</select>` : ''}${loading ? '<p>正在读取文献材料…</p>' : tree(detail || [])}`;
+        body.innerHTML = `<button class="paper-back" type="button" data-back>‹ 返回检索结果</button><div class="paper-detail"><div class="paper-title"><strong>${E(doc.title)}</strong>${opened.canAttach ? button(s, '整篇 ＋') : ''}</div><small>${E([doc.authors, doc.year, doc.journal, doc.doi].filter(Boolean).join(' · '))}</small></div>${opened.versions.length > 1 ? `<select data-version aria-label="选择文献版本">${opened.versions.map((v) => `<option value="${E(v.id)}" ${v.id === version ? 'selected' : ''}>${E(v.name)}</option>`).join('')}</select>` : ''}${actions.merge && opened.versionCount && version!=='cited' ? '<button data-merge-current type="button" class="paper-back">单篇图与素材 → 加入假说</button>' : ''}${loading ? '<p>正在读取文献材料…</p>' : tree(detail || [])}`;
         return;
       }
       body.innerHTML = `<div class="paper-count">${total} ${scope.value === 'plan' ? ' 个方案' : ' 篇文献'}<button data-refresh type="button" aria-label="刷新文献清单" title="刷新文献清单">↻</button></div>${
@@ -189,9 +200,23 @@
       if (!b) return;
       if (b.dataset.source) {
         e.preventDefault();
+        const row = (opened ? [opened] : rows).find(r=>r.canAttach && addDoc(r.doc).id===b.dataset.source);
+        if (row && actions.paper && actions.hasTarget()) {
+          const selectedVersion=opened?version:'0';
+          const snapshot=opened && detail;
+          actions.paper(addDoc(row.doc),row.doc,async()=>{
+            if (snapshot) return snapshot;
+            if (!row.local) return [];
+            const result=await host.materials(row.key,selectedVersion);
+            if (result.doc.id!==row.doc.id) throw Error('文献已更新');
+            return result.items;
+          });
+          return;
+        }
         actions.select(b.dataset.source);
         return;
       }
+      if (b.hasAttribute('data-merge-current')) return actions.merge(opened.key,version);
       if (b.hasAttribute('data-refresh')) {
         void query(true);
         return;
@@ -230,5 +255,5 @@
       }
     };
   }
-  root.BrevessPaperLibrary = { create };
+  root.BrevessPaperLibrary = { create, compareFigureLabels };
 })(globalThis);

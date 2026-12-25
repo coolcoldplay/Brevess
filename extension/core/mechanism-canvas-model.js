@@ -11,7 +11,8 @@
   const DRAWING_KEYS = ['schemaVersion', 'positions', 'viewport', 'matrixHeight',
     'mode', 'activeStageId', 'bindings', 'edgeContexts', 'story', 'legacyEvidence', 'edgeRoutes', 'studio'];
   const CONTEXT_KEYS = ['species', 'tissue', 'model', 'time', 'condition',
-    'predicate', 'effect', 'summary', 'cellType', 'compartment', 'timepoint', 'dose'];
+    'predicate', 'effect', 'summary', 'cellType', 'compartment', 'timepoint', 'dose',
+    'treatment','control','endpoint','operation','response','dependency','limit'];
   function error(code) { const result = new Error(code); result.code = code; return result; }
   function fail(code = 'FIGURE_WORKSPACE_CANVAS_INVALID') { throw error(code); }
   function record(value) {
@@ -46,6 +47,12 @@
       .replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maximum);
     if (Array.isArray(value)) return list(value, 32).map(item => text(item, maximum, depth + 1)).filter(Boolean).join('；').slice(0, maximum);
     return text(record(value).value, maximum, depth + 1);
+  }
+  // Same-instance associations describe two distinct attributes. Existing
+  // signed feedback remains readable, but an empty loop is never an observation.
+  function mechanismAttributeLoop(label) {
+    const pair = text(label).split(/→|↔|->/u).map(part => part.trim());
+    return pair.length === 2 && pair.every(part => /[\p{L}\p{N}]/u.test(part)) && pair[0] !== pair[1];
   }
   function nodeText(value, depth = 0) {
     if (depth > 4) return '';
@@ -83,6 +90,8 @@
     if (typeof value === 'string') return { summary: text(value) };
     const raw = record(value), result = {};
     for (const key of CONTEXT_KEYS) if (text(raw[key])) result[key] = text(raw[key]);
+    if (['association','intervention','comparison','estimate','hypothesis'].includes(raw.kind)) result.kind = raw.kind;
+    if (['support','against','limit','unknown'].includes(raw.stance)) result.stance = raw.stance;
     return result;
   }
   function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
@@ -99,8 +108,12 @@
     if (!reference.figureId || !reference.panelId) identity.push(text(reference.value, 4000));
     return `legacy-ref-${fingerprint(identity)}${fingerprint(['identity', ...identity])}`;
   }
-  function storyBindingOwners(chain, wholeBindings) {
+  function storyBindingOwners(chain, wholeBindings, studio=record(record(chain).drawing).studio) {
     const owners = new Map(list(wholeBindings, MAX_BINDINGS).map(binding => [record(binding).id, record(binding)]));
+    for (const raw of list(record(studio).figureBindings,MAX_BINDINGS)) {
+      const b=record(raw);
+      if (id(b.id,80) && id(b.edgeId,80)) owners.set(b.id,b);
+    }
     for (const rawEdge of list(record(chain).edges, MAX_EDGES)) {
       const edge = record(rawEdge);
       for (const rawReference of list(edge.panelEvidence, 32)) owners.set(mechanismCanvasLegacyEvidenceId(edge.id, rawReference), { edgeId: edge.id });
@@ -132,6 +145,40 @@
       output.push(first === last ? `${prefix}${first}` : `${prefix}${first}-${prefix}${last}`);
     }
     return output.join('、');
+  }
+  // Whole figures have their own citation identity, never an invented Panel.
+  // Read only result fields shared by the draft and the workbench projection.
+  function mechanismWholeFigureFinding(value) {
+    const s = text(value);
+    return !/[\p{L}\p{N}]/u.test(s) || /[?？]|^(?:是否|如何|为什么|能否|有无|待核|待补|暂无|无结果|未提供|无法判断|未解读|unknown\b|n\/a\b)/iu.test(s) ? '' : s;
+  }
+  function mechanismWholeFigureObservation(block) {
+    return block.kind==='evidence' && block.sourceType==='argument' &&
+      Array.isArray(block.panelIds) && !block.panelIds.length ? mechanismWholeFigureFinding(block.established) : '';
+  }
+  function mechanismWholeFigureSources(rawFigures) {
+    const entries = Array.isArray(rawFigures) ? list(rawFigures, 128) : Object.values(record(rawFigures));
+    const result = [];
+    for (const raw of entries) {
+      const f=record(raw), figureId=id(f.figureId || f.id);
+      if (!figureId || f.sourceMismatch || [f.panels,f.panelHints,f.historicalPanels,f.historicalEvidenceBlocks]
+        .some(v => Array.isArray(v) ? list(v,1).length : Object.keys(record(v)).length)) continue;
+      const blocks=list(f.evidenceBlocks,64).map(record);
+      if (blocks.some(b=>list(b.panelIds,1).length)) continue;
+      const overview=Array.isArray(f.overview)
+        ? Object.fromEntries(list(f.overview,32).map(record).map(v=>[id(v.key),v.value])) : record(f.overview);
+      const core=mechanismWholeFigureFinding(overview.coreConclusion);
+      const values=blocks.map(mechanismWholeFigureObservation).filter(Boolean);
+      const observation=[...new Set(values)].join('；').slice(0,4000);
+      if (!core && !observation) continue;
+      const figureLabel=text(f.figureLabel || f.label,240) || figureId;
+      const isSupplemental=f.isSupplemental===true;
+      const sourceFingerprint=fingerprint(['figure',figureId,figureLabel,isSupplemental]);
+      result.push({id:'fig:'+figureId,figureId,figureLabel,isSupplemental,panelIds:[],panelLabel:figureLabel+' 整图',
+        title:core || observation,method:'',observation,conclusion:core,sourceFingerprint,
+        contentFingerprint:fingerprint([sourceFingerprint,core,values,text(overview.claimBoundary)])});
+    }
+    return result;
   }
   function mechanismCanvasSources(rawFigures) {
     const entries = Array.isArray(rawFigures) ? list(rawFigures, 128) : Object.values(record(rawFigures));
@@ -230,6 +277,54 @@
     }
     return size;
   }
+  // Keep the original chain schema readable by older readers. Entity IDs and
+  // structured questions are editor metadata, with their own review semantics.
+  function attributes(raw, fields) {
+    const source=record(raw);
+    return Object.fromEntries(fields.flatMap(key=>text(source[key],240) ? [[key,text(source[key],240)]]:[]));
+  }
+  function instanceFields(node) {
+    const v = attributes(node,['entityName']);
+    if (id(node.entityId)) v.entityId=id(node.entityId);
+    if (['entity','intervention'].includes(node.entityType)) v.entityType=node.entityType;
+    if (node.qualifiers) v.qualifiers=attributes(node.qualifiers,
+      ['species','model','state','location','compartment','population','time','tissue','scope','subtype','dose']);
+    return v;
+  }
+  function question(raw) {
+    const q=record(raw);
+    const endpoint=side=>{
+      const n=record(side);
+      return {...instanceFields(n),...attributes(n,['attribute','attributeId','name','change','alias','base','parent']),
+        ...(['entity','intervention','unknown'].includes(n.type)?{type:n.type}:{}),
+        ...(n.unresolved===true?{unresolved:true}:{})};
+    };
+    const from=endpoint(q.from),to=endpoint(q.to);
+    return from.attribute && to.attribute && id(q.claimId) ? {
+      claimId:id(q.claimId),from,to,...attributes(q,['baseline','relation','role','strength']),
+      ...(text(q.boundary,480)?{boundary:text(q.boundary,480)}:{}),
+      conditions:attributes(q.conditions,['species','model','time','dose','compartment','endpoint','treatment','control','intervention','population','unit','denominator'])
+    }:null;
+  }
+  // Keep the source version separate from the resolved endpoints. Resolving a
+  // local alias never changes which interpretation of the original block was used.
+  function claimBinding(binding) {
+    const knowledgeClaim=question(binding.knowledgeClaim);
+    if (!knowledgeClaim || !id(binding.sourceClaimId) || !id(binding.sourceKey)) return {};
+    return {knowledgeClaim,sourceClaimId:id(binding.sourceClaimId),sourceKey:id(binding.sourceKey),
+      ...(id(binding.sourceBlockId,80)?{sourceBlockId:id(binding.sourceBlockId,80)}:{})};
+  }
+  function changedClaim(binding,figure,blockId) {
+    if (!binding.sourceClaimId) return false;
+    const projection=host.BrevessKnowledgeProjection;
+    const block=list(figure?.evidenceBlocks,64).find(b=>b?.id===blockId);
+    if (!projection || !block || figure.sourceMismatch || (binding.sourceBlockId && binding.sourceBlockId!==blockId) ||
+      projection.sourceKey(figure,block)!==binding.sourceKey) return true;
+    return !projection.normalizeRecords(block.knowledge).some(row=>!row.deleted &&
+      (!row.editedAt || (row.sourceKey===binding.sourceKey &&
+        (!row.sourceFingerprint || !figure.sourceFingerprint || row.sourceFingerprint===figure.sourceFingerprint))) &&
+      row.claim.claimId===binding.sourceClaimId);
+  }
   // The editor stores only presentation and references not represented by the original canvas.
   // Nodes, edges, block bindings, individual panels and their review history stay canonical.
   function studioDrawing(value, nodes, edges) {
@@ -240,12 +335,31 @@
       if(rows.length)arr[key]=rows;
     };
     put(out,'nodes', n=>nodes.has(n.id) ? {
-      id:n.id, caption:nodeText(n.caption), sizeMode:n.sizeMode==='auto'?'auto':'manual',
+      id:n.id,...instanceFields(n),
+      ...(/^#[0-9a-f]{6}$/iu.test(text(n.color)) ? {color:text(n.color)} : {}),
+      caption:nodeText(n.caption), sizeMode:n.sizeMode==='auto'?'auto':'manual',
+      ...(nodes.has(n.parentId) ? {parentId:n.parentId} : {}),
       locked:n.locked===true,width:finite(n.width,146,32,1600),height:finite(n.height,66,24,1200)
     }:null, MAX_NODES);
+    put(out,'nodeColorLabels',item=>/^#[0-9a-f]{6}$/iu.test(text(item.color)) && text(item.name,40)
+      ? {color:text(item.color),name:text(item.name,40)} : null,64);
+    // Parentage is a navigation aid only. Discard old dangling/cyclic
+    // references, never synthesise a regulatory edge to repair them.
+    const parents = new Map((out.nodes || []).map(n=>[n.id,n.parentId]));
+    for (const node of out.nodes || []) {
+      const path = new Set([node.id]);
+      for (let k=node.parentId;k;k=parents.get(k)) {
+        if (path.has(k)) { delete node.parentId; break; }
+        path.add(k);
+      }
+    }
+    put(out,'unlinked', r=>id(r.sourceId,240)&&text(r.reason,400) ?
+      {sourceId:id(r.sourceId,240),reason:text(r.reason,400)}:null);
     put(out,'edges', e=>{
       if(!edges.has(e.id))return null;
       const v={id:e.id};
+      const q=question(e.knowledgeClaim);
+      if(q)v.knowledgeClaim=q;
       for(const [field,choices] of [['endMarker',['arrow','open','bar','dot','diamond','none']],['lineStyle',['solid','dashed']],['evidenceLayout',['row','column','grid']]]){
         if(select(e[field],choices))v[field]=e[field];
       }
@@ -254,19 +368,31 @@
       if(e.evidenceLimit===2)v.evidenceLimit=2;
       if(e.preserveOffsets===true)v.preserveOffsets=true;
       if(e.order?.length)v.order=ids(e.order,MAX_STORY_BINDINGS);
-      const notes=list(e.notes,512).map(record).filter(n=>id(n.id,160)&&text(n.note)).map(n=>({id:id(n.id,160),note:text(n.note,1600)}));
+      const notes=list(e.notes,512).map(record).flatMap(n=>{
+        const stance=select(n.stance,['support','against','limit','unknown']);
+        return id(n.id,160)&&(stance||text(n.note)) ?
+          [{id:id(n.id,160),note:text(n.note,1600),...(stance ? {stance} : {})}] : [];
+      });
       if(notes.length)v.notes=notes;
       return v;
     },MAX_EDGES);
-    put(out,'figureBindings', b=>edges.has(b.edgeId)&&id(b.id,80)&&id(b.sourceId,240)?{id:b.id,edgeId:b.edgeId,sourceId:id(b.sourceId,240),types:types(b.types),...(b.needsReview===true?{needsReview:true}:{})}:null);
+    put(out,'figureBindings', b=>edges.has(b.edgeId)&&id(b.id,80)&&id(b.sourceId,240)?{
+      id:b.id,edgeId:b.edgeId,sourceId:id(b.sourceId,240),types:types(b.types),
+      ...claimBinding(b),
+      ...(id(b.contentFingerprint,80)?{contentFingerprint:id(b.contentFingerprint,80)}:{}),
+      ...(b.unresolved===true?{unresolved:true}:{}),
+      ...(b.needsReview===true||b.unresolved===true?{needsReview:true}:{})
+    }:null);
     put(out,'nodeMaterials', m=>nodes.has(m.nodeId)&&id(m.id,80)&&id(m.sourceId,240)?{
       id:m.id,nodeId:m.nodeId,sourceId:id(m.sourceId,240),docId:'article',
+      ...(m.needsReview===true ? {needsReview:true} : {}),
+      ...(id(m.contentFingerprint,160) ? {contentFingerprint:id(m.contentFingerprint,160)} : {}),
       role:select(m.role,['origin','definition','framework','example','background'])||'background',note:text(m.note,4000)
     }:null);
     put(out,'tiles', t=>id(t.id,80)&&id(t.sourceId,240)&&Number.isFinite(t.x)&&Number.isFinite(t.y)?{
       id:t.id,sourceId:id(t.sourceId,240),x:finite(t.x),y:finite(t.y),...(select(t.grade,['necessary','sufficient','both','related'])?{grade:t.grade}:{})
     }:null);
-    if(Array.isArray(raw.spine)&&raw.spine.length>=2&&raw.spine.length<=12&&
+    if(Array.isArray(raw.spine)&&raw.spine.length>=(nodes.size===1?1:2)&&raw.spine.length<=12&&
       raw.spine.every(k=>nodes.has(k))&&new Set(raw.spine).size===raw.spine.length)out.spine=raw.spine.slice();
     if(raw.routeOrder?.length)out.routeOrder=ids(raw.routeOrder,MAX_EDGES).filter(key=>edges.has(key));
     if(raw.refineRoutes===true)out.refineRoutes=true;
@@ -285,6 +411,8 @@
     }
     const viewport = record(raw.viewport), sources = mechanismCanvasSources(options.figures);
     const catalog = new Map(sources.map(source => [source.id, source]));
+    const figures = Array.isArray(options.figures) ? Object.fromEntries(list(options.figures,128)
+      .map(record).map(f=>[f.figureId||f.id,f])) : record(options.figures);
     const bindings = [], used = new Set(), pairs = new Set();
     for (const item of list(raw.bindings, MAX_BINDINGS)) {
       const binding = record(item), bindingId = id(binding.id, 80), edgeId = id(binding.edgeId, 80);
@@ -303,7 +431,9 @@
       // A once-stale binding must be explicitly replaced, never silently rebound.
       if (binding.unresolved === true && !reason) reason = text(binding.unresolvedReason, 80) || 'previously_unresolved';
       bindings.push({ id: bindingId, edgeId, figureId, blockId, panelIds: panels,
+        ...claimBinding(binding),
         types: types(binding.types), needsReview: binding.needsReview === true || Boolean(reason) ||
+          Boolean(options.figures && changedClaim(binding,figures[figureId],blockId)) ||
           Boolean(source && binding.contentFingerprint && binding.contentFingerprint !== source.contentFingerprint),
         ...(binding.sourceFingerprint ? { sourceFingerprint: text(binding.sourceFingerprint, 80) } : {}),
         ...(binding.contentFingerprint ? { contentFingerprint: text(binding.contentFingerprint, 80) } : {}),
@@ -329,7 +459,8 @@
         bindingIds: ids(stage.bindingIds, MAX_STORY_BINDINGS),
         ...(figureLabel ? { figureLabel } : {}), ...(figureIds ? { figureIds } : {}) });
     }
-    const rawStory = record(raw.story), bindingIds = new Set(storyBindingOwners(chain, bindings).keys());
+    const studio=studioDrawing(raw.studio,nodeIds,edgeIds);
+    const rawStory = record(raw.story), bindingIds = new Set(storyBindingOwners(chain, bindings,studio).keys());
     const story = { stages };
     if (stages.length || ['baselineNodeIds', 'baselineEdgeIds', 'baselineBindingIds'].some(field => rawStory[field] !== undefined)) {
       for (const [field, known, maximum] of [['baselineNodeIds', nodeIds, MAX_NODES],
@@ -354,7 +485,20 @@
       if (!edgeIds.has(edgeId)) continue;
       const clean = drawingEdgeRoute(route); if (Object.keys(clean).length) edgeRoutes[edgeId] = clean;
     }
-    const studio=studioDrawing(raw.studio,nodeIds,edgeIds);
+    if (options.figures !== undefined && (studio.figureBindings?.length || studio.nodeMaterials?.length)) {
+      for (const s of mechanismWholeFigureSources(options.figures)) catalog.set(s.id,s);
+      for (const b of studio.figureBindings || []) {
+        if (changedClaim(b,figures[b.sourceId.slice(4)],b.sourceBlockId)) b.needsReview=true;
+        if (!b.contentFingerprint) continue;
+        const source=catalog.get(b.sourceId);
+        if (!source) b.unresolved=true;
+        if (b.unresolved || source?.contentFingerprint!==b.contentFingerprint) b.needsReview=true;
+      }
+    }
+    if (options.figures !== undefined) for (const material of studio.nodeMaterials || []) {
+      if (material.contentFingerprint && catalog.get(material.sourceId)?.contentFingerprint !== material.contentFingerprint)
+        material.needsReview=true;
+    }
     return { schemaVersion: 1, ...(Object.keys(studio).length?{studio}:{}), positions, ...(Object.keys(edgeRoutes).length ? { edgeRoutes } : {}),
       viewport: { x: finite(viewport.x), y: finite(viewport.y), zoom: finite(viewport.zoom, 1, .1, 4) },
       matrixHeight: finite(raw.matrixHeight, 198, 80, 800),
@@ -377,7 +521,19 @@
       try { requireTypes(row.types); } catch (_) { errors.push('drawing.bindings: invalid types'); }
       if (typeof row.needsReview !== 'boolean') errors.push('drawing.bindings: invalid review marker');
     }
-    const stageIds = new Set(), allBindings = storyBindingOwners(chain, raw.bindings);
+    const figureBindings=record(raw.studio).figureBindings;
+    if (figureBindings!==undefined && (!Array.isArray(figureBindings) || figureBindings.length>MAX_BINDINGS))
+      errors.push('drawing.studio.figureBindings: invalid collection');
+    for (const item of list(figureBindings,MAX_BINDINGS)) {
+      const row=record(item), key=JSON.stringify([row.edgeId,row.sourceId]);
+      if (!id(row.id,80) || bindings.has(row.id) || pairs.has(key) || !edges.has(row.edgeId) ||
+        typeof row.sourceId!=='string' || !row.sourceId.startsWith('fig:') || !id(row.sourceId.slice(4)) ||
+        (row.contentFingerprint!==undefined && !/^[0-9a-f]{8}$/.test(row.contentFingerprint)))
+        errors.push('drawing.studio.figureBindings: invalid identity');
+      try { requireTypes(row.types); } catch (_) { errors.push('drawing.studio.figureBindings: invalid types'); }
+      bindings.set(row.id,row);pairs.add(key);
+    }
+    const stageIds = new Set(), allBindings = storyBindingOwners(chain, raw.bindings, raw.studio);
     for (const [field, known, maximum] of [['baselineNodeIds', nodes, MAX_NODES],
       ['baselineEdgeIds', edges, MAX_EDGES], ['baselineBindingIds', allBindings, MAX_STORY_BINDINGS]]) {
       const members = record(raw.story)[field];
@@ -467,7 +623,7 @@
     const oldEdges = new Map(before.edges.map(edge => [edge.id, edge]));
     const semantics = (edge, nodeMap) => edge && [edge.from, edge.to, text(edge.label), edge.polarity,
       text(nodeMap.get(edge.from)?.label), text(nodeMap.get(edge.to)?.label)];
-    drawing.bindings.forEach(binding => {
+    [...drawing.bindings,...(drawing.studio?.figureBindings||[])].forEach(binding => {
       if (!same(semantics(oldEdges.get(binding.edgeId), oldNodes), semantics(edges.get(binding.edgeId), nodes))) binding.needsReview = true;
     });
     for (const edge of next.edges) {
@@ -477,7 +633,7 @@
       stage.nodeIds = stage.nodeIds.filter(nodeId => nodes.has(nodeId));
       stage.edgeIds = stage.edgeIds.filter(edgeId => edges.has(edgeId) &&
         stage.nodeIds.includes(edges.get(edgeId).from) && stage.nodeIds.includes(edges.get(edgeId).to));
-      const bindings = storyBindingOwners(next, drawing.bindings);
+      const bindings = storyBindingOwners(next, drawing.bindings,drawing.studio);
       stage.bindingIds = stage.bindingIds.filter(bindingId => bindings.has(bindingId) && stage.edgeIds.includes(bindings.get(bindingId).edgeId));
     }
     return { ...next, drawing };
@@ -513,9 +669,12 @@
     function requireBinding(bindingId) { const value = drawing.bindings.find(binding => binding.id === bindingId); if (!value) fail('FIGURE_WORKSPACE_TARGET_NOT_FOUND'); return value; }
     function markReview(edgeIds) {
       drawing.bindings.forEach(binding => { if (edgeIds.includes(binding.edgeId)) binding.needsReview = true; });
+      drawing.studio?.figureBindings?.forEach(binding => { if (edgeIds.includes(binding.edgeId)) binding.needsReview = true; });
       next.edges.filter(edge => edgeIds.includes(edge.id)).forEach(edge => markLegacyReview(drawing, edge));
     }
     function pruneStory() {
+      if (drawing.studio?.figureBindings)
+        drawing.studio.figureBindings=drawing.studio.figureBindings.filter(binding=>edge(binding.edgeId));
       const nodes = new Set(next.nodes.map(item => item.id)), edges = new Set(next.edges.map(item => item.id)), owners = storyBindingOwners(next, drawing.bindings), bindings = new Set(owners.keys());
       for (const stage of drawing.story.stages) {
         stage.nodeIds = stage.nodeIds.filter(value => nodes.has(value));
@@ -572,13 +731,14 @@
         const value = requireNode(command.nodeId); if (!nodeText(command.label)) fail();
         if (nodeText(value.label) !== nodeText(command.label)) {
           value.label = { ...reviewed(command.label, now), value: nodeText(command.label) };
+          for (const ref of drawing.studio?.nodeMaterials || []) if (ref.nodeId===value.id) ref.needsReview=true;
           markReview(next.edges.filter(item => item.from === value.id || item.to === value.id).map(item => item.id));
         }
         break;
       }
       case 'add_edge': {
         const raw = record(command.edge), edgeId = id(raw.id, 80); requireNode(raw.from); requireNode(raw.to);
-        if (!edgeId || edgeId !== raw.id || edge(edgeId) || next.edges.length >= MAX_EDGES || !['neutral', 'positive', 'negative'].includes(raw.polarity || 'neutral') || (raw.from === raw.to && (!raw.polarity || raw.polarity === 'neutral'))) fail();
+        if (!edgeId || edgeId !== raw.id || edge(edgeId) || next.edges.length >= MAX_EDGES || !['neutral', 'positive', 'negative'].includes(raw.polarity || 'neutral') || (raw.from === raw.to && (!raw.polarity || raw.polarity === 'neutral') && !mechanismAttributeLoop(raw.label))) fail();
         const edgeContext = context(raw.context);
         if (next.edges.some(item => item.from === raw.from && item.to === raw.to && item.polarity === (raw.polarity || 'neutral') && text(item.label) === text(raw.label) && same(drawing.edgeContexts[item.id] || {}, edgeContext))) fail('FIGURE_WORKSPACE_DUPLICATE_ID');
         next.edges.push({ id: edgeId, from: raw.from, to: raw.to, label: reviewed(raw.label, now), polarity: raw.polarity || 'neutral', panelEvidence: [], humanReviewed: true, editedAt: now });
@@ -590,7 +750,7 @@
         for (const field of ['from', 'to']) if (command[field] !== undefined) { requireNode(command[field]); if (value[field] !== command[field] && drawing.edgeRoutes) delete drawing.edgeRoutes[value.id]; value[field] = command[field]; }
         if (command.label !== undefined) value.label = reviewed(command.label, now);
         if (command.polarity !== undefined) { if (!['neutral', 'positive', 'negative'].includes(command.polarity)) fail(); value.polarity = command.polarity; }
-        if (value.from === value.to && value.polarity === 'neutral') fail();
+        if (value.from === value.to && value.polarity === 'neutral' && !mechanismAttributeLoop(value.label)) fail();
         if (command.context !== undefined) drawing.edgeContexts[value.id] = context(command.context);
         if (!same(before, value) || !same(beforeContext, drawing.edgeContexts[value.id] || {})) { value.humanReviewed = true; value.editedAt = now; markReview([value.id]); }
         pruneStory(); break;
@@ -689,7 +849,7 @@
     for (const item of next.edges) {
       if (!id(item.id, 80) || edgeIds.has(item.id) || !nodeIds.has(item.from) || !nodeIds.has(item.to) ||
           !['neutral', 'positive', 'negative'].includes(item.polarity) ||
-          (item.from === item.to && item.polarity === 'neutral') || !Array.isArray(item.panelEvidence)) fail();
+          (item.from === item.to && item.polarity === 'neutral' && !mechanismAttributeLoop(item.label)) || !Array.isArray(item.panelEvidence)) fail();
       edgeIds.add(item.id);
       const signature = graphSignature(item, next.drawing), previousId = signatures.get(signature);
       // Audited legacy generation can contain parallel rows whose distinct
@@ -739,7 +899,8 @@
     const snapshot = getMechanismCanvasSnapshot(chain);
     if (Object.keys(generatedContexts).length) snapshot.drawing = { ...drawing,
       edgeContexts: { ...generatedContexts, ...drawing.edgeContexts } };
-    return { revision: Number.isSafeInteger(rawDraft.revision) ? rawDraft.revision : 0,
+    const wholeFigureSources=mechanismWholeFigureSources(figures);
+    return { ...(wholeFigureSources.length?{wholeFigureSources}:{}),revision: Number.isSafeInteger(rawDraft.revision) ? rawDraft.revision : 0,
       contextKey: JSON.stringify(record(rawDraft.binding)), nodes, edges, sources, evidenceArchive: mechanismCanvasArchive(figures), drawing,
       hasSavedViewport: Boolean(chain.drawing && Object.hasOwn(record(chain.drawing), 'viewport')),
       figures: Object.values(record(figures)).map(rawFigure => {
@@ -748,6 +909,22 @@
       }).filter(figure => id(figure.figureId)),
       story: drawing.story, matrix: { orientation: 'target_rows_source_columns', rowNodeIds: nodeIds, columnNodeIds: nodeIds, cells },
       snapshot };
+  }
+  // Keep the block/legacy Panel wire format intact. Readers that need all
+  // citations combine it with the editor's ordered whole-Figure references.
+  function mechanismCanvasEvidence(view,edge) {
+    const studio=view.drawing?.studio;
+    const refs=[...(edge.evidence||[])];
+    for (const b of studio?.figureBindings||[]) {
+      if (b.edgeId!==edge.id || !b.sourceId.startsWith('fig:')) continue;
+      const figureId=b.sourceId.slice(4);
+      const f=view.figures?.find(r=>r.figureId===figureId);
+      const source=view.wholeFigureSources?.find(r=>r.id===b.sourceId);
+      refs.push({...b,kind:'figure',figureId,panelIds:[],
+        panelLabel:source?.panelLabel || (f?.figureLabel || figureId)+' 整图'});
+    }
+    const order=new Map((studio?.edges?.find(e=>e.id===edge.id)?.order||[]).map((id,i)=>[id,i]));
+    return refs.sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity));
   }
   function mechanismCanvasVerifiedContexts(draft) {
     const raw = record(draft), binding = record(raw.binding), chain = record(raw.mechanismChain);
@@ -776,13 +953,16 @@
       const drawing = normalizeMechanismDrawing(value.drawing || {}, { chain: value });
       return { nodes: value.nodes, edges: value.edges, bindings: drawing.bindings,
         legacyEvidence: drawing.legacyEvidence || [],
+        instances:(drawing.studio?.nodes||[]).filter(n=>n.entityId||n.qualifiers||n.entityType).map(n=>[n.id,instanceFields(n)]),
+        questions:(drawing.studio?.edges||[]).filter(e=>e.knowledgeClaim).map(e=>[e.id,e.knowledgeClaim]),
         figureBindings:drawing.studio?.figureBindings||[],nodeMaterials:drawing.studio?.nodeMaterials||[],
         edgeContexts: { ...record(options.verifiedContexts), ...drawing.edgeContexts } };
     };
     return same(fields(record(chain)), fields(snapshot));
   }
-  return { normalizeMechanismDrawing, validateMechanismDrawing, readMechanismDrawing,
-    mechanismCanvasSources, mechanismCanvasArchive, createMechanismCanvasView, getMechanismCanvasSnapshot,
+  return { mechanismAttributeLoop, normalizeMechanismDrawing, validateMechanismDrawing, readMechanismDrawing,
+    mechanismKnowledgeClaim:question, mechanismCanvasSources, mechanismWholeFigureSources, mechanismWholeFigureObservation,
+    mechanismCanvasEvidence, mechanismCanvasArchive, createMechanismCanvasView, getMechanismCanvasSnapshot,
     applyMechanismCanvasCommand, mechanismCanvasCommandIsPresentation, reconcileMechanismCanvasDrawing,
     mechanismCanvasVerifiedContexts, mechanismCanvasLegacyEvidenceId };
 });

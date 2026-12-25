@@ -96,6 +96,9 @@
     "ui-focus.js",
     "docs/AGENT_QUICK_CONNECT.md"
   ],
+  "sourceOnlyAssets": [
+    "icons/b11eec4c-8b5e-4612-8ceb-40777eb57cb7.png"
+  ],
   "browserDirectories": [
     "web-filters-general",
     "help",
@@ -142,6 +145,7 @@
     "native-host/entry.cjs",
     "native-host/reader-input.cjs",
     "native-host/workbench-agents.cjs",
+    "native-host/agent-login.cjs",
     "native-host/antigravity-runtime.cjs"
   ],
   "nativeHostDirectories": [

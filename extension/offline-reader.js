@@ -40,6 +40,12 @@
     const original=document.createElement('a');original.textContent='在线原文';original.href=snapshot.url;original.target='_blank';original.rel='noopener noreferrer';
     const start=document.createElement('button');start.type='button';start.textContent='打开研读侧栏';start.disabled=true;
     bar.append(brand,status,original,start);shadow.append(style,bar);document.body.prepend(host);
+    // Keep headings reached by fragment/outline navigation below the toolbar,
+    // including after zooming or wrapping on a narrow side-by-side layout.
+    const reserveToolbar=()=>document.documentElement.style.setProperty('scroll-padding-block-start', Math.ceil(host.getBoundingClientRect().height)+'px','important');
+    const resize=new ResizeObserver(reserveToolbar);
+    reserveToolbar();resize.observe(host);
+    window.addEventListener('pagehide',()=>resize.disconnect(),{once:true});
     const loaded=new Set([...document.scripts].map(script=>script.getAttribute('src')));
     for(const file of SciLLM.CONTENT_SCRIPT_FILES){
       if(loaded.has(file))continue;
@@ -52,6 +58,15 @@
     if(!publication.active)return;
     chrome.runtime.sendMessage({type:'SAVED_ARTICLE_READY',binding}).catch(()=>{});
     const updateStatus=()=>{status.textContent=navigator.onLine?'原文已保存在本机 · 可继续研读':'原文已保存在本机 · 断网时仍可阅读和编辑';};
+    publication.onDeleted=partial=>{
+      invalidate();resize.disconnect();
+      window.removeEventListener('online',updateStatus);window.removeEventListener('offline',updateStatus);
+      document.title='BREVESS';
+      document.head.querySelector('link[rel="canonical"]')?.remove();
+      start.remove();original.remove();
+      status.textContent=partial?'本页的离线副本已删除，未选内容已保留。可以关闭此标签页。':'本页的本地记录已删除。可以关闭此标签页。';
+      document.body.replaceChildren(host);
+    };
     updateStatus();window.addEventListener('online',updateStatus);window.addEventListener('offline',updateStatus);start.disabled=false;
     start.onclick=async()=>{
       start.disabled=true;

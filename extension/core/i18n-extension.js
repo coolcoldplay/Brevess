@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('extension', install);
+})(function installCatalog() {
 (function (root) {
   'use strict';
   const api = root.SciLLM || (typeof module === 'object' ? require('./i18n.js') : {});
@@ -179,3 +184,4 @@ PubMed 错误：	PubMed error:
   api.registerInterfaceTranslations?.(entries, patterns);
   if (typeof module === 'object' && module.exports) module.exports = { entries, templates, patterns };
 })(globalThis);
+});

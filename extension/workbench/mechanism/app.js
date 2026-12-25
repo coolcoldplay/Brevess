@@ -6,7 +6,9 @@
     B = S.button,
     $ = (id) => document.getElementById(id);
   figure?.install();
+  if (!figure) S.claimNeedsReview = (await import('./navigation/model.mjs')).claimNeedsReview;
   const host = await window.BrevessStudioHost.open();
+  const termsReady = S.entities.fetchCatalog();
   let saved = await host.read(), pending = false, failed = false;
   const alignmentKey = 'brevess.mechanism.align.' + (figure ? 'figure' : 'hypothesis');
   const ui = {
@@ -34,6 +36,7 @@
     materials: true,
     properties: true
   };
+  let watch, colorLegend, evidenceCard, propertyInspector, plate, plateLoading = false;
   const evidenceFilters = new Map();
   let state = structuredClone(saved.graph),
     toastTimer,
@@ -44,6 +47,8 @@
     endpointDraft = null,
     connectionTimer,
     activeLayout = '',
+    inlineName = null,
+    layoutCycle = null,
     dialogOrigin = null;
   try { ui.alignment = sessionStorage.getItem(alignmentKey) !== 'off'; } catch {}
   const paperLibrary = figure ? null : window.BrevessPaperLibrary.create(host, {
@@ -58,6 +63,24 @@
         itemIds.add(item.id);
         state.sources.push(item);
       }
+    },
+    merge(key,version) { openPaperMerge({key,version}); },
+    hasTarget:()=>ui.view==='board' && !!(edge()||node()),
+    paper(paper,doc,load) {
+      leave(async()=>{
+        const target=edge()||node(), revision=saved.revision;
+        if(!target || presentation) return;
+        dialog('论文证据','<p class="meta">正在读取本地证据块和 Panel…</p>');
+        const marker=$('modal').lastElementChild;
+        let items=[],failed=false;
+        try { items=await load(); } catch { failed=true; }
+        if (!$('modal').open || !marker.isConnected) return;
+        if (revision!==saved.revision || target!==(edge()||node())) {
+          closeDialog(); toast('课题已更新，请重新选择论文。');return;
+        }
+        this.add([paper,...items],[doc]);
+        S.paperCitation.present({dialog,graph:state,target,paper,items,doc,revision,failed});
+      });
     },
     select(id) { commands.material({dataset:{source:id}}); }
   });
@@ -75,14 +98,19 @@
     $('save-status').classList.toggle('saving',pending || failed);
     $('save-status').textContent = pending ? '正在保存…' : failed ? '修改未确认' : '工作区 r' + saved.revision;
     host.saveState?.(pending ? 'canvasPending' : failed ? 'canvasUnknown' : '');
-    document.querySelector('[data-cmd=undo]').disabled = pending || failed || !saved.canUndo;
-    document.querySelector('[data-cmd=redo]').disabled = pending || failed || !saved.canRedo;
+    if (figure) {
+      document.querySelector('[data-cmd=undo]').disabled = pending || failed || !saved.canUndo;
+      document.querySelector('[data-cmd=redo]').disabled = pending || failed || !saved.canRedo;
+    }
     layoutControls();
   }
   function accept(record) {
     host.guard?.(record.revision);
+    inlineName?.cancel();
+    layoutCycle = null;
     saved = record;
     state = structuredClone(record.graph);
+    watch?.reset();
     paperLibrary?.restore();
     render();
   }
@@ -228,7 +256,8 @@
       ui.nodeIds = [];
       if (Object.hasOwn(S.stances, stance)) evidenceFilters.set(id, stance);
       render();
-      if (showEvidence) focusRight();
+      if (!figure) { if (!propertyInspector?.visible()) evidenceCard.show(edge()); }
+      else if (showEvidence) focusRight();
       else {
         $('properties').scrollTop = 0;
         if (mobile.matches) $('stage').scrollIntoView({ block: 'nearest', behavior: 'instant' });
@@ -262,9 +291,9 @@
       }, 160);
       return;
     }
-    chooseNodes(window.SciLLM.canvasToggleSelection(ui.nodeIds, id, additive || ui.tool === 'multi'));
+    chooseNodes(window.SciLLM.canvasToggleSelection(ui.nodeIds, id, additive || ui.tool === 'multi'), !additive && ui.tool==='select');
   }
-  function chooseNodes(ids) {
+  function chooseNodes(ids, inspect = false) {
     const keepTool = ui.tool === 'multi';
     leave(() => {
       resetPanel();
@@ -274,6 +303,7 @@
       ui.edgeId = '';
       render();
       $('board-svg').focus({ preventScroll: true });
+      if (inspect && !figure && node() && !propertyInspector?.visible()) evidenceCard.show(node());
       $('properties').scrollTop = 0;
     });
   }
@@ -336,10 +366,10 @@
       sourceId: srcId,
       obsId: obs.id,
       editId: edit?.id || '',
-      stance: figure ? 'support' : edit?.stance || 'pending',
+      stance: edit?.stance || 'pending',
       note: edit?.note || '',
       ...(figure
-        ? { types: edit ? figure.gradeTypes(figure.gradeOf(edit.types)) : figure.gradeTypes(grade) }
+        ? { evidenceStance:edit?.evidenceStance, types: edit ? figure.gradeTypes(figure.gradeOf(edit.types)) : figure.gradeTypes(grade) }
         : {}),
       dirty: false
     };
@@ -440,6 +470,200 @@
       startTarget(srcId);
     });
   }
+  function editGroup(label, nodes, preview) {
+    safe(() => {
+      const updates = new Map(nodes.map((n) => [n.id, n]));
+      let committed = false;
+      try {
+        change(label, (graph) => {
+          for (const n of graph.nodes) {
+            const box = updates.get(n.id);
+            if (!box || n.locked) continue;
+            if (box.width !== n.width || box.height !== n.height) n.sizeMode = 'manual';
+            Object.assign(n, { x: box.x, y: box.y, width: box.width, height: box.height });
+          }
+        });
+        committed = true;
+      } finally {
+        render(new Set(updates.keys()), committed ? preview : null);
+      }
+    });
+  }
+  // The host saves asynchronously. Coalesce repeats that arrive while our
+  // previous nudge is being saved, never across selections or other edits.
+  let moving = null;
+  function nudgeGroup(dx, dy) {
+    const ids = JSON.stringify(ui.nodeIds);
+    if (pending && (!moving || moving.ids !== ids || moving.write !== lastWrite)) return;
+    const members = moving?.next || state.nodes.filter(n => ui.nodeIds.includes(n.id));
+    const boxes = S.nodeSelection.translateGroup(members, { x: dx, y: dy });
+    if (members.every(n => n.locked)) return toast('所选节点已锁定。');
+    if (!S.nodeSelection.selectionFits(boxes, state.nodes.filter(n => !ui.nodeIds.includes(n.id))))
+      return toast('节点会重叠，已保留原位。');
+    if (pending) {
+      moving.next = boxes;
+      return;
+    }
+    saveMovement(ids, boxes);
+  }
+  async function saveMovement(ids, boxes) {
+    editGroup('移动所选节点', boxes);
+    if (!pending) return;
+    const batch = moving = { ids, write: lastWrite };
+    await batch.write;
+    if (moving !== batch) return;
+    moving = null;
+    if (batch.next && !failed && !pending && lastWrite === batch.write &&
+        !activeLayout && !presentation && !ui.draft && !board.isInteracting() &&
+        ui.view === 'board' && JSON.stringify(ui.nodeIds) === ids)
+      return saveMovement(ids, batch.next);
+  }
+  function pinSelection(unlock = false) {
+    if (!readyToMerge()) return;
+    const ids = new Set(ui.nodeIds);
+    const members = state.nodes.filter(n => ids.has(n.id) && (unlock || !n.locked));
+    if (!members.length) return;
+    const pin = members.some(n => !n.layoutPinned && !n.locked);
+    change(pin ? '固定节点位置' : '取消固定节点', graph => {
+      for (const n of graph.nodes) {
+        if (!ids.has(n.id) || (n.locked && !unlock)) continue;
+        if (pin) n.layoutPinned = true;
+        else {
+          delete n.layoutPinned;
+          if (unlock) delete n.locked;
+        }
+      }
+    });
+    render();
+  }
+  function rememberNodeBasis(graph, n) {
+    if (figure) return;
+    for (const ref of graph.nodeMaterials || [])
+      if (ref.nodeId === n.id && !ref.nodeBasis && ['support','oppose'].includes(ref.stance))
+        ref.nodeBasis = S.boardEvidence.nodeBasis(n);
+  }
+  function renameNode(id) {
+    if (!readyToMerge()) return;
+    if (ui.nodeId !== id) chooseNodes([id]);
+    const n = node();
+    if (!n || n.id !== id) return;
+    evidenceCard?.close();
+    editName(n, '节点名称', n.label, label => {
+      change('修改节点名称', graph => {
+        const target = graph.nodes.find(item => item.id === id);
+        const box = n.sizeMode === 'auto' && !n.locked ? S.fittedNodeBox(n, label) : null;
+        if (box && (box.width !== n.width || box.height !== n.height) &&
+            graph.nodes.some(other => other.id !== id && S.overlap(box, other, 12)))
+          throw Error('名称会与相邻节点重叠，请缩短名称或先移开相邻节点。');
+        rememberNodeBasis(graph, target);
+        Object.assign(target, box, { label });
+      });
+    });
+  }
+  function attributeLoop(label) {
+    const pair = label.split(/→|↔|->/u).map(part=>part.trim());
+    return pair.length===2 && pair.every(s=>/[\p{L}\p{N}]/u.test(s)) && pair[0]!==pair[1];
+  }
+  function quickCreate(point, link) {
+    if (!readyToMerge()) return;
+    evidenceCard?.close();
+    const box = { width: link ? 236 : 178, height: 58 };
+    box.x = point.x - box.width / 2;
+    box.y = point.y - box.height / 2;
+    editName(box, link ? '关系名称' : '节点名称', '', (label,entry) => {
+      const id = S.uid(link ? 'edge' : 'node');
+      change(link ? '创建关系' : '添加节点', graph => {
+        if (link) {
+          if (![link.from,link.to].every(key => graph.nodes.some(n => n.id === key)))
+            throw Error('节点已变化，请重新连线。');
+          if (link.from === link.to && !attributeLoop(label)) throw Error('请填写「起始属性变化 → 目标属性变化」。');
+          graph.edges.push({ id, ...link, name: label, claim: '', polarity: 'neutral' });
+        } else {
+          insertNode(graph, { id, label, ...(entry?S.entities.identity(entry):{}),caption:'', sizeMode:'auto', ...S.fittedNodeSize(label) }, point);
+        }
+      });
+      resetPanel();
+      ui.nodeIds = link ? [] : [id];
+      ui.edgeId = link ? id : '';
+    }, true);
+  }
+  function editName(n, title, initial, apply, creating = false) {
+    const svg = $('board-svg'), previous = board.viewport(), revision = saved.revision;
+    const editor = document.createElement('textarea');
+    editor.id = title === '关系名称' ? 'edge-name-editor' : 'node-name-editor';
+    editor.maxLength = 160;
+    editor.setAttribute('aria-label', title);
+    editor.title = '回车保存，Shift + 回车换行，Esc 取消';
+    editor.value = initial;
+    editor.placeholder = title === '关系名称' ? '起点变化 → 终点变化' : title;
+    // Temporarily bring tiny overview nodes to a readable scale. The graph
+    // itself stays put, including manually sized and pinned nodes.
+    function place() {
+      if (svg.clientWidth < 32 || svg.clientHeight < 32) return;
+      const zoom = Math.min(Math.max(1, previous.zoom),
+        (svg.clientWidth - 16) / n.width, (svg.clientHeight - 16) / n.height);
+      const position = (start, size, offset, limit) =>
+        Math.max(8, Math.min(limit - size * zoom - 8,
+          offset + start * previous.zoom + size * (previous.zoom - zoom) / 2));
+      const left = position(n.x, n.width, previous.x, svg.clientWidth);
+      const top = position(n.y, n.height, previous.y, svg.clientHeight);
+      if (!creating) board.restoreViewport({ x: left - n.x * zoom, y: top - n.y * zoom, zoom });
+      Object.assign(editor.style, {
+        left: left + 'px', top: top + 'px', width: n.width * zoom + 'px',
+        height: n.height * zoom + 'px', fontSize: Math.max(14, 16 * zoom) + 'px'
+      });
+    }
+    place();
+    function close() {
+      inlineName = null;
+      suggestions?.remove();
+      editor.remove();
+      if (!creating) board.restoreViewport(previous);
+      else if (!pending) board.render();
+      else if (ui.nodeId) {
+        const created = node();
+        const reveal = (offset, origin, size, limit, margin) =>
+          Math.max(margin - origin * previous.zoom, Math.min(offset, limit - 8 - (origin + size) * previous.zoom));
+        board.restoreViewport({ zoom: previous.zoom,
+          x: reveal(previous.x, created.x, created.width, svg.clientWidth, 66),
+          y: reveal(previous.y, created.y, created.height, svg.clientHeight, 26) });
+      }
+    }
+    function finish(save, focus) {
+      if (inlineName?.editor !== editor) return;
+      const label = editor.value.trim();
+      if (save && !label) {
+        if (focus || !creating) toast(title + '不能为空。');
+        if (focus) return;
+      }
+      if (save && label && label !== initial) {
+        try {
+          if (revision !== saved.revision) throw Error('工作区已更新，请重新核对。');
+          apply(label, suggestions?.get());
+        } catch (err) {
+          toast(err.message);
+          if (focus) return;
+        }
+      }
+      close();
+      if (pending) render();
+      if (focus) svg.focus({ preventScroll: true });
+    }
+    inlineName = { editor, place, cancel: close };
+    editor.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) {
+        event.preventDefault();
+        finish(event.key === 'Enter', true);
+      }
+    });
+    editor.addEventListener('blur', () => finish(true, false));
+    $('canvas-shell').append(editor);
+    const suggestions = creating && title==='节点名称' ? S.entities.suggest(editor,()=>finish(true,true)) : null;
+    editor.focus({ preventScroll: true });
+    editor.select();
+  }
   const board = S.createBoard($('board-svg'), {
     state: () => state,
     ui: () => ({
@@ -449,30 +673,38 @@
       candidates: ui.panel === 'target' ? source(ui.sourceId)?.hints : []
     }),
     node: chooseNode,
+    pinNodes: () => safe(() => {
+      pinSelection();
+      $('board-svg').focus({ preventScroll: true });
+    }),
+    layoutSelection: action => safe(() => {
+      if (!readyToMerge() || ui.nodeIds.length < 2) return;
+      if (action !== 'size-selection') return optimizeBoard(action, ui.nodeIds.slice());
+      const selected = new Set(ui.nodeIds);
+      const nodes = state.nodes.filter(n => selected.has(n.id));
+      const outside = state.nodes.filter(n => !selected.has(n.id));
+      const external = state.edges.filter(e => !selected.has(e.from) && !selected.has(e.to));
+      const paths = S.routing.reservedPaths(board.routes(), external, selected);
+      const boxes = S.nodeSelection.uniformSize(nodes, [...outside, ...paths]);
+      if (boxes.every((n,i) => ['x','y','width','height'].every(k => n[k] === nodes[i][k])))
+        return toast('所选可编辑节点的尺寸已一致。');
+      const positions = new Map([...outside, ...boxes].map(n => [n.id, n]));
+      const manual = new Set(board.routes().filter(r=>r.manual).map(r=>r.edgeId));
+      if (state.edges.some(e => e.routing && manual.has(e.id) && !(selected.has(e.from) && selected.has(e.to)) &&
+          !S.routing.restore(e.routing, positions.get(e.from), positions.get(e.to), [...outside,...boxes])))
+        return toast('统一尺寸会挡住手调连线，请留出空间后重试。');
+      editGroup('统一所选节点尺寸', boxes);
+    }),
+    renameNode: id => safe(() => renameNode(id)),
+    nameEditor: () => inlineName,
     selectNodes: chooseNodes,
-    editGroup: (label, nodes, preview) =>
-      safe(() => {
-        const updates = new Map(nodes.map((n) => [n.id, n]));
-        let committed = false;
-        try {
-          change(label, (graph) => {
-            for (const n of graph.nodes) {
-              const box = updates.get(n.id);
-              if (!box || n.locked) continue;
-              if (box.width !== n.width || box.height !== n.height) n.sizeMode = 'manual';
-              Object.assign(n, { x: box.x, y: box.y, width: box.width, height: box.height });
-            }
-          });
-          committed = true;
-        } finally {
-          render(new Set(updates.keys()), committed ? preview : null);
-        }
-      }),
+    editGroup,
+    quickLink: (point, link) => safe(() => quickCreate(point, link)),
     newNodeAt: (point) =>
       leave(() => {
         resetPanel();
         render();
-        nodeEditor(null, point);
+        quickCreate(point);
       }),
     edge: chooseEdge,
     blank,
@@ -531,32 +763,29 @@
       toast(err.message);
     }
   }
-  const icons = {
-    undo: 'M8 5 3 10l5 5M4 10h9a6 6 0 0 1 0 12',
-    redo: 'm16 5 5 5-5 5m4-5h-9a6 6 0 0 0 0 12',
-    pointer: 'M5 19V5h14M5 5l13 13',
-    multi: 'M4 8V4h4m3 0h2m3 0h4v4m0 3v2m0 3v4h-4m-3 0h-2m-3 0H4v-4m0-3v-2',
-    move: 'M12 2v20M2 12h20m-13-7 3-3 3 3m-6 14 3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3',
-    node: 'M4 4h16v16H4zM8 12h8m-4-4v8',
-    connect: 'M4 15h4v4H4zM16 4h4v4h-4zM8 17h4V6h4',
-    minus: 'M5 12h14',
-    plus: 'M5 12h14m-7-7v14',
-    fit: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6'
-  };
-  document.querySelectorAll('[data-icon]').forEach((b) => {
-    b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[b.dataset.icon]}"/></svg>`;
+  document.querySelectorAll('[data-icon]').forEach(b => {
+    b.innerHTML = window.Workbench.canvasGlyph(b.dataset.icon);
+  });
+  const imageMenu = $('image-export');
+  imageMenu?.addEventListener('beforetoggle', e => {
+    if (e.newState !== 'open') return;
+    const rect = document.querySelector('[popovertarget="image-export"]').getBoundingClientRect();
+    imageMenu.style.right = Math.max(6, innerWidth - rect.right) + 'px';
+    imageMenu.style.top = Math.max(4, Math.min(rect.bottom + 5, innerHeight - 97)) + 'px';
   });
   const mobile = matchMedia('(max-width:760px)');
-  $('alignment-toggle').checked = ui.alignment;
-  $('alignment-toggle').addEventListener('change', (e) => {
-    board.cancelDrag();
-    ui.alignment = e.target.checked;
-    try {
-      sessionStorage.setItem(alignmentKey, ui.alignment ? 'on' : 'off');
-    } catch {
-      toast('辅助对齐设置仅在本次打开时生效。');
-    }
-  });
+  if (figure) {
+    $('alignment-toggle').checked = ui.alignment;
+    $('alignment-toggle').addEventListener('change', (e) => {
+      board.cancelDrag();
+      ui.alignment = e.target.checked;
+      try {
+        sessionStorage.setItem(alignmentKey, ui.alignment ? 'on' : 'off');
+      } catch {
+        toast('辅助对齐设置仅在本次打开时生效。');
+      }
+    });
+  }
   let directoryCollapsed = mobile.matches;
   ui.materials = !mobile.matches;
   function directory() {
@@ -601,8 +830,15 @@
         )
         .join('');
   }
+  function setTools(expanded) {
+    if(figure)return;
+    const pane=document.querySelector('[data-pane-side="right"]');
+    if(document.body.classList.contains('right-collapsed')===expanded)pane.click();
+    $('board-tools').setAttribute('aria-expanded',String(expanded));
+  }
   function materialLibrary() {
     const focus = ui.view === 'catalog' || !['inspect', 'routing'].includes(ui.panel);
+    if(focus)setTools(true);
     const expanded = focus || ui.properties;
     $('right').classList.toggle('focus-inspector', focus);
     $('right').classList.toggle('library-collapsed', !ui.materials);
@@ -626,7 +862,7 @@
         .join('') + '<p class="meta">可将材料拖到节点或关系线上。</p>';
   }
   function openPaperPicker() {
-    ui.materials=true; ui.panel="inspect"; render(); paperLibrary.focus();
+    setTools(true); ui.materials=true; ui.panel="inspect"; render(); paperLibrary.focus();
   }
   function materialDialog(n, startKey = '', editingId = '') {
     if (!n) return;
@@ -679,11 +915,12 @@
     $('inspect-toggle').onclick = toggleInspector;
     $('inspect-close').onclick = toggleInspector;
   }
+  let paperTab='overview', paperTarget='';
   function inspector() {
     if (figure) figureInspectorVisibility();
     let body = '',
       title = '属性',
-      subtitle = '';
+      subtitle = '', inspected = null, routing = null;
     if (ui.view === 'catalog') {
       const src = source(ui.sourceId);
       title = figure ? '材料详情' : '解图证据';
@@ -724,35 +961,73 @@
       body =
         '<h2>所选节点</h2><div class="group-members">' +
         selected.map((n) => '<span>' + E(n.label) + '</span>').join('') +
-        '</div><p class="meta">点选框旁的图标对齐或等距分布。拖左右边调宽，拖上下边调高。</p>' +
+        '</div><p class="meta">方向键整体移动，按住 Shift 加大步幅。点选框旁的图标对齐或等距分布。拖左右边调宽，拖上下边调高。</p>' +
         (locked ? '<p class="meta">' + locked + ' 个节点已锁定拖动和缩放。</p>' : '');
     } else if (node()) {
       subtitle = '1 个节点';
-      body = S.nodeInspector(state, node());
+      if (propertyInspector) inspected = node();
+      else body = S.nodeInspector(state, node());
     } else if (edge()) {
       subtitle = '1 条关系';
       const current = board.routes().find((r) => r.edgeId === ui.edgeId);
-      body = S.edgeInspector(state, edge(), evidenceFilters.get(ui.edgeId), {
+      routing = {
         editing: ui.panel === 'routing',
         canAlign: !!board.alignableBends(),
         temporary: current?.temporarilyAuto,
         blocked: current?.blocked
-      });
+      };
+      if (propertyInspector) inspected = edge();
+      else body = S.edgeInspector(state, edge(), evidenceFilters.get(ui.edgeId), routing);
     } else {
       body =
         (figure
           ? '<h2>图表梳理</h2><p>从插件侧栏把整图、证据块或 Panel 拖到节点、关系或画布空白处。</p>'
           : '<h2>机制图绘制</h2><p>选择节点或联系后，从材料库添加文献或图表证据。</p>') +
-        B('new-node', '添加节点');
+        B('new-node', '添加节点') + (figure ? figure.audit(state) : '');
     }
     $('inspector-heading').textContent = title;
     $('selection-count').textContent = subtitle;
-    if (!figure && ui.nodeIds.length && ui.panel==='inspect' && ui.view==='board') {
-      const colors = new Set(state.nodes.filter(n=>ui.nodeIds.includes(n.id)).map(n=>n.color||''));
-      const color = colors.size===1 && [...colors][0];
-      body = `<div class="node-palette"><label>节点颜色 <input type="color" id="node-color" value="${/^#[0-9a-f]{6}$/i.test(color)?color:'#ffffff'}"></label>${colors.size>1?'多种颜色':''}${B('reset-color','恢复默认','','quiet-edit')}</div>` + body;
+    if ($('paper-origin')) $('paper-origin').hidden = !(edge() || node())?.paperOrigin || ui.panel!=='inspect';
+    if ($('trace-evidence')) $('trace-evidence').hidden =
+      ui.view !== 'board' || ui.panel !== 'inspect' || !(edge() || node());
+    if (ui.nodeIds.length && ui.panel==='inspect' && ui.view==='board') {
+      const colors = new Set(state.nodes.filter(n=>ui.nodeIds.includes(n.id)).map(n=>S.nodeColors.hex(n.color)));
+      const color = colors.size===1 ? [...colors][0] : null;
+      body = `<div class="node-palette"><label>节点颜色 <input type="color" id="node-color" value="${/^#[0-9a-f]{6}$/i.test(color)?color:'#ffffff'}"></label>${B('reset-color','恢复默认','','quiet-edit')}
+        <select id="apply-color-label" aria-label="应用节点颜色标签">${S.nodeColors.options(state,color)}</select>
+        ${B('color-labels','管理标签','','quiet-edit')}</div>` + body;
     }
+    if (propertyInspector?.render(inspected,body,routing)) return;
     $('properties').innerHTML = body;
+    if(figure && ui.view==='board' && ['inspect','routing'].includes(ui.panel) && ui.tool!=='connect' && (edge()||node())) {
+      const current=edge()||node(), box=$('properties');
+      if(paperTarget!==current.id) paperTab='overview';
+      paperTarget=current.id;
+      if(routing?.editing) paperTab='appearance';
+      for(const row of box.children){
+        const tab=row.matches('.appearance-row,.node-palette')?'appearance':
+          row.matches('.property-section:has([data-cmd="pick"],[data-cmd="add-material"])')?'evidence':'overview';
+        row.hidden=tab!==paperTab && !(paperTab==='overview'&&tab==='evidence');
+        if(tab==='evidence'&&paperTab==='overview'){
+          const records=[...row.querySelectorAll('.ref-row')];
+          for(const record of records.slice(2))record.hidden=true;
+          if(records.length>2)row.insertAdjacentHTML('beforeend','<p class="meta">切换到「证据」查看全部 '+records.length+' 项。</p>');
+        }
+      }
+      const tabs=['overview','appearance','evidence'];
+      box.insertAdjacentHTML('afterbegin','<div class="paper-tabs" role="tablist" aria-label="属性栏目">'+
+        ['概览','外观','证据'].map((name,i)=>'<button role="tab" data-paper-tab="'+tabs[i]+'" aria-selected="'+
+          (tabs[i]===paperTab)+'">'+name+'</button>').join('')+'</div>'+
+        (paperTab==='overview'?S.entities.summary(state,current):''));
+      const buttons=[...box.querySelectorAll('[data-paper-tab]')];
+      const activate=i=>{paperTab=tabs[i];inspector();box.querySelector('[data-paper-tab="'+paperTab+'"]').focus();};
+      buttons.forEach((b,i)=>{
+        b.onclick=()=>activate(i);
+        b.onkeydown=e=>{
+          if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();e.stopPropagation();activate((i+(e.key==='ArrowRight'?1:2))%3);}
+        };
+      });
+    }
     const actions = $('properties').querySelector('.commit-row'),
       footer = $('inspector-actions');
     footer.replaceChildren();
@@ -762,6 +1037,7 @@
     if (pickType) pickType.value = ui.pickKind;
   }
   function render(movedId, preview) {
+    evidenceCard?.close();
     const available = new Set(state.nodes.map((n) => n.id));
     ui.nodeIds = ui.nodeIds.filter((id) => available.has(id));
     if (!edges().some((e) => e.id === ui.edgeId)) ui.edgeId = '';
@@ -786,13 +1062,15 @@
     if (!figure) $('source-catalog').hidden = ui.view !== 'catalog';
     $('view-title').textContent =
       ui.view === 'board' ? state.title : figure ? '本文图解材料' : '解图 · 证据图表';
-    if (!figure) $('stance-key').hidden = ui.view !== 'board';
-    $('alignment-control').hidden = ui.view !== 'board';
-    if ($('present')) $('present').hidden=ui.view!=='board';
+    if (!figure) {
+      $('board-search').hidden = $('board-actions').hidden = ui.view !== 'board';
+      $('board-tools').hidden = ui.view !== 'board';
+    }
+    if (figure) $('alignment-control').hidden = ui.view !== 'board';
     $('layout-actions').hidden = ui.view !== 'board';
     if (!figure) $('all-sources').hidden = ui.view !== 'catalog' || !ui.docFilter;
     const back=document.querySelector('.return-to-graph');if(back)back.hidden=ui.view!=='catalog';
-    for (const b of $('tool-rail').querySelectorAll('button')) {
+    for (const b of $('tool-rail').querySelectorAll(':scope > button')) {
       b.classList.toggle('active', b.dataset.cmd === ui.tool);
       b.setAttribute('aria-pressed', String(b.dataset.cmd === ui.tool));
     }
@@ -802,9 +1080,17 @@
     }
     figure?.updateMatrix(state, ui);
     if (ui.view === 'catalog') $('catalog-rows').innerHTML = S.catalogRows(state, ui);
-    else board.render(movedId, preview);
+    else {
+      if(S.entities.hasFolds()){
+        const {hidden}=S.entities.hierarchy(state);
+        if(ui.nodeIds.some(k=>hidden.has(k))||[edge()?.from,edge()?.to].some(k=>hidden.has(k)))S.entities.toggle();
+      }
+      board.render(movedId, preview);
+    }
     painter?.sync();
     inspector();
+    if (!figure) window.BrevessKnowledgeMerge?.render({state,ui,revision:saved.revision,open:openPaperMerge,refresh:render,focus:ids=>board.fit(true,0,new Set(ids),true)});
+    if ($('expand-all-entities')) $('expand-all-entities').hidden=!S.entities.hasFolds();
     const hints =
       ui.tool === 'connect'
         ? ui.connectFrom
@@ -826,15 +1112,18 @@
       : editable.points.length === 2
         ? '拖 □ 起点或 ◆ 终点换边，拖短柄折线，拖文字沿线移动'
         : '拖 □ 起点或 ◆ 终点换边，拖圆点调拐角，拖文字沿线移动';
+    const moveHint = ui.nodeIds.length && ['multi', 'select'].includes(ui.tool)
+      ? '方向键移动 · Shift 加大步幅' : '';
+    const deleteHint = ui.nodeIds.length
+      ? 'Delete 删除所选节点'
+      : ui.edgeId && !ui.draft && ui.panel !== 'target' ? 'Delete 删除联系' : '';
     $('canvas-hint').textContent =
       hints ||
       (blocked
         ? blocked + ' 条关系暂时无法避障，请移动节点。'
         : temporary
           ? temporary + ' 条手调连线在临时绕行，原路径已保留。'
-          : [dragHint, ui.edgeId && !ui.draft && ui.panel !== 'target' ? 'Delete 删除联系' : '']
-              .filter(Boolean)
-              .join(' · '));
+          : [dragHint, moveHint, deleteHint].filter(Boolean).join(' · '));
     if (ui.view === 'board' && ui.panel === 'routing') {
       $('canvas-hint').innerHTML =
         '<span>' +
@@ -851,18 +1140,22 @@
       ' 节点 · ' +
       edges().length +
       ' 条关系 · ' +
-      state.bindings.length +
-      ' 条证据关联';
+      (figure ? (state.bindings.length+state.nodeMaterials.length)+' 处挂接 · '+
+        new Set([...state.bindings,...state.nodeMaterials].map(r=>r.sourceId)).size+' 项材料' :
+        state.bindings.length+' 条证据关联');
+    if (figure) $('context-status').title = '节点 '+state.nodeMaterials.length+' 处，关系 '+state.bindings.length+
+      ' 处。材料按标识去重，包含整图、证据块或单独的 Panel，不代表独立实验数。';
     if(!figure){
       const docs=linkedGraph(state).documents;
       const count=new Set(docs.map(S.studyId)).size;
       $('view-title').title=state.title+' · '+count+' 份独立来源（优先按 PMID 去重）';
-      $('study-count').textContent=count+' 份来源';
-      $('study-count').title='按 PMID、DOI 或来源 ID 去重的文献记录，不代表独立实验数';
+      colorLegend?.update(ui.view,saved.research?.id);
+      watch?.mark(ui.view);
     }
     saveBadge();
     if (!pending && !failed) {
       const target = host.rendered?.(saved.revision);
+      if (target) board.revealTarget(target);
       if (target && edges().some(e => e.id === target)) chooseEdge(target);
       else if (target && available.has(target)) chooseNodes([target]);
     }
@@ -907,6 +1200,20 @@
     render();
     toast(fitted ? '已调整 ' + fitted + ' 个节点，可撤销。' : '当前没有使用旧版默认尺寸的节点。');
   }
+  function insertNode(s, n, middle) {
+    const { width, height } = n;
+    let free = false;
+    for (let ring = 0; ring <= s.nodes.length + 1 && !free; ring++)
+      for (let y = -ring; y <= ring && !free; y++)
+        for (let x = -ring; x <= ring && !free; x++) {
+          if (Math.max(Math.abs(x), Math.abs(y)) !== ring) continue;
+          n.x = Math.round(middle.x - width / 2 + x * (width + 29));
+          n.y = Math.round(middle.y - height / 2 + y * (height + 24));
+          free = !s.nodes.some((other) => S.overlap(n, other, 16));
+        }
+    if (!free) n.x = Math.max(0, ...s.nodes.map((v) => v.x + v.width)) + 24;
+    s.nodes.push(n);
+  }
   function nodeEditor(n, point = null) {
     newNodeAt = point;
     const title = n ? '编辑节点' : '添加节点',
@@ -914,7 +1221,13 @@
       fit = S.fittedNodeSize(n?.label || '');
     dialog(
       title,
-      `<form id="node-form" data-id="${E(n?.id || '')}"><label class="field"><span>节点名称</span><textarea name="label" rows="2" required maxlength="160" placeholder="按 Enter 换行" autofocus>${E(n?.label || '')}</textarea></label><label class="field"><span>说明（选填，悬停可见）</span><input name="caption" maxlength="160" value="${E(n?.caption || '')}"></label><label class="size-mode"><input name="autoSize" type="checkbox" ${auto ? 'checked' : ''} ${n?.locked ? 'disabled' : ''}>尺寸随名称调整</label><div class="field-pair">${[
+      `<form id="node-form" data-id="${E(n?.id || '')}"><label class="field"><span>节点名称</span><textarea name="label" rows="2" required maxlength="160" placeholder="按 Enter 换行" autofocus>${E(n?.label || '')}</textarea></label><label class="field"><span>说明（选填，悬停可见）</span><input name="caption" maxlength="160" value="${E(n?.caption || '')}"></label>
+      ${figure ? '' : `<label class="field"><span>存在性命题（选填）</span><input name="existenceClaim" maxlength="240" placeholder="在哪种条件下能观察到这个实体或现象？" value="${E(n?.existenceClaim || '')}"></label>`}
+      ${S.entities.instanceForm(n)}
+      ${S.nodeColors.nodeFields(state,n)}
+      ${figure ? `<label class="field"><span>上级节点（仅用于分层）</span><select name="parentId"><option value="">无上级</option>${state.nodes.filter(v=>v.id!==n?.id).map(v=>
+        `<option value="${E(v.id)}" ${n?.parentId===v.id?'selected':''}>${E(v.label)}</option>`).join('')}</select></label>` : ''}
+      <label class="size-mode"><input name="autoSize" type="checkbox" ${auto ? 'checked' : ''} ${n?.locked ? 'disabled' : ''}>尺寸随名称调整</label><div class="field-pair">${[
         ['width', '宽度', fit.width],
         ['height', '高度', fit.height]
       ]
@@ -926,6 +1239,11 @@
           ''
         )}</div><p class="field-error" role="alert"></p><div class="commit-row">${B('close-dialog', '取消')}<button class="primary">保存节点</button></div></form>`
     );
+    const revision=saved.revision;
+    S.entities.bindInstance($('node-form'),n,{graph:state,download,guard:()=>{
+      if(failed||pending||revision!==saved.revision||presentation||!$('modal').open)throw Error('画布已变化，请重新打开。');
+      host.guard?.(revision);
+    }});
   }
   function edgeEditor(existing, from = '', to = '', proposal = null) {
     if (!state.nodes.length) return toast('请先添加节点。');
@@ -950,7 +1268,13 @@
     dialog(
       existing ? '编辑关系' : '创建关系',
       `<form id="edge-form" data-auto-name="${S.actions[polarity]}">
-      <label class="field"><span>关系名称（选填）</span><textarea name="edgeName" placeholder="留空只显示证据" rows="2" maxlength="160" autofocus>${E(name)}</textarea></label>
+      ${figure ? '' : `<div class="change-heading"><strong>关系名称</strong><button type="button" data-name-mode></button></div>
+      <div class="field-pair" data-change-pair hidden>
+        <label class="field"><span>起点变化</span><input data-change-from maxlength="155" placeholder="如 抗原外排增加"></label>
+        <label class="field"><span>终点变化</span><input data-change-to maxlength="155" placeholder="如 颈结抗原增多"></label>
+      </div>
+      <output class="meta" data-change-preview hidden></output>`}
+      <label class="field" data-free-name><span>${figure ? '关系名称（选填）' : '自定义名称'}</span><textarea name="edgeName" placeholder="留空只显示证据" rows="2" maxlength="160" autofocus>${E(name)}</textarea></label>
       <div class="field-pair"><label class="field"><span>起点</span><select name="from">${opts(proposal?.from || existing?.from || from)}</select></label><label class="field"><span>终点</span><select name="to">${opts(proposal?.to || existing?.to || to)}</select></label></div>
       <div class="field-pair"><label class="field"><span>作用方向</span><select name="polarity">${directions}</select></label><label class="field"><span>线尾样式</span><select name="endMarker"><option value="">随作用方向</option>${markers}</select></label></div>
       <label class="field"><span>线型</span><select name="lineStyle"><option value="">随作用方向</option>${Object.entries(
@@ -958,10 +1282,57 @@
       )
         .map(([k, v]) => `<option value="${k}" ${existing?.lineStyle === k ? 'selected' : ''}>${v}</option>`)
         .join('')}</select></label>
+      ${S.entities.edgeForm(existing)}
+      ${figure ? figure.contextFields(existing?.context) : ''}
+      <p class="field-error" role="alert"></p>
       <label class="field"><span>关系说明（选填，悬停可见）</span><textarea name="claim" rows="2" maxlength="300">${E(existing?.claim || '')}</textarea></label>
-      ${existing ? `<p class="meta">${figure ? '更换端点或作用方向后，关联材料的等级会重置为相关，可重新指定。' : '更换节点或作用方向后，这条关系的证据将标为待判断。'}</p>` : ''}<div class="commit-row">${B('close-dialog', '取消')}<button class="primary">保存关系</button></div></form>`
+      ${existing ? `<p class="meta">${figure ? '更换端点或作用方向后，关联材料的等级会重置为相关，可重新指定。' : '更改两端节点、名称、说明或作用方向后，这条关系的证据将标为待核查。'}</p>` : ''}<div class="commit-row">${B('close-dialog', '取消')}<button class="primary">保存关系</button></div></form>`
     );
+    const attrs=$('question-toggle');
+    attrs.onclick=()=>{
+      const content=$('question-fields');
+      content.hidden=!content.hidden;
+      attrs.setAttribute('aria-expanded',String(!content.hidden));
+    };
+    if (!figure) installChangePair($('edge-form'), !existing);
     updateConnectionForm($('edge-form'));
+  }
+  // Keep one stored label for search, provenance, undo and older readers.
+  function installChangePair(form, fresh) {
+    const name = form.elements.edgeName;
+    const toggle = form.querySelector('[data-name-mode]');
+    const pair = form.querySelector('[data-change-pair]');
+    const preview = form.querySelector('[data-change-preview]');
+    const from = form.querySelector('[data-change-from]');
+    const to = form.querySelector('[data-change-to]');
+    function compose() {
+      const a = from.value.trim(), b = to.value.trim();
+      const label = a && b ? a + ' → ' + b : '';
+      const invalid = a.includes('→') || b.includes('→') ? '每端只填一项变化，箭头会自动添加。'
+        : label.length > name.maxLength ? '两端变化合计过长，请缩短名称。' : '';
+      from.setCustomValidity(a ? invalid : b ? '请补充起点的属性变化。' : '');
+      to.setCustomValidity(a && !b ? '请补充终点的属性变化。' : '');
+      name.value = label;
+      preview.textContent = label || '起点属性变化 → 终点属性变化。因果待验证时可在末尾加问号。';
+      updateConnectionForm(form);
+    }
+    function switchMode(structured) {
+      if (structured) {
+        const parts = name.value.split('→');
+        from.value = parts.shift().trim();
+        to.value = parts.join('→').trim();
+        compose();
+      } else if (!pair.hidden && !name.value) {
+        name.value = from.value.trim() || to.value.trim();
+      }
+      from.disabled = to.disabled = pair.hidden = preview.hidden = !structured;
+      form.querySelector('[data-free-name]').hidden = structured;
+      toggle.textContent = structured ? '自由命名' : '按两端变化命名';
+      (structured ? from : name).focus();
+    }
+    pair.addEventListener('input', compose);
+    toggle.onclick = () => switchMode(pair.hidden);
+    switchMode(fresh || !name.value || /^[^→]+ → [^→]+$/.test(name.value));
   }
   function updateConnectionForm(form) {
     if (!ui.connectTo || form?.id !== 'edge-form') return;
@@ -1019,7 +1390,8 @@
     if (!d) return;
     change(d.editId ? (figure ? '修改证据等级' : '修改证据判断') : '添加证据', (s) => {
       S.attach(s, d.edgeId, d.sourceId, d.obsId, d.stance, d.note, d.editId);
-      if (figure) S.bound(s, d.edgeId, d.sourceId, d.obsId).types = d.types;
+      if (figure) Object.assign(S.bound(s,d.edgeId,d.sourceId,d.obsId),
+        {types:d.types,evidenceStance:d.evidenceStance,reviewed:true,needsReview:false});
     });
     resetPanel();
     evidenceFilters.set(d.edgeId, figure ? '' : d.stance);
@@ -1063,20 +1435,23 @@
   function confirmRemove() {
     if (!removeTarget) return;
     const { kind, id } = removeTarget;
-    removeItem(kind, id);
+    removeItems(kind, [id]);
   }
-  function removeItem(kind, id, clearSelection = false) {
+  function removeItems(kind, selection, clearSelection = false) {
+    const selected = new Set(selection);
     change(kind === 'node' ? '移除节点' : '移除关系', (s) => {
-      const ids = new Set(
-        s.edges.filter((e) => (kind === 'node' ? e.from === id || e.to === id : e.id === id)).map((e) => e.id)
-      );
+      // Remove a group and all incident relationships in one undoable revision.
+      const ids = kind === 'node'
+        ? new Set(s.edges.filter((e) => selected.has(e.from) || selected.has(e.to)).map((e) => e.id))
+        : selected;
       s.edges = s.edges.filter((e) => !ids.has(e.id));
       if (s.routeOrder) s.routeOrder = s.routeOrder.filter((edgeId) => !ids.has(edgeId));
       if (s.labelWidths) for (const edgeId of ids) delete s.labelWidths[edgeId];
       s.bindings = s.bindings.filter((b) => !ids.has(b.edgeId));
       if (kind === 'node') {
-        s.nodes = s.nodes.filter((n) => n.id !== id);
-        s.nodeMaterials = (s.nodeMaterials || []).filter((m) => m.nodeId !== id);
+        s.nodes = s.nodes.filter((n) => !selected.has(n.id));
+        s.nodeMaterials = (s.nodeMaterials || []).filter((m) => !selected.has(m.nodeId));
+        if (Array.isArray(s.spine) && s.spine.some((id) => selected.has(id))) delete s.spine;
       }
     });
     removeTarget = null;
@@ -1094,43 +1469,63 @@
       return true;
     } catch (error) { toast(error.message); return false; }
   }
-  function download(name, text, type) {
-    const url = URL.createObjectURL(new Blob([text], { type })),
-      link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  const download = window.Workbench.downloadCanvasFile;
+  async function exportImage(format) {
+    imageMenu?.hidePopover();
+    if (!exportReady()) return;
+    if (board.isInteracting() || activeLayout || inlineName) return toast('请先完成编辑再导出。');
+    const name = (state.title || '假说图').replace(/[\\/:*?"<>|]/g, '_').slice(0, 72);
+    return window.Workbench.saveCanvasImage(board.image(),name,format);
   }
-  async function optimizeBoard(command) {
+  async function optimizeBoard(command, nodeIds) {
     if (activeLayout || pending || failed) return;
     const snapshot = state,
       startRevision = saved.revision,
-      routesOnly = command === 'route',
-      button = $('layout-actions').querySelector('[data-cmd="' + command + '"]'),
+      routesOnly = command === 'route' || command === 'route-selection',
+      scope = JSON.stringify(nodeIds),
+      button = nodeIds ? $('group-tools').querySelector('[data-action="' + command + '"]') :
+        $('layout-actions').querySelector('[data-cmd="' + command + '"]'),
       restoreFocus = document.activeElement === button;
     activeLayout = command;
     layoutControls();
-    let best;
     try {
-      for (const trial of S.layoutTrials(snapshot, routesOnly ? { routesOnly: true } : { adaptive: true })) {
-        best = trial;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        if (state !== snapshot || saved.revision !== startRevision || pending || failed || ui.view !== 'board') return;
+      const label = button.getAttribute('aria-label');
+      const visibleKey = () => S.layoutKey(state.nodes, board.routes(), routesOnly);
+      const current = visibleKey();
+      const reuse = layoutCycle?.command === command && layoutCycle.scope === scope && layoutCycle.snapshot === snapshot &&
+        layoutCycle.revision === startRevision && layoutCycle.key === current;
+      const choices = reuse ? layoutCycle.choices : [];
+      if (!reuse) {
+        layoutCycle = null;
+        const trials = S.layoutTrials(snapshot, { nodeIds, routesOnly, adaptive: !routesOnly, diverse: !routesOnly, choices });
+        for (const trial of trials) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (state !== snapshot || saved.revision !== startRevision || pending || failed || ui.view !== 'board' ||
+            (nodeIds && JSON.stringify(ui.nodeIds) !== scope)) return;
+        }
       }
       if (board.isInteracting() || ui.tool === 'connect' || $('modal').open || ui.draft?.dirty) return;
-      change(button.textContent, (graph) => S.applyLayout(graph, best, routesOnly));
+      const index = (choices.findIndex((option) => option.key === current) + 1) % choices.length;
+      const best = choices[index];
+      // A first layout pass can improve only the wires on an already placed graph.
+      if (best.key === current && (routesOnly || reuse || best.pathKey === S.layoutKey(state.nodes, board.routes(), true))) {
+        render();
+        layoutCycle = { command, scope, snapshot, revision: startRevision, key: current, choices };
+        toast(label + (routesOnly ? ' · 未找到其他同分方案，已保留当前图' : ' · 未找到同等清晰的其他结构，已保留当前图'));
+        return;
+      }
+      change(label, (graph) => S.applyLayout(graph, best, routesOnly));
       board.reroute();
       render();
-      if (best.strategy === 'global') board.frameArrangement();
-      const detail = {
-        routes: '自动布线完成',
-        local: '自动排布完成 · 局部微调',
-        global: '自动排布完成 · 整图重排'
-      };
-      toast(`${detail[best.strategy]} · ${best.quality.crossings} 处交叉 · ${best.quality.bends} 个折点`);
+      if (!routesOnly && !nodeIds) board.frameArrangement();
+      await lastWrite;
+      if (failed || pending || ui.view !== 'board' || visibleKey() !== best.key) return;
+      layoutCycle = { command, scope, snapshot: state, revision: saved.revision, key: best.key, choices };
+      const selected = nodeIds && new Set(nodeIds);
+      const detail = choices.length > 1 ? `${routesOnly ? '同分方案' : '布局'} ${index + 1}/${choices.length} · 再点切换`
+        : selected ? `选区内 ${selected.size} 个节点 · ${snapshot.edges.filter(e=>selected.has(e.from)&&selected.has(e.to)).length} 条连线`
+        : `${best.quality.crossings} 处交叉 · ${best.quality.bends} 个折点`;
+      toast(`${label}完成 · ${detail}`);
     } finally {
       activeLayout = '';
       layoutControls();
@@ -1139,6 +1534,9 @@
     }
   }
   function layoutControls() {
+    $('group-tools').setAttribute('aria-busy', String(!!activeLayout));
+    for (const button of $('group-tools').querySelectorAll('button'))
+      button.setAttribute('aria-busy', String(activeLayout === button.dataset.action));
     for (const button of $('layout-actions').querySelectorAll('button')) {
       button.disabled = pending || failed || !!activeLayout;
       button.setAttribute('aria-busy', String(activeLayout === button.dataset.cmd));
@@ -1161,7 +1559,7 @@
     render();
   }
   $('properties').addEventListener('change',event=>{
-    if(event.target.id==='node-color')safe(()=>setColor(event.target.value));
+    if(['node-color','apply-color-label'].includes(event.target.id))safe(()=>setColor(event.target.value));
   });
   let presentation = null;
   let painter;
@@ -1183,6 +1581,7 @@
   function exitShow() {
     if(!presentation)return;
     const before=presentation;
+    plate?.close();
     presentation=null;
     document.body.classList.remove('studio-show');
     Object.assign(ui,before.selection);
@@ -1192,7 +1591,7 @@
     requestAnimationFrame(()=>{ if(!presentation)board.restoreViewport(before.view); });
   }
   function present() {
-    if (figure || presentation || !exportReady() || failed || ui.draft || ui.tool==='connect' || board.isInteracting())
+    if (presentation || !exportReady() || failed || ui.draft || ui.tool==='connect' || board.isInteracting())
       return toast('请先完成当前操作。');
     presentation={view:board.viewport(),selection:{tool:ui.tool,nodeIds:ui.nodeIds,edgeId:ui.edgeId,panel:ui.panel}};
     Object.assign(ui,{tool:'pan',nodeIds:[],edgeId:'',panel:'inspect'});
@@ -1207,7 +1606,8 @@
     else board.fit();
   });
   document.addEventListener('keydown',event=>{
-    if(!presentation)return;
+    if(!presentation || event.target.closest('#evidence-plate'))return;
+    if(event.key==='Alt'||(event.key!=='Escape' && event.target.closest('#wire-card')))return;
     if(event.key==='Escape')exitShow();
     if(event.key==='+'||event.key==='=')commands['zoom-in']();
     if(event.key==='-')commands['zoom-out']();
@@ -1216,11 +1616,21 @@
     event.stopImmediatePropagation();
   },true);
   for(const type of ['click','dblclick','drop','dragstart','contextmenu']) document.addEventListener(type,event=>{
-    if(!presentation || event.target.closest('#viewport-controls,[data-cmd="exit-show"]'))return;
+    if(!presentation || event.target.closest('#viewport-controls,[data-cmd="exit-show"],#evidence-plate'))return;
+    if(type==='click' && event.target.closest('#wire-card :is(summary,[data-vote],[data-fold],[data-plate])'))return;
     event.stopImmediatePropagation();event.preventDefault();
   },true);
   const commands = {
+    'match-entity':()=>{nodeEditor(node());const field=$('node-form').querySelector('.instance-fields');field.open=true;field.querySelector('[data-lookup]').focus();},
+    'entity-loop':()=>{const n=node();if(n)edgeEditor(null,n.id,n.id);},
+    'entity-fold':()=>{if(node()&&readyToMerge()){S.entities.toggle(node().id);render();}},
+    'entity-expand':()=>{S.entities.toggle();render();board.fit();},
     'reset-color':()=>setColor(''),
+    'color-labels':()=>leave(()=>{
+      if (presentation || pending || failed) return toast('请先完成当前编辑。');
+      evidenceCard.close();
+      S.nodeColors.editor(state,dialog);
+    }),
     present,'exit-show':exitShow,
     'locate-source': b => host.locate?.(source(b.dataset.source)).catch(e=>toast(e.message)),
     board: boardView,
@@ -1273,6 +1683,40 @@
       $('refs-tab-' + stance)?.focus({ preventScroll: true });
     },
     'add-material': () => figure ? materialDialog(node()) : openPaperPicker(),
+    'cite-identifier': () => leave(() => {
+      const target=edge()||node();
+      if (!target || ui.view!=='board') return toast('请先选择一个节点或一条关系。');
+      const revision=saved.revision;
+      S.paperCitation.fromIdentifier({dialog,graph:state,target,revision,
+        lookup:(value,online,signal)=>host.lookupPaper(revision,target.id,value,online,signal)});
+    }),
+    'complete-citation': b => leave(async()=>{
+      const target=edge()||node(), revision=saved.revision;
+      if (!target || pending || failed || presentation) return;
+      dialog('补全证据题录','<p class="meta">正在核对文献编号和摘要…</p>');
+      const modal=$('modal'), marker=modal.lastElementChild, ctrl=new AbortController();
+      modal.addEventListener('close',()=>ctrl.abort(),{once:true});
+      try {
+        const result=await host.previewSupplement(revision,target.id,b.dataset.source,ctrl.signal);
+        if (!modal.open || !marker.isConnected || revision!==saved.revision) return;
+        const d=result.doc;
+        const line=[d.authors,d.year,d.journal].filter(Boolean).join(' · ');
+        dialog('补全证据题录',`<p class="meta">${E([result.origin,d.pmid && 'PMID '+d.pmid,d.doi].filter(Boolean).join(' · '))}</p>
+          <strong>${E(d.title)}</strong><p class="meta">${E(line)}</p>
+          <p class="supplement-abstract">${E(d.abstract)}</p>
+          <p class="meta">仅补全本课题这篇论文缺失的题录信息，保留判断、笔记和关键证据。</p>
+          <div class="commit-row"><button data-cmd="close-dialog">取消</button>
+          <button class="primary" data-fill-citation>确认补全</button></div>`);
+        modal.querySelector('[data-fill-citation]').onclick=async()=>{
+          if (pending || failed || revision!==saved.revision) return toast('课题正在更新，请重新打开证据。');
+          closeDialog();
+          await (lastWrite=commit(result.apply));
+          if (!failed && target.id===(edge()||node())?.id) evidenceCard.show(edge()||node());
+        };
+      } catch (error) {
+        if (marker.isConnected && modal.open) marker.textContent=error.message;
+      }
+    }),
     'edit-material': (b) => materialDialog(node(), '', b.dataset.materialId),
     'material-origin': (b) => showMaterial(b.dataset.key),
     'material-mode': (b) => {
@@ -1389,17 +1833,8 @@
     'fit-node': () => fitNode(ui.nodeId),
     'fit-default-nodes': fitDefaultNodes,
     'pin-node': () => {
-      const n = node();
-      if (!n) return;
-      const pinned = !!(n.layoutPinned || n.locked);
-      change(pinned ? '取消固定节点' : '固定节点位置', (graph) => {
-        const target = graph.nodes.find((item) => item.id === n.id);
-        if (pinned) {
-          delete target.layoutPinned;
-          if (target.locked) delete target.locked;
-        } else target.layoutPinned = true;
-      });
-      render();
+      if (!node()) return;
+      pinSelection(true);
       $('properties').querySelector('[data-cmd=pin-node]')?.focus({ preventScroll: true });
     },
     lock: () => {
@@ -1498,38 +1933,44 @@
     },
     'zoom-in': () => board.zoom(1.2),
     'zoom-out': () => board.zoom(1 / 1.2),
-    fit: () => board.fit(),
+    fit: () => {colorLegend?.clear();board.fit()},
     'remove-node': () => removeObject('node'),
     'remove-edge': () => removeObject('edge'),
     'confirm-remove': confirmRemove,
     route: requestLayout,
     arrange: requestLayout,
+    'png-export': () => exportImage('png'),
     'svg-export': () => {
+      if (!figure) return exportImage('svg');
       if (!exportReady()) return;
       board.render();
       download(state.title + '.svg', board.export(linkedGraph(state)), 'image/svg+xml');
     },
     'json-export': () => exportReady() &&
       download(state.title + '-含证据.json', JSON.stringify(linkedGraph(state), null, 2), 'application/json'),
-    help: () =>
-      dialog(
-        figure ? '图表梳理' : '机制图绘制',
-        '<h3>建点和连线</h3><p>双击画布空白处，在该位置新建节点。名称可以换行，默认随名称调整大小。选中节点后可拖动边角，或在「编辑节点」中填写宽高。悬停节点或连线可查看说明。</p>' +
+    help: () => figure ? dialog(
+        '图表梳理',
+        '<h3>建点和连线</h3><p>双击画布空白处，在该位置新建节点。名称可以换行，默认随名称调整大小。选中节点后可拖动边角，或在「编辑节点」中填写宽高。点选节点或连线可查看说明。</p>' +
           '<p>选择画布左侧的连线工具，点起点，移动鼠标看预览，再点终点。也可以从起点按住拖到终点。接好后填写联系名称、说明、实线或虚线和线尾。Esc 取消。</p>' +
-          (figure
-            ? '<h3>拖动图解材料</h3><p>从插件侧栏拖出整图、证据块或单个 Panel。关系标签显示材料名，红色为充分、蓝色为必要、紫色为充分且必要、灰色为相关。放到节点或关系上可添加引用，放到画布空白处可自由摆放。悬停色块可看整体概览、模块小结或实验结论。</p>'
-            : '<h3>添加出处与证据</h3><p>点选节点，点「添加材料」，选择整篇文献、Figure 或 Panel，可以注明「首次提出」等用途。点选关系，在「添加证据」中核对观察与条件，再标记支持、相反或待判断。画布上的 +、−、? 是对应的引用数。</p>' +
-              '<p>在「解图 · 证据图表」里选择具体观察，点「关联到机制图」并选择目标。也可以把材料拖到节点或连线上。</p>') +
-          (figure
-            ? '<h3>证据表</h3><p>列为起点，行为终点。点表头查看节点材料，点单元格内的材料色块查看出处。空白单元格可创建对应方向的关系。</p>'
-            : '') +
-          '<h3>布局与手调</h3><p>「自动布线」保留所有节点的位置，重新整理连线。「自动排布」会在已有行列上微调，遇到节点分散、重叠或连线拥挤时比较整图布局。两项都只执行一次，点「撤销」可恢复。要让某些节点留在原位，可逐个选中并点属性栏的「固定位置」。固定后仍可手动移到新位置，拖动时连线实时跟随。</p>' +
-          '<p>选中联系线后可按 Delete 或退格键删除，撤销会恢复连线和引用。拖圆点调拐角，拖短柄平移线段。空心方块是起点，实心菱形是终点，两者都可以换边或改接节点。拖动文字标签可沿线定位，聚焦后可用左右键微调。「走线与更多」里可换条走法、恢复自动走线或让标签归位。</p>' +
-          '<p>按住 Shift、⌘ 或 Ctrl 点节点可以加选或取消。左侧「多选节点」工具支持逐个点选和拖框，选择工具下也可以按住 Ctrl、⌘ 或 Shift 拖框。总选框旁有六种对齐图标，三个以上节点可以水平或垂直等距分布。拖选框左右边批量调宽，上下边调高，四角同时调宽高；拖选中节点可整体移动。Esc 取消。</p>' +
-          '<p>「辅助对齐」控制拖动时的参考线与吸附。按住 Option / Alt 可以临时自由拖动。滚轮缩放，拖空白平移。⌘/Ctrl Z 撤销，⌘/Ctrl Shift Z 重做。</p><div class="commit-row">' +
+          '<h3>拖动图解材料</h3><p>从插件侧栏拖出整图、证据块或单个 Panel。关系标签显示材料名，红色为充分、蓝色为必要、紫色为充分且必要、灰色为相关。放到节点或关系上可添加引用，放到画布空白处可自由摆放。悬停色块可看整体概览、模块小结或实验结论。</p>' +
+          '<h3>证据表</h3><p>列为起点，行为终点。点表头查看节点材料，点单元格内的材料色块查看出处。空白单元格可创建对应方向的关系。</p>' +
+          '<h3>布局与手调</h3><p>「自动布线」保留所有节点的位置，重新整理连线。「自动布局」会调整节点间距和位置。图中若有互不连通的部分，布局和布线会分别处理，再检查各部分是否重叠。这两项位于左侧工具条下方。再次点击同一图标可轮换同分方案，点「撤销」可恢复。单选后点右上角图钉，多选后点选框上的图钉，自动布局会保留这些节点的位置。再次点击可取消固定。固定后仍可手动移动。双击节点直接改名，回车保存，Shift + 回车换行，Esc 取消。</p>' +
+          '<p>选中一个或多个节点，或选中联系线后，按 Delete 或退格键直接删除。删除节点时会一并移除相连的线和引用，撤销可全部恢复。</p>' +
+          '<p>拖圆点调拐角，拖短柄平移线段。空心方块是起点，实心菱形是终点，两者都可以换边或改接节点。拖动文字标签可沿线定位，聚焦后可用左右键微调。「走线与更多」里可换条走法、恢复自动走线或让标签归位。</p>' +
+          '<p>按住 Shift、⌘ 或 Ctrl 点节点可以加选或取消。左侧「多选节点」工具支持逐个点选和拖框，选择工具下也可以按住 Ctrl、⌘ 或 Shift 拖框。总选框旁有六种对齐图标，三个以上节点可以水平或垂直等距分布。点等大图标可按所选最大宽高统一可编辑节点的尺寸。相邻的布局图标只调整选中节点，布线图标只整理两端都被选中的连线。拖选框左右边批量调宽，上下边调高，四角同时调宽高；拖动选中节点或按方向键可整体移动。方向键每次移动 4 个画布单位，按住 Shift 每次移动 16 个。Esc 取消。</p>' +
+          '<p>「辅助对齐」控制拖动时的参考线与吸附。按住 Option / Alt 可以临时自由拖动。双指滑动平移，捏合缩放。在空白处按住拖动框选，按 Shift 可追加。也可按住空格拖动画布，中键平移，滚轮缩放。⌘/Ctrl Z 撤销，⌘/Ctrl Shift Z 重做。</p><div class="commit-row">' +
           B('close-dialog', '关闭', '', 'primary') +
           '</div>'
       )
+      : dialog('假说图怎么用', `<dl class="board-help">
+        <dt>节点</dt><dd>双击空白处新建，双击节点改名。</dd>
+        <dt>连线</dt><dd>从节点上方的箭头拖到另一节点，输入关系名。</dd>
+        <dt>证据</dt><dd>点节点或连线看论文。＋ 支持，− 反对，? 待核查。</dd>
+        <dt>标签</dt><dd>点颜色突出同类节点，再点一次恢复。</dd>
+        <dt>画布</dt><dd>双指滑动平移，捏合缩放。在空白处按住拖动框选，按 Shift 可追加。也可按住空格拖动画布，中键平移，滚轮缩放。</dd>
+        <dt>固定</dt><dd>点图钉保留位置。按住 Shift 多选后可一起固定。</dd>
+        <dt>排布</dt><dd>自动布局会移动节点，自动布线只调整连线。</dd>
+      </dl>`)
   };
   if (figure) {
     let restored = null, restoreBase = null;
@@ -1670,6 +2111,10 @@
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t.id === 'material-kind') filterMaterials(t.form);
+    if (t.name === 'nodeLabel' && t.form?.id === 'node-form') {
+      t.form.querySelector('.new-color-label').hidden = t.value !== 'new';
+      if (t.value === 'new') t.form.elements.newLabel.focus();
+    }
     if (t.name === 'knownDoc' && t.form?.id === 'material-form')
       t.form.querySelector('[data-bibliography]').hidden = !!t.value;
     if (t.name === 'polarity' && t.form?.id === 'edge-form') {
@@ -1685,6 +2130,10 @@
       evidenceFilters.set(ui.edgeId, t.value);
       render();
       $('grade-filter')?.focus({ preventScroll: true });
+    }
+    if (t.name === 'evidenceStance' && ui.draft && figure) {
+      ui.draft.evidenceStance = t.value;
+      ui.draft.dirty = true;
     }
     if (t.name === 'proof-grade' && ui.draft && figure) {
       ui.draft.types = figure.gradeTypes(t.value);
@@ -1734,7 +2183,12 @@
     if (!submit || submit.disabled) return;
     submit.disabled = true;
     try {
-      if (figure && form.id === 'evidence-arrangement-form') {
+      if (!figure && form.id === 'paper-citation-form') {
+        S.paperCitation.submit(form,saved.revision,change,data);
+        closeDialog();
+        render();
+        evidenceCard.show(edge()||node());
+      } else if (figure && form.id === 'evidence-arrangement-form') {
         change('调整证据陈列', (s) =>
           figure.arrangeEvidence(
             s,
@@ -1782,7 +2236,25 @@
               })
             );
           const initial = (s.nodeMaterials || []).length;
-          for (const key of keys) S.linkMaterial(s, id, key, str('role'), str('note'), editing);
+          for (const key of keys) {
+            const before=s.nodeMaterials.length;
+            const linkId=S.linkMaterial(s,id,key,str('role'),str('note'),editing);
+            if (!figure && (editing || s.nodeMaterials.length > before)) {
+              const ref=s.nodeMaterials.find(m=>m.id===linkId);
+              const vote=str('existenceVote');
+              ref.stance=Object.hasOwn(S.stances,vote)?vote:'pending';
+              ref.nodeBasis=S.boardEvidence.nodeBasis(s.nodes.find(n=>n.id===id));
+              if (ref.stance!=='pending' && ref.needsReview) ref.needsReview=false;
+            }
+          }
+          if (figure && editing) {
+            const ref=s.nodeMaterials.find(r=>r.id===editing);
+            const src=s.sources.find(r=>r.id===ref.sourceId);
+            if (src && !src.missing) {
+              delete ref.needsReview;
+              if (src.contentFingerprint) ref.contentFingerprint=src.contentFingerprint;
+            }
+          }
           return s.nodeMaterials.length - initial;
         }, manual);
         closeDialog();
@@ -1794,6 +2266,10 @@
               ? '已关联 ' + linked + ' 项节点材料。'
               : '这份材料已关联到当前节点。'
         );
+      } else if (form.id === 'color-labels-form') {
+        change('修改节点颜色标签', graph => S.nodeColors.save(graph, form));
+        closeDialog();
+        render();
       } else if (form.id === 'node-form') {
         const label = str('label'),
           caption = str('caption');
@@ -1809,6 +2285,14 @@
         if (![width, height].every((v) => Number.isFinite(v) && v > 0))
           throw Error('请输入有效的宽度和高度。');
         const sizeMode = auto ? 'auto' : 'manual';
+        const parentId = figure && str('parentId');
+        const instance = form.readInstance();
+        const basis=n=>JSON.stringify([n.entityId,n.entityType,n.qualifiers]);
+        const visited = new Set([id]);
+        for (let k=parentId;k;k=state.nodes.find(n=>n.id===k)?.parentId) {
+          if (visited.has(k)) throw Error('节点层级不能形成循环。');
+          visited.add(k);
+        }
         change(id ? '编辑节点' : '添加节点', (s) => {
           if (id) {
             const old = s.nodes.find((n) => n.id === id);
@@ -1820,23 +2304,50 @@
               s.nodes.some((n) => n.id !== id && S.overlap(box, n, 12))
             )
               throw Error('这个尺寸会与其他节点重叠，请缩小尺寸或先移开相邻节点。');
+            if (!figure) {
+              rememberNodeBasis(s, old);
+              if(str('existenceClaim')) old.existenceClaim=str('existenceClaim');
+              else delete old.existenceClaim;
+            }
+            S.nodeColors.saveNode(s,old,form);
+            const affected=form.remapIds?.()||new Set([id]);
+            for(const item of s.nodes.filter(row=>affected.has(row.id))){
+              if(item!==old)rememberNodeBasis(s,item);
+              const target={...instance};
+              if(item!==old){
+                delete target.qualifiers;
+                if(item.qualifiers)target.qualifiers=item.qualifiers;
+              }
+              if (basis(target)!==basis(item)) {
+                for(const m of s.nodeMaterials||[])if(m.nodeId===item.id)m.needsReview=true;
+                for(const e of s.edges.filter(e=>[e.from,e.to].includes(item.id))){
+                  for(const b of s.bindings.filter(b=>b.edgeId===e.id))b.needsReview=true;
+                  if(e.knowledgeClaim) {
+                    const draft=structuredClone(e.knowledgeClaim);
+                    for(const k of ['from','to'])if(e[k]===item.id)Object.assign(draft[k],{
+                      name:target.entityName||label,entityId:target.entityId||'',qualifiers:target.qualifiers||{}
+                    });
+                    const revised=window.BrevessKnowledgeProjection?.normalizeClaim(draft,true);
+                    if(!revised)throw Error('无法更新属性命题，请重新加载画布。');
+                    e.knowledgeClaim=revised;
+                  }
+                }
+              }
+              for(const k of ['entityId','entityType','entityName','qualifiers'])delete item[k];
+              Object.assign(item,target);
+            }
             Object.assign(old, { label, caption, ...box, sizeMode });
+            if (parentId) old.parentId=parentId;
+            else if (figure) delete old.parentId;
             return;
           }
           id = S.uid('node');
           const middle = newNodeAt || board.center(),
-            n = { id, label, caption, width, height, sizeMode };
-          let free = false;
-          for (let ring = 0; ring <= s.nodes.length + 1 && !free; ring++)
-            for (let y = -ring; y <= ring && !free; y++)
-              for (let x = -ring; x <= ring && !free; x++) {
-                if (Math.max(Math.abs(x), Math.abs(y)) !== ring) continue;
-                n.x = Math.round(middle.x - width / 2 + x * (width + 29));
-                n.y = Math.round(middle.y - height / 2 + y * (height + 24));
-                free = !s.nodes.some((other) => S.overlap(n, other, 16));
-              }
-          if (!free) n.x = Math.max(0, ...s.nodes.map((v) => v.x + v.width)) + 24;
-          s.nodes.push(n);
+            n = { id, label, caption, width, height, sizeMode, ...instance };
+          S.nodeColors.saveNode(s,n,form);
+          if (!figure && str('existenceClaim')) n.existenceClaim=str('existenceClaim');
+          if (parentId) n.parentId=parentId;
+          insertNode(s, n, middle);
         });
         closeDialog();
         resetPanel();
@@ -1850,19 +2361,25 @@
         change(id ? '编辑关系' : '创建关系', (s) => {
           const polarity = str('polarity'),
             claim = str('claim');
-          const name = str('edgeName'),
+          const priorQuestion=s.edges.find(e=>e.id===id)?.knowledgeClaim;
+          const question=S.entities.readQuestion(form,s,priorQuestion);
+          const name = form.elements.edgeName.value.trim(),
             endMarker = str('endMarker'),
             appearance = {};
+          if (str('from')===str('to') && !attributeLoop(name) && !(id&&s.edges.some(e=>e.id===id&&e.from===e.to&&polarity!=='neutral')))
+            throw Error('同一实例请写「起始属性变化 → 目标属性变化」，或展开属性、比较与条件。');
+          if (question) appearance.knowledgeClaim=question;
           if (Object.hasOwn(S.lineStyles, str('lineStyle'))) appearance.lineStyle = str('lineStyle');
           if (!name) appearance.hideName = true;
           else if (name !== S.actions[polarity]) appearance.name = name;
           if (Object.hasOwn(S.endMarkers, endMarker)) appearance.endMarker = endMarker;
+          if (figure) figure.applyContext(str,s.edges.find(e=>e.id===id)?.context,appearance,polarity);
           if (id) {
             const old = s.edges.find((v) => v.id === id);
             const from = str('from'),
               to = str('to');
             const reconnected = old.from !== from || old.to !== to;
-            if (old.polarity !== polarity || reconnected)
+            if (old.polarity !== polarity || reconnected || priorQuestion?.claimId!==question?.claimId || (!figure && (S.edgeLabel(old) !== name || (old.claim || '') !== claim)))
               s.bindings
                 .filter((b) => b.edgeId === id)
                 .forEach((b) => {
@@ -1918,7 +2435,7 @@
     }
   });
   document.addEventListener('keydown', (e) => {
-    if ($('modal').open) return;
+    if ($('modal').open || plate?.open || e.target.closest('#board-search,#watch-panel')) return;
     if (
       e.target.matches('[data-cmd="stance-filter"]') &&
       ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)
@@ -1948,21 +2465,40 @@
       return;
     }
     if (e.target.closest('input,textarea,select,[contenteditable]')) return;
+    const arrow = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[e.key];
+    if (arrow && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
+        !e.altKey && !e.ctrlKey && !e.metaKey && !presentation && !failed && !activeLayout &&
+        ui.view === 'board' && ['select','multi'].includes(ui.tool) && !ui.draft &&
+        ['inspect','routing'].includes(ui.panel) && ui.nodeIds.length > 0 && !board.isInteracting() &&
+        (e.target === $('board-svg') || e.target.matches('#board-svg .node[data-node]') &&
+          ui.nodeIds.includes(e.target.dataset.node))) {
+      e.preventDefault();
+      const step = e.shiftKey ? 16 : 4;
+      $('board-svg').focus({preventScroll:true});
+      nudgeGroup(arrow[0] * step, arrow[1] * step);
+      return;
+    }
     if (
       (e.key === 'Delete' || e.key === 'Backspace') &&
+      !e.defaultPrevented &&
       !e.isComposing &&
+      e.keyCode !== 229 &&
       !e.altKey &&
       !e.ctrlKey &&
       !e.metaKey &&
       ui.view === 'board' &&
       (ui.panel === 'inspect' || ui.panel === 'routing') &&
-      ui.edgeId &&
-      !ui.nodeIds.length &&
+      (ui.nodeIds.length || ui.edgeId) &&
+      ui.tool !== 'connect' &&
+      !ui.draft &&
       !board.isInteracting() &&
       !activeLayout
     ) {
       e.preventDefault();
-      if (!e.repeat) safe(() => removeItem('edge', ui.edgeId, true));
+      if (!e.repeat) safe(() => {
+        if (ui.nodeIds.length) removeItems('node', ui.nodeIds, true);
+        else removeItems('edge', [ui.edgeId], true);
+      });
       return;
     }
     if ((e.metaKey || e.ctrlKey) && ['z', 'y'].includes(e.key.toLowerCase())) {
@@ -1977,7 +2513,7 @@
     }
   });
   window.addEventListener('beforeunload', (e) => {
-    if (ui.draft?.dirty || pending || failed) {
+    if (ui.draft?.dirty || inlineName || pending || failed) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -2039,29 +2575,187 @@
       materialLibrary();
     }
   });
-  $('host-tools').onclick = () => { if (!pending && !failed) leave(() => host.tools()); };
+  if (figure) $('host-tools').onclick = () => { if (!pending && !failed) leave(() => host.tools()); };
+  const readyToMerge=()=>!pending&&!failed&&!ui.draft&&!inlineName&&!activeLayout&&!board.isInteracting()&&!presentation&&
+    ui.tool!=='connect'&&ui.panel!=='target'&&!$('modal').open&&!plate?.open&&!plateLoading;
+  function openPaperMerge(options) {
+    if(!readyToMerge())return toast('请先完成编辑，再加入单篇图。');
+    try{host.mergePaper(saved.revision,options);}catch(error){toast(error.message);}
+  }
+  if(!figure){
+    window.readyToMerge=readyToMerge;
+    if($('paper-origin'))$('paper-origin').onclick=()=>openPaperMerge({target:ui.edgeId||ui.nodeId});
+  }
+  if (!figure) {
+    const bar = $('color-legend');
+    if (host.mountControls) {
+      host.mountControls(bar, $('board-agent'));
+      // The footer is now in the host document, outside our command delegation.
+      bar.querySelector('[data-cmd="color-labels"]').onclick = () => safe(commands['color-labels']);
+    }
+    colorLegend = S.nodeColors.install({
+      bar, svg:$('board-svg'), state:()=>state,
+      ready:()=>readyToMerge() || (toast('请先完成编辑。'),false),
+      focus(ids){evidenceCard.close();board.fit(true,0,ids);}
+    });
+    const evidenceOptions={
+      notes:()=>saved.research?.legacyNotes,
+      box:$('wire-card'), stage:$('stage'), state:()=>state, showPlate, presenting:()=>!!presentation,
+      readAbstract:id=>host.evidenceAbstract(saved.revision,id),
+      readPaper:id=>host.evidencePaper(saved.revision,id),
+      translate:(id,text,signal)=>host.translateAbstract(saved.revision,id,text,signal),
+      async preview(target,ref,active) {
+        const revision=saved.revision;
+        function guard() {
+          if (!active() || revision!==saved.revision || !canReadEvidence(target))
+            throw Error('已离开这条证据。');
+          host.guard(revision);
+        }
+        const {previewPlate}=await import('./navigation/plate.mjs');
+        guard();
+        return previewPlate(host.evidenceContext(revision,true),{
+          guard, readPlate:id=>host.evidencePlate(revision,id),
+          readImage:id=>host.evidenceImage(revision,id)
+        },{target,sourceId:ref.sourceId,refId:ref.id,obsId:ref.obsId});
+      },
+      origin: target=>openPaperMerge({target})
+    };
+    evidenceCard=S.boardEvidence.install(evidenceOptions);
+    propertyInspector=S.installProperties({...evidenceOptions,box:$('properties')});
+    if(saved.research&&S.installWatch)watch=S.installWatch({
+      record:()=>saved,state:()=>state,host,ready:readyToMerge,toast,
+      async save(cmd,id,value){
+        if(!readyToMerge())throw Error('请先完成当前编辑。');
+        const rev=saved.revision;
+        await commit(()=>host.decide(rev,cmd,id,value));
+        if(failed)throw Error('未能保存，请核对课题修订。');
+      },
+      focus(id){
+        setTools(false);
+        chooseEdge(id);
+        evidenceCard.close();
+        board.centerOn('edge',id,410);
+      },
+      fit(reserved=0){evidenceCard.close();board.fit(true,reserved);},
+      card(id,ref){
+        chooseEdge(id);
+        board.centerOn('edge',id);
+        evidenceCard.show(edge());
+        if(ref)showPlate(id,ref);
+      },
+      pick(id,q){
+        chooseEdge(id);
+        evidenceCard.close();
+        openPaperPicker();
+        const input=document.querySelector('.paper-search input');
+        if(input){input.value=q;input.dispatchEvent(new Event('input'));}
+      },
+      async travel(redo){
+        if(!readyToMerge())throw Error('请先完成编辑。');
+        await commit(()=>host.travel(redo,saved.revision));
+      }
+    });
+    const toggle=document.querySelector('[data-pane-side="right"]');
+    const syncTools=()=>$('board-tools').setAttribute('aria-expanded',toggle.getAttribute('aria-expanded'));
+    toggle.addEventListener('click',syncTools);
+    syncTools();
+    $('board-tools').onclick=()=>setTools(document.body.classList.contains('right-collapsed'));
+    $('trace-evidence').onclick=()=>evidenceCard.show(edge()||node());
+  }
+  S.installBoardSearch({container:$('board-search'),state:()=>state,choose(kind,id){
+    if(!readyToMerge())return toast('请先完成当前编辑。');
+    if(kind==='edge') chooseEdge(id);
+    else chooseNodes([id]);
+    if (board.centerOn(kind,id)) evidenceCard?.show(edge()||node());
+    else {
+      setTools(true);
+      toast('该关系暂无可用走线，可在属性中核对。');
+    }
+  }});
+  function canReadEvidence(target) {
+    return presentation ? evidenceCard.active(target) && !plate?.open && !plateLoading
+      : readyToMerge() && target === (ui.edgeId || ui.nodeId);
+  }
+  async function showPlate(target,ref,active=()=>!$('wire-card').hidden) {
+    if(!canReadEvidence(target))return toast('请先完成当前编辑。');
+    const revision=saved.revision, show=presentation;
+    plateLoading=true;
+    try {
+      const {openPlate}=await import('./navigation/plate.mjs');
+      if (pending || failed || ui.draft || $('modal').open || revision!==saved.revision ||
+          show!==presentation || !active() ||
+          (show ? !evidenceCard.active(target) : target!==(ui.edgeId||ui.nodeId))) return;
+      const context=host.evidenceContext(revision,true);
+      plate=openPlate(context,{
+        guard:()=>host.guard(revision),
+        async readPlate(id) {
+          const data=await host.evidencePlate(revision,id);
+          return show ? {...data,editable:[],save:undefined} : data;
+        },
+        readImage:id=>host.evidenceImage(revision,id),
+        locate:id=>host.locate({id}),
+        toast
+      },{target,sourceId:ref.sourceId,refId:ref.id,obsId:ref.obsId});
+      plate.addEventListener('close',e=>{if(plate===e.currentTarget)plate=null;},{once:true});
+    } catch(error){toast(error.message);}
+    finally{plateLoading=false;}
+  }
+  if (figure && $('merge-paper')) {
+    const merge = $('merge-paper');
+    merge.onclick = async event => {
+      if (!event.isTrusted || merge.disabled) return;
+      if (pending || failed || ui.draft?.dirty) return toast('请先保存当前编辑，再加入假说。');
+      merge.disabled = true;
+      try {
+        const selection = ui.edgeId ? {nodes:[], edges:[ui.edgeId]}
+          : ui.nodeIds.length ? {nodes:[...ui.nodeIds], edges:[]} : undefined;
+        await host.mergePaper(saved.revision, selection);
+      } catch {
+        toast('无法打开合并预览。请核对文献是否已保存，也可从课题工作台选择单篇图。');
+      } finally { merge.disabled = false; }
+    };
+  }
+  if (figure && $('ask-figure-map')) {
+    const ask = $('ask-figure-map');
+    ask.onclick = async event => {
+      if (!event.isTrusted || ask.disabled) return;
+      if (pending || failed || ui.draft?.dirty) return toast('请先保存当前编辑，再发送图表梳理请求。');
+      ask.disabled = true;
+      ask.setAttribute('aria-busy', 'true');
+      try {
+        await host.askFigureMap(saved.revision);
+      } catch (error) {
+        if (error.message !== 'CHAT_MAP_NOTICE_SHOWN') toast('当前资料已变化，请检查侧栏后重试。');
+      } finally {
+        ask.disabled = false;
+        ask.removeAttribute('aria-busy');
+      }
+    };
+  }
   if ($('host-close')) $('host-close').onclick = () => { if (!pending) leave(() => host.close()); };
   host.subscribe(async () => {
     if (pending || failed) return;
     try {
       const next = await host.read();
       if (!pending && !failed && next.revision !== saved.revision) {
-        const hadDraft = !!ui.draft || $('modal').open;
+        if (plate?.open) {
+          plate.close();
+          toast('课题已更新，请重新选择材料。');
+        }
+        const hadDraft = !!ui.draft || !!inlineName || $('modal').open;
+        // A paper merged by the parent can extend the graph beyond the old viewport.
+        // Evidence edits alone leave the reader's zoom and pan untouched.
+        const grew = !figure && (next.graph.nodes.length > state.nodes.length ||
+          next.graph.edges.length > state.edges.length);
         closeDialog(); resetPanel(); accept(next);
+        if (grew && ui.view === 'board') board.fit();
         if (hadDraft) toast('工作区已更新，请重新核对当前编辑。');
       }
     } catch(e) { toast(e.message); }
   });
   if (!figure) $('catalog-type').innerHTML = S.kindOptions();
   render();
-  document.querySelector('.graph-menu')?.addEventListener('toggle', () => {
-    const hint = $('export-scope');
-    if (hint) {
-      const graph = linkedGraph(state);
-      hint.textContent = graph.documents.length + ' 份文献记录 · ' + graph.sources.length +
-        ' 条已关联或保留的来源。含判断、说明、来源标识和内嵌图片（如有），不打包原文文件。';
-    }
-  });
+  void termsReady.then(()=>{if(!pending&&!failed&&ui.panel==='inspect'&&node())inspector();});
 })().catch(error => {
   const banner = document.getElementById('host-warning');
   banner.hidden=false; banner.textContent='无法读取机制图 · ' + error.message;

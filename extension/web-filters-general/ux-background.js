@@ -1,4 +1,5 @@
 (function(g){'use strict';function install({browser:b,broker,multi,createTask}){const S=g.WFGSchema,states=new Map(),repo=S.browserRepository(b);
+const bindAgent=g.WFGFilterAgent?.installWorker(b);
 const files=['schema.js','engine.js','reading-modules.js','reading-pubmed.js','reading-page.js','ux-page.js','ux-entry.js'].map(f=>'web-filters-general/'+f);
 const generalization=g.WFGGeneralization.create({browser:b,broker,createTask,repository:()=>g.BrevessReadingModulesController.repo,notify:()=>g.BrevessReadingModulesController.notify(),onChange:()=>{for(const st of states.values())publish(st);}});
 async function panel(sender){if(sender.id!==b.runtime.id||sender.tab)throw Error('PANEL_REQUIRED');const cs=await b.runtime.getContexts({contextTypes:['SIDE_PANEL']});const c=cs.filter(c=>c.documentUrl===sender.url&&(!sender.documentId||sender.documentId===c.documentId));if(c.length!==1)throw Error('PANEL_REQUIRED');return c[0];}
@@ -21,7 +22,7 @@ async function assertStateCurrent(st){
  const frames=await b.webNavigation.getAllFrames({tabId:st.tabId})||[],documentId=frames.find(f=>f.frameId===0)?.documentId||'';
  if(states.get(st.tabId)!==st||tab.url!==st.url||(st.documentId&&documentId&&st.documentId!==documentId))throw Error('PAGE_CHANGED');
 }
-function view(st){const u=new URL(st.url),range='当前网页路径 '+u.pathname+(g.WFGReadingModules.pageQuery(st.url)?' · 文献 id='+g.WFGReadingModules.pageQuery(st.url).id:'（查询参数可变）')+'；相似网页须补充样例验证';return {generalization:generalization.summary(st.windowId),adjustmentMode:st.adjustmentMode||'display',hasAuxiliarySources:!!st.hasAuxiliarySources,adjusting:!!st.adjusting,saveScopeLabel:range,tabId:st.tabId,documentKey:st.documentKey,browserDocumentId:st.documentId,navigationUrl:st.url,url:S.safeURL(st.url),title:st.title,sourceIds:st.sourceIds,targets:st.targets,referenceIds:st.referenceIds,plan:st.plan,preview:st.preview,saved:st.saved,automaticModuleView:!!st.automaticModuleView,saveConfirmation:st.pendingSave?{token:st.pendingSave.token,scopeLabel:st.pendingSave.scopeLabel,scopeUrl:st.pendingSave.scopeUrl,replaces:st.pendingSave.competing.length}:null,layoutReview:st.preview&&!st.saved&&st.layoutReview?.plan===st.plan?st.layoutReview.label:'',sampleReady:!!st.sampleEvidence&&st.feedback?.every(f=>f.verified),feedback:st.feedback,busy:st.busy,turns:st.turns,canUndo:!!st.undo.length,scopeLabel:st.scopeLabel||'',notice:st.notice||st.readingNotice||''};}
+function view(st){const u=new URL(st.url),range='当前网页路径 '+u.pathname+(g.WFGReadingModules.pageQuery(st.url)?' · 文献 id='+g.WFGReadingModules.pageQuery(st.url).id:'（查询参数可变）')+'；相似网页须补充样例验证';return {generalization:generalization.summary(st.windowId),adjustmentMode:st.adjustmentMode||'display',hasAuxiliarySources:!!st.hasAuxiliarySources,adjusting:!!st.adjusting,saveScopeLabel:range,canSaveSiteColor:!!st.plan&&!!S.bodyColors?.(st.plan.operations)&&/^https?:$/.test(u.protocol),tabId:st.tabId,documentKey:st.documentKey,browserDocumentId:st.documentId,navigationUrl:st.url,url:S.safeURL(st.url),title:st.title,sourceIds:st.sourceIds,targets:st.targets,referenceIds:st.referenceIds,plan:st.plan,preview:st.preview,saved:st.saved,automaticModuleView:!!st.automaticModuleView,saveConfirmation:st.pendingSave?{token:st.pendingSave.token,scopeLabel:st.pendingSave.scopeLabel,scopeUrl:st.pendingSave.scopeUrl,replaces:st.pendingSave.competing.length}:null,layoutReview:st.preview&&!st.saved&&st.layoutReview?.plan===st.plan?st.layoutReview.label:'',sampleReady:!!st.sampleEvidence&&st.feedback?.every(f=>f.verified),feedback:st.feedback,busy:st.busy,turns:st.turns,canUndo:!!st.undo.length,scopeLabel:st.scopeLabel||'',notice:st.notice||st.readingNotice||''};}
 function abandonPending(st){st.busy=false;st.turns=st.turns.map(t=>t.status==='pending'?{...t,status:'cancelled',error:'QUESTION_CANCELLED'}:t);}
 function publish(st){if(states.get(st.tabId)!==st)return;void b.runtime.sendMessage({type:'WFG_UX_STATE',state:view(st)}).catch(()=>{});}
 async function snapshot(st){if((await b.tabs.get(st.tabId)).url!==st.url)throw Error('PAGE_CHANGED');await ensure(await b.tabs.get(st.tabId));const o=await broker.overview(st.tabId);if(!o.frames.some(f=>f.frameId===0&&f.ok))throw Error('PAGE_UNAVAILABLE');return o;}
@@ -103,7 +104,12 @@ function abstractReview(feedback){
 }
 function feedbackNotice(feedback){const missing=(feedback||[]).reduce((n,f)=>n+(f.operations||[]).filter(op=>op.matches===0).length,0),conflicts=(feedback||[]).reduce((n,f)=>n+(f.conflicts||[]).length,0);if(missing)return '有 '+missing+' 项目标未匹配，预览未全部完成且不能保存；请重新选择目标或调整要求。';if(conflicts||!(feedback||[]).every(f=>f.verified))return '页面发生变化，预览未全部完成且不能保存；请检查目标后重试。';return abstractReview(feedback)||'已在原网页临时预览；继续在这里提出修改，满意后保存。';}
 async function preview(st,plan,history=true,requestBinding=null){st.pendingSave=null;const old=st.plan;if(history)st.undo.push(old);try{let sessions=await bind(st),guards=null;if(requestBinding){const source=requestBinding.sources.find(s=>s.tabId===st.tabId&&s.url===st.url);if(!source)throw Error('SOURCE_CLOSED_OR_NAVIGATED');for(const f of source.frames)if(sessions[f.frameId]!==f.session)throw Error('SOURCE_DOCUMENT_CHANGED');sessions=Object.fromEntries(source.frames.map(f=>[f.frameId,f.session]));guards=Object.fromEntries(source.frames.map(f=>[f.frameId,f.guard]));}st.feedback=await broker.action(st.tabId,st.url,S.validate(plan),sessions,'preview',guards);st.automaticModuleView=false;st.plan=plan;st.preview=true;st.saved=false;await bind(st);await capturePlanTargets(st);await captureSampleEvidence(st).catch(()=>{st.sampleEvidence=null;});st.layoutReview=null;
- if(st.adjustmentMode==='display'&&st.feedback.every(f=>f.verified)){
+ const colors=S.bodyColors?.(plan.operations);
+ if(colors&&st.feedback.every(f=>f.verified)){
+  const changes=st.feedback.flatMap(f=>f.operations||[]).filter(op=>op.type==='replaceColor'&&Number.isInteger(op.scanned));
+  const scans=changes.reduce((n,op)=>n+op.scanned,0),matches=changes.reduce((n,op)=>n+op.matches,0);
+  if(scans)st.layoutReview={plan,label:(changes.length===1?'扫描 '+scans+' 个元素 · ':'')+'匹配 '+matches+' 处文字'};
+ }else if(st.adjustmentMode==='display'&&st.feedback.every(f=>f.verified)){
   const layout=await broker.rpc(st.tabId,0,'READING_LAYOUT').catch(()=>null);
   const body=layout?.regions?.find(r=>r.role==='content'),figures=layout?.regions?.find(r=>r.role==='figures');
   const width=st.feedback.find(f=>f.frameId===0)?.textWidth;
@@ -136,7 +142,7 @@ async function toggleAutomaticFilter(st){
  st.notice=st.preview?'':current.reading.originalView?'':(current.reading.notices||[]).map(n=>n.message).join('；');
  await bind(st);publish(st);return view(st);
 }
-async function prepareFilterSave(st, scopeUrl, similar=false){
+async function prepareFilterSave(st, scopeUrl, similar=false, site=false){
  if(st.busy)throw Error('QUESTION_RUNNING');
  if(!st.plan||!st.preview)throw Error('PREVIEW_FIRST');
  await guard(st,{layout:true});
@@ -145,7 +151,19 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
  if(selectedUrl.pathname!==baseUrl.pathname)throw Error('GENERALIZE_TWO_PAGES_REQUIRED');
  if(selectedUrl.origin!==baseUrl.origin||selectedUrl.username||selectedUrl.password||selectedUrl.search||selectedUrl.hash||!baseUrl.pathname.startsWith(selectedUrl.pathname)||selectedUrl.pathname.length>200)throw Error('SAVE_SCOPE_INVALID');
  const pending={scopeUrl:selectedUrl.href,token:crypto.randomUUID(),url:st.url,documentKey:st.documentKey||'',epoch:st.epoch,planJSON:JSON.stringify(st.plan)};
- if(g.BrevessReadingModulesController){
+ if(site){
+  if(similar||!g.BrevessReadingModulesController||!S.bodyColors(st.plan.operations)||!/^https?:$/.test(baseUrl.protocol))throw Error('SITE_COLOR_ONLY');
+  const M=g.WFGReadingModules,store=await g.BrevessReadingModulesController.repo.read();
+  const module=M.siteColorModule(st.plan,st.url);
+  const sameScope=e=>!e.builtinId&&M.matchKey(e.module.match)===M.matchKey(module.match)&&
+    e.module.rules.pageType==='document'&&S.bodyColors(e.module.rules.operations);
+  const prior=store.entries.find(e=>e.module.name===module.name&&sameScope(e));
+  if(prior){module.id=prior.module.id;module.revision=prior.module.revision;}
+  const check=await broker.rpc(st.tabId,0,'READING_VALIDATE_MODULE',{module});
+  if(!check?.verified)throw Error('READING_REPLAY_UNVERIFIED');
+  pending.kind='module';pending.value=module;pending.generation=store.generation;
+  pending.scopeUrl=baseUrl.origin+'/';pending.competing=[];
+ }else if(g.BrevessReadingModulesController){
   const M=g.WFGReadingModules,repository=g.BrevessReadingModulesController.repo,store=await repository.read();
   const module=await broker.rpc(st.tabId,0,'READING_VALIDATE_PLAN',{plan:st.plan,reusable:false});
   const identity=M.pageQuery(st.url);
@@ -193,7 +211,7 @@ async function prepareFilterSave(st, scopeUrl, similar=false){
  await guard(st,{layout:true});
  if(st.epoch!==pending.epoch||st.url!==pending.url||(st.documentKey||'')!==pending.documentKey||JSON.stringify(st.plan)!==pending.planJSON||!st.preview)throw Error('SAVE_CONFIRMATION_EXPIRED');
  if(pending.kind==='recipe'&&pending.value.scope.mode!=='pubmed-results'){pending.value.scope=await S.scope(g.WFGReadingModules.pageQuery(st.url)?st.url:selectedUrl.href,g.WFGReadingModules.pageQuery(st.url)?'exact':'route',selectedUrl.pathname);S.validate(pending.value);}
- pending.scopeLabel=pending.value.match?g.WFGGeneralization.scopeLabel(pending.value):pending.value.scope.mode==='pubmed-results'?pending.scopeLabel:'当前网页路径 '+selectedUrl.pathname+'（查询参数可变，不包含其他路径）';
+ pending.scopeLabel=site?'仅本站 '+baseUrl.hostname+' 的全部路径（仅文字换色，不含其他域名）':pending.value.match?g.WFGGeneralization.scopeLabel(pending.value):pending.value.scope.mode==='pubmed-results'?pending.scopeLabel:'当前网页路径 '+selectedUrl.pathname+'（查询参数可变，不包含其他路径）';
  st.pendingSave=pending;publish(st);return view(st);
 }
 async function commitFilterSave(st,token){
@@ -248,11 +266,11 @@ async function savedScripts(st){
  const url=st.url;
  const modules=await g.BrevessReadingModulesController.repo.read(),legacy=await repo.read();
  const scripts=modules.entries.map(e=>({kind:'module',builtin:Boolean(e.builtinId),id:e.module.id,name:e.module.name,
-  version:e.module.revision,scope:g.WFGGeneralization.scopeLabel(e.module),enabled:e.enabled,matches:g.WFGReadingModules.matches(e.module,url),generation:modules.generation}));
- for(const e of legacy.entries)scripts.push({kind:'recipe',id:e.plan.id,name:e.plan.name,version:e.plan.revision,
+  hasOutline:e.module.rules.operations.some(op=>op.type==='outline'),version:e.module.revision,scope:g.WFGGeneralization.scopeLabel(e.module),enabled:e.enabled,matches:g.WFGReadingModules.matches(e.module,url),generation:modules.generation}));
+ for(const e of legacy.entries)scripts.push({kind:'recipe',id:e.plan.id,name:e.plan.name,hasOutline:e.plan.operations.some(op=>op.type==='outline'),version:e.plan.revision,
   scope:e.plan.scope.origin+e.plan.scope.path,enabled:e.enabled&&e.autoApply,matches:await S.matches(e.plan.scope,url),generation:legacy.generation});
  if(st.preview && !st.saved && st.plan){
-  scripts.unshift({kind:'preview',id:st.plan.id,name:st.plan.name,version:st.plan.revision,
+  scripts.unshift({kind:'preview',id:st.plan.id,name:st.plan.name,hasOutline:st.plan.operations?.some(op=>op.type==='outline'),version:st.plan.revision,
    matches:true,enabled:true,documentKey:st.documentKey,scope:S.safeURL(url)});
  }
  return scripts;
@@ -271,6 +289,14 @@ async function refreshSavedScripts(matches,replaceSavedPreview,refreshDraftConfi
    await broker.rpc(tab.id,0,'READING_RELOAD');
   }catch{/* New or discarded documents read configuration on first load. */}
  }));
+}
+function filterAgentTask(m,sender,ctx,st,epoch,busy){
+ if(!bindAgent||!m.expectedContext||!st.adjusting)throw Error('FILTER_AGENT_UNAVAILABLE');
+ return bindAgent(m.filterAgent,sender,ctx,st,async()=>{
+  await assertStateCurrent(st);
+  const tab=await b.tabs.get(st.tabId);
+  if(!tab.active||tab.pendingUrl||tab.windowId!==st.windowId||!busy()||epoch!==st.epoch)throw Error('PAGE_CHANGED');
+ });
 }
 async function handle(m,sender){await generalization.ready;const content=sender.id===b.runtime.id&&sender.tab&&Number.isInteger(sender.frameId);let st,ctx;
 if(content){if(!['AUTO','DIRECT','PAGE_CHANGED','OUTLINE_CHANGED'].includes(m.command))throw Error('PANEL_REQUIRED');const frame=(await b.webNavigation.getAllFrames({tabId:sender.tab.id})||[]).find(f=>f.frameId===sender.frameId);if(!frame||frame.url!==sender.url||(m.command==='AUTO'&&sender.frameId!==0))throw Error('PAGE_CHANGED');st=await state(await b.tabs.get(sender.tab.id));}
@@ -350,7 +376,10 @@ if(m.command.startsWith('GENERALIZE_')){
  return preview(st,S.validate({schemaVersion:2,id:crypto.randomUUID(),revision:0,name:effect.name,scope:await S.scope(st.url),operations:effect.operations.map(op=>({...op,target}))}));
  }
  else if(m.command==='GENERALIZE_ADD'){if(!st.sampleEvidence)throw Error('PREVIEW_DOCUMENT_CHANGED');await generalization.add(st);}
- else if(m.command==='GENERALIZE_GENERATE')await generalization.generate(st.windowId,m.profileId||'');
+ else if(m.command==='GENERALIZE_GENERATE'){
+  const task=m.filterAgent?filterAgentTask(m,sender,ctx,st,st.epoch,()=>generalization.summary(st.windowId)?.busy):undefined;
+  await generalization.generate(st.windowId,m.profileId||'',task);
+ }
  else if(m.command==='GENERALIZE_SAVE')await generalization.save(st.windowId,m.token);
  else if(m.command==='GENERALIZE_REMOVE')await generalization.remove(st.windowId,m.tabId);
  else if(m.command==='GENERALIZE_CANCEL')await generalization.cancel(st.windowId);
@@ -390,12 +419,18 @@ if(m.command==='EXPORT'){if(!st.plan)throw Error('NO_FILTER');return {raw:S.expo
 if(m.command==='IMPORT'){st.adjusting=true;const store=await repo.read(),saved=await repo.import(m.raw,store.generation),entry=saved.entries.at(-1);await preview(st,entry.plan);st.notice='已导入停用的新滤镜；预览后可保存，适用范围保持原设置。';publish(st);return view(st);}
 if(m.command==='TARGETS'){if(!Array.isArray(m.targets))throw Error('TARGETS_INVALID');st.targets=m.targets.map(t=>{const old=st.targets.find(x=>x.id===t.id&&x.session===t.session);if(!old)throw Error('TARGET_UNKNOWN');return {...old,sameKind:!!t.sameKind};});for(const f of (await snapshot(st)).frames.filter(f=>f.ok))await broker.rpc(st.tabId,f.frameId,'UX_TARGETS',{targets:st.targets.filter(t=>t.frameId===f.frameId)});publish(st);return view(st);}
 if(m.command==='LOCATE_TARGET'){const t=st.targets.find(t=>t.id===m.id);if(!t)throw Error('TARGET_UNKNOWN');await broker.rpc(st.tabId,t.frameId,'UX_LOCATE',{target:t.target});return true;}
-if(m.command==='RUN'){const confirmed=await confirmPendingFilterSave(st,m.question);if(confirmed)return confirmed;st.pendingSave=null;const route=g.WFGUXContext.route({...st,question:m.question,contextScope:m.contextScope||{},webSearch:m.webSearch||{mode:'off'}});if(route.kind==='original')throw Error('ORIGINAL_CONTEXT_REQUIRES_NATIVE_FLOW');if(['display','outline'].includes(route.kind))st.adjustmentMode=route.kind;if(st.busy)throw Error('QUESTION_RUNNING');const seq=++st.epoch;st.busy=true;st.notice='';st.runOwner='panel:'+(ctx.contextId||ctx.documentId);publish(st);try{if(st.adjusting&&(st.plan||st.selectionRebase)){await guardFollowup(st);if(st.selectionRebase&&st.targets.length)await rebaseSelectedAfterOwnEdit(st);}const result=await multi.handle({type:'WFG_RESEARCH',command:'ASK',mode:'configured',question:m.question,profileId:m.profileId||'',tabIds:st.sourceIds,attachments:m.attachments||[],...(['display','outline'].includes(route.kind)?{unified:{mode:route.kind==='outline'?'outline':'display',targetTabId:st.tabId,targets:st.targets,previous:st.plan,previousTargets:st.planTargets||[],conversation:st.displayConversation||[],feedback:st.outlineFailure?{previousPreview:st.feedback,failedPreview:st.outlineFailure}:st.feedback,referenceIds:st.referenceIds,attachments:m.attachments||[]}}:{})},sender,progress=>{
+if(m.command==='RUN'){const confirmed=await confirmPendingFilterSave(st,m.question);if(confirmed)return confirmed;st.pendingSave=null;const route=g.WFGUXContext.route({...st,question:m.question,contextScope:m.contextScope||{},webSearch:m.webSearch||{mode:'off'}});if(route.kind==='original')throw Error('ORIGINAL_CONTEXT_REQUIRES_NATIVE_FLOW');if(['display','outline'].includes(route.kind))st.adjustmentMode=route.kind;if(st.busy)throw Error('QUESTION_RUNNING');const seq=++st.epoch;
+ let filterTask=m.localColorOnly?async()=>{throw Error('SITE_COLOR_ONLY');}:undefined;
+ if(m.filterAgent){
+  if(!['display','outline'].includes(route.kind))throw Error('FILTER_AGENT_UNAVAILABLE');
+  filterTask=filterAgentTask(m,sender,ctx,st,seq,()=>st.busy);
+ }
+ st.busy=true;st.notice='';st.runOwner='panel:'+(ctx.contextId||ctx.documentId);publish(st);try{if(st.adjusting&&(st.plan||st.selectionRebase)){await guardFollowup(st);if(st.selectionRebase&&st.targets.length)await rebaseSelectedAfterOwnEdit(st);}const result=await multi.handle({type:'WFG_RESEARCH',command:'ASK',mode:'configured',question:m.question,profileId:m.profileId||'',tabIds:st.sourceIds,attachments:m.attachments||[],...(['display','outline'].includes(route.kind)?{unified:{mode:route.kind==='outline'?'outline':'display',targetTabId:st.tabId,targets:st.targets,previous:st.plan,previousTargets:st.planTargets||[],conversation:st.displayConversation||[],feedback:st.outlineFailure?{previousPreview:st.feedback,failedPreview:st.outlineFailure}:st.feedback,referenceIds:st.referenceIds,attachments:m.attachments||[]}}:{})},sender,progress=>{
       if(seq!==st.epoch||states.get(st.tabId)!==st)return;
       const turn={...progress.turn,status:'pending'};
       if(!st.turns.some(t=>t.turnId===turn.turnId)){st.turns.push(turn);st.turns=st.turns.slice(-20);publish(st);}
       void b.runtime.sendMessage({type:'WFG_UX_PROGRESS',tabId:st.tabId,url:S.safeURL(st.url),navigationUrl:st.url,documentKey:st.documentKey,turnId:turn.turnId,event:progress.event}).catch(()=>{});
-    });if(seq!==st.epoch)throw Error('QUESTION_CANCELLED');if(['display','outline'].includes(route.kind)){st.displayConversation=[...(st.displayConversation||[]),{question:String(m.question||'').slice(0,1000),answer:String(result.turn.answer||'').slice(0,1000)}].slice(-6);}st.turns=st.turns.filter(t=>t.turnId!==result.turn.turnId);st.turns.push(result.turn);st.turns=st.turns.slice(-20);if(result.plan){try{await preview(st,result.plan,true,result.binding);const review=st.layoutReview?.label||feedbackNotice(st.feedback);
+    },filterTask);if(seq!==st.epoch)throw Error('QUESTION_CANCELLED');if(['display','outline'].includes(route.kind)){st.displayConversation=[...(st.displayConversation||[]),{question:String(m.question||'').slice(0,1000),answer:String(result.turn.answer||'').slice(0,1000)}].slice(-6);}st.turns=st.turns.filter(t=>t.turnId!==result.turn.turnId);st.turns.push(result.turn);st.turns=st.turns.slice(-20);if(result.plan){try{await preview(st,result.plan,true,result.binding);const review=st.layoutReview?.label||feedbackNotice(st.feedback);
     result.turn.displayReview=review;
     await multi.recordDisplayReview?.(st.runOwner,result.turn,review).catch(()=>{});
     st.lastDisplayRequest=String(m.question||'').slice(0,2000);st.outlineFailure=null;}catch(error){
@@ -406,13 +441,19 @@ if(m.command==='RUN'){const confirmed=await confirmPendingFilterSave(st,m.questi
   st.outlineFailure=outline?{...failed.outcome,proposal:failed.turn.displayProposal}:null;
   st.displayConversation=st.displayConversation.slice(0,-1).concat({question:String(m.question||'').slice(0,1000),answer:failed.outcome.message});
   const failure=Error(failed.persisted?failed.outcome.code:'PREVIEW_OUTCOME_WRITE_FAILED');failure.previewFailureTurn=failed.turn;throw failure;
- }}st.notice=result.plan?feedbackNotice(st.feedback):'回答与引用已保存。';st.busy=false;if(result.saveRequested){await prepareFilterSave(st);}return view(st);}catch(e){if(seq===st.epoch&&states.get(st.tabId)===st){st.notice=e.message;try{const failed=await multi.handle({type:'WFG_RESEARCH',command:'HISTORY',tabIds:st.sourceIds},sender);if(seq===st.epoch&&states.get(st.tabId)===st)st.turns=failed.items.slice(-20);}catch{}if(e.previewFailureTurn&&seq===st.epoch&&states.get(st.tabId)===st){st.turns=st.turns.filter(t=>t.turnId!==e.previewFailureTurn.turnId).concat(e.previewFailureTurn).slice(-20);}}throw e;}finally{if(seq===st.epoch&&states.get(st.tabId)===st){st.busy=false;publish(st);}}}
+ }}st.notice=result.plan?feedbackNotice(st.feedback):'回答与引用已保存。';st.busy=false;
+ // A clarification may leave an older preview visible. Only propose a new
+ // scope for a plan just produced by this turn or an explicit save_request.
+ const requested=st.sourceIds.length===1&&!m.attachments?.length&&(result.plan||result.saveRequested)
+   ? g.WFGUXContext.saveAfterPreview?.(m.question) : '';
+ if(result.saveRequested||requested)await prepareFilterSave(st,undefined,requested==='similar',requested==='site');
+ return view(st);}catch(e){if(seq===st.epoch&&states.get(st.tabId)===st){st.notice=e.message;try{const failed=await multi.handle({type:'WFG_RESEARCH',command:'HISTORY',tabIds:st.sourceIds},sender);if(seq===st.epoch&&states.get(st.tabId)===st)st.turns=failed.items.slice(-20);}catch{}if(e.previewFailureTurn&&seq===st.epoch&&states.get(st.tabId)===st){st.turns=st.turns.filter(t=>t.turnId!==e.previewFailureTurn.turnId).concat(e.previewFailureTurn).slice(-20);}}throw e;}finally{if(seq===st.epoch&&states.get(st.tabId)===st){st.busy=false;publish(st);}}}
 if(m.command==='RESET_OUTLINE'){
  if(st.busy)throw Error('QUESTION_RUNNING');const remaining=(st.plan?.operations||[]).filter(op=>op.type!=='outline');
  if(remaining.length)return preview(st,{...st.plan,operations:remaining});
  const previous=st.plan;if(previous)st.undo.push(previous);await broker.allUndo(st.tabId);const reading=await broker.rpc(st.tabId,0,'READING_SNAPSHOT');if(reading?.session)await broker.rpc(st.tabId,0,'READING_OUTLINE_DEFAULT',{session:reading.session,active:true});st.plan=null;st.preview=false;st.saved=false;st.feedback=null;st.pendingSave=null;st.notice='已恢复当前页面的默认大纲；已保存规则仍保留，可在阅读偏好管理。';await bind(st);publish(st);return view(st);}
 if(m.command==='CANCEL'||m.command==='PAGE_CHANGED'){st.outlineFailure=null;st.pendingSave=null;st.displayConversation=[];st.epoch++;abandonPending(st);multi.cancel?.(st.runOwner,st.tabId);for(const f of (await snapshot(st)).frames.filter(f=>f.ok))await broker.rpc(st.tabId,f.frameId,'UX_CLEAR').catch(()=>{});if(st.plan&&(m.command==='PAGE_CHANGED'||!st.saved))await broker.allUndo(st.tabId);st.plan=null;st.preview=false;st.saved=false;st.automaticModuleView=false;st.readingModuleId=null;st.readingViewSession=null;st.scopeLabel='';st.targets=[];st.selectionRebase=false;st.feedback=null;st.undo=[];st.notice='已取消临时改动并恢复原貌。';await bind(st);publish(st);return view(st);}
-if(m.command==='PREPARE_SAVE')return prepareFilterSave(st,m.scopeUrl,m.similar===true);
+if(m.command==='PREPARE_SAVE')return prepareFilterSave(st,m.scopeUrl,m.similar===true,m.site===true);
 if(m.command==='CANCEL_SAVE'){st.pendingSave=null;publish(st);return view(st);}
 if(m.command==='SAVE')return commitFilterSave(st,m.confirmationToken);
 if(m.command==='TOGGLE'){st.pendingSave=null;if(st.automaticModuleView)return toggleAutomaticFilter(st);if(!st.plan)throw Error('NO_PREVIEW');if(!st.preview)await guard(st,{layout:true,outlineReplay:st.plan.operations.every(op=>op.type==='outline'&&op.placement==='sidebar')});if(st.preview){await broker.allUndo(st.tabId,true);if(st.readingViewSession)await broker.rpc(st.tabId,0,'READING_VIEW',{session:st.readingViewSession,original:true});st.preview=false;}else{st.feedback=await broker.action(st.tabId,st.url,st.plan,await bind(st),'preview');st.preview=true;}await bind(st);st.selectionRebase=true;publish(st);return view(st);}

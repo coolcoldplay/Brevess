@@ -1835,6 +1835,72 @@
     }
 
 
+    // When no folder has been chosen yet, pending writes can already contain
+    // complete snapshots. Reconcile them in the same IndexedDB transaction as
+    // the local deletion. Never discard an unrelated page's queued changes.
+    async function reconcileLocalDeletion(tx, owner, options) {
+      const location = workspaceDirectory(owner);
+      const prefix = location.rootPath + '/';
+      const queue = tx.objectStore(SYNC_QUEUE_STORE_NAME);
+      const get = path => requestToPromise(queue.get('pending:' + path));
+      const meta = await requestToPromise(queue.get(META_KEY));
+      if (!meta) return;
+      const remove = new Set(options.paths);
+      const changed = new Map(options.replacements.map(row => [row.path, row]));
+      const rewrite = (item, value) => {
+        shared.assertWorkspaceSafeValue(value);
+        queue.put({...item, queueRevision:++meta.pendingSequence, revision:value.revision,
+          content:JSON.stringify(stableValue(value),null,2)+'\n',contentHash:contentHash(stableStringify(value))});
+      };
+      const check = value => {
+        if (value.workspaceId !== owner.workspaceId || value.workspaceGeneration !== owner.workspaceGeneration)
+          fail('WORKSPACE_GENERATION_CONFLICT');
+      };
+      const keys = await requestToPromise(queue.getAllKeys());
+      for (const key of keys) {
+        if (typeof key !== 'string' || !key.startsWith('pending:' + prefix)) continue;
+        const path = key.slice(8 + prefix.length).replace(/^\.pending-mirror\//, '');
+        if (!remove.has(path) && !changed.has(path) && !(options.deleteTurns && path.startsWith('chat/turns/'))) continue;
+        const item = await requestToPromise(queue.get(key));
+        const mirror = item.type === 'workspace-mirror';
+        const data = mirror ? item : JSON.parse(item.content);
+        check(data);
+        if ((mirror ? data.assetPath : data.relativePath) !== path) fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+        if (!changed.has(path)) queue.delete(key);
+        else if (!mirror) {
+          const edit = changed.get(path);
+          if (data.revision > edit.expectedRevision) fail('DIRECTORY_SYNC_UNRESOLVED');
+          rewrite(item, {...data, data:edit.content, revision:edit.expectedRevision + 1,
+            contentHash:edit.contentHash, updatedAt:owner.updatedAt});
+        }
+      }
+      for (const path of new Set([...options.externalPaths, options.archivePath].filter(Boolean))) {
+        const item = await get(path);
+        if (!item) continue;
+        const value = JSON.parse(item.content), doc = value.documentRecord || value;
+        if ((value.documentId || doc.documentId) !== options.documentId ||
+            shared.normalizeWorkspaceCanonicalUrl(value.canonicalUrl || doc.canonicalUrl) !== owner.canonicalUrl)
+          fail('WORKSPACE_ASSET_IDENTITY_CONFLICT');
+        if (path === options.archivePath) rewrite(item, options.redactArchive(value));
+        else queue.delete(item.key);
+      }
+      const pending = await get(location.manifestPath);
+      if (pending) {
+        const prior = shared.validateWorkspaceManifest(JSON.parse(pending.content));
+        check(prior);
+        const kept = prior.assets.filter(row => !remove.has(row.path) &&
+          !(options.deleteTurns && row.path.startsWith('chat/turns/'))).map(row => {
+          const edit = changed.get(row.path);
+          return edit ? {...row, revision:edit.expectedRevision+1,contentHash:edit.contentHash,updatedAt:owner.updatedAt} : row;
+        });
+        const manifest = shared.createWorkspaceManifest({...owner,storageRevision:Math.max(owner.storageRevision,prior.revision+1)}, kept);
+        rewrite(pending,manifest);
+        const index = await get(WORKSPACE_INDEX_PATH);
+        if (index) rewrite(index,workspaceIndexWithManifest(JSON.parse(index.content),manifest,manifest.revision));
+      }
+      queue.put(meta);
+    }
+
     async function removeSelectedWorkspaceFiles(workspaceInput, options={}) {
       const flushed=await flush();if(flushed.failed||flushed.conflicts||flushed.pendingCount)fail('DIRECTORY_SYNC_UNRESOLVED');
       return serializeWorkspaceMutation(async()=>{
@@ -2353,6 +2419,24 @@
       return { cancelled, workspaceId: location.manifest.workspaceId };
     }
 
+    async function removeWebWorkspace(owner, options) {
+      if (activeFlush) await activeFlush;
+      return serializeWorkspaceMutation(async () => {
+        const handle = await handleStore.load();
+        const permission = await permissionState(handle);
+        let root = null;
+        if (handle && permission === 'granted') {
+          try { root = await getRootDirectory(handle, false); }
+          catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        }
+        return globalThis.BrevessWebRetention.removeFiles({
+          api:shared, queue:queueStore, location:options.documentOnly ? null : workspaceDirectory(owner),
+          permission, root, readText, writeText, loadWorkspaceIndexForRead, writeLocalPaperShelf,
+          backupRelativePath, stableStringify, cancelWorkspaceQueue
+        }, owner, options);
+      });
+    }
+
     async function removeWorkspaceTree(workspaceInput) {
       const location = workspaceDirectory(workspaceInput);
       const handle = await handleStore.load();
@@ -2453,7 +2537,7 @@
       snapshotFileNeedsRewrite,
       deferWorkspaceAsset,
       clearWebReadingBackup,
-      removeSelectedWorkspaceFiles,
+      removeSelectedWorkspaceFiles, reconcileLocalDeletion,
       enqueueWorkspaceBinary,
       readWorkspaceAsset,
       readWorkspaceBinary, writeWorkspacePdfAttachment, refreshLocalPaperShelf,
@@ -2463,7 +2547,7 @@
       rebuildIndex,
       rebuildWorkspaceIndex,
       cancelWorkspaceQueue: workspace => serializeWorkspaceMutation(() => cancelWorkspaceQueue(workspace)),
-      removeWorkspaceTree,
+      removeWorkspaceTree, removeWebWorkspace,
       exportBundle
     };
   }

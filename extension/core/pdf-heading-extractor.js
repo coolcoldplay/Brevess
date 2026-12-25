@@ -665,7 +665,11 @@
   // fallback outline (which may include labels, tables or a printed TOC).
   function supplementPrintedHeadings(headings, entries, pageMap, documentHash, revision, bodyKey, bodySize) {
     const resolved = entries.filter(entry => entry.status === 'resolved');
-    const embedded = resolved.length > 0;
+    const isPlate = entry => /^fig(?:ure)?\.?\s*\d+$/iu.test(entry.title) && entry.pageNumber>0;
+    const plates = entries.filter(isPlate);
+    const platesOnly = plates.length >= 2 && entries.every(entry =>
+      isPlate(entry) || /^(?:article file|main text|manuscript|article)$/iu.test(entry.title));
+    const embedded = resolved.length > 0 || platesOnly;
     if (!embedded && entries.length) return;
     const roots = entries.filter(entry => !entry.parentOutlineId);
     const container = roots.length === 1 && roots[0].status === 'resolved' &&
@@ -697,6 +701,27 @@
         headings.push(heading);
       }
       Object.assign(heading, embedded ? { supplemental: true, level } : { level }, details);
+    }
+
+    // Manuscript bundles may only bookmark the wrapper and appended plates.
+    // Require independent page-leading, printed sections with actual geometry.
+    if (platesOnly) {
+      const printed = new Map(), duplicates = new Set();
+      const firstPlate = Math.min(...plates.map(entry => entry.pageNumber));
+      for (const page of pageMap.values()) {
+        if (page.pageNumber >= firstPlate) continue;
+        const line = rows(page).find(row => /\p{L}/u.test(row.text));
+        if (!line) continue;
+        const name = key(line.text);
+        if (!/^(?:abstract|introduction|results|discussion|(?:materials and )?methods|references|figure legends)$/u.test(name)) continue;
+        if (printed.has(name)) duplicates.add(name);
+        printed.set(name, { page, line });
+      }
+      for (const name of duplicates) printed.delete(name);
+      if (printed.size >= 3 && printed.get('introduction')?.page.pageNumber < printed.get('discussion')?.page.pageNumber) {
+        for (const { page, line } of printed.values()) add(page, line, 1, {});
+      }
+      return;
     }
 
     // Some TeX destinations remain at the bottom of a preceding page, even

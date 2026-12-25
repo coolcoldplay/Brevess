@@ -3,24 +3,47 @@
   const PATHS=new Set(['figures/inventory.json','figures/workspace-draft.json','figures/supplemental/index.json','article/structure.json','pdf/document.json','pdf/figures/manifest.json','mechanism/canvas.json']);
   function sourceIdentity(source){if(!source||typeof source.workspaceId!=='string'||!source.workspaceId||!Number.isSafeInteger(source.workspaceGeneration)||source.workspaceGeneration<1)throw s.wbError('WORKBENCH_SOURCE_IDENTITY_REQUIRED');return {workspaceId:source.workspaceId,workspaceGeneration:source.workspaceGeneration};}
   function assetToken(asset){return {relativePath:asset.relativePath,revision:asset.revision,contentHash:asset.contentHash,...(asset.writeToken?{writeToken:s.wbClone(asset.writeToken)}:{})};}
-  function inventoryToken(data){return s.wbJson({workspaceGeneration:data.workspaceGeneration,assets:(data.assets || []).map(assetToken).sort((a,b)=>a.relativePath.localeCompare(b.relativePath))});}
+  function inventoryToken(data,paths){return s.wbJson({workspaceGeneration:data.workspaceGeneration,assets:(data.assets || []).filter(a=>!paths || paths.has(a.relativePath)).map(assetToken).sort((a,b)=>a.relativePath.localeCompare(b.relativePath))});}
   function validRef(ref){sourceIdentity(ref);if(typeof ref.relativePath!=='string'||!ref.relativePath||typeof ref.resourceId!=='string'||!ref.resourceId||!Number.isSafeInteger(ref.revision)||ref.revision<0||typeof ref.contentHash!=='string'||!ref.contentHash)throw s.wbError('WORKBENCH_SOURCE_REFERENCE_REQUIRED');return ref;}
   function createResearchWorkbenchResourceAdapter({call}={}) {
     if(typeof call!=='function')throw s.wbError('WORKBENCH_RESOURCE_BRIDGE_UNAVAILABLE');
     async function invoke(message){const result=await call(message);if(result?.success===false)throw s.wbError(result.error?.code || 'WORKBENCH_SOURCE_UNAVAILABLE');return result?.success===true?result.data:result;}
-    async function readWorkspace(source){const identity=sourceIdentity(source);const before=await invoke({type:'ARTICLE_WORKSPACE_LIST_ASSETS',...identity});
+    const abstractPaths=new Set(['article/paragraphs.json','article/structure.json','pdf/document.json']);
+    const readWorkspace=source=>readAssets(source,false);
+    async function readAssets(source,abstractOnly,paths){const identity=sourceIdentity(source);const before=await invoke({type:'ARTICLE_WORKSPACE_LIST_ASSETS',...identity});
       if(before.workspaceGeneration!==identity.workspaceGeneration)throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
       const assets=[];for(const listed of before.assets || []){
-        if(!PATHS.has(listed.relativePath)&&!/^figures\/supplemental\/[^/]+\.json$/.test(listed.relativePath))continue;
+        if(paths && !paths.has(listed.relativePath))continue;
+        if(abstractOnly ? !abstractPaths.has(listed.relativePath) :
+          !PATHS.has(listed.relativePath)&&!/^figures\/supplemental\/[^/]+\.json$/.test(listed.relativePath))continue;
         const data=await invoke({type:'ARTICLE_WORKSPACE_GET_ASSET',...identity,relativePath:listed.relativePath});
         if(!data.found||data.workspaceGeneration!==identity.workspaceGeneration||s.wbJson(assetToken(data.asset))!==s.wbJson(assetToken(listed)))throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
         assets.push({...s.wbClone(data.asset),source:{...identity,...assetToken(data.asset)}});
       }
-      const after=await invoke({type:'ARTICLE_WORKSPACE_LIST_ASSETS',...identity});if(inventoryToken(before)!==inventoryToken(after))throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
+      const after=await invoke({type:'ARTICLE_WORKSPACE_LIST_ASSETS',...identity});if(inventoryToken(before,paths)!==inventoryToken(after,paths))throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
       // Public routes already project drafts. Preserve manual values and provenance verbatim.
       return {...identity,assets};
     }
-    async function validateReference(ref){validRef(ref);const snapshot=await readWorkspace(ref);for(const binding of [ref,...(ref.bindings || [])]){sourceIdentity(binding);const asset=snapshot.assets.find(a=>a.relativePath===binding.relativePath);if(binding.workspaceId!==ref.workspaceId||binding.workspaceGeneration!==ref.workspaceGeneration||!asset||s.wbJson(assetToken(asset))!==s.wbJson(assetToken(binding)))throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');}return snapshot.assets.find(a=>a.relativePath===ref.relativePath);}
+    async function validateReference(ref){
+      validRef(ref);
+      const bindings=[ref,...(ref.bindings || [])];
+      for(const binding of bindings){
+        sourceIdentity(binding);
+        if(binding.workspaceId!==ref.workspaceId||binding.workspaceGeneration!==ref.workspaceGeneration)
+          throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
+      }
+      // Restoring a reader can write its UI state while navigation is in
+      // flight. Check the complete, immutable citation and all dependencies
+      // before and after the read. Whole-workspace reads still pin all paths.
+      const paths=new Set(bindings.map(binding=>binding.relativePath));
+      const snapshot=await readAssets(ref,false,paths);
+      for(const binding of bindings){
+        const asset=snapshot.assets.find(a=>a.relativePath===binding.relativePath);
+        if(!asset||s.wbJson(assetToken(asset))!==s.wbJson(assetToken(binding)))
+          throw s.wbError('WORKBENCH_SOURCE_VERSION_CHANGED');
+      }
+      return snapshot.assets.find(a=>a.relativePath===ref.relativePath);
+    }
     async function ownedImageContents(ref,primary){
       const candidates=[primary];for(const binding of ref.bindings || [])if(binding.relativePath!==primary.relativePath)candidates.push(await validateReference({...binding,resourceId:ref.resourceId}));
       const id=ref.resourceId.split('::')[0];return candidates.flatMap(asset=>{
@@ -32,9 +55,15 @@
       });
     }
     return {
+      // Deliberately separate from queryLibrary. Agent/MCP options cannot
+      // request private interactive fragments by extending a normal query.
+      searchReadingLibrary({query,operator,scopes}) {
+        return invoke({type:'LOCAL_READING_LIBRARY_QUERY',readingEvidence:{query,operator,scopes}});
+      },
       async queryLibrary(query={}){const data=await invoke({type:'LOCAL_READING_LIBRARY_QUERY',kind:'articles',query:query.query || '',scope:query.scope || 'all',page:query.page || 1,pageSize:query.pageSize || 12,tags:query.tags || [],tagMode:query.tagMode || 'any'});return s.wbClone(data);},
       selectSourceDocument(article,workspaceId){const source=article.sourceDocuments?.find(d=>d.workspaceId===workspaceId);if(!source)throw s.wbError('WORKBENCH_SOURCE_DOCUMENT_REQUIRED');sourceIdentity(source);return s.wbClone(source);},
       readWorkspace,validateReference,
+      readAbstractSources:source=>readAssets(source,true),
       projectResources(snapshot,projection=s){
         const inventory=snapshot.assets.find(a=>a.relativePath==='figures/inventory.json');const draftAsset=snapshot.assets.find(a=>a.relativePath==='figures/workspace-draft.json');const draft=draftAsset?.content || null;
         const resources=[],historicalResources=[];const add=(asset,type,id,data,extra={})=>{const ref=validRef({...sourceIdentity(snapshot),...assetToken(asset),resourceId:id,...(extra.bindings?{bindings:s.wbClone(extra.bindings)}:{})});const row={id:`${snapshot.workspaceId}@${snapshot.workspaceGeneration}:${asset.relativePath}:${id}`,type,source:ref,data:s.wbClone(data),...extra};(extra.sourceMismatch?historicalResources:resources).push(row);return row;};

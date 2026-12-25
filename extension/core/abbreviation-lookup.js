@@ -67,6 +67,45 @@
     if (!query) throw new Error('该行没有可查询的词语。');
     return { name: site.name, query, url: site.url.replaceAll('{query}', encodeURIComponent(query)) };
   }
+  // The content script can request a lookup, but cannot supply its destination.
+  // Resolve the saved site in the trusted context and return no URL templates.
+  async function handleSelectionLookup(message, sender, browser, policy) {
+    const page = String(sender?.url || '').split(/[?#]/)[0];
+    const reader = ['pdf-reader.html', 'offline-reader.html', 'library-html-reader.html']
+      .some(path => page === browser.runtime.getURL(path));
+    if (sender?.id !== browser.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
+        (!reader && !/^(https?|file):\/\//i.test(page))) throw Error('无效的检索来源。');
+    const key = ABBREVIATION_LOOKUP_KEY;
+    const settings = normalizeAbbreviationLookupSettings((await browser.storage.local.get(key))[key]);
+    if (message.action === 'open') {
+      if (typeof message.query !== 'string' || message.query.length > 12000) throw Error('请缩短选区后重试。');
+      const target = abbreviationLookupTarget(settings, { fullName: message.query });
+      if (target.url.length > 65536) throw Error('请缩短选区后重试。');
+      await policy.assertSources([sender.url, target.url]);
+      await browser.tabs.create({ url: target.url, active: true, windowId: sender.tab.windowId });
+      return {};
+    }
+    if (message.action === 'add' || message.action === 'choose') {
+      if (message.action === 'add') {
+        if (typeof message.name !== 'string' || !message.name.trim() || message.name.length > 60 ||
+            typeof message.url !== 'string' || !message.url.trim()) throw Error('请填写网站名称和检索网址。');
+        const url = normalizeAbbreviationLookupUrl(message.url);
+        let site = settings.sites.find(site => site.url === url);
+        if (!site) {
+          site = { id: crypto.randomUUID(), name: message.name.trim(), url };
+          settings.sites.push(site);
+        }
+        settings.defaultSiteId = site.id;
+      } else {
+        if (!settings.sites.some(site => site.id === message.id)) throw Error('网站已变更，请重新选择。');
+        settings.defaultSiteId = message.id;
+      }
+      await browser.storage.local.set({ [key]: normalizeAbbreviationLookupSettings(settings) });
+    } else if (message.action !== 'list') throw Error('无效的检索操作。');
+    return { defaultSiteId: settings.defaultSiteId, sites: settings.sites.map(({id, name, url}) =>
+      ({ id, name, host: new URL(url.replaceAll('{query}', 'q')).host })) };
+  }
+
   function bindAbbreviationLookupGesture(element, options = {}) {
     const doc = element.ownerDocument, view = doc.defaultView;
     let holdTimer, clickTimer, pointer = null, suppressClick = false;
@@ -143,5 +182,5 @@
     return () => { disposed = true; observer?.disconnect(); };
   }
   return { ABBREVIATION_LOOKUP_KEY, normalizeAbbreviationLookupUrl, normalizeAbbreviationLookupSettings,
-    abbreviationLookupTarget, bindAbbreviationLookupGesture, bindAbbreviationRowEditors };
+    abbreviationLookupTarget, handleSelectionLookup, bindAbbreviationLookupGesture, bindAbbreviationRowEditors };
 });

@@ -33,6 +33,9 @@
     const output = {};
     for (const [childKey, child] of Object.entries(value)) {
       if (SENSITIVE_KEY.test(childKey)) continue;
+      // A raw workspace can retain records for claims that were never selected.
+      // Shares already carry selected observations on the material links.
+      if (['knowledge','knowledgeHistory','knowledgeDecisions'].includes(childKey)) continue;
       if (['image', 'dataUrl', 'base64', 'bytes'].includes(childKey)) continue;
       if (PATH_KEY.test(childKey) && isAbsolutePath(child)) continue;
       if (/^file:\/\//iu.test(String(child || ''))) continue;
@@ -105,9 +108,9 @@
   }
 
   function collectLibraryRefs(value, target = new Set(), key = '') {
-    if (!value || key === 'sourceSnapshot') return target;
+    if (!value || ['sourceSnapshot','knowledgeSources','knowledgeHistory','knowledgeDecisions','sourceVersions'].includes(key)) return target;
     if (Array.isArray(value)) {
-      if (key === 'papers') {
+      if (key === 'papers' || key === 'recordedSources') {
         for (const item of value) if (typeof item === 'string') target.add(item);
         return target;
       }
@@ -201,10 +204,42 @@
     const primaryPlan = requestedPlans.length > 0;
     const type = primaryHypothesis && primaryPlan ? 'bundle' : primaryPlan ? 'plan' : 'hypothesis';
     const payload = {
-      hypotheses: sanitize(hypotheses),
-      plans: sanitize(plans),
+      hypotheses: sanitize(hypotheses.map(source=>{
+        const h=M.clone(source);
+        // A share carries the chosen claim and current citations only. Local
+        // review queues, superseded private judgements and jobs are not sources.
+        delete h.knowledgeDecisions;
+        for (const e of h.edges) {
+          delete e.knowledgeHistory;
+          if (Array.isArray(e.knowledgeSources)) e.knowledgeSources=e.knowledgeSources.map(r=>
+            Object.fromEntries(['id','paperId','workspaceId','generation','revision','contentHash','title','doi','pmid',
+              'resourceId','figureId','figure','panels','blockId','fingerprint','claim','reviewed','experimentId','observationId']
+              .filter(k=>r[k]!==undefined).map(k=>[k,r[k]])));
+          if (e.watch?.tracks) e.watch.tracks=[];
+        }
+        return h;
+      })),
+      plans: sanitize(plans.map(source=>{
+        const plan=M.clone(source);
+        function removeLocalLocators(version) {
+          for (const f of version?.figures||[]) for (const panel of f.panels||[]) for (const link of panel.links||[]) {
+            delete link.sourceVersions;
+            delete link.knowledgeClaim;
+          }
+        }
+        removeLocalLocators(plan);
+        for (const entry of plan.history||[]) removeLocalLocators(entry.snapshot);
+        return plan;
+      })),
       materialLinks: sanitize(materialLinks),
-      resources: sanitize(resources),
+      resources: sanitize(resources.map(resource=>{
+        const row=M.clone(resource),source=row.mechanismSource;
+        if(Array.isArray(source?.observations)){
+          const used=new Set(materialLinks.filter(l=>l.resourceId===row.id).map(l=>l.observationId));
+          source.observations=source.observations.filter(o=>!String(o.id||'').startsWith('knowledge:')||used.has(o.id));
+        }
+        return row;
+      })),
       assets: sanitize(assets.map(row => ({
         id: row.id,
         type: row.type,
@@ -370,10 +405,17 @@
       }));
       hypothesis.edges = (source.edges || []).map(edge => {
         const next = M.clone(edge);
+        const ids=idMap.edges.get(source.id);
+        if(next.watch){
+          if(Array.isArray(next.watch.tracks))next.watch.tracks=next.watch.tracks.map(t=>({...t,paused:true,project:null}));
+          for(const row of [next.watch,...(next.watch.history||[])])if(Array.isArray(row?.decision?.dependencies))
+            row.decision.dependencies=row.decision.dependencies.map(k=>ids.get(k)).filter(Boolean);
+        }
+        if(Array.isArray(next.paperAnnotations))for(const note of next.paperAnnotations)note.resourceId=resourceId(note.resourceId);
         next.id = edgeId(source.id, edge.id);
         next.source = nodeId(source.id, edge.source);
         next.target = nodeId(source.id, edge.target);
-        next.papers = (edge.papers || []).map(resourceId);
+        next.papers = (edge.papers || []).map(r=>typeof r==='string'?resourceId(r):{...M.clone(r),resourceId:resourceId(r.resourceId)});
         next.bindings = (edge.bindings || []).map(binding => {
           const id = M.uid('binding');
           if (binding.id) idMap.bindings.set(binding.id, id);
@@ -382,6 +424,12 @@
         if (edge.sourceResourceId) next.sourceResourceId = resourceId(edge.sourceResourceId);
         return next;
       });
+      const edgeIds=idMap.edges.get(source.id),layout=hypothesis.mechanismLayout;
+      if(Array.isArray(layout?.routeOrder))layout.routeOrder=layout.routeOrder.map(id=>edgeIds.get(id)).filter(Boolean);
+      if(layout?.labelWidths)layout.labelWidths=Object.fromEntries(Object.entries(layout.labelWidths)
+        .filter(([id])=>edgeIds.has(id)).map(([id,w])=>[edgeIds.get(id),w]));
+      for(const field of ['papers','recordedSources'])if(Array.isArray(hypothesis[field]))
+        hypothesis[field]=hypothesis[field].map(r=>typeof r==='string'?resourceId(r):r);
       if (hypothesis.view?.selection) hypothesis.view.selection = hypothesis.view.selection.map(id =>
         idMap.nodes.get(source.id)?.get(id) || idMap.edges.get(source.id)?.get(id) || id
       );
@@ -410,7 +458,9 @@
               warning(warnings, 'SHARE_PLAN_LINK_UNRESOLVED', 'Panel 关联假说未包含在当前分享包中', link.hypothesisId);
               return null;
             }
-            return { ...M.clone(link), hypothesisId, edgeId: mappedEdgeId };
+            const copy = { ...M.clone(link), hypothesisId, edgeId: mappedEdgeId };
+            for(const ref of copy.evidence||[])if(ref.resourceId)ref.resourceId=resourceId(ref.resourceId);
+            return copy;
           }).filter(Boolean);
           return next;
         });
@@ -440,6 +490,7 @@
       const targetId = link.targetType === 'node' ? nodeId(link.hypothesisId, link.targetId) : edgeId(link.hypothesisId, link.targetId);
       const next = M.clone(link);
       next.id = M.uid('material-link');
+      idMap.materialLinks.set(link.id,next.id);
       next.hypothesisId = hypothesisId;
       next.targetId = targetId;
       next.resourceId = link.sourceKind === 'plan' ? mapPlanSource(link.resourceId) : resourceId(link.resourceId);

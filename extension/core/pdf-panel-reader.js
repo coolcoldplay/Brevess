@@ -144,6 +144,20 @@
   function extract(entry, catalog) {
     return withPanelDetector(entry, (detector, source) => detector.prepare(source, {
       hash:entry.owner.hash, priorRecords:new Map(catalog.figures.map(row=>[row.key,row])),
+      readPlates:async()=>{
+        current(entry.owner);
+        if (!globalThis.__brevessNativePdfDocument?.outline?.length) return [];
+        // A missing caption index must not block an independent visual scan.
+        const figures=await bridge().ensureFigureInventory().catch(()=>[]);
+        current(entry.owner);
+        return figures.filter(f=>f.bookmarkedArtworkPage && f.sourceFingerprint===entry.owner.hash &&
+            f.artworkPageEvidence!=='user-selection')
+          .map(f=>({id:f.figureId,page:f.bookmarkedArtworkPage,captionPage:f.pageNumber,name:f.figureLabel,
+            // A full, uninterrupted author sequence can reject a spurious trailing glyph.
+            panelRun:f.captionComplete && f.panelHints?.length >= 4 &&
+              f.panelHints.every((c,i)=>c===String.fromCharCode(65+i)) ? f.panelHints.join('') : '',
+            resolution:3,n:f.figureNumber,kind:f.figureSeries==='main'?'main':f.figureSeries==='extended-data'?'ed':'supp'}));
+      },
       nextFigure:() => entry.preferred,
       onPlan:total => { entry.total=total; report(entry,'figures'); },
       onRaster:(row,plate) => keepRaster(entry,row,plate),
@@ -344,9 +358,16 @@
   }
   async function correctedArtwork(figureId, pages) {
     const owner=identity(), catalog=await store.read(owner.hash); current(owner);
+    const live=globalThis.__brevessNativePdfFigures;
+    const figure=live?.documentHash===owner.hash && live.figures.find(f=>f.figureId===figureId);
+    const crop=figure?.nativeArtworkCrop;
     return pages.map(page => {
       const rows=artworkRows(catalog,figureId).filter(row=>row.page===page && row.edit && row.galleryEdit);
-      if (!rows.length) return null;
+      if (!rows.length) {
+        return crop?.page===page && pages.length===1 && figure.sourceFingerprint===owner.hash &&
+          figure.artworkPageEvidence==='verified-page-regions' && figure.artworkCoverage==='complete' &&
+          store.validCuts([crop.rect]) ? crop : null;
+      }
       const rect=rows.map(fullRect).reduce(union);
       return {page,rect,pageSize:rows[0].pageSize,edit:rows.map(r=>r.edit).join('/')};
     });
@@ -474,7 +495,7 @@
         finally {worker.terminate();}
       }
       sources.push({aspect:frame.width*row.pageSize[0]/(frame.height*row.pageSize[1]),panels,
-        wholeVerified:rows.length===1 && !panels.length && !figure.panelHints?.length,
+        wholeVerified:rows.length===1 && !row.manualPage && (frame.width<1 || frame.height<1),
         render:p=>renderArtwork(owner,row,p.pageRect||frame,'journal-club',p.mask)});
     }
     return {sources};

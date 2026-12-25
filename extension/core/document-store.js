@@ -226,6 +226,72 @@
     return normalized;
   }
 
+  // Migration is insert-only. A retry may skip a matching record, including
+  // its original, locally generated revision and timestamp. Every nested
+  // field (including deletion/revocation state and annotation times) matters.
+  async function planMigrationDocuments(inputs, read, insert) {
+    const ids = new Set();
+    let candidates;
+    try {
+      candidates = inputs.map(input => {
+        // Missing metadata is valid for older records. Reject explicit junk
+        // before Number(null) or a falsy timestamp can silently invent it.
+        if (typeof input?.documentId !== 'string' ||
+            (input.revision !== undefined && typeof input.revision !== 'number' &&
+              !(typeof input.revision === 'string' && /^\d+$/.test(input.revision))) ||
+            (input.updatedAt !== undefined && typeof input.updatedAt !== 'string') ||
+            (input.schemaVersion !== undefined && input.schemaVersion !== 1)) fail('INVALID_MIGRATION_DOCUMENTS');
+        // Editing accepts values coercible to strings. A file must already
+        // contain text, or normalization could persist "[object Object]".
+        if (Array.isArray(input.annotations)) {
+          const fields = ['annotationId', 'quote', 'prefix', 'suffix', 'sectionTitle', 'blockFingerprint', 'note'];
+          for (const annotation of input.annotations) {
+            if (!isPlainObject(annotation) ||
+                fields.some(key => annotation[key] !== undefined && typeof annotation[key] !== 'string') ||
+                (annotation.categorySnapshot != null &&
+                  ['name', 'color'].some(key => typeof annotation.categorySnapshot[key] !== 'string'))) {
+              fail('INVALID_MIGRATION_DOCUMENTS');
+            }
+          }
+        }
+        const record = finishPut(input, null);
+        if (ids.has(record.documentId) || !Number.isSafeInteger(record.revision)) fail('INVALID_MIGRATION_DOCUMENTS');
+        ids.add(record.documentId);
+        if (record.crossFormatLinks !== undefined) {
+          if (!Array.isArray(record.crossFormatLinks) || record.crossFormatLinks.length > 1000) fail('INVALID_MIGRATION_DOCUMENTS');
+          const linkKeys = new Set();
+          for (const link of record.crossFormatLinks) {
+            // Use the validated canonical identity only. Keep the original
+            // state and revision, including any manual revocation.
+            const { id, scope } = shared.revokeCrossFormatAssociation(link, link.revision);
+            const key = JSON.stringify([id, scope]);
+            if (linkKeys.has(key) || id !== link.id || !jsonLikeEqual(scope, link.scope)) {
+              fail('INVALID_MIGRATION_DOCUMENTS');
+            }
+            linkKeys.add(key);
+          }
+        }
+        return record;
+      });
+    } catch (_) { fail('INVALID_MIGRATION_DOCUMENTS'); }
+    const current = ids.size ? await read([...ids]) : [];
+    const additions = candidates.filter((record, i) => {
+      const previous = current[i];
+      if (previous === undefined) return true;
+      if (!previous || !jsonLikeEqual(previous, {
+        ...record, revision: previous.revision, updatedAt: previous.updatedAt
+      })) fail('MIGRATION_DOCUMENT_CONFLICT');
+      return false;
+    });
+    return {
+      ids: additions.map(record => record.documentId),
+      async commit() {
+        if (additions.length) await insert(additions);
+        return additions;
+      }
+    };
+  }
+
   function prepareRecord(input, current) {
     const incoming = normalizeRecord(input);
     if (!current) return finishPut(incoming, null);
@@ -486,6 +552,16 @@
       });
     }
 
+    function planDocumentImport(inputs) {
+      return planMigrationDocuments(inputs, async ids => {
+        await settled();
+        return ids.map(id => records.get(id));
+      }, additions => serialize(() => {
+        if (additions.some(row => records.has(row.documentId))) fail('MIGRATION_DOCUMENT_CONFLICT');
+        for (const row of additions) records.set(row.documentId, cloneJsonLike(row));
+      }));
+    }
+
     async function prepareDocumentWithCreationInfo(input) {
       return serialize(async () => {
         const normalized = normalizeRecord(input);
@@ -598,6 +674,7 @@
     return {
       getDocument,
       putDocument,
+      planDocumentImport,
       prepareDocument,
       prepareDocumentWithCreationInfo,
       setStudyType,
@@ -687,9 +764,39 @@
       return mutateDocument(normalized.documentId, current => finishPut(normalized, current));
     }
 
-    async function prepareDocumentWithCreationInfo(input) {
+    function planDocumentImport(inputs) {
+      return planMigrationDocuments(inputs, ids => runTransaction('readonly', store =>
+        Promise.all(ids.map(id => requestToPromise(store.get(id))))), additions => {
+        // Match crossFormatOperation's lock order. add (never put) also guards
+        // against another page creating a record after our read-only check.
+        const ids = additions.map(record => record.documentId).sort();
+        const write = () => shared.runUserDataTransaction(indexedDbRef, [DOCUMENT_STORE_NAME],
+          'readwrite', tx => {
+            const store = tx.objectStore(DOCUMENT_STORE_NAME);
+            return Promise.all(additions.map(record => requestToPromise(store.add(record))));
+          });
+        const locked = i => i === ids.length ? write()
+          : withDocumentArchiveLock(indexedDbRef, ids[i], () => locked(i + 1));
+        return locked(0);
+      });
+    }
+
+    // Page-age receipts stay local in the existing metadata store. Opening
+    // an older document or restoring a backup must never start its expiry.
+    async function prepareDocumentWithCreationInfo(input, { visit = false, previewOnly = false } = {}) {
       const normalized = normalizeRecord(input);
-      return withDocumentArchiveLock(indexedDbRef, normalized.documentId, () => runTransaction('readwrite', async store => {
+      const track = visit && normalized.sourceFormat === 'html' && /^https?:/.test(normalized.canonicalUrl);
+      // A still-open reader may rebuild its outline after deletion. Compute
+      // its display state without recreating a record or a creation receipt.
+      if (track && previewOnly) {
+        const existing = await getDocument(normalized.documentId);
+        return {record:prepareRecord(normalized,existing),createdFromAbsence:false};
+      }
+      const write = operation => track
+        ? shared.runUserDataTransaction(indexedDbRef, [DOCUMENT_STORE_NAME, META_STORE_NAME], 'readwrite',
+          tx => operation(tx.objectStore(DOCUMENT_STORE_NAME), tx.objectStore(META_STORE_NAME)))
+        : runTransaction('readwrite', operation);
+      return withDocumentArchiveLock(indexedDbRef, normalized.documentId, () => write(async (store, meta) => {
         const before = await requestToPromise(store.get(normalized.documentId));
         // Only raw absence proves creation. Existing empty or invalid records
         // cannot acquire this fact through truthiness or annotation contents.
@@ -697,6 +804,13 @@
         const current = createdFromAbsence ? null : normalizeRecord(before);
         const saved = prepareRecord(normalized, current);
         await requestToPromise(store.put(saved));
+        if (meta) {
+          const key = 'webVisit:' + saved.documentId;
+          const previous = await requestToPromise(meta.get(key));
+          if (createdFromAbsence || previous && previous.revision === current.revision && previous.updatedAt === current.updatedAt) {
+            await requestToPromise(meta.put({key, at: Date.now(), revision: saved.revision, updatedAt: saved.updatedAt}));
+          }
+        }
         // runTransaction withholds this result until the transaction completes.
         return { record: cloneJsonLike(saved), createdFromAbsence };
       }));
@@ -744,6 +858,39 @@
       });
     }
 
+    async function webVisitIndex({measure=true} = {}) {
+      return shared.runUserDataTransaction(indexedDbRef, [DOCUMENT_STORE_NAME, META_STORE_NAME], 'readonly', async tx => {
+        const markers = await requestToPromise(tx.objectStore(META_STORE_NAME)
+          .getAll(IDBKeyRange.bound('webVisit:', 'webVisit:\uffff')));
+        const visits = new Map(markers.map(item => [item.key.slice(9),item]));
+        const results = [];
+        const summarize = row => {
+            const receipt = visits.get(row.documentId);
+            const temporary = receipt && receipt.revision === row.revision && receipt.updatedAt === row.updatedAt;
+            return {documentId:row.documentId, documentHash:row.documentHash, paperWorkspaceId:row.paperWorkspaceId,
+              doi:row.doi, canonicalUrl:row.canonicalUrl, title:row.title, revision:row.revision,
+              updatedAt:row.updatedAt, annotationCount:row.annotations?.length || 0,
+              studyType:row.studyType, linked:Boolean(row.crossFormatLinks?.length || row.sourceRoleEvidence === 'user-confirmed-v1'),
+              bytes:measure ? new TextEncoder().encode(JSON.stringify(row)).length : 0, visited:receipt?.at || 0,
+              lastUsedAt:Math.max(receipt?.at || 0,Date.parse(row.updatedAt) || 0), temporary:Boolean(temporary)};
+        };
+        // Do not materialize the entire annotation database or stringify PDFs.
+        return new Promise((resolve,reject) => {
+          const request = tx.objectStore(DOCUMENT_STORE_NAME).openCursor();
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return resolve(results);
+            const row = cursor.value;
+            if (row.sourceFormat === 'html' && !row.sourceIdentity && /^https?:/.test(row.canonicalUrl)) {
+              results.push(summarize(row));
+            }
+            cursor.continue();
+          };
+        });
+      });
+    }
+
     async function allRecords() {
       const records = await runTransaction('readonly', store =>
         requestToPromise(store.getAll())
@@ -771,6 +918,28 @@
       }));
     }
 
+    // Read identity and revision only. Load the annotations for a matching
+    // workspace on demand, without refreshing the page's retention timestamp.
+    function listLibraryAnnotations() {
+      return shared.runUserDataTransaction(indexedDbRef,[DOCUMENT_STORE_NAME],'readonly',tx =>
+        new Promise((resolve,reject) => {
+          const results = [];
+          const request = tx.objectStore(DOCUMENT_STORE_NAME).openCursor();
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return resolve(results);
+            const row = cursor.value;
+            if (!row.sourceIdentity) {
+              const {documentId,documentHash,paperWorkspaceId,sourceFormat,title,canonicalUrl,revision,updatedAt} = row;
+              results.push({documentId,documentHash,paperWorkspaceId,sourceFormat,title,canonicalUrl,revision,
+                updatedAt,annotationCount:row.annotations?.length || 0});
+            }
+            cursor.continue();
+          };
+        }));
+    }
+
     async function listDocumentIndex() {
       return documentIndex(await allRecords());
     }
@@ -789,13 +958,14 @@
     return {
       getDocument,
       putDocument,
+      planDocumentImport,
       prepareDocument,
       prepareDocumentWithCreationInfo,
       setStudyType,
       upsertAnnotation,
       deleteAnnotation,
       clearAnnotations,
-      listDocumentIndex, findAnnotatedSource, findPageAnnotations,
+      listDocumentIndex, listLibraryAnnotations, findAnnotatedSource, findPageAnnotations, webVisitIndex,
       exportAll,
       countCategoryReferences, listPaperDocuments, crossFormatOperation
     };

@@ -17,6 +17,68 @@
     return { url, ...(typeof value?.documentHash === 'string' && value.documentHash
       ? { documentHash: value.documentHash } : {}) };
   }
+  // Visual reading order can differ from PDF paint order. Keep the saved
+  // position of each unchanged paragraph, including identical page labels.
+  // Reserve separate keys for genuinely new text. Nothing is written here.
+  const pdfPositions = new WeakMap();
+  function bindPdfPosition(element, index) {
+    if (Number.isSafeInteger(index) && index >= 0) pdfPositions.set(element, index);
+  }
+
+  function pdfReadingLayout(rows, legacy, lookup) {
+    const byIndex = new Map(), fallback = new Set(), composed = new Map();
+    const parts = rows.map(r => r.parts || []);
+    for (const [i, group] of parts.entries()) for (const part of group) {
+      if (!byIndex.has(part.index)) byIndex.set(part.index, new Set());
+      byIndex.get(part.index).add(i);
+    }
+    const saved = new Map();
+    function history(index) {
+      if (!saved.has(index)) saved.set(index, lookup(index, legacy[index]));
+      return saved.get(index);
+    }
+    const unchanged = (row, group) => group.length === 1 && row.text === legacy[group[0].index]?.text;
+    for (const [i, row] of rows.entries()) {
+      const group = parts[i];
+      if (!group.length || unchanged(row, group)) continue;
+      const entries = group.map(part => history(part.index));
+      if (!entries.some(Boolean)) continue;
+      // Never split a reader's Chinese sentence at an inferred English offset.
+      // Interleaved source fragments, incomplete translations and mixed engines
+      // retain their original anchors. New translations see the complete text.
+      const first = entries[0];
+      if (group.every((part, j) => {
+        const old = legacy[part.index], entry = entries[j];
+        return old && first && entry && !entry.partial && entry.engineSignature === first.engineSignature &&
+          entry.localEngine === first.localEngine && entry.termRevision === first.termRevision &&
+          byIndex.get(part.index)?.size === 1 && part.sourceStart === 0 && part.sourceEnd === old.text.length &&
+          group.findIndex(p => p.index === part.index) === j;
+      })) {
+        const translatedText = entries.map(e => e.translatedText.trim()).reduce((a,b) =>
+          a + (/[a-z0-9]$/i.test(a) && /^[a-z0-9]/i.test(b) ? ' ' : '') + b);
+        composed.set(i, { ...first, components:entries, translatedText, manuallyEdited:entries.some(e => e.manuallyEdited),
+          sourceText:row.text, sourceEnd:row.text.length, scientificContext:row.scientificContext });
+      } else fallback.add(i);
+    }
+    // A heading and body may have shared a single historical translation.
+    // Revert just that connected set, keeping the rest of the page reflowed.
+    for (const i of fallback) for (const part of parts[i]) {
+      for (const other of byIndex.get(part.index)) fallback.add(other);
+    }
+    const shown = new Set();
+    return rows.flatMap((row, i) => {
+      const group = parts[i];
+      if (!fallback.has(i)) {
+        const position = !group.length ? i : unchanged(row, group) ? group[0].index : legacy.length + i;
+        return [{ ...row, position, composed:composed.get(i) }];
+      }
+      return group.flatMap(({index}) => {
+        if (shown.has(index)) return [];
+        shown.add(index);
+        return [{ ...legacy[index], position:index, legacy:true }];
+      });
+    });
+  }
   function sourceKey(element) {
     const path = [];
     for (let node = element; node?.nodeType === 1; node = node.parentElement) {
@@ -26,7 +88,7 @@
       const siblings = [...(node.parentElement?.children || node.parentElement?.childNodes || [])]
         .filter(item => item.nodeType === 1 && item.tagName === node.tagName &&
           !item.matches?.('[data-sci-plugin-ui],[data-sci-translation]'));
-      path.unshift(`${tag}:${Math.max(0, siblings.indexOf(node))}`);
+      path.unshift(`${tag}:${pdfPositions.get(node) ?? Math.max(0, siblings.indexOf(node))}`);
       if (path.length > 64) return null;
     }
     return path.length ? `dom:${path.join('/')}` : null;
@@ -133,5 +195,5 @@
     }); }
     return { read, write };
   }
-  return { VERSION, LOCAL_SIGNATURE, stableBinding, sourceKey, normalizeEntry, createStore, terminalCitation, normalizeScientificContext, sliceScientificContext };
+  return { VERSION, LOCAL_SIGNATURE, stableBinding, sourceKey, bindPdfPosition, pdfReadingLayout, normalizeEntry, createStore, terminalCitation, normalizeScientificContext, sliceScientificContext };
 });

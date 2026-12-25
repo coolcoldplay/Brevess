@@ -200,7 +200,20 @@
     });
   }
 
+  const policyKey = 'brevessOutboundPolicyV1';
+  const disabled = policy => policy?.strictLocal === true || policy?.blockAll === true;
+  async function checkPolicy() {
+    if (disabled((await chrome.storage.local.get(policyKey))?.[policyKey])) {
+      throw error('OUTBOUND_DENIED', '隐私设置已暂停外部连接');
+    }
+  }
+  chrome.storage.onChanged?.addListener((changes,area) => {
+    if (area==='local' && disabled(changes[policyKey]?.newValue)) void disconnect();
+  });
+
   async function request(pathname, body, options = {}) {
+    await checkPolicy();
+    if (!config) throw error('MCP_OFFLINE','MCP 已断开');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs || NORMAL_POLL_TIMEOUT_MS);
     const abort = () => controller.abort();
@@ -214,7 +227,7 @@
           'content-type': 'application/json'
         },
         body: JSON.stringify(body || {}),
-        cache: 'no-store',
+        cache: 'no-store', redirect:'error', referrerPolicy:'no-referrer',
         credentials: 'omit',
         signal: controller.signal
       });
@@ -461,6 +474,9 @@
       try {
         const job = await request('/bridge/poll', {...bridgeMeta(extensionVersion), ...(firstPoll ? {hello:true} : {})}, { signal });
         if (signal.aborted || generation !== myGeneration) return;
+        // A graceful service shutdown ends outstanding long polls with only
+        // {type:'closed'}. It is an offline event, never a valid registration.
+        if (job?.type === 'closed') throw error('BRIDGE_CLOSED', 'The local service stopped.');
         if (!['idle', 'call', 'reconnect'].includes(job?.type) || job?.bridge?.id !== clientId || job?.bridge?.protocolVersion !== PROTOCOL_VERSION) {
           throw error('MCP_BRIDGE_RECEIPT_INVALID', 'The extension registration receipt is invalid.');
         }
@@ -472,8 +488,6 @@
           await executeJob(job, extensionVersion, signal);
         } else if (job.type === 'idle' || job.type === 'reconnect') {
           continue;
-        } else if (job.type === 'closed') {
-          return;
         }
       } catch (failure) {
         if (signal.aborted || generation !== myGeneration) return;
@@ -524,6 +538,7 @@
     const validated = nextConfig ? normalizeConfig(nextConfig) : null;
     const attempt = ++connectionAttempt;
     const next = validated || await loadConfig();
+    if (next) await checkPolicy();
     if (attempt !== connectionAttempt) return status();
     generation += 1;
     const myGeneration = generation;

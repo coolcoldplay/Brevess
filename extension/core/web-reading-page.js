@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  if(globalThis.BrevessWebReadingPage?.version===14)return;
+  if(globalThis.BrevessWebReadingPage?.version===15)return;
   globalThis.BrevessWebReadingPage?.stop();
   // Never turn an app's action bar or expandable reasoning panel into a
   // question, answer, or heading. Do not apply chat selectors on articles.
@@ -91,8 +91,14 @@
   else if (host === 'copilot.microsoft.com') { family = 'copilot'; saved = /^\/(?:chats|shares)\/[\w-]+\/?$/.test(path); }
   else if (['yiyan.baidu.com','yiyanapp.baidu.com','chat.baidu.com'].includes(host)) { family = 'ernie'; saved = /^\/(?:chat|conversation)\/[\w-]+\/?$/.test(path); }
   else if (['chatglm.cn','chat.z.ai'].includes(host)) { family = 'zhipu'; saved = /^\/(?:main\/detail|c|chat)\/[\w-]+\/?$/.test(path); }
-  const feed = host === 't.bilibili.com' || (host === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(path));
-  return { family: family || (feed ? 'bilibili' : ''), conversation: Boolean(family), saved, feed };
+  const localPath = path.replace(/^\/[a-z]{2}(?:-[a-z]{2,4})?(?=\/|$)/i,'') || '/';
+  const youtube = /^(?:(?:www|m)\.)?youtube\.com$/.test(host) &&
+    /^\/(?:feed(?:\/.*)?|results|(?:@[^/]+|(?:user|c|channel)\/[^/]+)(?:\/(?:videos|streams|shorts|featured|posts|community))?)?\/?$/.test(path);
+  const bili = host === 't.bilibili.com' ||
+    (host === 'space.bilibili.com' && /^\/\d+\/(?:dynamic|video|upload\/video)\/?$/.test(localPath)) ||
+    (/^(?:(?:www|m)\.)?bilibili\.com$/.test(host) && /^\/(?:index\.html|v\/popular(?:\/.*)?|dynamic)?\/?$/.test(localPath)) ||
+    (host === 'search.bilibili.com' && /^\/(?:all|video)\/?$/.test(localPath));
+  return { family: family || (youtube ? 'youtube' : bili ? 'bilibili' : ''), conversation: Boolean(family), saved, feed: youtube || bili };
 }
 
   // Selectors are evidence-based adapters, not text/order guesses. Their
@@ -102,8 +108,189 @@
     if (!r18NodeIds.has(node)) r18NodeIds.set(node, 'local-' + (++r18NodeSequence));
     return r18NodeIds.get(node);
   }
-  function r18FeedRoots() {
-    return [...document.querySelectorAll('.bili-dyn-list__item')].filter(eligible).filter(e => !e.parentElement?.closest('.bili-dyn-list__item'));
+  const youtubeCards = [
+    'ytd-rich-item-renderer','ytd-video-renderer','ytd-grid-video-renderer','ytd-rich-grid-media',
+    'yt-lockup-view-model','ytd-reel-item-renderer','ytm-shorts-lockup-view-model','yt-shorts-lockup-view-model',
+    'ytm-rich-item-renderer','ytm-video-with-context-renderer','ytm-compact-video-renderer'
+  ].join(',');
+  const biliCards = '.bili-dyn-list__item,.bili-dyn-item,.bili-dyn-card-video,.bili-video-card,.bili-video-card__wrap,.video-card,.small-item[data-aid],.bili-dyn-content__orig';
+  const advert = 'ytd-ad-slot-renderer,ytd-promoted-video-renderer,ad-slot-renderer,ytm-promoted-video-renderer,.bili-video-card__info--ad,.bili-video-card__ad,.bili-dyn-card-ad,.bili-dyn-item__ad,.ad-report,[data-ad-id]';
+  // An index belongs to one observer and one route. Keep the original DOM
+  // order, including cards still waiting for their title or visibility.
+  function createFeedIndex(sourceUrl, family) {
+    const selector = family === 'youtube' ? youtubeCards : biliCards;
+    const header = 'yt-page-header-renderer,yt-page-header-view-model,ytd-c4-tabbed-header-renderer,#channel-header-container,title,.space-header,.h-name,.up-info__name,#h-name';
+    const preview = 'ytd-thumbnail,ytd-thumbnail-overlay-time-status-renderer,yt-thumbnail-view-model,ytd-video-preview,video,yt-image,.bili-dyn-card-video__stat,.bili-video-card__stats';
+    let roots = new Set(), entries = new WeakMap(), reorder = false, author, last;
+    function register(root) {
+      if (root.parentElement?.closest(selector)) return;
+      if (!reorder && roots.size && (last.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_PRECEDING)) reorder = true;
+      roots.add(root);
+      entries.delete(root);
+      last = root;
+    }
+    // querySelectorAll is already ordered on the initial pass.
+    for (const root of document.querySelectorAll(selector)) {
+      if (!root.parentElement?.closest(selector)) { roots.add(root); last=root; }
+    }
+    function scan(node, removed) {
+      if (node.nodeType !== 1) return false;
+      if (removed) {
+        if (!roots.has(node) && !node.matches(selector) && !node.querySelector(selector)) return false;
+        reorder = true;
+      } else if (node.matches(selector)) register(node);
+      else {
+        const cards = node.querySelectorAll(selector);
+        if (!cards.length) return false;
+        for (const card of cards) register(card);
+      }
+      return true;
+    }
+    function update(record) {
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (!target || (record.attributeName !== 'href' && target.closest(preview))) return false;
+      // Invalidate only the outer card, even with nested renderers. A new
+      // data-id or class can also promote a placeholder to a card.
+      for (let node = target; node; node = node.parentElement) {
+        if (!roots.has(node)) continue;
+        entries.delete(node);
+        if (node === target && record.type === 'attributes' && !node.matches(selector)) {
+          reorder = true;
+          scan(node,false);
+        }
+        return true;
+      }
+      if (target.closest(header)) return true;
+      if (record.type === 'attributes') {
+        // Loading indicators and page-level player labels cannot create or hide cards.
+        if (['aria-busy','aria-label','aria-level','title','datetime','href'].includes(record.attributeName)) return false;
+        return scan(target,false);
+      }
+      if (record.type !== 'childList') return false;
+      let changed = false;
+      for (const node of record.removedNodes) if (scan(node,true) || node.nodeType===1 && node.matches(header)) changed=true;
+      for (const node of record.addedNodes) if (scan(node,false) || node.nodeType===1 && node.matches(header)) changed=true;
+      return changed;
+    }
+    function visible() {
+      if (reorder) {
+        const attached = [...roots].filter(node=>node.isConnected && node.matches(selector) && !node.parentElement?.closest(selector));
+        attached.sort((a,b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+        roots = new Set(attached);
+        last = attached.at(-1);
+        reorder = false;
+      }
+      const defaultAuthor = feedAuthor(family);
+      if (author !== defaultAuthor) { author = defaultAuthor; entries = new WeakMap(); }
+      const result = [];
+      for (const root of roots) {
+        if (!entries.has(root)) {
+          const visible = !root.closest(advert) && !root.querySelector(advert) && eligible(root);
+          entries.set(root,visible ? { video:videoInfo(root,family,author) } : null);
+        }
+        if (entries.get(root)) result.push(root);
+      }
+      return result;
+    }
+    return {sourceUrl,visible,update,get:root=>entries.get(root)};
+  }
+  function firstIn(owner, selector) {
+    if (owner) for (const node of owner.querySelectorAll(selector)) if (eligible(node)) return node;
+  }
+  const videoAttributes = /(^|\.)(?:youtube|bilibili)\.com$/.test(location.hostname)
+    ? ['href','title','datetime','data-bvid','data-aid','data-did','data-ad-id'] : [];
+  const compact = raw => clean(raw).replace(/\s+/g,' ');
+  // Common feed labels are a single text node. Only decorated labels need
+  // a filtered tree walk to drop badges and invisible descendants.
+  const fieldContent = node => !node ? '' : node.firstChild?.nodeType===3 && !node.firstChild.nextSibling
+    ? clean(node.firstChild.data) : text(node);
+  const fieldText = node => node ? compact(fieldContent(node) || node.getAttribute('title')) : '';
+  const dateStamp = /(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d{1,2}[-/月]\d{1,2}日?)(?:[T ]\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)?|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}\b/iu;
+  const relativeStamp = /(?:今天|昨天|前天|今日|昨日)(?:\s*\d{1,2}:\d\d)?|刚刚|剛剛|\d+\s*(?:秒钟?|分鐘|分钟|分|小时|小時|天|日|周|週|星期|个月|個月|月|年)\s*前|\b(?:\d+|an?)\s+(?:second|minute|hour|day|week|month|year)s?\s+ago\b|\b(?:today|yesterday|just now)\b/iu;
+  function publicationTime(owner, selector) {
+    if (!owner) return '';
+    let relative = '';
+    for (const el of owner.querySelectorAll(selector)) {
+      if (!eligible(el)) continue;
+      for (const raw of [el.getAttribute('datetime'), el.title, fieldContent(el), el.getAttribute('aria-label')]) {
+        if (!raw) continue;
+        // Preserve the precision of the publisher's label. Video lengths and
+        // decimal view counts are never evidence of publication time.
+        const value = compact(raw);
+        const stamp = value.match(dateStamp);
+        if (stamp) return stamp[0];
+        relative ||= value.match(relativeStamp)?.[0] || '';
+      }
+    }
+    return relative;
+  }
+  function youtubeAuthor(card) {
+    const owner = fieldText(firstIn(card, 'ytd-channel-name,#channel-name,#byline'));
+    if (owner) return owner;
+    // The avatar can precede the byline and share its URL but have no text.
+    const rowSelector = '.ytContentMetadataViewModelMetadataRow,.yt-content-metadata-view-model-wiz__metadata-row';
+    const rows = Array.from(card.querySelectorAll(rowSelector)).filter(eligible);
+    const links = card.querySelectorAll('a[href^="/@"],a[href^="/channel/"],a[href^="/user/"],a[href^="/c/"]');
+    for (const link of links) {
+      const name = eligible(link) && fieldText(link);
+      if (name) return name;
+    }
+    // Collaborator bylines are unlinked. An uploads tab has only the stats row.
+    if (rows.length>1) {
+      const name = fieldText(rows[0]);
+      if (!/(?:观看|觀看|次播放|\bviews?\b)/i.test(name) && !relativeStamp.test(name)) return name;
+    }
+    return '';
+  }
+  function feedAuthor(family) {
+    if (family === 'youtube' && /^\/(?:@[^/]+|(?:c|user|channel)\/[^/]+)\/(?:videos|streams|shorts)\/?$/.test(location.pathname)) {
+      return fieldText(firstIn(document,'yt-page-header-renderer h1,yt-page-header-view-model h1,ytd-c4-tabbed-header-renderer #channel-name,#channel-header-container #channel-name')) ||
+        compact(document.title).replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/i,'').replace(/^YouTube$/i,'');
+    }
+    if (location.hostname === 'space.bilibili.com') return fieldText(firstIn(document,'.space-header .nickname,.h-name,.up-info__name,#h-name'));
+    return '';
+  }
+  function biliAuthor(root) {
+    const heading = firstIn(root,'.bili-dyn-title');
+    const byline = firstIn(heading || root,'.bili-dyn-title__text,a[href*="space.bilibili.com"],.user-name');
+    return fieldText(byline || heading).replace(/\s*(?:投稿了视频|投稿了視頻|投稿了影片|发布了视频|發佈了影片|发布了动态|發佈了動態|转发了动态|轉發了動態|uploaded a video|posted a video)$/iu,'').trim();
+  }
+  function videoInfo(root, family, defaultAuthor) {
+    const yt = family === 'youtube';
+    const dynamic = !yt && root.matches('.bili-dyn-list__item,.bili-dyn-item,.bili-dyn-content__orig');
+    const card = dynamic ? firstIn(root,'.bili-dyn-card-video,.bili-video-card') : root;
+    if (!card) return null;
+    const titleNode = firstIn(card, yt
+      ? '#video-title,.ytLockupMetadataViewModelTitle,.yt-lockup-metadata-view-model-wiz__title,.shortsLockupViewModelHostOutsideMetadataTitle,h3 a,.media-item-headline'
+      : '.bili-dyn-card-video__title,.bili-video-card__info--tit,.bili-video-card__title,.video-card__title,.title,h3 a');
+    const raw = fieldContent(titleNode);
+    const title = compact(raw || titleNode?.title);
+    if (!title) return null;
+    const href = (titleNode.closest('a[href]') || titleNode.querySelector('a[href]') ||
+      card.querySelector(yt ? 'a[href*="/watch?"],a[href*="/shorts/"],a[href*="/live/"]' : 'a[href*="/video/"]'))?.href;
+    let videoId = '';
+    if (href) {
+      let target;
+      try { target = new URL(href, location.href); } catch { return null; }
+      if (yt) {
+        if (!/^(?:[\w-]+\.)?youtube\.com$/.test(target.hostname)) return null;
+        videoId = target.pathname === '/watch' ? target.searchParams.get('v') : target.pathname.match(/^\/(?:shorts|live)\/([\w-]+)/)?.[1];
+      } else {
+        if (!/^(?:[\w-]+\.)?bilibili\.com$/.test(target.hostname)) return null;
+        videoId = target.pathname.match(/\/video\/(BV[\w]+|av\d+)/i)?.[1];
+      }
+      if (!videoId) return null;
+    }
+    const original = dynamic && (card.closest('.bili-dyn-content__orig.reference') || (root.querySelector('.dyn-orig-author') && root));
+    const author = yt ? youtubeAuthor(card) || defaultAuthor :
+      fieldText(firstIn(card,'.bili-video-card__info--author,.bili-dyn-card-video__author,.bili-video-card__author,.up-name,.author,.upname')) ||
+      (original ? fieldText(firstIn(original, '.dyn-orig-author__name')) : biliAuthor(root)) ||
+      (original ? '' : defaultAuthor);
+    const postedAt = publicationTime(card, yt
+      ? 'time,#metadata-line span,.ytContentMetadataViewModelMetadataText:not(:has(a)),.yt-content-metadata-view-model-wiz__metadata-text:not(:has(a)),.inline-metadata-item'
+      : 'time,.bili-video-card__info--date,.bili-dyn-card-video__date,.bili-video-card__date,.pubdate,.date,.time') ||
+      (yt ? '' : publicationTime(original || root, original ? '.dyn-orig-author__time,.dyn-orig-author__date' : '.bili-dyn-time,.bili-dyn-item__header time'));
+    return {title:title.slice(0,1000), raw:raw || title, node:titleNode, videoId:videoId || card.dataset.bvid || card.dataset.aid || '', author:author.slice(0,180), postedAt};
   }
   function r18FeedParts(root) {
     const parts = [], content = root.querySelector('.bili-dyn-item__body');
@@ -271,20 +458,20 @@
       !/[。；;.!！]$/.test(label);
   }
 
-  function collect(outlineOnly=false, textCache=null) {
+  function collect(outlineOnly=false, textCache=null, feed=null) {
     outlineTextCache = textCache;
     visibility = new WeakMap();
-    try { return collectPage(outlineOnly); } finally { visibility = null; outlineTextCache = null; }
+    try { return collectPage(outlineOnly,feed); } finally { visibility = null; outlineTextCache = null; }
   }
-  function collectPage(outlineOnly){
+  function collectPage(outlineOnly,feed){
     const sourceUrl=url(),site=r18SiteInfo(sourceUrl),isChat=site.conversation,isFeed=site.feed,main=mainRoot();
     if(r18IdentityUrl!==sourceUrl){r18NodeIds=new WeakMap();r18NodeSequence=0;r18IdentityUrl=sourceUrl;}
     const scholarly=!!document.querySelector('meta[name="citation_doi"],meta[name="citation_journal_title"]');
     const kind=isChat?'conversation':isFeed?'article':scholarly?'paper':'article';
     const outline=[],blocks=[],map=new Map(),ids=new Map();let total=0,truncated=false,lastUser=null;
     const base={sourceUrl,kind,documentToken:token,title:document.title,loadedOnly:true,...(isChat||isFeed?{site:site.family,outlineKind:isChat?'conversation':'feed'}:{})};
-    const make=(node,prefix,extra={})=>{
-      const raw=text(node);if(!raw)return null;
+    const make=(node,prefix,extra={},raw=text(node))=>{
+      if(!raw)return null;
       if(total+raw.length>2000000||blocks.length>=10000){truncated=true;return null;}
       const stable=node.id||(isChat||isFeed?r18NodeId(node):''),key=prefix+':'+(stable?'dom:'+stable:'text:'+hash(raw));const count=(ids.get(key)||0)+1;ids.set(key,count);
       const id=key+':'+count;const row={id,text:raw,sourceUrl,...(isChat||isFeed?{documentToken:token}:{}),role:extra.role||'author',...extra};
@@ -317,6 +504,7 @@
         blocks.push(row);
       }
     }
+    const feedItems = feed ? feed.visible() : [];
     const messages = isChat ? r18MessageRoots(site.family) : [];
     if(isChat){
       for(const m of messages){
@@ -338,18 +526,48 @@
       }
     }else if(isFeed){
       const seen=new Set();
-      for(const root of r18FeedRoots()){
-        const postId=root.getAttribute('data-did')||'node:'+r18NodeId(root);if(seen.has(postId))continue;seen.add(postId);
-        const authorNode=root.querySelector('.bili-dyn-item__header .bili-dyn-title__text'),timeNode=root.querySelector('.bili-dyn-item__header .bili-dyn-time');
-        const author=authorNode&&eligible(authorNode)?text(authorNode):'',postedAt=timeNode&&eligible(timeNode)?text(timeNode):'';
+      for(const root of feedItems){
+        const entry = feed.get(root), video = entry.video;
+        const postId = entry.postId ||= root.getAttribute('data-did') || 'node:' + r18NodeId(root);
+        const id = entry.id ||= video ? 'video:' + site.family + ':' + (video.videoId || postId) : 'dynamic:' + postId;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (outlineOnly && entry.rendered) {
+          for (const item of entry.rendered) { outline.push(item.row); map.set(item.row.id,item); }
+          continue;
+        }
+        if (video) {
+          const {node,title,videoId,author,postedAt} = video;
+          const row = {id,title,text:video.raw,author,postedAt,videoId,postId,video:true,
+            role:'author',sourceUrl,documentToken:token,level:1,parentId:null};
+          outline.push(row);
+          map.set(id,{node,row,uniqueKey:id,stable:true});
+          if (outlineOnly) entry.rendered=[map.get(id)];
+          else {
+            const block=make(node,id,{postId,sectionId:id,sectionPath:[id]},video.raw);
+            if (block) blocks.push(block);
+            for (const part of entry.parts ||= r18FeedParts(root)) {
+              if (part.node===node || part.node.contains(node)) continue;
+              const child=make(part.node,id+':'+part.field,{role:part.forwarded?'forwarded-author':'author',postId,sectionId:id,sectionPath:[id]});
+              if (child) blocks.push(child);
+            }
+          }
+          continue;
+        }
+        if (outlineOnly) entry.rendered=[];
+        if (!root.matches('.bili-dyn-list__item,.bili-dyn-item')) continue;
+        const firstRow = outline.length;
+        const timeNode=root.querySelector('.bili-dyn-item__header .bili-dyn-time');
+        const author=biliAuthor(root),postedAt=timeNode&&eligible(timeNode)?text(timeNode):'';
         const parts=r18FeedParts(root);if(!author&&!parts.length)continue;
-        const id='dynamic:'+postId,raw=text(root),row={id,title:[author||'动态',postedAt].filter(Boolean).join(' · '),text:raw,author,postedAt,postId,role:'author',sourceUrl,documentToken:token,level:1,parentId:null};
+        const raw=text(root),row={id,title:[author||'动态',postedAt].filter(Boolean).join(' · '),text:raw,author,postedAt,postId,role:'author',sourceUrl,documentToken:token,level:1,parentId:null};
         outline.push(row);map.set(id,{node:root,row,uniqueKey:id,stable:true});
         for(const [index,part] of parts.entries()){
           const child=make(part.node,id+':'+part.field,{role:part.forwarded?'forwarded-author':'author',postId,sectionId:id,sectionPath:[id]});if(!child)continue;
           const label=part.field==='forwardAuthor'?'转发来源：':part.field==='card'?'卡片：':part.forwarded?'转发正文：':'正文：';
           outline.push({...child,title:label+child.text.replace(/\s+/g,' ').slice(0,140),field:part.field,level:2,parentId:id});blocks.push(child);
         }
+        if (outlineOnly) entry.rendered=outline.slice(firstRow).map(row=>({...map.get(row.id),row}));
       }
     } else if (main) {
       // The page title is already in the toolbar. Use the same section root
@@ -360,15 +578,26 @@
     }
     if (outlineOnly) return {...base, map, outline:outline.map(r => ({
       id:r.id, title:r.title.slice(0,1000), text:r.text.slice(0,24000), textTruncated:r.text.length>24000,
-      level:r.level, parentId:r.parentId, role:r.role
+      level:r.level, parentId:r.parentId, role:r.role,
+      ...(r.video ? {video:true,videoId:r.videoId,author:r.author,postedAt:r.postedAt} : {})
     }))};
     for(const entry of map.values())entry.ambiguous=!entry.stable&&ids.get(entry.uniqueKey)>1;
-    const images=Array.from(new Set((isFeed?r18FeedRoots():isChat?messages.map(m=>m.node):[main||document.body]).flatMap(root=>Array.from(root.querySelectorAll('img'))))).filter(eligible).map((node,i)=>{const src=node.currentSrc||node.src;if(!/^https?:|^data:image\//.test(src))return null;const row={id:'image:'+hash(src)+':'+i,src,title:node.alt||'图片 '+(i+1),caption:text(node.closest('figure')?.querySelector('figcaption'))||node.alt||'',sourceUrl};map.set(row.id,{node,row,stable:true});return row;}).filter(Boolean);
+    const images=Array.from(new Set((isFeed?feedItems:isChat?messages.map(m=>m.node):[main||document.body]).flatMap(root=>Array.from(root.querySelectorAll('img'))))).filter(eligible).map((node,i)=>{const src=node.currentSrc||node.src;if(!/^https?:|^data:image\//.test(src))return null;const row={id:'image:'+hash(src)+':'+i,src,title:node.alt||'图片 '+(i+1),caption:text(node.closest('figure')?.querySelector('figcaption'))||node.alt||'',sourceUrl};map.set(row.id,{node,row,stable:true});return row;}).filter(Boolean);
     refs=map;
-    return{...base,outline,blocks,images,truncated,revision:hash(JSON.stringify(isChat||isFeed?[blocks.map(b=>[b.id,b.text]),outline.map(r=>[r.id,r.title,r.text,r.parentId])]:blocks.map(b=>[b.id,b.text]))),adapterStatus:isChat?(outline.length?'matched':'unrecognized'):'generic',reason:kind==='conversation'?(outline.length?'仅当前会话已加载的提问与回答；未加载历史不在范围内':'当前站点消息结构尚未识别；没有将页面标题冒充对话'):blocks.length?'本地原生内容；不自动调用模型':'当前未发现可读取的正文',selection:null};
+    return{...base,outline,blocks,images,truncated,revision:hash(JSON.stringify(isChat||isFeed?[blocks.map(b=>[b.id,b.text]),outline.map(r=>r.video?[r.id,r.title,r.text,r.parentId,r.author,r.postedAt]:[r.id,r.title,r.text,r.parentId])]:blocks.map(b=>[b.id,b.text]))),adapterStatus:isChat?(outline.length?'matched':'unrecognized'):'generic',reason:kind==='conversation'?(outline.length?'仅当前会话已加载的提问与回答；未加载历史不在范围内':'当前站点消息结构尚未识别；没有将页面标题冒充对话'):blocks.length?'本地原生内容；不自动调用模型':'当前未发现可读取的正文',selection:null};
   }
   function position(){
     const source=cached;if(!source)return null;
+    if (source.outlineKind==='feed' && source.outline.length) {
+      // Reading order in vertical feeds and grids is monotone by row.
+      let lo=0, hi=source.outline.length;
+      while (lo<hi) {
+        const mid=(lo+hi)>>>1, node=refs.get(source.outline[mid].id)?.node;
+        if (node?.isConnected && node.getBoundingClientRect().top<=130) lo=mid+1;
+        else hi=mid;
+      }
+      return source.outline[Math.max(0,lo-1)].id;
+    }
     let best=null;
     for(const row of source.outline){const e=refs.get(row.id)?.node;if(!e?.isConnected)continue;const y=e.getBoundingClientRect().top;if(y<=130)best=row.id;else if(!best){best=row.id;break;}else break;}
     return best;
@@ -420,8 +649,38 @@
     return !!anchor && (await locateAnchor(anchor)).found;
   }
   async function locateAnchor(anchor){await read();const matches=anchorMatches(anchor);if(matches.length!==1)return{found:false,reason:matches.length?'原句有多处相同位置，请重新定位':'当前已加载内容中未找到原句'};matches[0].node.scrollIntoView({behavior:'smooth',block:'center'});return{found:true};}
-  function redactSnapshot(html){if(typeof html!=='string'||html.length>100000000)throw Error('WEB_SNAPSHOT_INVALID');const doc=new DOMParser().parseFromString(html,'text/html');for(const e of doc.querySelectorAll('[data-brevess-export-snapshot-version],.brevess-static-note-link,[data-sci-translation]'))e.remove();for(const e of doc.querySelectorAll('.sci-highlight,.sci-llm-highlight,.sci-manual-highlight,[data-annotation-id]'))e.replaceWith(...e.childNodes);return'<!doctype html>\n'+doc.documentElement.outerHTML;}
-  async function read(){if(dirty||cached?.sourceUrl!==url()){cached=collect();dirty=false;if(annotations.length)paint();}renew();return{...cached,selection:selection(),currentId:position()};}
+  function redactSnapshot(html,{highlights=true,reading=true}={}) {
+    if(typeof html!=='string'||html.length>100000000)throw Error('WEB_SNAPSHOT_INVALID');
+    const doc=new DOMParser().parseFromString(html,'text/html');
+    if (highlights) {
+      for (const e of doc.querySelectorAll('.brevess-static-note-link,[data-brevess-export-snapshot-version] section[id^="brevess-note-"]')) e.remove();
+      for (const e of doc.querySelectorAll('.sci-highlight,.sci-llm-highlight,.sci-manual-highlight,[data-annotation-id]')) e.replaceWith(...e.childNodes);
+    }
+    if (reading) {
+      for (const e of doc.querySelectorAll('[data-sci-translation],.bv-offline-translation')) e.remove();
+      for (const appendix of doc.querySelectorAll('[data-brevess-export-snapshot-version]')) {
+        for (const item of appendix.querySelectorAll(':scope > h3,:scope > blockquote,:scope > p:not(:has(.brevess-static-note-link))')) item.remove();
+      }
+    }
+    for (const appendix of doc.querySelectorAll('[data-brevess-export-snapshot-version]')) {
+      if (!appendix.querySelector('section,.bv-offline-translation,[data-sci-translation]')) appendix.remove();
+    }
+    return '<!doctype html>\n'+doc.documentElement.outerHTML;
+  }
+  let readingFeed = null;
+  async function read(){
+    if (globalThis.BrevessPageAccess?.mode === 'all') throw Error('PAGE_DISABLED');
+    const sourceUrl=url();
+    if(dirty || cached?.sourceUrl!==sourceUrl) {
+      const site=r18SiteInfo(sourceUrl);
+      if (readingFeed?.sourceUrl!==sourceUrl) readingFeed=site.feed ? createFeedIndex(sourceUrl,site.family) : null;
+      cached=collect(false,null,readingFeed);
+      dirty=false;
+      if(annotations.length)paint();
+    }
+    renew();
+    return {...cached,selection:selection(),currentId:position()};
+  }
   async function locate(ref){
     await read();if(!ref||ref.sourceUrl!==cached.sourceUrl||ref.documentToken&&ref.documentToken!==token)return{found:false,reason:'来源页面已改变；保留原引用'};
     const entry=refs.get(ref.id);if(!entry||!entry.node.isConnected||entry.ambiguous)return{found:false,reason:'原文不在当前加载内容中，或存在重复来源'};
@@ -448,7 +707,7 @@
       chrome.runtime.sendMessage({type:'BREVESS_WEB_READING_CHANGED',documentToken:token,sourceUrl:url(),position:true,currentId}).catch(()=>stop());
     },200);
   }
-  function stop(){observer?.disconnect();observer=null;clearTimeout(lease);clearTimeout(debounce);clearTimeout(positionTimer);positionTimer=null;lastReportedPosition=undefined;document.removeEventListener('scroll',positionChanged,true);}
+  function stop(){if(readingFeed){readingFeed=null;dirty=true;}observer?.disconnect();observer=null;clearTimeout(lease);clearTimeout(debounce);clearTimeout(positionTimer);positionTimer=null;lastReportedPosition=undefined;document.removeEventListener('scroll',positionChanged,true);}
   function displayOnlyChange(record) {
     const owner = '[data-sci-plugin-ui],[data-sci-translation],.bv-offline-translation,[data-wfg-reading-owned]';
     const owned = node => (node.nodeType === 1 ? node : node.parentElement)?.closest(owner);
@@ -479,14 +738,21 @@
     if(observer)return;
     document.addEventListener('scroll',positionChanged,{capture:true,passive:true});
     observer=new MutationObserver(records=>{
-      if(!records.some(r=>!displayOnlyChange(r) && (geminiLineMutation(r) || !r.target?.parentElement?.closest(excluded))))return;
+      if (readingFeed) {
+        let changed=false;
+        for (const r of records) if (!displayOnlyChange(r) && (readingFeed.update(r) || r.target?.nodeName==='IMG')) changed=true;
+        if (!changed) return;
+      } else if(!records.some(r=>!displayOnlyChange(r) && (geminiLineMutation(r) || !r.target?.parentElement?.closest(excluded))))return;
       dirty=true;clearTimeout(debounce);debounce=setTimeout(()=>chrome.runtime.sendMessage({type:'BREVESS_WEB_READING_CHANGED',documentToken:token,sourceUrl:url()}).catch(()=>stop()),450);
     });
-    observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['id','data-did','data-conv-id','data-virtual-list-item-key','data-testid','data-foundation-type','data-message-author-role','data-message-role','data-role','data-turn','data-message-content','data-turn-key','data-chatgpt-search-unit-key','data-message-id','data-chatgpt-selection-message-id','data-chatgpt-search-message-ids','hidden','aria-hidden','style','class']});
+    observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['id',...videoAttributes,'data-did','data-conv-id','data-virtual-list-item-key','data-testid','data-foundation-type','data-message-author-role','data-message-role','data-role','data-turn','data-message-content','data-turn-key','data-chatgpt-search-unit-key','data-message-id','data-chatgpt-selection-message-id','data-chatgpt-search-message-ids','hidden','aria-hidden','style','class']});
   }
   function connectOutline(port) {
     if (port.name !== 'brevess-live-outline' || port.sender?.id !== chrome.runtime.id ||
         port.sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return;
+    if (globalThis.BrevessPageAccess?.mode === 'all') { port.disconnect(); return; }
+    const unsubscribe = globalThis.BrevessPageAccess?.observePage?.(mode => { if (mode === 'all') disconnect(); });
+    let feed = null;
     let map = new Map(), scheduled, quietTimer, closed = false, lastRead = 0, lastChange = 0;
     let textCache = new WeakMap(), began = 0, hydrationTimer;
     let result, revision, needsOutline = true, hydrating = true;
@@ -497,12 +763,17 @@
     function publish() {
       scheduled = null;
       const sourceUrl = url(), site = r18SiteInfo(sourceUrl);
-      if (site.feed) { send({type:'unsupported',sourceUrl}); return; }
-      if (sourceUrl !== lastUrl) { lastRevision = ''; lastBusy = undefined; lastUrl = sourceUrl; textCache = new WeakMap(); needsOutline = true; began = performance.now(); }
+      if (sourceUrl !== lastUrl) {
+        feed = site.feed && document.body ? createFeedIndex(sourceUrl,site.family) : null;
+        lastPosition = '';
+        lastRevision = ''; lastBusy = undefined; lastUrl = sourceUrl; textCache = new WeakMap(); needsOutline = true; began = performance.now();
+      }
       if (needsOutline) {
-        result = document.body ? collect(true,textCache) : {outline:[],map:new Map(),kind:site.conversation?'conversation':'article'};
+        if (site.feed && document.body && !feed) feed=createFeedIndex(sourceUrl,site.family);
+        result = document.body ? collect(true,feed ? null : textCache,feed) : {outline:[],map:new Map(),kind:site.conversation?'conversation':'article'};
         map = result.map;
-        revision = hash(JSON.stringify(result.outline.map(r => [r.id,r.title,r.text,r.textTruncated,r.parentId,r.level])));
+        if (feed || observed.size) trackVisible();
+        revision = hash(JSON.stringify(result.outline.map(r => [r.id,r.title,r.text,r.textTruncated,r.parentId,r.level,...(r.video?[r.author,r.postedAt]:[])])));
         needsOutline = false;
       }
       lastRead = performance.now();
@@ -517,7 +788,7 @@
       const busy = loading || hydrating || (site.conversation && lastChange > 0 && lastRead - lastChange < 380) ||
         (site.conversation || !result.outline.length) && [...document.querySelectorAll(site.family==='chatgpt' ? busySelector+','+chatStop : busySelector)].some(e => e.getClientRects().length && !e.closest('[hidden],[aria-hidden="true"],[data-sci-plugin-ui]'));
       if (lastRevision !== revision || lastBusy !== busy) {
-        send({type:'outline',sourceUrl,documentToken:token,title:document.title,kind:result.kind,revision,busy,
+        send({type:'outline',sourceUrl,documentToken:token,title:document.title,kind:site.feed?'feed':result.kind,revision,busy,
           ...(lastRevision === revision ? {} : {outline:result.outline})});
       }
       lastRevision = revision; lastBusy = busy;
@@ -529,12 +800,17 @@
     function changed() {
       needsOutline = true;
       lastChange = performance.now();
-      schedule(); clearTimeout(quietTimer); quietTimer = setTimeout(schedule, 405);
+      schedule(); clearTimeout(quietTimer);
+      if (!feed) quietTimer = setTimeout(schedule, 405);
     }
     const watch = new MutationObserver(records => {
       let relevant = false;
       const site = r18SiteInfo(lastUrl);
       for (const r of records) {
+        if (feed) {
+          if (!displayOnlyChange(r) && feed.update(r)) relevant=true;
+          continue;
+        }
         if (!affectsOutline(r)) continue;
         relevant = true;
         let node = r.target.nodeType === 1 ? r.target : r.target.parentElement;
@@ -570,15 +846,39 @@
         return !main || main.contains(target) || target.contains(main);
       }
     });
+    // Measure the title nearest the viewport only among actual candidates.
+    // Scrolling never walks the entire list, even after thousands of uploads.
+    const visible = new Set();
+    let observed = new Map(), intersections;
+    function trackVisible() {
+      if (!feed) { intersections?.disconnect(); observed.clear(); visible.clear(); return; }
+      intersections ||= new IntersectionObserver(entries=>{
+        for (const item of entries) {
+          if (item.isIntersecting && observed.has(item.target)) visible.add(item.target);
+          else visible.delete(item.target);
+        }
+      });
+      const next = new Map();
+      for (const [id,{node}] of map) {
+        next.set(node,id);
+        if (!observed.has(node)) intersections.observe(node);
+      }
+      for (const node of observed.keys()) if (!next.has(node)) {
+        intersections.unobserve(node); visible.delete(node);
+      }
+      observed = next;
+    }
     function scrollPosition() {
-      if (positionFrame != null || !map.size || !r18SiteInfo(lastUrl).conversation) return;
+      const site = r18SiteInfo(lastUrl);
+      if (positionFrame != null || !map.size || (!site.conversation && !site.feed)) return;
       positionFrame = setTimeout(() => {
         positionFrame = null;
         let id = '', nearest = Infinity;
-        for (const [key,entry] of map) {
-          const rect = entry.node.getBoundingClientRect();
+        for (const entry of (feed ? visible : map.values())) {
+          const node = feed ? entry : entry.node;
+          const rect = node.getBoundingClientRect();
           if (rect.bottom <= 0 || rect.top > innerHeight || Math.abs(rect.top) >= nearest) continue;
-          nearest = Math.abs(rect.top); id = key;
+          nearest = Math.abs(rect.top); id = feed ? observed.get(node) : entry.row.id;
         }
         if (id && id !== lastPosition) { lastPosition = id; send({type:'position',id,sourceUrl:url(),documentToken:token}); }
       },150);
@@ -586,7 +886,8 @@
     const events = [[document,'readystatechange',schedule],[window,'load',schedule],[window,'pageshow',changed],
       [window,'popstate',changed],[window.navigation,'currententrychange',changed],[document,'scroll',scrollPosition]];
     function close() {
-      closed = true; watch.disconnect(); clearTimeout(scheduled); clearTimeout(quietTimer); clearTimeout(hydrationTimer); clearTimeout(positionFrame);
+      unsubscribe?.();
+      closed = true; intersections?.disconnect(); visible.clear(); observed.clear(); feed=null; watch.disconnect(); clearTimeout(scheduled); clearTimeout(quietTimer); clearTimeout(hydrationTimer); clearTimeout(positionFrame);
       for (const [target,event,handler] of events) target?.removeEventListener(event,handler,true);
       window.removeEventListener('pagehide',disconnect); map.clear();
     }
@@ -594,6 +895,8 @@
     port.onDisconnect.addListener(close);
     port.onMessage.addListener(m => {
       if (m?.type !== 'locate') return;
+      // Virtual lists can recycle an element before the coalesced refresh.
+      if (needsOutline && r18SiteInfo(url()).feed) { clearTimeout(scheduled); publish(); }
       const node = m.documentToken === token && m.sourceUrl === url() && map.get(m.id)?.node;
       if (node?.isConnected) node.scrollIntoView({behavior:'smooth',block:'center'});
       send({type:'located',id:m.id,found:Boolean(node?.isConnected),sourceUrl:url(),documentToken:token});
@@ -601,18 +904,25 @@
     for (const [target,event,handler] of events) target?.addEventListener(event,handler,{capture:true,passive:true});
     window.addEventListener('pagehide',disconnect,{once:true});
     watch.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,
-      attributeFilter:['id','class','style','hidden','aria-hidden','aria-label','aria-level','role','aria-busy','data-is-streaming','data-message-author-role','data-message-id','data-testid','data-test-id','data-content','data-message-role','data-role','data-turn','data-turn-key','data-message-content','data-virtual-list-item-key','data-chatgpt-search-unit-key','data-chatgpt-selection-message-id','data-chatgpt-search-message-ids','data-markdown-text-style']});
+      attributeFilter:['id',...videoAttributes,'class','style','hidden','aria-hidden','aria-label','aria-level','role','aria-busy','data-is-streaming','data-message-author-role','data-message-id','data-testid','data-test-id','data-content','data-message-role','data-role','data-turn','data-turn-key','data-message-content','data-virtual-list-item-key','data-chatgpt-search-unit-key','data-chatgpt-selection-message-id','data-chatgpt-search-message-ids','data-markdown-text-style']});
     publish();
   }
+  globalThis.BrevessPageAccess?.observePage?.(mode => {
+    if (mode !== 'all') return;
+    stop();
+    dirty = true;
+    globalThis.CSS?.highlights?.delete('brevess-web-annotations');
+    globalThis.CSS?.highlights?.delete('brevess-web-source');
+  });
   if (globalThis.chrome?.runtime?.id) chrome.runtime.onConnect?.addListener(connectOutline);
   // Local tests can call read/locate directly; the real content endpoint only
   // serves the extension's background, never website postMessage events.
   if(globalThis.chrome?.runtime?.id)chrome.runtime.onMessage.addListener((m,sender,respond)=>{
     if(m?.type!=='BREVESS_WEB_READING_PAGE'||sender.id!==chrome.runtime.id)return false;
-    const job=m.command==='READ'?read():m.command==='LOCATE'?locate(m.ref):m.command==='CAPTURE'?capture():m.command==='RESTORE'?restore(m.annotations):m.command==='ANCHOR'?locateAnchor(m.anchor):m.command==='REDACT_SNAPSHOT'?Promise.resolve(redactSnapshot(m.html)):m.command==='STOP'?Promise.resolve(stop()):Promise.reject(Error('WEB_PAGE_COMMAND'));
+    const job=m.command==='READ'?read():m.command==='LOCATE'?locate(m.ref):m.command==='CAPTURE'?capture():m.command==='RESTORE'?restore(m.annotations):m.command==='ANCHOR'?locateAnchor(m.anchor):m.command==='REDACT_SNAPSHOT'?Promise.resolve(redactSnapshot(m.html,m)):m.command==='STOP'?Promise.resolve(stop()):Promise.reject(Error('WEB_PAGE_COMMAND'));
     Promise.resolve(job).then(data=>respond({success:true,data}),e=>respond({success:false,error:String(e.message)}));return true;
   });
   // Pure DOM tests do not have chrome, but still need mutation invalidation.
-  if(!globalThis.chrome?.runtime?.id){observer=new MutationObserver(()=>{dirty=true;});observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true});}
-  globalThis.BrevessWebReadingPage={version:14,read,locate,stop,capture,restore,locateAnchor,redactSnapshot,manualSourceRoots,annotationOccurrences,locateAnnotation};
+  if(!globalThis.chrome?.runtime?.id){observer=new MutationObserver(records=>{if(readingFeed)for(const record of records)readingFeed.update(record);dirty=true;});observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true});}
+  globalThis.BrevessWebReadingPage={version:15,siteInfo:r18SiteInfo,read,locate,stop,capture,restore,locateAnchor,redactSnapshot,manualSourceRoots,annotationOccurrences,locateAnnotation};
 })();

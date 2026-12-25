@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('reader-extra', install);
+})(function installCatalog() {
 /* BREVESS reader dynamic interface catalog. Captures remain verbatim except explicitly listed UI arguments. */
 (function(root,factory){const catalog=factory();if(typeof module==='object'&&module.exports)module.exports=catalog;if(root.SciLLM?.compileInterfaceTemplate&&root.SciLLM?.registerInterfaceTranslations)root.SciLLM.registerInterfaceTranslations({},catalog.pairs.map(root.SciLLM.compileInterfaceTemplate));})(globalThis,()=>{
 'use strict';
@@ -2154,4 +2159,5 @@ const pairs=[
   ]
 ];
 return {pairs};
+});
 });

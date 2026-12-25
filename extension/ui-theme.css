@@ -2,7 +2,45 @@
    page the palette is inherited by BREVESS controls, never by the article. */
 html[data-brevess-ui] { color-scheme: light dark; }
 
+/* The editor shares its focus indicator with the outside of its composer.
+   The unified web composer owns that edge on the form instead of the row. */
+#articleChatForm.article-chat-composer #articleChatQuestion {
+  border:0;
+  background:transparent;
+  resize:none;
+  overflow-y:auto;
+  outline:none !important;
+  box-shadow:none;
+}
+#articleChatForm[data-wfg-composer] .article-chat-input-row { box-shadow:none; }
+#articleChatForm:not([data-wfg-composer]) .article-chat-input-row:has(#articleChatQuestion:focus),
+form#articleChatForm[data-wfg-composer]:has(#articleChatQuestion:focus) {
+  border-color:var(--bv-focus, #688aa6);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--bv-focus, #688aa6) 13%, transparent);
+}
+/* Keep the button's dimensions and hit target even while its mark stands alone. */
+#articleChatForm button#sendArticleChat.btn[aria-busy="true"] {
+  position:relative;
+  background:transparent;
+  border-color:transparent;
+  box-shadow:none;
+  outline:none !important;
+}
+html:not([data-brevess-focus="pointer"]) #sendArticleChat[aria-busy="true"]:focus-visible::before {
+  content:"";
+  position:absolute;
+  inset:auto 20% -3px;
+  height:2px;
+  border-radius:2px;
+  background:var(--bv-focus, #466b8d);
+  pointer-events:none;
+}
+
 @media screen and (prefers-color-scheme: dark) {
+  /* Trace only the opaque silhouette so the dark ink remains readable. */
+  #sendArticleChat[aria-busy="true"] .brevie-thinking {
+    filter:drop-shadow(0 0 .65px #fffefa) drop-shadow(0 0 .65px #fffefa);
+  }
   :where(html[data-brevess-ui], [data-sci-plugin-ui]:not([data-sci-translation]),
     [data-brevess-interface]:not([data-sci-translation]),
     [data-brevess-figure-surface], [data-brevess-sharing], [data-wfg-owned="selection"],

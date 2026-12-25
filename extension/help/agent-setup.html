@@ -3,10 +3,26 @@
 <meta name="color-scheme" content="light dark"><title>连接本机应用 · BREVESS</title>
 <style>
 :root{color-scheme:light dark}*{box-sizing:border-box}body{font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:720px;margin:auto;padding:32px 24px 60px;color:CanvasText;background:Canvas}h1{font-size:2rem;margin:.45em 0}h2{font-size:1.25rem;margin:1.7em 0 .3em;border-top:1px solid GrayText;padding-top:1em}p,ol{margin:.4em 0}a{color:LinkText;text-underline-offset:3px}li+li{margin-top:.4em}code{font-size:.94em;overflow-wrap:anywhere}a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+.login-list{display:grid;gap:14px;margin:18px 0}.login-list section{border:1px solid color-mix(in srgb,CanvasText 15%,Canvas);border-radius:14px;padding:14px 18px}.login-list h3{display:flex;align-items:center;gap:10px;font-size:1.05em;margin:0}.login-list img{width:28px;height:28px;padding:2px;background:white;border-radius:6px}.login-list p{font-size:.95em}.login-list code{padding:3px 7px;border-radius:4px;background:color-mix(in srgb,CanvasText 8%,Canvas);user-select:all}.login-list a{font-size:.9em}
 </style></head><body><main><a href="../options.html#page=models">返回模型与连接</a>
-<h1>连接本机应用</h1><p>在设置的「模型与连接」中，选择想使用的应用。每次测试只发送一条简短测试消息。看到问答测试通过后，就能在侧栏选择它。</p>
-<h2>WorkBuddy 桌面版</h2><ol><li>打开 WorkBuddy，进入「专家·技能·连接器 → 连接器 → 自定义连接器 → MCP 服务管理」。</li><li>找到 <code>brevess</code>，点「信任」并启用，以便 WorkBuddy 读取浏览器。对 <code>brevess-presentations</code> 执行相同操作，它也负责聊天任务。</li><li>回到 BREVESS，选择 WorkBuddy 和「桌面客户端接单」，点「连接并测试」。点「复制给 WorkBuddy 的接单指令」，粘贴到 WorkBuddy 的新会话并发送。它会接收测试，回答会回到浏览器。</li></ol><p>如果使用命令行，请选择「命令行直连」，并在该客户端的命令行中完成官方登录。</p>
-<h2>DeepSeek Harness 和 Codex</h2><p>先在对应应用中登录，再回到 BREVESS 选择应用并测试。问答通过后会出现在模型列表。DeepSeek Harness 使用本机应用会话；DeepSeek API 的密钥在快速配置中单独设置。</p>
-<h2>Google Antigravity</h2><p>选择 Antigravity 并测试。按提示安装官方 CLI 或进行 Google 账号登录。能够列出模型后仍需收到测试回答。如果 Google 提示账号地区受限，可以保留账号并使用其他服务。</p>
-<h2>首次安装本机组件</h2><p>连接界面提示找不到组件时，展开「高级选项」，点「复制配置提示词」，粘贴到要连接的应用中并按提示完成。配置完成后回到 BREVESS 重新测试。</p>
+<h1>连接本机 Agent</h1>
+<p>从工具栏打开 BREVESS，选择「本机 Agent」。也可以在「设置 → 模型与连接」中直接点应用旁的「一键连接」。首次使用需确认隐私提醒，并按提示在官方页面登录。连接测试只发送简短的测试消息，可能消耗账号额度。</p>
+<p>看到「已连接，问答测试通过」后，回到研读侧栏的问答或课题工作台，选择这个 Agent。下次打开会沿用已保存的选择。浏览器分别保存连接，账号过期时请重新登录。</p>
+<h2>首次安装或更新本机组件</h2>
+<p>已列出应用并能正常连接时可以跳过。插件和组件分开安装，换电脑后需要在新电脑上再装一次。看到「需要更新本机组件」时，保留原来的浏览器插件和资料。</p>
+<ol><li>确认已安装 <a href="https://nodejs.org/en/download" target="_blank" rel="noopener noreferrer">Node.js 22 或更新版本</a>。从 <a id="component-download" href="https://github.com/coolcoldplay/Brevess/releases" target="_blank" rel="noopener noreferrer">GitHub 下载配套组件</a>，完整解压到单独的文件夹。Windows 先点「全部解压」。</li>
+<li>macOS 双击 <code>Install-Mac.command</code>，Windows 双击 <code>Install-Windows.cmd</code>。也可点「复制给 Agent 的安装指令」让已安装的 Agent 协助。</li>
+<li>回到连接窗口，若列表尚未更新，点「重新检测」。只安装了桌面应用时，部分服务还需要安装官方命令行并登录。</li></ol>
+<p>浏览器阻止连接时，先核对插件来源和管理策略。请勿关闭安全防护。只提示文献工具握手失败时，单独检查「高级选项」中的 MCP 配对。普通直连问答无需此步。</p>
+<h2>怎样登录我的 Agent？</h2>
+<p>选择 Codex 后，如需登录，点「登录 Codex」并在官方页面授权。BREVESS 使用独立会话。Windows 上还需能找到 Codex 命令行。安装后若仍找不到，请保存工作，退出并重新打开浏览器。</p>
+<p>进入「本机 Agent」选择客户端，展开登录指南。已检测到兼容的命令行时，点「打开登录终端」即可执行第一条命令。也可以用「复制」手动执行。登录后回到 BREVESS 测试问答。</p>
+<p id="terminal-hint"></p>
+<p>如果系统显示找不到命令，请先按对应的官方说明安装命令行工具，再重开终端。以斜杠开头的命令要在启动后的客户端中输入。不要把密码、API 密钥或设备码发到聊天里。</p>
+<div class="login-list" id="agent-logins"></div>
+<h2>在其他客户端读取文献</h2>
+<p>只在 BREVESS 内提问可以跳过这一步。需要 Agent 读取总库时，选择客户端，展开「高级选项」并点「配置并连接文献工具」，按客户端提示启用 MCP。这个操作会更新所选客户端的 BREVESS 配置。手动断开后会保持暂停。</p>
+<h2>ZCode · 智谱</h2><p>安装 ZCode 桌面版或官方命令行发行包，先在 ZCode 里登录并选好默认模型。回到「本机 Agent」选 ZCode，点「一键连接」。国内智谱账号可在终端运行 <code>zcode login bigmodel</code>。问答只需测试一次。要在 ZCode 里读取文献时，请在 ZCode 的 MCP 设置中确认两个 BREVESS 服务已启用。</p>
+<h2>WorkBuddy 桌面版</h2><ol><li>打开 WorkBuddy，进入「专家·技能·连接器 → 连接器 → 自定义连接器 → MCP 服务管理」。</li><li>找到 <code>brevess</code>，点「信任」并启用，以便 WorkBuddy 读取浏览器。对 <code>brevess-presentations</code> 执行相同操作，它也负责聊天任务。</li><li>回到 BREVESS，选择 WorkBuddy 和「桌面客户端接单」，点「连接并测试接单」。点「复制给 WorkBuddy 的接单指令」，粘贴到 WorkBuddy 的新会话并发送。它会接收测试，回答会回到浏览器。</li></ol><p>若 WorkBuddy 内置命令行没有交互登录界面，请使用桌面接单。要使用独立命令行，请安装并选择 CodeBuddy Code，按上方说明登录。</p>
+<script src="../core/agent-setup-prompt.js"></script><script src="../core/agent-login.js"></script><script src="agent-setup.js"></script>
 </main></body></html>

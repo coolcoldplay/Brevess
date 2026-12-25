@@ -387,15 +387,17 @@ body.brevess-pdf-reader .pdf-reader-toolbar {
 }
 
 .pdf-native-annotation-layer {
-  /* PDF.js draws the letters on the canvas below this layer. Multiply tints the paper and preserves the ink. */
-  mix-blend-mode: multiply;
-  z-index: 1;
+  /* Do not create a stacking context here. Highlights sit under the text
+     layer for drag selection, while each note button stays directly usable. */
+  z-index: auto;
   pointer-events: none;
   transform-origin: 0 0;
 }
 
 .pdf-native-annotation-hit {
   position: absolute;
+  mix-blend-mode: multiply;
+  z-index: 1;
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
@@ -410,8 +412,61 @@ body.brevess-pdf-reader .pdf-reader-toolbar {
   background: transparent; box-shadow: none; color: #555; font-size: 12px;
 }
 .pdf-native-annotation-hit.sci-note-only:not(:focus-visible) { outline: none; }
-.pdf-native-annotation-hit.sci-note-only[data-note-end]::after {
-  position: absolute; inset-inline-start: 100%; top: 0;
+.pdf-native-annotation-layer .pdf-native-annotation-hit:is(.is-note-preview,.is-note-editing) {
+  background-image: linear-gradient(rgb(70 143 192 / 14%), rgb(70 143 192 / 14%));
+  box-shadow: inset 0 -2px rgb(22 104 154 / 60%);
+}
+.pdf-native-annotation-layer .pdf-native-note-badge {
+  position: absolute;
+  z-index: 8;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #0c638d;
+  box-shadow: none;
+  appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+.pdf-native-note-badge > svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgb(6 54 96 / 18%));
+}
+.pdf-native-annotation-layer .pdf-native-note-badge:is(:hover,:focus-visible,.is-note-editing) {
+  background: #dcedf8;
+  color: #064b75;
+}
+.pdf-native-note-badge:focus-visible {
+  outline: 2px solid #146795;
+  outline-offset: 0;
+}
+html[data-sci-show-manual="false"] .pdf-native-note-badge:not([data-source="regex"]),
+html[data-sci-show-regex="false"] .pdf-native-note-badge[data-source="regex"] {
+  display: none;
+}
+@media (forced-colors: active) {
+  .pdf-native-annotation-layer .pdf-native-note-badge {
+    --pdf-note-ink: ButtonFace;
+    color: ButtonText;
+    background: ButtonFace;
+    forced-color-adjust: none;
+  }
+  .pdf-native-annotation-layer .pdf-native-annotation-hit:is(.is-note-preview,.is-note-editing) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 .pdf-native-text-layer {
@@ -546,7 +601,7 @@ body.brevess-pdf-reader .pdf-reader-subtitle { max-width: 36vw; }
   mix-blend-mode: multiply;
 }
 
-.pdf-native-page:has(.pdf-native-semantic-search-layer) .pdf-native-annotation-layer,
+.pdf-native-page:has(.pdf-native-semantic-search-layer) .pdf-native-annotation-hit,
 .pdf-native-page:has(.pdf-native-semantic-search-layer) .pdf-native-automatic-layer {
   z-index: 7;
 }
@@ -1435,21 +1490,217 @@ body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-figur
 /* Fit the PDF page to the available reading surface, without a side gutter. */
 .pdf-native-viewer[data-fit-width="true"] { padding-inline: 0; }
 
-body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilingual-open {
-  display: grid; grid-template-columns: minmax(0,1.1fr) minmax(280px,.9fr); grid-template-rows: minmax(0,1fr);
+body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilingual-open:not(.pdf-figure-review-open) {
+  display: grid;
+  --pdf-pane-min: calc(280px * var(--pdf-pane-inverse,1));
+  grid-template-columns: clamp(var(--pdf-pane-min),var(--pdf-original-share,55%),calc(100% - var(--pdf-pane-min))) minmax(0,1fr);
+  grid-template-rows: minmax(0,1fr) auto;
 }
-.pdf-bilingual-open > .pdf-native-viewer { grid-column: 1; grid-row: 1; }
-.pdf-bilingual-reading {
-  grid-column: 2; grid-row: 1; min-width: 0; overflow: auto; padding: 0 clamp(12px,2vw,30px);
-  color: var(--bv-text,#242424); background: var(--bv-surface,#fff); line-height: 1.55;
+.pdf-bilingual-open:not(.pdf-figure-review-open) > .pdf-native-viewer {
+  grid-column: 1; grid-row: 1 / -1; overscroll-behavior: contain;
+  min-width: 0; max-width: 100%; overflow: auto; overflow-anchor: none;
+  grid-template-columns: minmax(max-content,1fr);
 }
-.pdf-bilingual-reading > section { min-height: 170px; }
-.pdf-bilingual-page-label { padding: 16px 0 5px; border-bottom: 1px solid var(--bv-line,#d8dcda); color: var(--bv-muted,#59605c); }
-@media (max-width: 680px) {
-  body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilingual-open {
-    grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) minmax(0,1fr);
+/* A browser pinch changes the visual viewport without resizing the layout
+   viewport. Keep both columns within its edges and magnify only PDF ink. */
+body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilingual-open[data-bilingual-viewport]:not(.pdf-figure-review-open) {
+  position: fixed;
+  left: var(--pdf-pane-x); top: calc(var(--pdf-pane-y) + var(--pdf-toolbar-inset,0px));
+  margin: calc(6px * var(--pdf-pane-inverse));
+  width: calc(var(--pdf-pane-width) - 12px * var(--pdf-pane-inverse));
+  height: calc(var(--pdf-pane-height) - var(--pdf-toolbar-inset,0px) - 12px * var(--pdf-pane-inverse));
+}
+.pdf-bilingual-open[data-bilingual-viewport] > :is(.pdf-bilingual-tools,.pdf-bilingual-reading,.pdf-bilingual-divider) {
+  zoom: var(--pdf-pane-inverse);
+}
+/* The hit area stays inside the translation gutter, clear of the PDF scrollbar. */
+.pdf-bilingual-divider {
+  position: relative; grid-column: 2; grid-row: 1; justify-self: start; align-self: stretch;
+  width: 14px; cursor: col-resize; touch-action: none; user-select: none;
+  color: var(--pdf-muted); outline: none;
+}
+.pdf-bilingual-divider::before, .pdf-bilingual-divider::after {
+  content: ''; position: absolute; background: currentColor;
+  transition: opacity .12s, background-color .12s;
+}
+.pdf-bilingual-divider::before { inset: 0 auto 0 0; width: 2px; opacity: 0; }
+.pdf-bilingual-divider::after { top: calc(50% - 22px); left: 3px; width: 4px; height: 44px; border-radius: 6px; opacity: .48; }
+.pdf-bilingual-divider:is(:hover,:focus-visible,[data-dragging]) { color: var(--bv-focus,#2b7165); }
+.pdf-bilingual-divider:is(:hover,:focus-visible,[data-dragging])::before,
+.pdf-bilingual-divider:is(:hover,:focus-visible,[data-dragging])::after { opacity: 1; }
+.pdf-bilingual-divider:focus-visible::after { outline: 1px solid currentColor; outline-offset: 2px; }
+.pdf-original-viewer:not(.pdf-bilingual-open) > :is(.pdf-bilingual-tools,.pdf-bilingual-reading,.pdf-bilingual-divider),
+.pdf-figure-review-open > .pdf-bilingual-divider { display: none; }
+body[data-ui-surface="pdf"] .pdf-reader-toolbar #pdfReaderBilingual {
+  width: 32px; min-width: 32px; padding: 6px; position: relative;
+}
+body[data-ui-surface="pdf"] #pdfReaderBilingual[aria-pressed="true"]::after {
+  content: ''; position: absolute; inset: auto 8px 1px; border-radius: 2px;
+  height: 2px; background: var(--bv-focus,#2b7165);
+}
+@media (min-width: 901px) and (max-width: 1030px) {
+  body.brevess-pdf-reader[data-ui-surface="pdf"] #pdfReaderToolbar {
+    grid-template-columns: minmax(100px,1fr) minmax(290px,345px) max-content; gap: 12px; padding-inline: 12px;
   }
-  .pdf-bilingual-reading { grid-column: 1; grid-row: 2; }
+  body[data-ui-surface="pdf"] #pdfReaderToolbar #pdfReaderStudy span { display: none; }
+}
+@media (max-width: 342px) {
+  body[data-ui-surface="pdf"] #pdfReaderToolbar #pdfReaderPanels { padding-inline: 1px; }
+  body[data-ui-surface="pdf"] #pdfReaderToolbar :is(#pdfReaderStudy,#pdfReaderBilingual,#pdfReaderMoreToggle) {
+    min-width: 28px; width: 28px;
+  }
+}
+.pdf-bilingual-tools, .pdf-bilingual-reading {
+  grid-column: 2;
+  min-width: 0; min-height: 0; border-inline-start: 1px solid var(--pdf-line);
+  color: var(--pdf-ink); background: var(--bv-surface,#fff);
+  --reading-gutter: clamp(16px,2.1vw,36px);
+  --reading-accent: var(--bv-focus,#2b7165);
+}
+.pdf-bilingual-tools {
+  /* The auto-revealing PDF toolbar owns the top edge of the viewport.
+     Give these controls their own row outside the scrolling text. */
+  grid-row: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 5px clamp(6px,1vw,12px);
+  padding: 11px var(--reading-gutter); border-top: 1px solid var(--pdf-line);
+  font-size: 13px; line-height: 1.4;
+}
+.pdf-bilingual-modes {
+  display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px;
+  background: var(--bv-hover,#eff2f1);
+}
+.pdf-bilingual-modes button {
+  padding: 5px 10px; min-height: 28px; border: 0; border-radius: 6px;
+  color: var(--pdf-muted); font: inherit; background: transparent; cursor: pointer;
+  white-space: nowrap;
+}
+.pdf-bilingual-modes button:hover { color: var(--pdf-ink); }
+.pdf-bilingual-modes button[aria-pressed="true"] {
+  color: var(--pdf-ink); font-weight: 600; background: var(--bv-surface,#fff);
+  box-shadow: 0 1px 3px #162b2421;
+}
+.pdf-bilingual-position { font-size: 12px; color: var(--pdf-muted); font-variant-numeric: tabular-nums; }
+.pdf-bilingual-follow {
+  display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto;
+  min-height: 32px; border: 0; border-radius: 7px; padding: 4px 8px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.pdf-bilingual-follow:hover { background: var(--bv-hover,#f2f5f5); }
+.pdf-bilingual-follow::after {
+  content: ''; width: 29px; height: 17px; border-radius: 10px;
+  background: radial-gradient(circle 6px at 8.5px 50%, #fff 95%, transparent) #858b92;
+}
+.pdf-bilingual-follow[aria-pressed="true"]::after {
+  background: radial-gradient(circle 6px at 20.5px 50%, #fff 95%, transparent) #287361;
+}
+.pdf-bilingual-open :is(.pdf-native-viewer,.pdf-bilingual-reading,.pdf-bilingual-tools button):focus-visible {
+  outline: 2px solid var(--reading-accent,var(--pdf-blue)); outline-offset: -2px;
+}
+.pdf-bilingual-reading {
+  grid-row: 1; overflow: auto; padding: 0 var(--reading-gutter);
+  overscroll-behavior: contain; overflow-anchor: none; line-height: 1.55;
+}
+.pdf-bilingual-reading > section {
+  min-height: 100%; max-width: 72ch; padding-block-end: 22px; margin-inline: auto;
+}
+.pdf-bilingual-page-label {
+  display: flex; align-items: center; gap: 12px; padding: 17px 0 6px;
+  color: var(--pdf-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.pdf-bilingual-page-label::after { content: ''; flex: 1; height: 1px; background: var(--pdf-line); }
+.pdf-bilingual-empty {
+  padding: 2.5rem 1rem; text-align: center; color: var(--pdf-muted); font-size: 14px;
+}
+.pdf-bilingual-reading > section:not([data-loaded="true"]):not(:has(button))::after {
+  content: ''; display: block; height: 74px; margin-top: 20px;
+  background: repeating-linear-gradient(to bottom, var(--pdf-line) 0 8px, transparent 8px 23px);
+  opacity: .48; clip-path: polygon(0 0,100% 0,100% 82%,64% 82%,64% 100%,0 100%);
+}
+.pdf-original-viewer .pdf-bilingual-reading p {
+  text-align: start; font-size: 14px; line-height: 1.7;
+  color: color-mix(in srgb,var(--pdf-ink) 80%,var(--pdf-muted));
+  background: transparent; padding: 11px 0; overflow-wrap: anywhere;
+}
+.pdf-bilingual-reading .sci-bilingual-translation[data-sci-translation][data-sci-plugin-ui] {
+  margin: 8px 0 0; padding: 5px 0 5px 13px;
+  border-inline-start-color: color-mix(in srgb,var(--reading-accent) 60%,var(--pdf-line));
+  color: var(--pdf-ink) !important; font-size: 15px; line-height: 1.8;
+}
+/* The companion column does not copy the PDF's painted backgrounds. Keep
+   white-on-blue headings legible without rewriting any stored ink metadata. */
+.pdf-bilingual-reading .pdf-bilingual-source,
+.pdf-bilingual-reading :is(.pdf-bilingual-source,.sci-bilingual-translation) :is(span,sup,sub) {
+  color: inherit !important;
+}
+/* The source is shared by the reader, archive and local sentence alignment.
+   Keep it extractable without laying out, selecting or painting English prose. */
+.pdf-bilingual-reading[data-mode="zh"] .pdf-bilingual-source {
+  position: absolute; width: 0; height: 0; overflow: hidden; white-space: nowrap;
+  clip-path: inset(50%); pointer-events: none; user-select: none; interactivity: inert;
+}
+.pdf-bilingual-reading[data-mode="zh"] .sci-bilingual-translation[data-sci-translation][data-sci-plugin-ui] {
+  margin: 0; padding: 0; border: 0; line-height: 1.85;
+}
+.pdf-bilingual-reading[data-mode="zh"] p:not(:has(.sci-bilingual-translation:not([hidden]),.sci-bilingual-error)) {
+  padding-block: 6px; color: var(--pdf-muted); font-size: 12px;
+}
+.pdf-bilingual-reading[data-mode="zh"] p:not(:has([data-sci-translation]))::before {
+  content: attr(data-no-translation);
+}
+/* One notice for a run of untranslated paragraphs. Leave the source anchors
+   measurable for the existing lazy reader and translation controller. */
+.pdf-bilingual-reading[data-mode="zh"] p:not(:has([data-sci-translation])) + p:not(:has([data-sci-translation])) {
+  padding: 0; min-height: 1px;
+}
+.pdf-bilingual-reading[data-mode="zh"] p:not(:has([data-sci-translation])) + p:not(:has([data-sci-translation]))::before {
+  content: none;
+}
+.pdf-bilingual-reading[data-mode="zh"] p:has(.sci-bilingual-pending):not(:has(.sci-bilingual-translation))::before {
+  content: attr(data-waiting-translation);
+}
+.pdf-bilingual-reading[data-mode="zh"] p:has(.sci-bilingual-translation[hidden])::before {
+  content: attr(data-hidden-translation);
+}
+/* A temporary reading cue above the page canvas, below annotations and selection.
+   The independent selection translator and saved highlight palette stay intact. */
+.pdf-bilingual-open .sci-selection-source-overlay[data-pdf-page][data-pdf-sentence-hover] {
+  z-index: 0;
+  pointer-events: none;
+}
+.pdf-bilingual-open .pdf-native-page.has-native-selection-paint [data-pdf-sentence-hover] {
+  visibility: hidden;
+}
+.pdf-bilingual-open [data-pdf-sentence-hover] > i {
+  background: rgb(79 119 153 / 12%);
+  border-radius: 2px;
+}
+@media (forced-colors: none) {
+  .pdf-bilingual-reading ::highlight(brevess-bilingual-pair) {
+    background-color: light-dark(rgb(79 119 153 / 16%), rgb(157 191 219 / 17%));
+    color: currentColor;
+    text-decoration: none;
+  }
+}
+.pdf-figure-review-open :is(.pdf-bilingual-tools,.pdf-bilingual-reading) { display: none; }
+@media (min-width: 681px) and (max-width: 800px) {
+  .pdf-bilingual-tools { padding-inline: 8px; gap: 6px; }
+  .pdf-bilingual-modes button, .pdf-bilingual-follow { padding-inline: 5px; }
+}
+@media (min-width: 681px) {
+  body[data-pdf-view="original"]:has(.pdf-bilingual-open:not(.pdf-figure-review-open)) .sci-translation-notice[data-sci-plugin-ui] {
+    bottom: 76px; max-height: calc(100dvh - 88px);
+  }
+}
+@media (max-width: 680px) {
+  body.brevess-pdf-reader[data-pdf-view="original"] .pdf-original-viewer.pdf-bilingual-open:not(.pdf-figure-review-open) {
+    grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto minmax(0,1fr);
+  }
+  .pdf-bilingual-divider { display: none; }
+  .pdf-bilingual-open:not(.pdf-figure-review-open) > .pdf-native-viewer { grid-row: 1; }
+  .pdf-bilingual-reading { grid-column: 1; grid-row: 3; border-inline-start: 0; }
+  .pdf-bilingual-tools { grid-column: 1; grid-row: 2; border-inline-start: 0; border-bottom: 1px solid var(--pdf-line); padding-block: 4px; }
+  body[data-pdf-view="original"]:has(.pdf-bilingual-open:not(.pdf-figure-review-open)) .sci-translation-notice[data-sci-plugin-ui] {
+    max-height: calc(50dvh - 56px);
+  }
 }
 
 .pdf-native-text-layer [data-pdf-whitespace-selection] { pointer-events: none; }

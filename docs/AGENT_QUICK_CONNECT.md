@@ -1,6 +1,54 @@
 # Agent 快速接入
 
-打开「设置 → 模型与连接 → 连接你的 Agent」，选择客户端并点击「连接并测试」。已安装本机组件时，这一步会增量配置所选客户端、配对浏览器并测试连接。支持问答的客户端会收到一条合成测试消息，返回预期文字后设置页才显示问答测试通过。首次安装或更新本机组件，可从「高级选项」复制配置提示词，随后回到设置页继续。
+打开工具栏的「本机 Agent」，或进入「设置 → 模型与连接」。在检测到的应用旁点「一键连接」。首次使用需了解隐私风险，并在需要时完成官方登录。只有收到预期的测试回复才会记录通过。简短的测试可能消耗服务额度，不包含论文。普通问答无需 MCP，不改客户端的 MCP 配置，不自动授予正文发送许可。
+
+每个浏览器分别保存已验证的客户端和问答选择。重开侧栏或工作台可以直接使用。原生客户端的模型列表在本机最多缓存 6 小时，实际提问始终交给当前客户端。账号过期、应用卸载或策略阻止时按提示处理。连接中断不会自动重发用户的问题。
+
+### 首次安装或更新
+
+只在使用本机 Agent 的电脑上装一次。浏览器插件和本机组件分开安装。换电脑后要重新安装组件，浏览器里原有的插件请保留。
+
+1. 先确认装有 [Node.js 22 或更新版本](https://nodejs.org/en/download)。从插件的「本机 Agent」窗口下载配套组件。使用 RC145 时也可以直接[下载 RC145 组件包](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/Brevess-Agent-1.0.4-RC145.zip)并[核对文件校验值](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/SHA256SUMS.txt)。
+2. 完整解压到单独文件夹。Windows 先点「全部解压」，再双击 `Install-Windows.cmd`。Mac 双击 `Install-Mac.command`。按窗口提示完成安装。安装器找不到 Node.js 时可选择已安装的 `node.exe` 或 `node`。
+3. 回到插件点「重新检测」。选中 Agent，确认隐私提示，点「一键连接」。Codex 如提示登录，请点「登录 Codex」完成官方授权。BREVESS 使用独立会话，可能需要再次登录。
+4. 看到「已连接，问答测试通过」再开始提问。只看到组件版本说明浏览器能找到组件，仍需登录并测试。
+
+**遇到问题**
+
+提示需要更新组件时请安装和插件同版的包。能看到组件版本却找不到 Codex 时，Windows 请确认安装了 Codex 命令行，保存工作后退出并重开浏览器，再点「重新检测应用」。浏览器不允许连接时先核对扩展来源和管理策略，请勿关闭安全防护。文献工具握手失败时单独检查 MCP 配对。普通直连问答无需配置文献工具。
+
+**开发者选项**
+
+运行 `npm run build:agent` 生成 `dist/agent/Brevess-Agent-*.zip`，构建机需有 zip。也可从解压目录或匹配版本的代码仓库运行 `node scripts/setup-agent-connection.mjs --host-only --extension-id <浏览器中的扩展ID>`。加 `--dry-run` 预览。组件与浏览器包分开安装，原理见 [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 和 [Edge Native Messaging](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)。
+
+### 第一次登录
+
+选择 Agent 并展开登录指南。遇到登录失败时，指南会自动展开。已安装配套组件并检测到兼容的命令行时，点「打开登录终端」即可运行第一条命令。Mac 组件安装时会准备好固定的登录入口。Windows 组件使用 PowerShell 打开独立控制台。没有按钮时，可复制命令手动执行。
+
+- Mac 按 ⌘ + 空格，搜索并打开「终端」，按 ⌘ + V 粘贴命令后回车。
+- Windows 按 Win + R，输入 `powershell` 并回车，按 Ctrl + V 粘贴命令后回车。
+- 看见“找不到命令”时，请先从客户端的官方页面安装命令行工具，再重新打开终端。需要设备码时，只在该服务的官方授权页输入。
+- 成功后返回 BREVESS，点「已登录，继续连接」或「一键连接」。收到测试回复才会保存。遇到登录过期时，在研读侧栏点「登录指南」，或在工作台点「连接设置」，会直接定位到当前客户端。
+
+| 客户端及官方说明 | 系统终端中执行 | 下一步 |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude auth login` | 在官方网页登录并授权 |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/) | `qwen` | 进入客户端后输入 `/auth`，选择订阅或服务 |
+| [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | `gemini` | 进入客户端后输入 `/auth`，选择 Login with Google |
+| [CodeBuddy Code](https://www.codebuddy.cn/docs/cli/quickstart) | `codebuddy` | 进入客户端后若未提示登录，输入 [`/login`](https://www.codebuddy.cn/docs/cli/slash-commands) |
+| [Kimi Code](https://moonshotai.github.io/kimi-code/en/reference/kimi-command) | `kimi login` | 按终端提示完成授权 |
+| [ZCode](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/01-quickstart.md) | `zcode login`（国内智谱可用 `zcode login bigmodel`） | 也可直接使用桌面版内置命令行，登录后在 ZCode 选择默认模型 |
+| [Qoder](https://docs.qoder.com/cli/authentication) | `qoder login` | 在浏览器登录，旧版本可进入客户端后输入 `/login` |
+| [TRAE CLI 2.0](https://docs.trae.cn/cli_command-line-parameters) | `traecli login` | 登录后可用 `traecli login status` 确认 |
+| [Cursor](https://cursor.com/docs/cli) | `cursor-agent login` | 若仅有 `agent`，先确认它属于 Cursor，再运行 `agent login` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | `copilot login` | 在浏览器授权，若有设备码则按提示输入 |
+| [OpenCode](https://opencode.ai/docs/cli/providers) | `opencode auth login` | 选择模型服务并按提示登录 |
+
+[Codex](https://developers.openai.com/codex/auth/) 使用插件独立会话，请在窗口内点「登录 Codex」。[Antigravity](https://antigravity.google/docs/cli/reference/) 提供 Google 授权按钮。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 在桌面应用中登录。检测到 [WorkBuddy](https://open.workbuddy.cn/docs/connector) 内置的非交互命令行时，优先推荐桌面接单。已验证的直连方式会保留。需要交互式命令行的用户可另装 CodeBuddy Code。
+
+### 可选的客户端文献工具
+
+从「查看所有 Agent → 高级选项」选择「配置并连接文献工具」以登记所选客户端并配对。升级组件后，旧客户端若仍使用历史版本的路径，可在该处单独更新。已配对的本机组件可在离线时自动恢复，恢复前核对原配对。主动断开、移除、手动指定地址、严格本地模式、鉴权失败及协议冲突时不会自动启动新服务。
 
 已配对的浏览器可以在工作台和设置均关闭时响应连接状态、能力和文献总库查询。操作某个具体课题时，打开对应的工作台并按原流程授权。多个工作台同时打开时，连接继续提供总库读取，课题操作等待选定唯一目标。
 
@@ -17,10 +65,12 @@
 | Claude Code、CodeBuddy Code | 设置中增量配置 | 本机客户端的流式 JSON 接口 |
 | OpenCode | 识别本机 CLI 的主版本，按 v1 或 v2 配置结构写入 | 本机 ACP 接口 |
 | WorkBuddy | 设置中增量配置 | 桌面客户端接单，或使用已登录的命令行直连 |
-| Qoder | 设置中增量配置 | 客户端接单 |
-| TRAE、通用 MCP 客户端，或版本无法识别的 OpenCode | 从设置复制配置，到客户端导入 | 取决于客户端已启用的工具 |
+| [ZCode](https://zcode.z.ai/cn/docs/mcp-services) | 设置中增量配置 `~/.zcode/cli/config.json` 的 `mcp.servers`，请在 ZCode 中确认已启用 MCP | 官方发行包或桌面版自带的 `zcode.cjs`，使用默认模型进行文本问答 |
+| [Qoder](https://docs.qoder.com/cli/acp) | 设置中增量配置 | 官方 CLI 的 ACP 接口 |
+| [TRAE CLI](https://docs.trae.cn/cli_command-line-parameters) | 手动导入 | exec 文本问答，需支持只读和临时会话选项 |
+| 通用 MCP 客户端，或版本无法识别的 OpenCode | 从设置复制配置，到客户端导入 | 取决于客户端已启用的工具 |
 
-使用 WorkBuddy 桌面版时，在连接器管理中信任并启用 `brevess` 和 `brevess-presentations`。回到 BREVESS 选择「桌面客户端接单」，点击「连接并测试」，将页面上的接单指令复制到 WorkBuddy 新会话并发送。收到回复后，BREVESS 会自动更新连接状态。
+使用 WorkBuddy 桌面版时，在连接器管理中信任并启用 `brevess` 和 `brevess-presentations`。回到 BREVESS 选择「桌面客户端接单」，点击「连接并测试接单」，将页面上的接单指令复制到 WorkBuddy 新会话并发送。收到回复后，BREVESS 会自动更新连接状态。
 
 Antigravity 使用 `agy acp`。设置可复用已有 CLI，也可按需下载并校验 Google 官方发布的 CLI。登录按钮打开 Google 官方页面，一次性授权码只交给正在等待的 CLI。模型和推理强度由客户端当前会话返回。只安装桌面 App 时，MCP 配置和 CLI 模型登录分别显示。参考 [Google ACP 说明](https://antigravity.google/docs/cli/acp/) 和 [T3 Code 的 Provider 实现](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-antigravity.md)。
 
@@ -35,7 +85,7 @@ node scripts/setup-agent-connection.mjs --client qwen --extension-id <扩展ID> 
 node scripts/setup-agent-connection.mjs --client qwen --extension-id <扩展ID>
 ```
 
-多个客户端用逗号分隔，例如 `--client codex,dsh`。可用值：`codex,dsh,antigravity,qwen,kimi,qoder,workbuddy,codebuddy,trae,claude,gemini,cursor,copilot,opencode,generic`。
+多个客户端用逗号分隔，例如 `--client codex,dsh`。可用值：`codex,dsh,antigravity,qwen,kimi,zcode,qoder,workbuddy,codebuddy,trae,claude,gemini,cursor,copilot,opencode,generic`。
 
 需要授权课题写入时使用 `--allow-write`；只读使用 `--read-only`。未指定时保留已安装组件的写能力，新安装默认只读。安装器不会更改 BREVESS 的默认模型、功能路由或隐私许可。
 
@@ -52,7 +102,7 @@ macOS 注册 Chrome / Edge 用户级 Native Messaging。Windows 注册对应 HKC
 - TRAE / 通用客户端：安装器生成 stdio JSON 后返回 `client-setup-required`；由 Agent 在官方 MCP 设置中导入并检查启用状态。
 - OpenCode：V1 与 V2 配置层级不同，设置页按本机 CLI 主版本选择配置。识别失败时，可使用官方 `mcp add` 和生成的命令、参数。两代配置分别使用 `mcp.brevess` 和 `mcp.servers.brevess`。
 
-安装后回到设置页点击「连接并测试」。手动配对、断开与移除入口收在「高级选项」。安装器的 `configured-not-tested` 只代表文件写入成功。必须继续调用真实工具和模型才算完成。
+安装后回到设置页选择客户端并点击「一键连接」。手动配对、断开与移除入口收在「高级选项」。安装器的 `configured-not-tested` 只代表文件写入成功。必须继续调用真实工具和模型才算完成。
 
 ### 恢复
 

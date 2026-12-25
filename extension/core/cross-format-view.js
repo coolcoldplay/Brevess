@@ -5,6 +5,46 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
   'use strict';
+  function projectCrossFormatWebBlocks(items, state, manualReadableText) {
+    const seen = new Set();
+    const blocks = items.filter(block => block.element?.isConnected && !seen.has(block.element) && seen.add(block.element));
+    const containers = new Set();
+    for (const { element } of blocks) {
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        if (containers.has(parent)) break;
+        if (seen.has(parent)) containers.add(parent);
+      }
+    }
+    // Manual page and heading IDs hash normalized text but count raw occurrences.
+    // Keep every colliding element in the search (including ambiguous quotes),
+    // using only transient keys. Never change its saved ID or fingerprint.
+    const ids = new Set(), collisions = new Set();
+    for (const { blockId } of blocks) {
+      if (!/^manual-(?:page|heading)-[a-f0-9]{16}-[1-9]\d*$/u.test(blockId)) continue;
+      if (ids.has(blockId)) collisions.add(blockId);
+      ids.add(blockId);
+    }
+    return blocks.filter(block => !containers.has(block.element))
+      .sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+      .map(block => {
+        const element = block.element;
+        let blockId = block.blockId;
+        if (collisions.has(blockId)) {
+          if (!state.webKeys.has(element)) state.webKeys.set(element, 'cross-web-' + ++state.webSequence);
+          blockId = state.webKeys.get(element);
+        }
+        return { ...block, blockId, text: manualReadableText(element), separatorBefore: '\n\n' };
+      });
+  }
+
+  function findCrossFormatWebBlock(blocks, webKeys, fragment) {
+    if (!fragment.blockId?.startsWith('cross-web-')) {
+      return blocks.find(item => item.blockId === fragment.blockId);
+    }
+    return blocks.find(item => item.blockFingerprint === fragment.blockFingerprint &&
+      webKeys.get(item.element) === fragment.blockId);
+  }
+
   function crossFormatRangeFromNodes(documentObject, nodes, fragment) {
     const text = nodes.map(node => node.textContent || '').join('');
     const start = fragment?.startOffset, end = fragment?.endOffset;
@@ -171,5 +211,8 @@ globalThis.document?.getElementById('sci-cross-format-notes')?.remove();
       destroy() { clear(); style?.remove(); doc.removeEventListener('click', activate, true); doc.removeEventListener('keydown', activate, true); }
     };
   }
-  return { crossFormatRangeFromNodes, createCrossFormatHighlightView };
+  return {
+    projectCrossFormatWebBlocks, findCrossFormatWebBlock,
+    crossFormatRangeFromNodes, createCrossFormatHighlightView
+  };
 });

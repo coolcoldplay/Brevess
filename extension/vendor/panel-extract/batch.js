@@ -112,17 +112,64 @@ const PaperBatch=(()=>{
         if(pw===null){leave(true);return;}update(pw);
       },t=>{if(j===job)j.loading=t;else destroy(t);});
       if(j!==job)return;
-      for(let p=1;p<=j.doc.numPages;p++){
+      // Only the reader's numbered index can omit unrelated raster work.
+      // The standalone editor also displays unassigned blocks on arbitrary pages.
+      const textOnly=!!(j.indexOnly&&j.sharedDocument);
+      async function scan(p,settings){
         phase(j,'detect','正在定位图像与图注 · 第 '+p+' / '+j.doc.numPages+' 页');$('pdfProgress').max=j.doc.numPages;$('pdfProgress').value=p-1;
-        try{j.pages.push(await PaperPDF.scanPage(j.doc,p));}
+        try{j.pages[p-1]=await PaperPDF.scanPage(j.doc,p,settings);}
         catch(e){
           if(j!==job)return;
           const page=await j.doc.getPage(p),v=page.getViewport({scale:1});
-          j.pages.push({page:p,w:v.width,h:v.height,caps:[],blocks:[],letters:[],tables:[],failed:true});
+          j.pages[p-1]={page:p,w:v.width,h:v.height,caps:[],blocks:[],letters:[],tables:[],failed:true};
         }
-        if(j!==job)return;await tick();
+        if(j===job)await tick();
       }
-      j.entries=PaperPDF.collect(j.pages);
+      for(let p=1;p<=j.doc.numPages;p++){
+        await scan(p,{textOnly});
+        if(j!==job)return;
+      }
+      if(textOnly){
+        // collect() scores same-page and adjacent blocks. This also covers
+        // serial plates and the next-page check for continued author legends.
+        const needed=new Set();
+        for(const p of j.pages)if(p.caps.length){
+          needed.add(p.page-1);needed.add(p.page);needed.add(p.page+1);
+        }
+        for(const p of j.pages)if(p.graphicsPending&&needed.has(p.page)){
+          await scan(p.page,{captionInput:p.captionInput});
+          if(j!==job)return;
+        }
+      }
+      let plates=[];
+      for(;;){
+        const entries=PaperPDF.collect(j.pages);
+        // A null result requires the full scan (detached plates or ambiguity).
+        // Read bookmarks after scanning so a newly confirmed manual selection
+        // supersedes an earlier destination. Each retry consumes pending pages.
+        if(entries){
+          j.entries=entries;
+          if(!j.indexOnly||!j.readPlates)break;
+          plates=await j.readPlates();
+          if(j!==job)return;
+        }
+        const remaining=j.pages.filter(p=>p.graphicsPending&&(!entries||plates.some(r=>r.page===p.page)));
+        if(!remaining.length)break;
+        for(const p of remaining){
+          await scan(p.page,{captionInput:p.captionInput});
+          if(j!==job)return;
+        }
+      }
+      if(plates.length){
+        for(const plate of plates){
+          const p=j.pages[plate.page-1];
+          if(!p || p.failed)continue;
+          j.entries=j.entries.filter(r=>SciLLM.PdfPanelEvidence.figureId(r)!==plate.id &&
+            !(r.kind==='unknown'&&r.page===plate.page));
+          j.entries.push({...plate,groupId:plate.kind+plate.n,group:plate.name,box:[0,0,p.w,p.h],
+            caption:'',uncertain:false});
+        }
+      }
       try{PaperCaption.attach(j.entries,j.pages,j.doc.fingerprints?.[0]||'');}
       catch(e){for(const r of j.entries)r.evidence={text:r.caption||'',title:'',expected:[],complete:false,sources:[],issues:['完整图注读取失败，保留视觉结果。']};}
       if(j.hash){

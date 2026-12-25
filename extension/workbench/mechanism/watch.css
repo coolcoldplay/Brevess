@@ -1,0 +1,196 @@
+#contextbar #review-open,
+#contextbar #watch-open,
+#contextbar #watch-replay,
+#wire-card button.watch-link {
+  color: var(--map-accent);
+  border: 1px solid var(--map-line);
+  background: var(--map-surface);
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+#wire-card button.watch-link {
+  width: 100%;
+  margin: 4px 0;
+  text-align: left;
+}
+#contextbar #review-open[hidden],
+#context-actions:has(#watch-open[hidden]) #review-open { display:none }
+#contextbar #review-open:hover,
+#contextbar #watch-open.pending,
+#contextbar #watch-replay:hover,
+#wire-card button.watch-link:hover {
+  background: color-mix(in srgb, var(--map-accent) 11%, var(--map-surface));
+}
+#watch-panel {
+  position: absolute;
+  inset: 10px 10px 54px auto;
+  width: min(390px, calc(100% - 20px));
+  z-index: 10;
+  background: var(--map-surface);
+  color: var(--map-text);
+  font: 14px/1.6 system-ui;
+  box-shadow: 0 6px 30px #14292f1c;
+  border: 1px solid var(--map-line);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+#watch-panel[hidden],
+.studio-show #watch-panel {
+  display: none;
+}
+#watch-panel[aria-busy] {
+  cursor: progress;
+}
+#watch-panel[aria-busy] button {
+  pointer-events: none;
+  opacity: 0.55;
+}
+#watch-panel header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--map-line);
+}
+#watch-panel header strong {
+  margin-right: auto;
+  font-size: 15px;
+}
+.watch-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px 16px;
+}
+#watch-panel :is(article, .watch-row) {
+  display: block;
+  border: 1px solid var(--map-line);
+  border-radius: 10px;
+  margin: 10px 0;
+  padding: 12px;
+  white-space: normal;
+  text-align: left;
+  width: 100%;
+  height: auto;
+  line-height: 1.6;
+}
+#watch-panel .watch-row strong,
+#watch-panel article strong {
+  display: block;
+  margin: 5px 0;
+  font-size: 15px;
+}
+#watch-panel .suggest {
+  border: 1px dashed var(--map-accent);
+  background: color-mix(in srgb, var(--map-accent) 4%, var(--map-surface));
+}
+#watch-panel button {
+  font: inherit;
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 5px 9px;
+  margin: 2px;
+  border: 1px solid var(--map-line);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+#watch-panel :is(button:hover, .on) {
+  background: color-mix(in srgb, var(--map-accent) 9%, var(--map-surface));
+  border-color: var(--map-accent);
+  color: var(--map-accent);
+}
+#watch-panel nav {
+  display: flex;
+  margin: 6px 0 12px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#watch-panel nav button {
+  flex: auto;
+  margin: 0;
+  padding: 5px;
+}
+#watch-panel small {
+  display: block;
+  color: var(--map-quiet);
+  font-size: 12px;
+}
+#watch-panel b,
+#watch-panel a,
+#watch-panel summary {
+  color: var(--map-accent);
+}
+#watch-panel h3 {
+  margin: 6px 0 12px;
+  font-size: 16px;
+  line-height: 1.45;
+}
+#watch-panel p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+#watch-panel details,
+#watch-panel label {
+  display: block;
+  font-size: 13px;
+  margin: 10px 0;
+}
+#watch-panel summary {
+  cursor: pointer;
+}
+#watch-panel :is(textarea, select, input:not([type='checkbox'])) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  line-height: 1.55;
+  resize: vertical;
+  border-radius: 7px;
+  margin-top: 4px;
+  padding: 7px;
+  border: 1px solid var(--map-line);
+  background: var(--map-surface);
+  color: inherit;
+}
+#watch-panel hr {
+  border: 0;
+  border-top: 1px solid var(--map-line);
+  margin: 16px 0;
+}
+.watch-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+#watch-panel [role='status'] {
+  color: light-dark(#a64813, #ffb679);
+}
+#board-svg .watch-new > rect,
+#board-svg .watch-preview > rect {
+  stroke: var(--map-accent) !important;
+  stroke-width: 2.2 !important;
+  stroke-dasharray: 6 3;
+}
+#board-svg .watch-preview .edge-line {
+  stroke: var(--map-accent) !important;
+  stroke-width: 3 !important;
+  stroke-dasharray: 6 4;
+}
+#board-svg .watch-dim {
+  opacity: 0.25;
+}
+@media (max-width: 660px) {
+  body.mechanism-demo #contextbar {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  #contextbar #context-actions {
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+}

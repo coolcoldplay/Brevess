@@ -17,6 +17,8 @@
   function notice(text) { if (current) current.notice = text; render(); }
   function errorText(e) {
     const code = String(e?.message || e);
+    if (/Receiving end does not exist|FRAME_UNAVAILABLE|^SOURCE_UNAVAILABLE/.test(code))
+      return '所选网页的读取连接已断开。请等页面加载完成后重试。';
     return ({ BODY_CITATIONS_MISSING:'已读取正文，但模型没有给出能核对的引用。请重试或切换模型。', SOURCE_BODY_UNAVAILABLE:'所选来源没有可读取的正文。请在原标签页打开全文，再重新发送。', BODY_REVIEW_INVALID:'模型未能完成分批阅读，请重试或切换模型。', MODEL_JSON_INVALID: '模型返回格式不完整，请重试。', MODEL_TIMEOUT: '模型响应超时，请稍后重试。', TOOL_ARGUMENT_INVALID: '模型请求的原文位置无效，请重试。', PDF_SOURCE_NOT_READY: '这份 PDF 还在读取文字，请稍后重试。',
       SOURCE_CLOSED_OR_NAVIGATED: '所选网页已关闭或跳转，请重新选择后发送。',
       SOURCE_DOCUMENT_CHANGED: '所选内容发生了变化，请重新发送以使用最新正文。',
@@ -31,6 +33,7 @@
     closePicker();
     closePreview();
     current = null;
+    globalThis.BrevessChatProgress?.setSending?.('compare', false);
     const { id: windowId } = await chrome.windows.getCurrent();
     const [tab] = await chrome.tabs.query({ active: true, windowId });
     if (seq !== sequence || !tab) return;
@@ -141,6 +144,7 @@
   function turnCard(turn, s) {
     const card = el('article', 'article-chat-turn');
     card.dataset.compareTurn = turn.turnId;
+    card.dataset.status = turn.status;
     card.append(el('div', 'article-chat-message is-user article-chat-question', turn.question));
     card.append(createSaveQuestionButton(() => turn.question));
     const answer = el('div', 'article-chat-message is-assistant article-chat-answer');if(typeof articleChatResponseModelLabel==='function')answer.append(el('div','article-chat-answer-heading',articleChatResponseModelLabel(turn)));
@@ -159,6 +163,7 @@
     }
     if (turn.status === 'failed' || turn.status === 'cancelled') footer.append(button('重试', () => { input().value = turn.question; input().focus(); }));
     if (turn.status === 'complete') footer.append(button('复制', () => navigator.clipboard.writeText(turn.answer).catch(e => notice(e.message))));
+    globalThis.SciLLM?.renderChatUsage?.(answer, turn);
     answer.append(footer); card.append(answer); return card;
   }
   function render() {
@@ -166,6 +171,7 @@
     rendering = true;
     try {
       const s = current, f = form();
+      globalThis.BrevessChatProgress?.setSending?.('compare', s.busy);
       let deck = f.querySelector('[data-compare-sources]');
       if (!deck) { deck = el('div', 'brevess-compare-chips'); deck.dataset.compareSources = ''; (f.querySelector('.wfg-composer-deck') || f).append(deck); }
       const signature = JSON.stringify([s.sources, s.busy, s.explicitSources]);
@@ -193,6 +199,7 @@
           for (const turn of s.turns) next.append(turnCard(turn, s));
           const follow = s.scrollToLatest || log.scrollHeight - log.scrollTop - log.clientHeight < 100;
           if (thread) thread.replaceWith(next); else log.append(next);
+          globalThis.BrevessChatIndex?.sync(log);
           if (follow) { log.scrollTop = log.scrollHeight; s.scrollToLatest = false; }
         } else if (!s.turns.length) thread?.remove();
       }
@@ -212,7 +219,10 @@
       const result = await call('ASK', request);
       s.turns = s.turns.filter(t => t !== pending).concat(result.turn); s.notice = '';
       if (typeof articleChatAttachments !== 'undefined' && articleChatAttachments === request.attachments) { articleChatAttachments = []; renderArticleChatAttachmentChips(); }
-    } catch (e) { pending.status = 'failed'; pending.error = errorText(e); s.notice = ''; }
+    } catch (e) {
+      // A streaming preview has not passed the final source check.
+      pending.answer = ''; pending.status = 'failed'; pending.error = errorText(e); s.notice = '';
+    }
     finally { s.busy = false; render(); }
   }
   window.addEventListener('input', event => {

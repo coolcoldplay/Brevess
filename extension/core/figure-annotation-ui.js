@@ -6,6 +6,10 @@
   'use strict';
   const NS = 'http://www.w3.org/2000/svg';
   const TOOL_ICONS = {
+    fit: ['M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4','M8 9h8v6H8z'],
+    caption: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z','M7 9h10M7 13h10M7 16h5'],
+    minus: ['M5 12h14'], plus: ['M5 12h14M12 5v14'], close: ['M6 6l12 12M18 6 6 18'],
+    shortcuts: ['M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z','M6 9h.3m3.7 0h.3m3.7 0h.3m3.7 0h.3M6 12h.3m3.7 0h.3m3.7 0h.3m3.7 0h.3M8 15h8'],
     magnifier: ['M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0', 'm15 15 6 6', 'M7 10h6M10 7v6'],
     pan: ['M12 3v18M3 12h18', 'm9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3'],
     pen: ['m4 16-1 5 5-1L20 8l-4-4Z', 'm13 7 4 4', 'm4 16 4 4'],
@@ -128,7 +132,12 @@
     add(colorInput, 'input', () => { color = colorInput.value; updateSelected({ color }); }); bar.append(colorInput);
     const widthInput = doc.createElement('input'); widthInput.type = 'number'; widthInput.min = '.25'; widthInput.max = '30'; widthInput.step = '.25'; widthInput.value = String(width);
     widthInput.title = '滚轮调整选中标注粗细；未选中时设置下一笔'; widthInput.setAttribute('aria-label', '画笔粗细'); bar.append(widthInput);
-    const setWidth = value => { width = Math.max(.25, Math.min(30, Number(value) || 3)); widthInput.value = String(Math.round(width * 100) / 100); updateSelected({ width }); };
+    const displayWidth = value => {
+      width = Math.max(.25, Math.min(30, Number(value) || 3));
+      widthInput.value = String(Math.round(width * 100) / 100);
+      bar.style.setProperty('--fv-stroke', Math.min(10, Math.max(1, width)) + 'px');
+    };
+    const setWidth = value => { displayWidth(value); updateSelected({ width }); };
     add(widthInput, 'input', () => setWidth(widthInput.value));
     add(widthInput, 'wheel', event => { event.preventDefault(); event.stopPropagation(); setWidth(width * Math.exp(-event.deltaY * .002)); }, { passive: false });
     const textInput = doc.createElement('input'); textInput.type = 'text'; textInput.maxLength = 2000; textInput.placeholder = '输入文字后点击图片放置'; textInput.setAttribute('aria-label', '标注文字'); bar.append(textInput);
@@ -136,6 +145,35 @@
     const save = button('save', '保存标注', () => { void session.save().catch(() => {}); });
     const status = doc.createElement('output'); status.setAttribute('aria-live', 'polite'); bar.append(status);
     const hint = doc.createElement('span'); hint.className = 'sci-figure-annotation-hint'; hint.textContent = '选中标注后滚轮调粗细 · 拖动端点改形 · 空格移动'; bar.append(hint);
+    // The PDF page editor shares these tools and owns its own toolbar layout.
+    if (controls.classList.contains('sci-figure-viewer-controls')) {
+      function group(name, ...items) {
+        const node = doc.createElement('div');
+        node.className = 'sci-figure-tool-group sci-figure-tool-' + name;
+        node.append(...items.filter(Boolean));
+        bar.append(node);
+        return node;
+      }
+      group('view', magnifier, buttons.get('pan'));
+      group('draw', ...Array.from(buttons.values()).slice(1));
+      colorInput.title = colorInput.getAttribute('aria-label');
+      const stroke = doc.createElement('label');
+      stroke.className = 'sci-figure-stroke';
+      stroke.append(widthInput);
+      group('style', colorInput, stroke, textInput);
+      group('history', undo, redo);
+      const help = button('shortcuts', '标注快捷键', () => showHelp(hint.hidden));
+      function showHelp(open) {
+        hint.hidden = !open;
+        help.setAttribute('aria-expanded', String(open));
+      }
+      showHelp(false);
+      add(doc, 'pointerdown', event => {
+        if (!hint.hidden && !help.contains(event.target) && !hint.contains(event.target)) showHelp(false);
+      }, true);
+      group('help', help, hint);
+      group('save', save, status);
+    }
     function repaint() {
       const state = session.getState();
       if (selectedId && !state.objects.some(object => object.id === selectedId) && !draft) selectedId = '';
@@ -143,6 +181,7 @@
       overlay.render(objects, selectedId);
     }
     const unsubscribe = session.subscribe(state => { if (destroyed) return; undo.disabled = !state.canUndo; redo.disabled = !state.canRedo; save.disabled = state.saving || !state.dirty;
+      status.dataset.error = String(!!state.error);
       save.title = state.error ? '重试保存标注' : '保存标注'; status.textContent = state.saving ? '正在保存…' : state.error ? `未保存：${state.error}` : state.dirty ? '尚未保存' : '已保存'; repaint(); });
     function finish(event, cancel = false) {
       if (!draft || (event?.pointerId !== undefined && event.pointerId !== draft.pointerId)) return;
@@ -160,7 +199,7 @@
       const hit = event.target.closest('[data-annotation-id]')?.dataset.annotationId;
       const existing = session.getState().objects.find(object => object.id === hit);
       if (existing) {
-        selectedId = hit; color = existing.color; colorInput.value = color; width = existing.width; widthInput.value = String(width);
+        selectedId = hit; color = existing.color; colorInput.value = color; displayWidth(existing.width);
         const handle = event.target.getAttribute('data-annotation-handle');
         draft = { object: existing, pointerId: event.pointerId, editing: true, origin: point,
           points: existing.points.map(point => point.slice()), handle: handle == null ? null : Number(handle) };
@@ -202,7 +241,7 @@
     return { refresh: overlay.refresh, getPreferences: () => ({ tool, color, width }),
       setPreferences(value) { if (!value) return; if (buttons.has(value.tool)) tool = value.tool;
         if (/^#[a-f0-9]{6}$/iu.test(value.color || '')) colorInput.value = color = value.color;
-        width = Math.max(.25, Math.min(30, Number(value.width) || 3)); widthInput.value = String(width); updateTool(); },
+        displayWidth(value.width); updateTool(); },
       destroy() { destroyed = true; finish(null, true); unsubscribe();
       for (const [node, name, fn, options] of listeners) node.removeEventListener(name, fn, options); overlay.destroy(); bar.remove(); } };
   }

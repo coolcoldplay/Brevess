@@ -609,21 +609,11 @@
     }
   }
 
-  function normalizeR16FigureMapProof(value) {
-  const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['documentHash', 'sourceDigest', 'evidenceKeys'].includes(key)) ||
-      !text(value.documentHash, 300) || !/^[a-f0-9]{8}$/u.test(value.sourceDigest || '') ||
-      !Array.isArray(value.evidenceKeys) || !value.evidenceKeys.length || value.evidenceKeys.length > 32 ||
-      value.evidenceKeys.some(key => !text(key, 120) || !/^.{1,80}::.{1,30}$/u.test(key)) ||
-      new Set(value.evidenceKeys).size !== value.evidenceKeys.length) return null;
-  return { documentHash: value.documentHash, sourceDigest: value.sourceDigest, evidenceKeys: [...value.evidenceKeys] };
-}
   function portableChatInputContext(value) {
     if (!isPlainObject(value)) return value === null ? null : undefined;
     const context = {};
     const safeFigureProof = sanitizePortableValue(ownData(value, 'figureMapEvidence'));
-    const figureProof = safeFigureProof === OMIT ? null : normalizeR16FigureMapProof(safeFigureProof);
+    const figureProof = safeFigureProof === OMIT ? null : figureWorkspace.normalizeR16FigureMapProof?.(safeFigureProof);
     if (figureProof) context.figureMapEvidence = figureProof;
     const metadataFields = ['attachmentId', 'name', 'kind', 'mediaType', 'byteLength',
       'contentHash', 'sourceType', 'pageCount', 'imageNumber', 'origin', 'imageId',

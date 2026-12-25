@@ -45,6 +45,7 @@
             <tbody id="qsCapabilityRows"></tbody>
           </table>
           <div class="qs-choice-actions"><button id="qsLater" type="button" class="qs-secondary" disabled>暂不接入，开始手动阅读</button><button id="qsConnect" type="button" class="qs-primary" aria-haspopup="dialog" aria-controls="qsModelConfig" aria-expanded="false" disabled>接入 AI</button></div>
+          <p class="qs-hint qs-app-path"><button type="button" class="qs-inline" id="qsAppsOnly">连接本机 Agent</button> · 可使用已登录的客户端</p>
           <p id="qsExistingConnection" class="qs-hint" hidden>已有模型连接。选择手动阅读会暂停 AI，并保留已存密钥。</p>
         </section>
         <fieldset id="qsModelConfig" class="qs-model-config" hidden disabled><legend>大模型连接</legend>
@@ -56,7 +57,6 @@
           </div>
           <p class="qs-hint qs-key-help" id="qsKeyHelp" hidden>API Key 是 DeepSeek 提供的调用密钥。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">去 DeepSeek 获取密钥 ↗</a></p>
           <p class="qs-hint qs-destination" id="qsDestination"></p>
-          <p class="qs-hint qs-app-path">使用本机 Agent？<button type="button" class="qs-inline" id="qsAppsOnly">连接本机应用</button></p>
           <footer class="qs-footer"><button id="qsSubmit" type="submit" class="qs-primary" disabled>测试连接并完成</button></footer>
         </fieldset>
         <p id="qsStatus" class="qs-status" role="status" aria-live="polite">正在读取配置…</p>

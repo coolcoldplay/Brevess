@@ -1,0 +1,119 @@
+/* Both colours identify the original study. Amber is reserved for comparisons. */
+.cross-lens, .cross-lens-layer {
+  --lens-a:light-dark(#077262,#66d6c6);
+  --lens-b:light-dark(#475da9,#a8b9ff);
+  --lens-gap:light-dark(#92530a,#efbd75);
+  --lens-bg:var(--map-surface,var(--bv-surface,light-dark(#fff,#232627)));
+  --lens-line:var(--map-line,var(--wb-line,light-dark(#d8e0df,#45504f)));
+  --lens-muted:var(--map-quiet,var(--wb-muted,light-dark(#596967,#b4bfbc)));
+  --lens-source:var(--lens-a);
+}
+.cross-lens-layer [data-lens-source="1"], .cross-lens [data-lens-step="1"] { --lens-source:var(--lens-b) }
+.cross-lens-layer, .cross-lens-layer * { pointer-events:none!important }
+.cross-lens-layer :is(.lens-original,.lens-bridge,.lens-ring) {
+  vector-effect:non-scaling-stroke; stroke:var(--lens-source); stroke-width:2.2;
+  stroke-linecap:round; stroke-linejoin:round; marker:none;
+}
+.cross-lens-layer .lens-original { stroke-width:9; opacity:.32 }
+.cross-lens-layer :is(.lens-shared,.lens-bridge) { stroke:var(--lens-gap) }
+.cross-lens-layer .lens-shared { stroke-dasharray:5 4 }
+.cross-lens-layer .lens-tag:not([data-lens-source]) { --lens-source:var(--lens-gap) }
+.cross-lens-layer .lens-tag rect { fill:var(--lens-source); stroke:var(--lens-bg); stroke-width:1.5 }
+#board-svg .cross-lens-layer .lens-tag text { fill:var(--lens-bg); font-size:12px; font-weight:650 }
+.cross-lens {
+  position:absolute; left:68px; bottom:var(--lens-bottom,14px); z-index:2;
+  display:flex; flex-direction:column; max-width:calc(100% - 80px); box-sizing:border-box;
+  max-height:min(438px,calc(100% - var(--lens-bottom,14px) - 68px));
+  background:var(--lens-bg); border:1px solid var(--lens-line); border-radius:9px;
+  color:var(--map-text,var(--wb-ink,light-dark(#213432,#e4edec)));
+  box-shadow:0 3px 12px #12262312; font-size:12px; line-height:1.45;
+  user-select:text; overflow:hidden; overscroll-behavior:contain;
+}
+.cross-lens.is-open { width:364px; box-shadow:0 5px 22px #1226231a }
+.cross-lens.lens-narrow { max-height:min(390px,54%,calc(100% - var(--lens-bottom,14px) - 68px)) }
+.cross-lens.is-minimized :is(.lens-switch,.lens-body) { display:none }
+.cross-lens .lens-top { display:flex; align-items:center; gap:2px; padding:3px }
+.cross-lens .cross-lens-button {
+  flex:none; display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  min-height:29px; min-width:29px; height:auto; width:auto; padding:4px; margin:0;
+  border:none; border-radius:5px; background:transparent; color:inherit;
+  font:inherit; cursor:pointer; user-select:none; box-shadow:none;
+}
+.cross-lens .cross-lens-button svg { flex:none; pointer-events:none }
+.cross-lens .cross-lens-button:hover:enabled { background:color-mix(in srgb,var(--lens-source) 9%,var(--lens-bg)) }
+.cross-lens :is(button,summary,.lens-body):focus-visible { outline:2px solid var(--lens-source); outline-offset:-2px }
+.cross-lens .cross-lens-button:disabled { opacity:.5; cursor:default }
+.cross-lens .cross-lens-toggle { margin-right:auto; padding:4px 7px; color:var(--lens-a) }
+.cross-lens.is-open .cross-lens-toggle { flex-shrink:1; min-width:0 }
+.cross-lens .cross-lens-toggle strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.cross-lens.is-open .cross-lens-toggle::after {
+  content:""; display:block; flex:none; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+.cross-lens.is-minimized .cross-lens-toggle::after { transform:translateY(1px) rotate(225deg) }
+.cross-lens :is(.lens-count,.lens-index,.lens-switch small) { font-variant-numeric:tabular-nums; white-space:nowrap }
+.cross-lens .lens-count { border-radius:8px; background:color-mix(in srgb,var(--lens-a) 10%,transparent); padding:0 5px }
+.cross-lens .lens-index { color:var(--lens-muted); min-width:42px; text-align:center }
+.cross-lens .lens-switch {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px;
+  border-bottom:1px solid var(--lens-line); padding:1px 7px 7px;
+}
+.cross-lens .lens-switch button { color:var(--lens-muted) }
+.cross-lens .lens-switch button[aria-pressed=true] {
+  color:var(--lens-a); background:color-mix(in srgb,var(--lens-a) 10%,transparent); font-weight:650;
+}
+.cross-lens small { font-size:11px }
+.cross-lens .lens-body { overflow:auto; min-height:0; padding:10px 12px; overscroll-behavior:contain; overflow-wrap:anywhere }
+.cross-lens .lens-filter {
+  box-sizing:border-box; width:100%; min-width:0; height:29px; border:1px solid var(--lens-line);
+  margin:0 0 7px; padding:3px 6px; border-radius:6px; font:inherit; color:inherit; background:var(--lens-bg);
+}
+.cross-lens .lens-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:3px 8px }
+.cross-lens .lens-heading strong { font-size:14px }
+.cross-lens :is(.lens-heading span,.lens-warning,.lens-gaps) { color:var(--lens-gap) }
+.cross-lens p { font-size:inherit; margin:4px 0 7px; color:var(--lens-muted) }
+.cross-lens .lens-steps { display:grid; gap:6px }
+.cross-lens .lens-step {
+  display:grid; grid-template-columns:21px minmax(0,1fr) 18px; gap:7px; padding:6px 8px;
+  text-align:left; border:1px solid var(--lens-line); border-left:3px solid var(--lens-source);
+}
+.cross-lens .lens-letter {
+  background:var(--lens-source); color:var(--lens-bg); border-radius:6px; text-align:center;
+  font-weight:700; line-height:21px; align-self:start;
+}
+.cross-lens .lens-step svg { color:var(--lens-source) }
+.cross-lens .lens-copy { display:grid; gap:1px; min-width:0; grid-template-columns:minmax(0,1fr) }
+.cross-lens .lens-origin { display:flex; align-items:baseline; gap:6px; justify-content:space-between }
+.cross-lens .lens-origin strong { color:var(--lens-source) }
+.cross-lens .lens-origin small { white-space:nowrap; color:var(--lens-muted) }
+.cross-lens .lens-paper { color:var(--lens-muted); text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.cross-lens .lens-sentence,.cross-lens .lens-reference { display:block; overflow-wrap:anywhere }
+.cross-lens .lens-reference { color:var(--lens-muted); font-size:inherit }
+.cross-lens .lens-differences {
+  width:100%; margin:8px 0 4px; border-collapse:collapse; table-layout:fixed; text-align:left; font-size:inherit;
+}
+.cross-lens :is(th,td) { padding:4px; border-bottom:1px solid var(--lens-line); vertical-align:top; text-align:left }
+.cross-lens th { color:var(--lens-muted); font-weight:500 }
+.cross-lens thead th:nth-child(2) { color:var(--lens-a); font-weight:650 }
+.cross-lens thead th:last-child { color:var(--lens-b); font-weight:650 }
+.cross-lens summary { font-weight:600; cursor:pointer; padding:6px 0 }
+.cross-lens ul { padding:0 0 0 17px; margin:0 0 6px }
+.cross-lens .lens-observations strong { display:block; margin-top:4px }
+.cross-lens.lens-small .cross-lens-toggle { padding-inline:3px }
+.cross-lens.lens-small.is-open .cross-lens-toggle svg { display:none }
+.cross-lens.lens-small .lens-switch button { padding-inline:0; gap:3px }
+.cross-lens.lens-small .lens-top { gap:0 }
+.cross-lens.lens-small .lens-index { min-width:34px }
+.cross-lens.lens-tiny .lens-top button { min-width:20px; padding:2px }
+.cross-lens.lens-tiny .lens-index { min-width:31px; font-size:10px }
+.cross-lens.lens-tiny.is-open .cross-lens-toggle strong { display:none }
+.cross-lens.lens-tiny.is-open .cross-lens-toggle svg { display:block }
+.cross-lens.lens-tiny .lens-switch button { flex-direction:column; line-height:1.2 }
+.cross-lens.lens-tiny .lens-body { padding:7px }
+.cross-lens.lens-tiny .lens-step { grid-template-columns:21px minmax(0,1fr); padding:5px }
+.cross-lens.lens-tiny .lens-step svg { display:none }
+.cross-lens.lens-tiny .lens-origin { flex-wrap:wrap; gap:1px 4px }
+.studio-show :is(.cross-lens,.cross-lens-layer),
+#canvas-shell:has(#watch-panel:not([hidden]),#wire-card:not([hidden]),#node-name-editor,#edge-name-editor) .cross-lens,
+#canvas-shell:has(#board-svg:is(.node-drag,.group-drag,.marquee-drag,.routing-drag)) .cross-lens,
+#board-svg:is(.node-drag,.group-drag,.marquee-drag,.routing-drag) .cross-lens-layer { visibility:hidden }

@@ -8,6 +8,9 @@
     }).catch(error=>{guide=null;throw error;});
   api.publisherSkillIntent = question => {
     const text=String(question || '');
+    // Reader visibility is a per-paper preference, not a publisher extraction repair.
+    if (/大纲|outline/iu.test(text) && /(?:第?[一二三四五六1-6]|全部|所有)级|层级|隐藏的标题|(?:max )?depth|hidden headings?/iu.test(text) &&
+        !/适配|滤镜|提取|抓取|误收|漏收|extractor/iu.test(text)) return '';
     const page=/网页|页面|期刊|出版社|滤镜|纯净阅读|排版|大纲|图录|图目录|图注|publisher|journal page|reading layout|outline|figure catalog/iu;
     const task=/适配|优化|排版|滤镜|纯净|侧栏|导航栏|漏[收提识图章]|错选|混入|误收|误[拆识]|重影|抓取|识别不了|提取不了|(?:图录|图目录|大纲).{0,8}(?:空|错|缺)|adapt|clean up|sidebar|missing|misidentified|extractor/iu;
     if(!page.test(text) || !task.test(text))return '';

@@ -3,7 +3,7 @@
 <p align="center"><strong>Brevity · Evidence · Essence</strong></p>
 <p align="center">面向科研论文阅读与课题整理的 Chrome / Edge 浏览器扩展。</p>
 <p align="center">Chrome / Edge · 免费开源 · 中文 / English · 自备模型 API / 本机 Agent</p>
-<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc91"><strong>1.0.3 RC91</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
+<p align="center"><a href="https://coolcoldplay.github.io/Brevess/"><strong>官网 · 交互体验</strong></a> · <a href="https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.4-rc145"><strong>1.0.4 RC145</strong></a> · <a href="docs/使用教程.md">使用教程</a> · <a href="docs/AGENT_QUICK_CONNECT.md">Agent 接入</a></p>
 
 <p align="center">
   <a href="https://coolcoldplay.github.io/Brevess/#film"><img src="docs/assets/site/brevess-research.png" width="760" alt="播放 BREVESS 宣传片，从文献雷达到假说梳理，时长 2 分 50 秒"></a>
@@ -125,16 +125,15 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 
 ---
 
-## 五、安装预览版
+## 五、安装预览版 · 1.0.4 RC145
 
-1. [下载浏览器 ZIP](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc91/Brevess-v1.0.3.91-rc91-Chrome-Edge.zip)，解压到一个长期保留的独立文件夹。
-2. 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
-3. 点击工具栏中的 BREVESS 图标 →「开始配置」：
-   - **用模型 API**：粘贴 DeepSeek API Key，确认发送给服务商的数据范围，点击「测试连接并完成」（其余模型可在设置页继续添加）。
-   - **连本机应用**：点击「连接本机应用」，按界面指引对接已安装的客户端。
-   - **先手动阅读**：点击「暂不配置，先手动阅读」，保存文件夹和模型配置都可以稍后再设。
+1. [下载 Chrome / Edge 扩展（ZIP）](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/Brevess-v1.0.4.145-rc145-Chrome-Edge.zip)，解压到长期保留的文件夹。
+2. 打开 `chrome://extensions/` 或 `edge://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
+3. 在论文页点 BREVESS 图标。手动阅读可跳过配置，使用自己的模型 API 也只需要扩展。
 
-> **1.0.3 RC91 公开预览版**（扩展版本 `1.0.3.91`）支持长按拖动补充图、批量复制画布样式和全屏演示假说，修复同课题切图时可能显示或导出上一张图的问题。更新时先保存编辑，覆盖原安装目录里的文件，再到扩展管理页重新加载 BREVESS 并刷新论文页。详见[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.3-rc91)和[完整使用教程](docs/使用教程.md)。
+**可选 · 连接本机 Agent**　[下载同版配套组件（ZIP）](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/Brevess-Agent-1.0.4-RC145.zip)。安装 [Node.js 22 或更高版本](https://nodejs.org/en/download)，准备好 Agent 应用。将配套包完整解压到另一个文件夹，Mac 双击 `Install-Mac.command`，Windows 双击 `Install-Windows.cmd`。回到插件「本机 Agent → 重新检测」，选好应用后点「一键连接」。普通问答无需 MCP。让 Agent 调用文献库工具时再单独配置 MCP。详见 [Agent 登录与排障](docs/AGENT_QUICK_CONNECT.md)。
+
+更新解压版前请保存编辑，备份数据和原程序。替换原安装目录里的文件，重新加载 BREVESS，确认版本为 `1.0.4.145` 后刷新论文页。商店版请通过商店更新。查看[安装常见问题](docs/INSTALL.md)和[版本说明](https://github.com/coolcoldplay/Brevess/releases/tag/v1.0.4-rc145)。
 
 ---
 
@@ -149,14 +148,14 @@ BREVESS 免费开源，不包含模型额度，也不绑定特定服务商，你
 ```sh
 npm ci
 npm run test:chrome-store
-npm run build:public -- --name Brevess-Public-v1.0.3-rc91
+npm run build:public -- --name Brevess-Public-v1.0.4-rc145
 ```
 
 公开预览包保留现有扩展标识，产物输出至 `dist/<名称>/`。需要构建商店上传包时：
 
 ```sh
-npm run build:chrome-store -- --name Brevess-Chrome-v1.0.3
-npm run verify:chrome-store -- dist/Brevess-Chrome-v1.0.3
+npm run build:chrome-store -- --name Brevess-Chrome-v1.0.4
+npm run verify:chrome-store -- dist/Brevess-Chrome-v1.0.4
 ```
 
 运行完整现有回归可使用 `npm test`，已知范围见[发布检查说明](docs/chrome-store/RELEASE_READINESS.md)，构建与许可说明见 [OPEN_SOURCE.md](extension/OPEN_SOURCE.md)。

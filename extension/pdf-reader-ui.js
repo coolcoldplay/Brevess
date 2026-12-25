@@ -5,6 +5,8 @@
   const body = document.body;
   const toolbar = byId('pdfReaderToolbar');
   const toolbarReveal = byId('pdfReaderToolbarReveal');
+  const toolbarPin = byId('pdfReaderToolbarPin');
+  const pinPreference = 'pdfReaderToolbarPinned';
   const focusToggle = byId('pdfReaderFocusToggle');
   const moreToggle = byId('pdfReaderMoreToggle');
   const moreMenu = byId('pdfReaderMoreMenu');
@@ -18,18 +20,23 @@
   let scheduled = false;
   let toolbarPointerInside = false;
   let toolbarKeyboardFocus = false;
+  let toolbarPressedPointer = null;
+  let toolbarSafeBottom = 0;
+  let toolbarPinned = false;
   let toolbarHideTimer = 0;
 
   function setToolbarVisible(visible) {
     clearTimeout(toolbarHideTimer);
-    body.toggleAttribute('data-pdf-toolbar-visible', Boolean(visible));
+    body.toggleAttribute('data-pdf-toolbar-visible', toolbarPinned || Boolean(visible));
   }
+
+  const inToolbar = node => node === toolbarReveal || (node instanceof Node && toolbar.contains(node));
 
   function keepToolbarVisible() {
     const active = document.activeElement;
     const editing = toolbar?.contains(active) && active.matches('input, textarea, select, [contenteditable="true"]');
-    return toolbarPointerInside || editing || (toolbarKeyboardFocus &&
-      (toolbar?.contains(active) || active === toolbarReveal)) || !moreMenu.hidden;
+    return toolbarPinned || toolbarPressedPointer !== null || toolbarPointerInside || editing ||
+      (inToolbar(active) && (toolbarKeyboardFocus || active.matches(':focus-visible'))) || !moreMenu.hidden;
   }
 
   function settleToolbar() {
@@ -37,7 +44,52 @@
     if (keepToolbarVisible()) return setToolbarVisible(true);
     toolbarHideTimer = setTimeout(() => {
       if (!keepToolbarVisible()) setToolbarVisible(false);
-    }, 220);
+    }, 1200);
+  }
+
+  function syncToolbarInset() {
+    // Both reading panes share a single workspace. Reserve its top edge only
+    // while pinned, accounting for extra rows and browser pinch scaling.
+    const scale = window.visualViewport?.scale || 1;
+    toolbarSafeBottom = (toolbar.offsetHeight + 16) / scale;
+    if (toolbarPinned) body.style.setProperty('--pdf-toolbar-inset', toolbarSafeBottom + 'px');
+    else body.style.removeProperty('--pdf-toolbar-inset');
+  }
+
+  function pinToolbar(pinned) {
+    if (!toolbarPin || toolbarPinned === pinned) return;
+    toolbarPinned = pinned;
+    body.toggleAttribute('data-pdf-toolbar-pinned', pinned);
+    toolbarPin.setAttribute('aria-pressed', String(pinned));
+    toolbarPin.title = pinned ? '取消固定 PDF 阅读工具栏' : '固定 PDF 阅读工具栏';
+    toolbarReveal.hidden = pinned;
+    syncToolbarInset();
+    settleToolbar();
+  }
+
+  function bindToolbarPin() {
+    if (!toolbarPin) return;
+    const storage = globalThis.chrome?.storage;
+    let changed = false;
+    toolbarPin.addEventListener('click', async () => {
+      changed = true;
+      pinToolbar(!toolbarPinned);
+      try { await storage?.local?.set({[pinPreference]:toolbarPinned}); }
+      catch (_) { /* Keep this window usable if preferences are unavailable. */ }
+    });
+    storage?.onChanged?.addListener((changes, area) => {
+      if (area !== 'local' || !changes[pinPreference]) return;
+      changed = true;
+      pinToolbar(changes[pinPreference].newValue === true);
+    });
+    // A slow read must never overwrite an explicit click or a newer preference.
+    (async () => {
+      try {
+        const values = await storage?.local?.get(pinPreference);
+        if (!changed) pinToolbar(values?.[pinPreference] === true);
+      } catch (_) { /* Start in auto-hide mode. */ }
+    })();
+    new ResizeObserver(syncToolbarInset).observe(toolbar);
   }
 
   function visible(node) {
@@ -139,7 +191,9 @@
 
   document.addEventListener('pointerdown', event => {
     toolbarKeyboardFocus = false;
-    if (!toolbar?.contains(event.target) && event.target !== toolbarReveal) {
+    if (inToolbar(event.target)) {
+      toolbarPressedPointer = event.pointerId;
+    } else {
       toolbarPointerInside = false;
       if (toolbar?.contains(document.activeElement)) document.activeElement.blur();
     }
@@ -148,6 +202,13 @@
   });
 
   if (toolbar && toolbarReveal) {
+    const releasePointer = event => {
+      if (toolbarPressedPointer !== event.pointerId) return;
+      toolbarPressedPointer = null;
+      settleToolbar();
+    };
+    document.addEventListener('pointerup', releasePointer, true);
+    document.addEventListener('pointercancel', releasePointer, true);
     const viewport = window.visualViewport;
     if (viewport) {
       // Fixed positioning follows the layout viewport. Only the reader controls
@@ -161,6 +222,7 @@
           control.style.setProperty('--pdf-toolbar-view-width', width * scale + 'px');
           control.style.setProperty('--pdf-toolbar-view-inverse', String(1 / scale));
         }
+        syncToolbarInset();
       };
       viewport.addEventListener('resize', syncViewport, { passive: true });
       viewport.addEventListener('scroll', syncViewport, { passive: true });
@@ -170,35 +232,50 @@
       toolbarPointerInside = true;
       setToolbarVisible(true);
     }
+    // Keep the side gutters and the path under the slide-in animation safe
+    // without covering the document with a transparent hit target.
+    document.addEventListener('pointermove', event => {
+      if (event.pointerType === 'touch' || toolbarPinned || !body.hasAttribute('data-pdf-toolbar-visible')) return;
+      const y = event.clientY - (viewport?.offsetTop || 0);
+      const inside = inToolbar(event.target) || (y >= 0 && y < toolbarSafeBottom);
+      if (inside === toolbarPointerInside) return;
+      toolbarPointerInside = inside;
+      settleToolbar();
+    }, { capture: true, passive: true });
+    document.documentElement.addEventListener('pointerleave', () => {
+      toolbarPointerInside = false;
+      settleToolbar();
+    });
     // After Escape or a window blur the pointer can still be inside the edge.
     toolbarReveal.addEventListener('pointermove', () => {
       if (!body.hasAttribute('data-pdf-toolbar-visible')) revealOnPointer();
     });
     for (const surface of [toolbar, toolbarReveal]) {
       surface.addEventListener('pointerenter', revealOnPointer);
-      surface.addEventListener('pointerleave', () => {
-        toolbarPointerInside = false;
+      surface.addEventListener('pointerleave', event => {
+        toolbarPointerInside = inToolbar(event.relatedTarget);
         settleToolbar();
       });
       surface.addEventListener('focusin', () => setToolbarVisible(true));
-      surface.addEventListener('focusout', settleToolbar);
+      surface.addEventListener('focusout', () => queueMicrotask(settleToolbar));
     }
     toolbarReveal.addEventListener('click', () => {
       setToolbarVisible(true);
       byId('pdfReaderPageNumber')?.focus();
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Tab') toolbarKeyboardFocus = true;
+      if (event.key === 'Tab' || inToolbar(event.target)) toolbarKeyboardFocus = true;
     }, true);
     window.addEventListener('blur', () => {
       toolbarPointerInside = false;
       toolbarKeyboardFocus = false;
-      if (toolbar.contains(document.activeElement)) document.activeElement.blur();
+      toolbarPressedPointer = null;
       setMoreMenu(false);
-      setToolbarVisible(false);
+      settleToolbar();
     });
     toolbarReveal.hidden = false;
     body.setAttribute('data-pdf-toolbar-autohide', '');
+    bindToolbarPin();
   }
 
   document.addEventListener('keydown', event => {
@@ -209,8 +286,8 @@
       return;
     }
     if (!body.hasAttribute('data-reading-focus')) {
-      if (body.hasAttribute('data-pdf-toolbar-visible')) {
-        if (toolbar?.contains(document.activeElement)) document.activeElement.blur();
+      if (!toolbarPinned && body.hasAttribute('data-pdf-toolbar-visible')) {
+        if (inToolbar(document.activeElement)) document.activeElement.blur();
         toolbarPointerInside = false;
         toolbarKeyboardFocus = false;
         setToolbarVisible(false);

@@ -7,8 +7,13 @@
 #save-status.trouble::before { background:var(--bv-amber,#a16b13); }
 #contextbar { justify-content:space-between; }
 #view-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-#context-actions, #layout-actions { display:flex; gap:5px; align-items:center; }
-#layout-actions button { white-space:nowrap; }
+#context-actions { display:flex; gap:5px; align-items:center; }
+#tool-rail { max-height:calc(100% - 28px); overflow-y:auto; scrollbar-width:thin; overscroll-behavior:contain; }
+#tool-rail > * { flex-shrink:0; }
+#tool-rail.compact { gap:1px; padding:3px; top:8px; max-height:calc(100% - 16px); }
+#tool-rail.compact hr { margin:2px auto; }
+#tool-rail.compact button { height:24px; min-height:24px; padding:2px; }
+#layout-actions { display:flex; flex-direction:column; gap:inherit; }
 #layout-actions button[aria-busy=true] { cursor:progress; }
 #group-tools { position:absolute; z-index:4; display:flex; align-items:center; flex-wrap:wrap; width:max-content; max-width:calc(100% - 10px); gap:1px; padding:3px; background:var(--bv-surface,#fff); color:var(--wb-ink); border:1px solid var(--wb-line); border-radius:6px; box-shadow:0 2px 6px #0000000c; }
 #group-tools button { display:grid; place-items:center; width:29px; height:29px; min-height:0; padding:4px; border:0; border-radius:3px; color:inherit; background:transparent; }
@@ -304,3 +309,72 @@
   .catalog-row .thumb { width:50px; }
   #source-catalog .catalog-toolbar { gap:4px; padding:8px; flex-wrap:wrap; }
 }
+
+/* Selection controls stay at screen scale, independently of the graph zoom. */
+#node-pin-toggle, #group-tools .canvas-pin {
+  display:inline-flex; align-items:center; justify-content:center; gap:3px;
+  background:var(--bv-surface,#fff); color:var(--wb-ink,#242827); cursor:pointer;
+}
+#node-pin-toggle {
+  position:absolute; z-index:4; width:26px; height:26px; min-height:0; padding:3px;
+  border:1px solid var(--wb-line,#ccd3d2); border-radius:7px; box-shadow:0 1px 5px #1529281c;
+}
+#node-pin-toggle svg { width:18px; height:18px; pointer-events:none }
+#group-tools .canvas-pin, #group-tools [data-action=size-selection] { position:relative; margin-left:7px }
+#group-tools .canvas-pin::before, #group-tools [data-action=size-selection]::before {
+  content:""; position:absolute; left:-5px; height:16px; border-left:1px solid var(--wb-line,#ccd3d2); pointer-events:none;
+}
+#group-tools[aria-busy=true] { pointer-events:none; opacity:.72 }
+#group-tools button[aria-busy=true] { background:var(--bv-accent-soft,#e4f3f0); color:var(--map-accent,var(--wb-accent,#08776d)) }
+.canvas-pin[aria-pressed=false] svg { transform:rotate(35deg) }
+#node-pin-toggle:hover:not(:disabled), #group-tools .canvas-pin:hover:not(:disabled),
+#group-tools .canvas-pin[aria-pressed=mixed] { color:var(--map-accent,var(--wb-accent,#08776d)); background:var(--bv-accent-soft,#e4f3f0) }
+#node-pin-toggle[aria-pressed=true]:not(:disabled), #group-tools .canvas-pin[aria-pressed=true]:not(:disabled) {
+  color:var(--bv-surface,#fff); background:var(--map-accent,var(--wb-accent,#08776d)); border-color:transparent;
+}
+#node-pin-toggle:disabled { cursor:default; opacity:.65 }
+#canvas-shell:has(#node-pin-toggle:not([hidden])) .node.selected .node-pin,
+#canvas-shell:has(.node-drag,.marquee-drag,#node-name-editor) #node-pin-toggle,
+#canvas-shell:has(#node-name-editor) #node-description,
+.studio-show #node-pin-toggle, .studio-show #group-tools { display:none!important }
+#node-name-editor, #edge-name-editor {
+  box-sizing:border-box; position:absolute; z-index:6; resize:none; overflow:auto; margin:0;
+  min-width:0; min-height:0; padding:2px 6px; align-content:center; text-align:center;
+  border:2px solid var(--map-accent,var(--wb-accent,#08776d)); border-radius:8px; outline:none;
+  background:var(--bv-surface,#fff); color:var(--wb-ink,#242827); box-shadow:0 1px 8px #15392f18;
+  font-weight:600; line-height:1.23; user-select:text;
+}
+
+#board-svg .quick-link { cursor:crosshair; }
+#board-svg .quick-link circle { fill:var(--map-accent,#08776d); stroke:white; stroke-width:1.5; }
+#board-svg .quick-link path { fill:none; stroke:white; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+/* Local terms and scoped instances live inside the existing inspector. */
+.instance-fields, .entity-summary {
+  margin:10px 0; padding:9px 10px; border:1px solid var(--wb-line,#d4dddc);
+  border-radius:8px; overflow-wrap:anywhere; font-size:13px; line-height:1.55;
+}
+.instance-fields summary { cursor:pointer; font-weight:600 }
+.instance-fields [data-maintain]:not(:empty) { border-block:1px solid var(--wb-line,#d4dddc); padding:10px 0; margin:9px 0 }
+.instance-fields .field-pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:6px; align-items:start }
+.instance-fields .field-pair > * { min-width:0 }
+.instance-fields select[multiple] { min-height:110px }
+.instance-fields :is(input,select) { max-width:100%; min-width:0 }
+.entity-actions, .entity-summary > div { display:flex; gap:4px; flex-wrap:wrap; margin-block:8px }
+.instance-fields :is([data-results],[data-versions]) { max-height:156px; overflow:auto }
+.instance-fields :is([data-results],[data-versions]) button, .entity-suggestions button {
+  text-align:left; width:100%; display:block; white-space:nowrap; text-overflow:ellipsis;
+  overflow:hidden; background:transparent; color:inherit; border:0; padding:5px 8px; cursor:pointer
+}
+.entity-suggestions {
+  position:absolute; z-index:8; width:min(340px,100%); background:var(--bv-surface,#fff);
+  color:var(--wb-ink,#242827); border:1px solid var(--wb-line,#d4dddc);
+  max-height:32%; overflow:auto; border-radius:8px; padding:4px; box-shadow:0 6px 20px #0002
+}
+.instance-fields [data-results] button:hover,.entity-suggestions button:hover,.paper-tabs button[aria-selected=true]{
+  background:var(--bv-accent-soft,#e4f3f0);color:var(--map-accent,#08776d)
+}
+.instance-fields [data-identity] { margin:6px 0; color:var(--wb-muted,#546362) }
+.paper-tabs { display:flex; gap:4px; margin-bottom:10px }
+.paper-tabs button { flex:1; border:none; font-weight:600; padding:5px 8px }
+#viewport-controls #expand-all-entities { width:auto; padding-inline:8px; font-size:12px }
+#figure-toolbar > button:is([data-cmd=undo],[data-cmd=redo]) { font-size:20px; line-height:1; padding:1px 5px }

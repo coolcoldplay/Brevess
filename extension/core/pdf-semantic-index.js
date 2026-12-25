@@ -7,7 +7,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(dependency = {}) {
   const SCHEMA_VERSION = 3;
-  const PDF_SEMANTIC_INDEX_ALGORITHM_VERSION = 14;
+  const PDF_SEMANTIC_INDEX_ALGORITHM_VERSION = 15;
   function pdfWrapFragment(text, includeDigits = false) {
     const value = String(text);
     if (!value.endsWith('-')) return '';
@@ -45,12 +45,19 @@
   }
 
   function fnv64(value) {
-    let hash = 0xcbf29ce484222325n;
-    for (const byte of new TextEncoder().encode(String(value))) {
-      hash ^= BigInt(byte);
-      hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    // The same UTF-8 FNV-1a identifier, in two unsigned 32-bit words.
+    // 0x100000001b3 = 2^40 + 435. Each low-word product is below
+    // 2^41, so its carry is exact without a BigInt allocation per byte.
+    const bytes = new TextEncoder().encode(String(value));
+    let high = 0xcbf29ce4, low = 0x84222325;
+    for (let i = 0; i < bytes.length; i++) {
+      low = (low ^ bytes[i]) >>> 0;
+      const product = low * 435;
+      const carry = Math.floor(product / 0x100000000);
+      high = (Math.imul(high, 435) + (low << 8) + carry) >>> 0;
+      low = product >>> 0;
     }
-    return hash.toString(16).padStart(16, '0');
+    return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
   }
 
   function normalizePdfTextWithOffsets(value) {
@@ -517,6 +524,12 @@
   function figureOnlyPageEvidence(page,bodyHeight,limit=String(page.text || '').length,furniture=[]) {
     const height=pageDimensions(page).height;
     if (!(bodyHeight>0) || !(height>0) || !Number.isSafeInteger(limit) || limit<=0 || limit>page.text.length) return null;
+    // A running head can be excluded from paragraphs yet lack the stronger
+    // evidence required for bridging a whole figure page. In that case keep
+    // both body fragments separate so the adapter can still verify the index.
+    if (furniture.some(range => range.start < limit && !flowFurnitureRangeIsValid(range, page.text))) {
+      return null;
+    }
     const excluded=span=>furniture.some(r=>r.start<=span.start && r.end>=span.end);
     const spans=(page.spans || []).filter(s=>s.start<limit && s.end>0 && !excluded(s));
     if (spans.length<6 || spans.some(s=>!s.rect || s.end>limit)) return null;

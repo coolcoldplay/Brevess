@@ -956,7 +956,7 @@
 
   function bindEmbeddedOutlineParagraphs(index, outlineNodes, paragraphs, media, boundaries) {
     const entries = index.headingDiagnostics?.outlineEntries || [];
-    const hasSections = entries.some(entry => entry.status === 'resolved' && !mediaKey(entry.title));
+    const hasSections = boundaries.length > 0 || entries.some(entry => entry.status === 'resolved' && !mediaKey(entry.title));
     const figures = new Map();
     for (const entry of entries) {
       const node = outlineNodes.get(entry.outlineId);
@@ -1472,7 +1472,147 @@
     return Object.freeze({ semanticDocument, compatibility, cacheIdentity: identity });
   }
 
+  // Rebind stored annotations to the current semantic index without retaining
+  // a reader, a DOM selection or an obsolete document generation.
+  function nativePdfSavedLlmMatchesCurrentText(savedLlm, structure) {
+    return nativePdfSavedLlmTextStatus(savedLlm, structure, null) === 'matched';
+  }
+
+  // Regex and model highlights can only bind to an indexed, mounted page
+  // with the same workspace generation and (if available) semantic identity.
+  function nativePdfRestoreReadiness(pending, native, options = {}) {
+    if (!pending?.expectedDocumentHash) return 'missing';
+    const documentHash = String(native?.structure?.documentHash || '');
+    const documentGeneration = Number(native?.documentGeneration) || 0;
+    if (Number(options.workspaceLifecycle) !== Number(pending.workspaceLifecycle)) return 'stale';
+    if (documentHash && documentHash !== pending.expectedDocumentHash) return 'stale';
+    if (!documentHash || !documentGeneration ||
+      !['text-ready', 'partial-index'].includes(String(native?.phase || '')) ||
+      options.workspaceReady !== true || options.workspaceIndexed !== true) return 'waiting';
+    const projection = options.projection;
+    if (!projection || String(projection.documentHash || '') !== documentHash ||
+      Number(projection.documentGeneration) !== documentGeneration) return 'waiting';
+    if (typeof native?.resolveSemanticHighlight === 'function') {
+      const semanticContext = options.semanticContext;
+      if (!semanticContext || semanticContext.documentHash !== documentHash ||
+        Number(semanticContext.documentGeneration) !== documentGeneration ||
+        !Number.isSafeInteger(Number(semanticContext.revision)) ||
+        Number(semanticContext.revision) < 1 ||
+        !String(semanticContext.semanticCacheKey || '') ||
+        !String(semanticContext.semanticProvenanceKey || '')) return 'waiting';
+    }
+    return 'ready';
+  }
+
+  // A locator proves a single quote, not the other inputs to a saved analysis.
+  // Older inputs used page text. Newer inputs use semantic navigation text.
+  function nativePdfSavedLlmTextStatus(savedLlm, structure, targets) {
+    if (!savedLlm?.rawAnalysis || !Array.isArray(savedLlm.paragraphs) ||
+      !savedLlm.paragraphs.length || !Array.isArray(structure?.paragraphs)) return 'unresolved';
+    const pages = new Map(structure.paragraphs.map(p => [p.paragraphId, p.text]));
+    const semanticInputs = [];
+    let waiting = false;
+    for (const p of savedLlm.paragraphs) {
+      const id = p?.paragraphId;
+      if (!id || typeof p.text !== 'string' || !p.text) return 'unresolved';
+      if (pages.has(id)) {
+        if (pages.get(id) !== p.text) return 'text-changed';
+        continue;
+      }
+      if (String(id).startsWith('pdf-page-')) {
+        // A partial native index cannot establish that an absent page changed.
+        waiting = true;
+        continue;
+      }
+      semanticInputs.push(p);
+    }
+    if (waiting || (semanticInputs.length && !targets)) return 'waiting';
+    if (!semanticInputs.length) return 'matched';
+    const semantic = new Map();
+    const uniqueText = new Map();
+    for (const target of targets) {
+      const text = target.expectedNormalizedQuote;
+      semantic.set(target.paragraphId, text);
+      uniqueText.set(text, uniqueText.has(text) ? null : target.paragraphId);
+    }
+    const seen = new Set();
+    for (const p of semanticInputs) {
+      // Revision and source offsets participate in semantic IDs. A moved
+      // paragraph may still be verifiable by its unique entire text.
+      let id = p.paragraphId;
+      if (!semantic.has(id) && (p.locatorKind === 'pdf-semantic' ||
+          String(id).startsWith('pdf-paragraph:'))) id = uniqueText.get(p.text);
+      if (!id || !semantic.has(id) || seen.has(id)) return 'unresolved';
+      if (semantic.get(id) !== p.text) return 'text-changed';
+      seen.add(id);
+    }
+    return 'matched';
+  }
+
+  function rebindNativePdfSavedLlmToCurrentSemantic(savedLlm, semanticContext, {
+    resolvePdfSemanticHighlightFocus, createPdfSemanticHighlightLocator, resolvePdfSemanticHighlightLocator
+  }) {
+    const rawAnalysis = savedLlm?.rawAnalysis;
+    const annotations = Array.isArray(rawAnalysis?.annotations)
+      ? rawAnalysis.annotations : [];
+    let candidateCount = 0;
+    let reboundCount = 0;
+    const reasonCodes = [];
+    const reboundAnnotations = annotations.map(annotation => {
+      const quote = String(annotation?.quote ||
+        annotation?.expectedNormalizedQuote || '').trim();
+      if (!quote) return annotation;
+      candidateCount += 1;
+      const focused = resolvePdfSemanticHighlightFocus(annotation, semanticContext);
+      const locator = focused.target && focused.selection
+        ? createPdfSemanticHighlightLocator(focused.target, focused.selection) : null;
+      const resolved = locator
+        ? resolvePdfSemanticHighlightLocator(locator)
+        : { status: 'unresolved', reasonCode: focused.reasonCode ||
+          'PDF_HIGHLIGHT_LOCATOR_UNRESOLVED' };
+      if (resolved.status !== 'resolved') {
+        const reasonCode = String(resolved.reasonCode ||
+          'PDF_HIGHLIGHT_LOCATOR_UNRESOLVED');
+        if (!reasonCodes.includes(reasonCode)) reasonCodes.push(reasonCode);
+        return { ...annotation, locatorKind: 'pdf-semantic' };
+      }
+      reboundCount += 1;
+      return { ...annotation, ...locator,
+        paragraphId: focused.target.paragraphId,
+        quote: focused.selection.expectedNormalizedQuote };
+    });
+    return Object.freeze({
+      savedLlm: {
+        ...savedLlm,
+        rawAnalysis: { ...rawAnalysis, annotations: reboundAnnotations }
+      },
+      candidateCount,
+      reboundCount,
+      unresolvedCount: Math.max(0, candidateCount - reboundCount),
+      highlightReasonCodes: Object.freeze(reasonCodes)
+    });
+  }
+
+  function nativePdfSavedLlmSemanticLocatorsMatch(savedLlm, resolvePdfSemanticHighlightLocator) {
+    const annotations = Array.isArray(savedLlm?.rawAnalysis?.annotations)
+      ? savedLlm.rawAnalysis.annotations : [];
+    const semantic = annotations.filter(annotation =>
+      annotation?.locatorKind === 'pdf-semantic' &&
+      !String(annotation?.paragraphId || '').startsWith('pdf-page-'));
+    return semantic.length > 0 && semantic.every(locator =>
+      resolvePdfSemanticHighlightLocator(locator).status === 'resolved');
+  }
+
+  function nativePdfSavedLlmHasSemanticLocators(savedLlm) {
+    const annotations = Array.isArray(savedLlm?.rawAnalysis?.annotations)
+      ? savedLlm.rawAnalysis.annotations : [];
+    return annotations.some(annotation => annotation?.locatorKind === 'pdf-semantic' &&
+      !String(annotation?.paragraphId || '').startsWith('pdf-page-'));
+  }
+
   return { COMPAT_SCHEMA_VERSION, PDF_SEMANTIC_COMPAT_REASON_CODES: REASONS,
+    nativePdfRestoreReadiness, nativePdfSavedLlmTextStatus, nativePdfSavedLlmMatchesCurrentText, nativePdfSavedLlmHasSemanticLocators,
+    nativePdfSavedLlmSemanticLocatorsMatch, rebindNativePdfSavedLlmToCurrentSemantic,
     pdfSemanticCacheIdentity, rebindPdfSemanticCompatibility,
     createPdfSemanticCompatibilityAdapter, adaptPdfSemanticIndexToArticleStructure };
 });

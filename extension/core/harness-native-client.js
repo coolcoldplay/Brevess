@@ -61,6 +61,9 @@
       if (!type.startsWith('harness.turn.')) return;
       const suffix = type.slice('harness.turn.'.length);
       if (suffix === 'delta') pending.push({ type: 'text_delta', text: String(message.text || '') });
+      else if (suffix === 'search' && pending.webSearch && ['searching', 'completed'].includes(message.stage)) {
+        pending.push({ type: 'search_progress', verification: 'provider_verified', stage: message.stage });
+      }
       else if (suffix === 'started') pending.push({ type: 'metadata', model: message.model, sessionId: message.sessionId });
       else if (suffix === 'usage') pending.push({ type: 'usage', usage: message.usage });
       else if (['completed', 'error', 'cancelled'].includes(suffix)) finish(id, {
@@ -95,7 +98,7 @@
       const push = value => { const resolve = waiters.shift(); if (resolve) resolve({ value, done: false }); else queue.push(value); };
       const end = () => { ended = true; while (waiters.length) waiters.shift()({ done: true }); };
       const timeoutMs = Math.max(1000, Math.min(900000, Number(input.timeoutMs) || 300000));
-      const pending = { push, end, signal: input.signal, abort: () => cancel(id) };
+      const pending = { push, end, webSearch: input.webSearch === true, signal: input.signal, abort: () => cancel(id) };
       streams.set(id, pending);
       pending.timer = setTimeout(() => cancel(id, 'timeout'), timeoutMs + 500);
       if (input.signal?.aborted) finish(id, { type: 'cancelled' });

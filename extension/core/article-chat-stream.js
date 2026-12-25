@@ -478,6 +478,40 @@
     return null;
   }
 
+  // A narrow opt-out for Chinese briefs. Exact spans establish provenance,
+  // not entailment. Never borrow causal wording from another citation.
+  function assertsCausation(clause) {
+    for (const match of clause.matchAll(/导致|造成|引发|引起|诱发|归因于/gu)) {
+      const prefix = clause.slice(0,match.index);
+      if (/(?:未曾|未|不会|不能|不|没有|并非|未能)(?:直接)?$|(?:无|没有|缺乏)证据/u.test(prefix)) continue;
+      if (/(?:无法|不能|尚未|不足以)(?:据此|由此|直接)?(?:证明|表明|确认|确定|说明|断言|推断)/u.test(prefix)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function hasCausalWording(quote) {
+    return quote.split(/[，。！？；,;!?\n]|\.(?=\s|$)/u).some(clause => {
+      if (/可能|或许|尚不明确|\b(?:no|not|never|without|cannot|unclear|unknown|whether|might|may|could)\b/iu.test(clause)) return false;
+      return assertsCausation(clause) ||
+        /\b(?:caused|causing|led to|leads to|resulted in|triggered|induced)\b/i.test(clause);
+    });
+  }
+
+  function checkCausalLanguage(block) {
+    const sources = new Map(block.evidence.map(item=>[item.marker,item.quote]));
+    const pieces = block.markdown.split(/\[\[(\d{1,3})\]\]/u);
+    for (let i=0;i<pieces.length;i+=2) {
+      const clauses = pieces[i].split(/[，。！？；;!?\n]|,(?!\d)/u).filter(c=>/\p{L}/u.test(c));
+      const causal = clauses.findIndex(assertsCausation);
+      if (causal < 0) continue;
+      const quote = sources.get(pieces[i+1]) || '';
+      if (causal !== clauses.length-1 || !hasCausalWording(quote)) {
+        throw invalidStreamResponse('Causal assertion lacks wording in the cited passage');
+      }
+    }
+  }
+
   function createArticleChatNdjsonParser(options = {}) {
     const cloneRecord = value => JSON.parse(JSON.stringify(value));
     const snapshot = options.snapshot || { revision: 0, paragraphs: [] };
@@ -487,9 +521,33 @@
     const blocks = [];
     const selectedSources = new Map((options.selectedCitationSources || [])
       .map(source => [String(source.id || ''), { ...source }]));
+    const passageSources = new Map((options.passageSources || [])
+      .map(source => [source.id, { ...source }]));
+    const passageRecords = passageSources.size
+      ? new Map(snapshot.paragraphs.map(record => [record.paragraphId, record])) : null;
     function bindSelectedSources(value) {
+      // A brief answer can carry one explicit passage ID per clause. Render
+      // only those IDs, then run the normal exact-span and marker checks.
+      if (options.allowCitedParts && Object.hasOwn(value, 'cited_parts')) {
+        const parts = value.cited_parts;
+        if (!passageSources.size || Object.hasOwn(value, 'markdown') ||
+            !Array.isArray(value.evidence) || value.evidence.length ||
+            !Array.isArray(parts) || !parts.length || parts.length > 2 ||
+            parts.some(part => !part || typeof part.text !== 'string' ||
+              !/\p{L}/u.test(part.text) || /\[\[|\]\]|[\r\n]/u.test(part.text) ||
+              /^(?:研究对象|研究结果|主要发现|主要结论|结论|发现|结果|study population|main findings?)[。.:：]?$/iu.test(part.text.trim()) ||
+              !passageSources.has(part.id) || Object.keys(part).length !== 2)) {
+          throw invalidStreamResponse('Invalid passage clause');
+        }
+        const markdown = parts.map((part, i) => {
+          const text = part.text.trim();
+          const clause = i < parts.length - 1 ? text.replace(/[。，,]+$/u, '') : text;
+          return clause + '[[' + part.id + ']]';
+        }).join('，');
+        value = { ...value, markdown };
+      }
       const sourceIds = [...new Set([...String(value?.markdown || '')
-        .matchAll(/\[\[(S\d+)\]\]/g)].map(match => match[1]))];
+        .matchAll(passageSources.size ? /\[\[([SP]\d+)\]\]/g : /\[\[(S\d+)\]\]/g)].map(match => match[1]))];
       if (!sourceIds.length) return value;
       let markdown = String(value.markdown);
       const numericReferences = new Set([...markdown.matchAll(/\[\[(\d{1,3})\]\]/g)]
@@ -506,8 +564,18 @@
         ...evidence.map(item => String(item.marker || ''))
       ]);
       for (const id of sourceIds) {
-        const source = selectedSources.get(id);
+        const source = (id.startsWith('P') ? passageSources : selectedSources).get(id);
         if (!source) throw invalidStreamResponse('Unknown selected-source citation handle');
+        if (id.startsWith('P')) {
+          // A handle belongs to the exact snapshot used to build the prompt.
+          // Rebinding by similar text in a different record is not allowed.
+          const record = passageRecords.get(source.paragraph_id);
+          if (!record || record.textHash !== source.text_hash ||
+              (record.sourceKey || record.paragraphId) !== source.source_key ||
+              !source.quote || !record.text.includes(source.quote)) {
+            throw invalidStreamResponse('Stale article passage');
+          }
+        }
         let number = 1;
         while (reserved.has(String(number))) number += 1;
         if (number > 999) throw invalidStreamResponse('Too many citation markers');
@@ -555,6 +623,15 @@
         const block = validateArticleChatAnswerBlock(
           bindUnambiguousPriorEvidence(bindSelectedSources(value), blocks), snapshot, options
         );
+        if (options.chineseBrief) {
+          // Check the displayed prose, never the quote or turn_summary.
+          // Scientific names, numbers and abbreviations can remain intact.
+          const text = block.markdown.replace(/[^\p{Script=Han}]/gu, '');
+          if (!text || /^(?:(?:研究对象|主要结论|主要发现|研究结果|简短概括|中文概括|中文回答|中文短分句|结果|结论|发现)(?:为|是|如下)?)+$/u.test(text)) {
+            throw invalidStreamResponse('Expected a Chinese abstract answer');
+          }
+          if (options.guardCausality) checkCausalLanguage(block);
+        }
         const fingerprint = stableFingerprint([
           block.markdown,
           block.evidence.map(item => [
@@ -576,6 +653,8 @@
         return cloneRecord(block);
       }
       if (value.type === 'turn_summary') {
+        // Brief Chinese turns derive memory solely from accepted blocks.
+        if (options.chineseBrief) return null;
         const normalized = normalizeNarrativeValue(value.summary, 2000);
         if (!normalized) throw invalidStreamResponse('Article chat turn summary is empty');
         summary = normalized;

@@ -81,9 +81,18 @@
     change(){ limit = 40; if (state) void safe(() => refresh(true)); }
   });
   $('paper-sort').addEventListener('change', () => { limit = 40; });
+  function initialFilter(radar) {
+    const articles = R.radarRevision(radar).articles;
+    return articles.length && articles.every(p => p.isBaseline) ? 'baseline' : 'new';
+  }
   async function refresh(force = false) {
     state = await store.read();
-    if (!state.radars.some(r => r.id === selected)) selected = state.radars[0]?.id || null;
+    if (!state.radars.some(r => r.id === selected)) {
+      const first = state.radars[0];
+      selected = first?.id || null;
+      revisionNumber = null;
+      if (first) filter = initialFilter(first);
+    }
     const fingerprint = JSON.stringify([state, selected, revisionNumber, filter, limit, $('unread-only').checked, state.active?.expiresAt > Date.now()]);
     if (!force && fingerprint === lastRender) return;
     lastRender = fingerprint; await render();
@@ -100,7 +109,7 @@
       const radarName = element('strong', '', radar.name); radarName.setAttribute('translate', 'no');
       button.append(radarName, element('small', unread ? 'tracker-new' : '', `${unread ? unread+' 篇未读新增 · ' : ''}${!radar.enabled ? '已暂停' : radar.intervalHours ? '每 ' + radar.intervalHours + ' 小时' : '仅手动'}`));
       if(unread){const badge=element('span','tracker-count',String(unread));badge.setAttribute('translate','no');badge.setAttribute('aria-label',T('未读新增')+' '+unread);badge.title=T('未读新增')+' '+unread;button.append(badge);}
-      button.addEventListener('click', () => { selected = radar.id; revisionNumber = null; limit = 40; void safe(() => refresh(true)); }); list.append(button);
+      button.addEventListener('click', () => { if (selected !== radar.id) filter = initialFilter(radar); selected = radar.id; revisionNumber = null; limit = 40; void safe(() => refresh(true)); }); list.append(button);
     }
     const radar = current(); $('empty').hidden = !!radar; $('radar-detail').hidden = !radar;
     $('tracking-info').hidden = !radar; $('no-tracking').hidden = !!radar;
@@ -197,9 +206,18 @@
         } finally { dismiss.disabled = false; }
       }));
       const add=element('button','paper-queue',T('加入课题待读'));add.type='button';
+      let queue;
+      try { if (window.parent!==window) queue=window.parent.BrevessProjectReadingQueue; } catch { /* external parent */ }
+      const queued = queue?.lookup?.(radar.id, paper.id);
+      if (queued) {
+        const view=element('button','','在文献总库查看');
+        view.type='button';view.dataset.openQueuedPaper='';
+        view.onclick=()=>safe(()=>queue.show(queued));
+        actions.append(view);
+      }
       actions.append(add,dismiss);
       add.addEventListener('click',()=>safe(async()=>{
-        const queue=window.parent!==window && window.parent.BrevessProjectReadingQueue;
+
         add.disabled=true;
         try{
           if(!queue){

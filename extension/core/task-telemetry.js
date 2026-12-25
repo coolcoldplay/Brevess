@@ -122,12 +122,169 @@
       missingUsageRequests: missing, estimated
     };
   }
+  // Persist the receipt only. Never copy provider payloads, prompts, model
+  // options or credentials to a turn. A prefix cache hit is still billed input.
+  function normalizeChatUsage(value, elapsedMs = null) {
+    const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const valid = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const duration = valid(raw.elapsedMs) ?? valid(elapsedMs);
+    if (!value && duration === null) return null;
+    const requests = valid(raw.requests);
+    const cached = !requests && (raw.cached === true || raw.engine === '缓存（未调用模型）');
+    // Older versions replaced missing counts with two zeroes on save.
+    const legacyZero = !raw.usageState && raw.usageProvided !== true && raw.inputTokens === 0 && raw.outputTokens === 0;
+    const absent = raw.usageState === 'unavailable' || raw.usageProvided === false || cached || legacyZero;
+    const input = absent || raw.inputTokensProvided === false ? null
+      : valid(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens ?? raw.promptTokenCount);
+    const output = absent || raw.outputTokensProvided === false ? null
+      : valid(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens ?? raw.candidatesTokenCount);
+    const partial = raw.usageState === 'partial' || raw.missingUsageRequests > 0 ||
+      raw.searchUsageIncluded === false || input === null || output === null;
+    const explicitTotal = absent || raw.inputTokensProvided === false || raw.outputTokensProvided === false
+      ? null : valid(raw.totalTokens ?? raw.total_tokens ?? raw.totalTokenCount);
+    const total = input !== null && output !== null ? valid(input + output) : explicitTotal;
+    const known = input !== null || output !== null || total !== null;
+    return {
+      inputTokens: input, outputTokens: output, totalTokens: total,
+      cacheHitTokens: valid(raw.cacheHitTokens),
+      elapsedMs: duration, requests, estimated: raw.estimated === true,
+      usageState: known ? (partial || total === null ? 'partial' : 'complete') : 'unavailable',
+      ...(cached ? {cached: true} : {})
+    };
+  }
+
+  function chatUsageForReply(result, operationId, elapsedMs, progress, prior) {
+    const receipt = result?.notificationUsage || result?.notificationTask;
+    if ((result?.operationId && result.operationId !== operationId) ||
+        (receipt?.operationId && receipt.operationId !== operationId)) return null;
+    const cached = (result?.cacheHit === true || result?.cacheHits > 0) && !receipt?.requests;
+    // A provider can report measured generation counts while explicitly
+    // excluding the external search work. Do not lose that qualification.
+    let source = receipt || result?.usage || progress;
+    if (cached) source = {...receipt, cached: true};
+    else if (receipt?.usageState === 'unavailable' && (result?.usage || progress)) {
+      // Some transports expose just the last stream, with no request-level
+      // receipt. That is a lower bound when there might have been retries.
+      const last = normalizeChatUsage(result?.usage || progress);
+      if (last.usageState !== 'unavailable') {
+        source = {...last, elapsedMs:receipt.elapsedMs, requests:receipt.requests || null, usageState:'partial'};
+      }
+    }
+    else if (receipt && result?.usage?.searchUsageIncluded === false) {
+      source = {...receipt, searchUsageIncluded:false, estimated:receipt.estimated || result.usage.estimated};
+    }
+    const current = normalizeChatUsage(source, elapsedMs);
+    if (!prior || !current) return current;
+    // A reply to an Agent clarification continues this turn. Count only
+    // active requests, excluding the time spent waiting for the reader.
+    const previous = normalizeChatUsage(prior);
+    const combined = mergeTaskTelemetry([previous, current]);
+    if (previous.elapsedMs == null || current.elapsedMs == null) combined.elapsedMs = null;
+    return normalizeChatUsage(combined);
+  }
+
+  // Direct SDKs can send usage snapshots several times and repeat them on
+  // completion. Each stream (including tool rounds and repairs) counts once.
+  function chatUsageTransport(transport) {
+    const rows = [];
+    async function* observe(method, request) {
+      const row = {usageProvided: false};
+      const index = rows.push(row) - 1;
+      let reported = false;
+      const onProviderTelemetry = event => {
+        // Web filters, repairs and fallback calls report once per request.
+        // Their callbacks take precedence over streamed snapshots.
+        const usage = normalizeChatUsage(event);
+        if (reported) rows.push(usage);
+        else rows[index] = usage;
+        reported = true;
+        request.onProviderTelemetry?.(event);
+      };
+      const options = method === 'streamTurn' ? request : {...request, onProviderTelemetry};
+      for await (const event of transport[method](options)) {
+        if (!reported && event?.usage && ['usage', 'metadata', 'completed'].includes(event.type)) {
+          const u = event.usage;
+          const snapshot = u.lastTokenUsage || u.last_token_usage || u.last || u;
+          const usage = normalizeChatUsage(snapshot);
+          if (usage.inputTokens !== null) row.inputTokens = usage.inputTokens;
+          if (usage.outputTokens !== null) row.outputTokens = usage.outputTokens;
+          if (usage.totalTokens !== null) row.totalTokens = usage.totalTokens;
+          row.usageProvided = row.inputTokens != null || row.outputTokens != null || row.totalTokens != null;
+          if (snapshot.usageState === 'partial' || snapshot.searchUsageIncluded === false || u.searchUsageIncluded === false)
+            row.usageState = 'partial';
+          row.estimated ||= usage.estimated || u.estimated === true;
+        }
+        yield event;
+      }
+    }
+    return {
+      generateTextStream: request => observe('generateTextStream', request),
+      streamTurn: request => observe('streamTurn', request),
+      receipt(startedAt) {
+        const task = createTaskTelemetry({events:rows, startedAt, finishedAt:Date.now()});
+        if (task.usageState === 'complete' && rows.some(row => row?.usageState === 'partial')) task.usageState = 'partial';
+        if (task.totalTokens === null && rows.length && rows.every(row => Number.isSafeInteger(row?.totalTokens))) {
+          task.totalTokens = rows.reduce((total,row) => add(total,row.totalTokens),0);
+          task.usageState = 'partial';
+        }
+        return normalizeChatUsage(task);
+      }
+    };
+  }
+
+  function formatChatUsage(turn, english = globalThis.SciLLM?.getInterfaceLanguage?.() === 'en') {
+    if (!turn || ['pending', 'queued', 'generating', 'waiting_agent', 'unanswered'].includes(turn.status) ||
+        (turn.presentation && (turn.presentation.kind !== 'chat' || turn.presentation.state !== 'ready')) ||
+        !(turn.answerBlocks?.length || turn.answer || turn.text || turn.summary)) return '';
+    const usage = normalizeChatUsage(turn.usage);
+    const label = (zh, en) => english ? en : zh;
+    const missing = label('未提供', 'unavailable');
+    const number = n => n === null ? missing : n.toLocaleString('en-US');
+    const parts = [];
+    if (usage?.cached) parts.push(label('缓存（未调用模型）', 'Cached (no model call)'));
+    if (!usage || usage.usageState === 'unavailable') {
+      parts.push(label('Token 未提供', 'Tokens unavailable'));
+    } else {
+      parts.push(label('输入 ', 'Input ') + number(usage.inputTokens));
+      parts.push(label('输出 ', 'Output ') + number(usage.outputTokens));
+      parts.push(label('总计 ', 'Total ') + number(usage.totalTokens) +
+        (usage.totalTokens === null ? '' : label(' Token', ' tokens')));
+      if (usage.estimated) parts.push(label('估算', 'Estimated'));
+      if (usage.usageState === 'partial') parts.push(label('部分用量', 'Partial usage'));
+    }
+    const duration = usage?.elapsedMs == null ? label('耗时未提供', 'Duration unavailable')
+      : (usage.elapsedMs / 1000).toFixed(1) + label(' 秒', ' s');
+    parts.push(turn.presentation && usage?.elapsedMs != null
+      ? label('委托总耗时 ', 'Handoff duration ') + duration + label('（含等待）', ' (including waits)') : duration);
+    return parts.join(' · ');
+  }
+
+  function renderChatUsage(parent, turn, before = null) {
+    const text = formatChatUsage(turn);
+    let node = parent.querySelector(':scope > .article-chat-usage');
+    if (!text) { node?.remove(); return; }
+    if (!node) {
+      node = parent.ownerDocument.createElement('small');
+      node.className = 'article-chat-usage';
+      node.setAttribute('translate', 'no');
+      parent.insertBefore(node, before);
+    }
+    if (node.textContent === text) return;
+    node.replaceChildren();
+    for (const part of text.split(' · ')) {
+      if (node.firstChild) node.append(' · ');
+      const field = parent.ownerDocument.createElement('span');
+      field.textContent = part;
+      node.append(field);
+    }
+  }
+
   // A disconnected Chrome message is not proof the provider didn't run.
   // Wait for the original job in short windows. A lookup has no prompt, no
   // credentials and cannot start work, even if the worker or tab was replaced.
   const receiptActions = new Set([
     'LLM_ASK_ARTICLE','LLM_TRANSLATE_ABBREVIATIONS','LLM_AUTOFILL_LITERATURE_NOTE',
-    'askArticleWithLLM','regenerateArticleChatTurn','cancelArticleChatWithLLM',
+    'askArticleWithLLM','highlightArticleMatchesWithLLM','regenerateArticleChatTurn','cancelArticleChatWithLLM',
     'deleteArticleChatTurn','deleteArticleChatAnswer','deleteQueuedArticleChatTurn',
     'updateArticleAbbreviationTranslations','analyzeFiguresWithLLM','analyzeSingleFigurePanelWithLLM','autofillLiteratureNoteWithLLM'
   ]);
@@ -187,5 +344,6 @@
   }
 
   return { createTaskTelemetry, mergeTaskTelemetry, formatTaskTelemetry,
+    normalizeChatUsage, chatUsageForReply, chatUsageTransport, formatChatUsage, renderChatUsage,
     sendAiWithReceipt, receiveAiWithReceipt };
 });

@@ -3,6 +3,11 @@
 Brevess is licensed under the GNU Affero General Public License,
 version 3 or any later version. See [LICENSE](LICENSE).
 
+## Support QR codes
+
+The WeChat and Alipay marks use paths from [Simple Icons 16.41.0](https://github.com/simple-icons/simple-icons/tree/16.41.0)
+(CC0-1.0), adapted for the colored icons in Settings. The trademarks belong to their respective owners.
+
 ## Journal metrics
 
 BREVESS retrieves journal tables on demand from [ShowJCR](https://github.com/hitfyd/ShowJCR)
@@ -26,7 +31,9 @@ Diagram views use the local ESM distribution of Mermaid 12.4.1 under the MIT lic
 The PDF reader includes the local Figure and Panel editor from
 [panel-extract](https://github.com/coolcoldplay/panel-extract), revision `8f90c70`,
 under AGPL-3.0-or-later. BREVESS supplies its existing PDF.js runtime and author
-caption parsers. The PPTX template uses python-pptx (MIT) and the editor icons
+caption parsers. Local reader adaptations to `batch.js` and `pdf.js` on
+2026-12-24 defer raster work for the numbered figure index. The editor still
+scans all pages. The PPTX template uses python-pptx (MIT) and the editor icons
 use Lucide (ISC/MIT). The editor ships with the
 [python-pptx license](vendor/panel-extract/python-pptx-LICENSE.txt) and
 [Lucide license](vendor/panel-extract/lucide-LICENSE.txt).
@@ -130,3 +137,19 @@ The following deterministic modules include code adapted from
 The adapted files were modified on 2026-07-20. They are provided without
 warranty under the AGPL terms described in [LICENSE](LICENSE).
 
+## Agent and model icons
+
+[ZCode](icons/agents/zcode.svg) is the unmodified [ZCode application logo](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/packages/ui/src/assets/provider-icons/logo-zai.svg) from zai-org/ZCode under the [Apache License 2.0](icons/agents/ZCode-LICENSE).
+
+The other SVGs in [icons/agents](icons/agents/sources.json) and the model logos listed in [icons/models](icons/models/sources.json) are unmodified icons from
+[@lobehub/icons-static-svg 1.107.0](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9/packages/static-svg),
+copyright (c) 2023 LobeHub, used under the [MIT license](icons/agents/LICENSE).
+Trademarks belong to their respective owners. These icons identify compatible
+clients and do not imply endorsement.
+
+## Cell Ontology
+
+Selected IDs and English names from the [Cell Ontology Consortium](https://obofoundry.org/ontology/cl.html),
+[2026-11-13 release](https://purl.obolibrary.org/obo/cl/releases/2026-11-13/cl.obo),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Chinese names, local marker groups, aliases and condensed hierarchy adapted by BREVESS.

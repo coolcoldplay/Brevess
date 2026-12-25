@@ -102,6 +102,10 @@
 
   function sameChunkGroup(left, right) {
     return left && right && left.recordType === right.recordType &&
+      // Preserve label ownership, including continuation chunks of long legends.
+      // A section can contain many adjacent captions with distinct identities.
+      (!['figure-caption', 'table-caption'].includes(left.recordType) ||
+        left.paragraphId === right.paragraphId) &&
       left.sectionId === right.sectionId && left.sectionTitle === right.sectionTitle;
   }
 

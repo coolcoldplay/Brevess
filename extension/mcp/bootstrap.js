@@ -184,7 +184,9 @@ async function selfCheck(connection) {
     body: { jsonrpc: '2.0', id: 'check-init', method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'brevess-local-self-check', version: '1' } } } });
   const listed = await requestJson(connection.port, '/mcp', { token: connection.token,
     body: { jsonrpc: '2.0', id: 'check-tools', method: 'tools/list', params: {} } });
-  const health = await requestJson(connection.port, '/health');
+  // Public health deliberately omits pairing state. Use the already verified
+  // loopback connection for this check, as for initialize and tools/list.
+  const health = await requestJson(connection.port, '/health', {token:connection.token});
   return { service: 'ready', protocolVersion: initialized?.result?.protocolVersion || null,
     toolDiscovery: Array.isArray(listed?.result?.tools) ? 'ready' : 'failed', toolCount: listed?.result?.tools?.length || 0,
     extension: health?.bridge?.online ? 'paired' : 'not-paired', clientToolRead: 'not-tested',

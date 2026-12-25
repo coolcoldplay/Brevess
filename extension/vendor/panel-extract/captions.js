@@ -14,7 +14,7 @@ const PaperCaption=(()=>{
     if(!evidence?.text)return {targetText:'',sharedLegend:'',matched:false};
     const sections=evidence.lineSections?.filter(s=>s.labels.some(l=>upper(l)===upper(label)));
     if(sections?.length)return {targetText:sections.map(s=>s.text).join('\n'),sharedLegend:evidence.lineLegend,matched:true};
-    const value=SciLLM.extractFigurePanelCaption(evidence.text,label);
+    const value=SciLLM.extractFigurePanelCaption(evidence.text,label,evidence.expected);
     // The upstream fallback returns the entire caption when no markers exist.
     const matched=!!value.targetText&&value.targetText!==evidence.text.slice(0,6000);
     return {...value,matched};
@@ -89,6 +89,23 @@ const PaperCaption=(()=>{
       expected:(f.panelHints || []).filter(l=>/^[A-Z]$/.test(l)),complete:f.captionComplete,
       sources,issues:f.captionComplete?[]:['图注可能跨页或截断，请核对完整原文。']};
     if(continuation.length)e.continuationPage=continuation[0].page;
+    if(!bare && e.complete){
+      const observed=SciLLM.nativePdfLetteredSentences?.(e.text);
+      if(observed && observed.lineSections.flatMap(s=>s.labels).map(upper).join('')===e.expected.join('')){
+        Object.assign(e,observed);
+        e.run=e.expected.join('').toLowerCase();
+        e.sequential=true;
+        return e;
+      }
+    }
+    if(!bare && e.complete && e.expected.includes('A') && e.expected.includes('B')){
+      const pairs=SciLLM.nativePdfPairedReferences?.(e.text)||[];
+      const seen=[...new Set(pairs.flatMap(s=>s.labels))];
+      if(seen.length>=2 && seen.every(l=>e.expected.includes(l))){
+        e.lineSections=pairs;
+        e.lineLegend=e.title;
+      }
+    }
     if(bare){
       Object.assign(e,bare);
       const declared=bare.lineSections.flatMap(s=>s.labels);
@@ -98,10 +115,11 @@ const PaperCaption=(()=>{
       if(bare.lineLegend)e.title=title(bare.lineLegend,f.figureLabel);
     }
     // Use author punctuation/case, never manufacture a run from missing letters.
-    const forms=e.expected.map(l=>panel(e,l).targetText.match(/^\s*\(?([A-Za-z])(?:\b|,|–|\))/u)?.[1]).filter(Boolean);
+    const forms=e.expected.map(l=>panel(e,l).targetText.match(/^\s*\(?\s*([A-Za-z])(?:\b|,|–|\))/u)?.[1]).filter(Boolean);
     const expected=e.expected.join('');
     e.run=forms.length&&forms.every(l=>l===l.toUpperCase())?expected:
       forms.length&&forms.every(l=>l===l.toLowerCase())?expected.toLowerCase():'';
+    if(!e.run&&e.lineSections&&e.expected.every(l=>e.lineSections.some(s=>s.labels.includes(l))))e.run=expected;
     e.sequential=expected.length>=2&&expected==='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0,expected.length);
     return e;
   }

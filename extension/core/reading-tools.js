@@ -1852,16 +1852,94 @@
 
   const articleChatModuleChoices = Object.freeze([
     {name:'大纲', module:'outline'}, {name:'高亮', module:'highlights'},
-    {name:'笔记', module:'notes'}, {name:'解图', module:'figures'}
+    {name:'笔记', module:'notes'}, {name:'解图', module:'figures'},
+    {name:'图表梳理', module:'figureMap'}
   ]);
   const chatModuleNames = new Map([...articleChatModuleChoices.map(row => [row.name, row.module]),
-    ['图解','figures'], ['缩略词表','abbreviations'], ['词表','abbreviations'], ['翻译','translations'], ['问答历史','chat']]);
+    ['图解','figures'], ['摘句','highlights'], ['导航','outline'], ['缩略词表','abbreviations'], ['词表','abbreviations'], ['翻译','translations'], ['问答历史','chat']]);
+  function articleChatInstruction(text) {
+    return String(text || '').normalize('NFKC').replace(
+      /“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)|[\x60][^\x60]*[\x60]/gu,'…');
+  }
   function articleChatMentionedModules(text) {
     const result = new Set();
-    for (const match of String(text || '').matchAll(/(?<![@＠])[@＠]{3}(?![@＠])(大纲|高亮|笔记|解图|图解|缩略词表|词表|翻译|问答历史)/gu)) {
+    for (const match of articleChatInstruction(text).matchAll(/(?<!@)@@@(?!@)(大纲|导航|摘句|高亮|笔记|解图|图解|图表梳理|缩略词表|词表|翻译|问答历史)/gu)) {
       result.add(chatModuleNames.get(match[1]));
     }
     return [...result];
+  }
+  // Only an explicit reference to this article's figure map can authorize
+  // link changes. A request to review or draw a diagram is not such a grant.
+  function articleChatFigureMapActions(text) {
+    const link = /连线|箭头|关系|连[接到]|[一条这那某]边|边的|联系|指向|方向|[→←]|[-=]>|\b(?:edge|arrow|link|connection|relation)s?\b/iu;
+    if (!link.test(text)) return [];
+    const actions = new Set();
+    for (const clause of text.split(/[。;!，,\n]|然后|另外|同时/u)) {
+      if (/无[需须]|(?:只|仅)(?:需|要)?(?:看|读|检查|列|解释|比较|核对)|不(?:再|应|要|用|需|必|能|许|可|得|修|改|更|调|增|新|添|反|删|换|移|清|加|执行|进行|做|动)|勿|禁止|避免|撤销|撤回|(?<![分区识特])别|能否|是否|可不可以|如何|怎么|为什么|举例|例如|假设|如果|[?？]|\b(?:how|why|don't|do not|never|example|without|undo|avoid)\b/iu.test(clause)) continue;
+      if ((articleChatMentionedModules(clause).some(key=>key!=='figureMap') &&
+           !/@@@图表梳理.{0,12}(?:连线|箭头|联系|关系|连接)/u.test(clause)) ||
+          (!link.test(clause) && /解图|图解/u.test(clause)) ||
+          /(?:机制图|假说梳理|课题工作台|笔记|高亮|大纲|网页滤镜)|(?:新增|添加|删除|修改)(?:一个|一个新|所有|全部)?(?:的)?节点/u.test(clause)) continue;
+      const request = clause.replace(/(?:已[经]?|刚刚?|曾经?|上次|之前)?(?:修改|更新|删除|新增|添加|反转)(?:过的?|了的?|后的?|的)/gu,'…');
+      if (/(?:检查|核对|查看|看看|列出|解释|比较|评估|判断|建议|\breview\b|\bcheck\b)/iu.test(request) &&
+          !/(?:并且?|请再|接着|直接|帮我|再)(?:把.{0,30}?)?(?:修改|调整|更改|修正|纠正|校正|反转|翻转|对调|新增|添加|删除|移除)/u.test(request)) continue;
+      if (/删[除掉去]|移[除走]|去掉|断开|\b(?:delete|remove|disconnect)\b/iu.test(request)) actions.add('delete');
+      if (/新[增建]|添加|补[加上全齐]|增加|加一(?:条|根)|连起来|(?:请|把|将).{1,40}连到|\b(?:add|connect|insert)\b/iu.test(request)) actions.add('add');
+      if (/反[转过]|(?:请|直接|把.{1,60}|将.{1,60})反向|翻转|对调|倒转|颠倒|调换|互换|换向|逆转|\b(?:reverse|flip|swap)\b/iu.test(request)) actions.add('reverse');
+      if (/修改|更改|改[成为写下]|改一下|替换|更新|修[订正复改]|重命名|纠正|校正|调整|更正|\b(?:edit|change|update|rewrite|replace|rename|fix|correct)\b/iu.test(request)) {
+        actions.add('update');
+        actions.add('reverse');
+      }
+    }
+    return [...actions];
+  }
+  // Both ends derive scope from this turn's user text, never from tool
+  // arguments, earlier turns, an attachment, or the document being read.
+  function articleChatModuleAccess(question) {
+    const text = articleChatInstruction(question);
+    const mentioned = articleChatMentionedModules(text);
+    if (mentioned.includes('figureMap')) {
+      const actions = articleChatFigureMapActions(text);
+      return {mentioned, read:true, figureMapActions:actions,
+        writable:actions.length ? ['figureMap'] : [], removable:actions.includes('delete') ? ['figureMap'] : []};
+    }
+    const subjects = {
+      outline:/大纲|导航树|目录层级|\boutline\b/iu,
+      notes:/笔记|\bnotes?\b/iu,
+      figures:/图解|解图|(?:图\s*\d+|fig(?:ure)?\.?\s*\d+|panel\s*[a-z])[^。!?]{0,20}(?:分析|解读|结论|图名|批注)|\bfigure (?:analysis|interpretation)\b/iu,
+      highlights:/高亮|摘句|手动标注|\bhighlights?\b/iu
+    };
+    const change = /修改|更改|改写|改成|改为|改一下|替换|更新|修[订正复改]|重写|重命名|纠正|补[全齐]|补充(?:到|进|一下)|填写|记[入到]|填入|写[进入到]|存入|(?<!已)保存(?:到|为|下)?|新增|添加|调整|重做|重新[解分]|重试|还原|恢复|只(?:显示|保留)|\b(?:edit|change|update|rewrite|replace|rename|fix|restore|save|add)\b/iu;
+    const remove = /删[除掉去]|移[除走]|清[空除]|去掉|隐藏|\b(?:delete|remove|clear|hide)\b/iu;
+    const readOnly = /不(?:要|用|需|必|能|许|可)|请勿|禁止|别(?:动|改|删)|(?:只|仅)(?:要|需)?(?:看|读|检查|比较|核对|查看)|能否|是否|可不可以|如何|怎么|为什么|举例|例如|假设|如果|(?:不要|无须)实际|\b(?:how|why|don't|do not|never|example|without)\b/iu;
+    const inspection = /看[看下]|查看|检查|检验|核[对实查]|读[取出]|列[出举]|审[查核]|比较|汇总|总结|统计|概括|分析|解释|评价|提取|对照|找出|显示|调[出取]|检索|评估|[?？]|\b(?:read|list|review|verify|check|inspect|show|summarize|explain)\b/iu;
+    const edits = new Set(), deletions = new Set();
+    let read = mentioned.length > 0;
+    let previous = [];
+    for (const part of text.split(/[。;!\n]|然后|另外|同时|(?:并且?|再)(?=请|删|改|把|将|查看|核对|清空)/u)) {
+      const current = Object.keys(subjects).filter(key => subjects[key].test(part));
+      const targets = current.length ? current : previous.length === 1 && /^(?:请|把|将)?(?:其|它|该|其中|这|改|删|清|恢复|只显示)/u.test(part.trim()) ? previous : [];
+      previous = current;
+      if (!targets.length) continue;
+      if (inspection.test(part) || readOnly.test(part)) read = true;
+      // Descriptions of past changes are evidence, not an instruction to repeat them.
+      const action = part.replace(/(?:已[经]?|刚刚?|曾经?|上次|之前)?(?:修改|更新|删除|保存|隐藏)(?:过的?|了的?|后的?|的)/gu,'…');
+      const restoreView = /(?:恢复|还原|重新显示).{0,14}隐藏|restore.{0,14}hidden/iu.test(part);
+      const removing = remove.test(action) && !restoreView;
+      if (readOnly.test(part) || /[?？]\s*$/u.test(part) || !(change.test(action) || removing || restoreView)) continue;
+      // When a sentence names several modules, require an explicit destination
+      // instead of treating a source of evidence as a second write target.
+      for (const key of targets) {
+        if (mentioned.length && !mentioned.includes(key)) continue;
+        if (targets.length > 1 && !articleChatMentionedModules(part).includes(key) &&
+            !subjects[key].test(part.split(/写入|填入|记入|存入|保存到|添加到|修改|删除|移除/u).slice(1).join(' '))) continue;
+        edits.add(key);
+        if (removing) deletions.add(key);
+      }
+    }
+    const explicit = mentioned.filter(key => edits.has(key) || !(readOnly.test(text) || inspection.test(text)));
+    const writable = [...new Set([...explicit,...edits])];
+    return {mentioned,writable,removable:[...deletions],read:read || !!writable.length};
   }
   function articleChatModuleTrigger(text, start, end = start) {
     if (start !== end) return null;
@@ -1874,7 +1952,7 @@
   }
 
   return {
-    articleChatModuleChoices, articleChatMentionedModules, articleChatModuleTrigger,
+    articleChatModuleChoices, articleChatMentionedModules, articleChatModuleTrigger, articleChatModuleAccess,
     MAX_NOTE_TEMPLATES,
     LITERATURE_NOTE_DOCUMENT_LIMITS,
     LITERATURE_NOTE_HTML_FINDINGS_GUIDANCE_VERSION,

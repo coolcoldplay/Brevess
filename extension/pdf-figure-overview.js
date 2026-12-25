@@ -48,7 +48,7 @@
       });
     }
 
-    function showOverview(context, { targetIds, singleFigureId, additionalFigures }, signal) {
+    function showOverview(context, { targetIds, singleFigureId, additionalFigures, confirmOnly }, signal) {
       const dialog = element('dialog', 'pdf-figure-overview');
       dialog.id = 'pdfFigureInputOverview';
       dialog.dataset.sciPluginUi = '';
@@ -69,7 +69,9 @@
       const start = element('button', 'pdf-reader-button btn-primary', t('开始解图'));
       const cancel = element('button', 'pdf-reader-button btn-secondary', t('取消'));
       const actions = element('div', 'pdf-overview-actions'); actions.append(cancel, start);
-      footer.append(options, status, actions); dialog.append(header, grid, footer);
+      if (!confirmOnly) footer.append(options);
+      else selection.remove();
+      footer.append(status, actions); dialog.append(header, grid, footer);
 
       const rows = [], pageImages = new Map();
       const evidence = Promise.resolve().then(() => readEvidence(context.native.structure.documentHash)).catch(() => ({ figures: [] }));
@@ -163,13 +165,15 @@
       }
       for (const {figure, native} of figures) {
         if (singleFigureId && singleFigureId !== figure.figureId) continue;
+        if (confirmOnly && (!native || !targetIds.includes(figure.figureId))) continue;
         const card = element('section', 'pdf-overview-card');
         const head = element('div', 'pdf-overview-card-head');
         const choose = element('label', 'pdf-overview-select'), checkbox = element('input');
         checkbox.type = 'checkbox'; checkbox.dataset.figureId = figure.figureId;
         checkbox.checked = !targetIds.length || targetIds.includes(figure.figureId);
         checkbox.onchange = setEnabled;
-        choose.append(checkbox, element('strong', '', figure.figureLabel || figure.figureId));
+        if (!confirmOnly) choose.append(checkbox);
+        choose.append(element('strong', '', figure.figureLabel || figure.figureId));
         head.append(choose);
         const parsed = native && api.parseFigureLabel(figure.figureLabel);
         const title = figure.figureTitle || (parsed && api.extractFigureCaptionTitle(figure.caption, parsed)?.figureTitle) || '';
@@ -190,6 +194,7 @@
         input.oninput = () => { if (expanded?.card === card) expand(null); void preview(row); };
         card.append(images); rows.push(row);
       }
+      if (confirmOnly && rows.length !== targetIds.length) throw Error(t('图像目录已变化，请重新打开预览。'));
       if (!rows.length) status.textContent = t('图像目录尚未就绪。请在目录更新后重新打开。');
       return new Promise(resolve => {
         const finish = choice => {

@@ -39,6 +39,7 @@ const canvasBudget = globalThis.SciLLM.createPdfNativeCanvasBudget({
 const textBudget = globalThis.SciLLM.createPdfNativeTextBudget({
   maxChars: MAX_NATIVE_PDF_TEXT_CHARACTERS
 });
+const searchPriority = globalThis.SciLLM.createPdfNativeSearchPriority();
 const pageRecords = new Map();
 const ocrTextPages = new Map();
 const nativePageTextContentLoads = new Map();
@@ -90,7 +91,8 @@ function refreshNativeWantedPages() {
   wantedPages = new Set([...viewportWantedPages, ...nativeNavigationPages]);
 }
 
-function beginNativePdfNavigation(request) {
+function beginNativePdfNavigation(request, search = false) {
+  if (!search) searchPriority.release();
   nativeNavigationSequence += 1;
   pendingFocusPage = 0;
   pendingFocusNavigationSequence = 0;
@@ -339,6 +341,19 @@ function applyAutomaticFitWidthIfIdle() {
   const width = viewer.getBoundingClientRect().width;
   const widthChanged = lastViewerWidth > 0 && Math.abs(width - lastViewerWidth) >= 1;
   lastViewerWidth = width;
+  // The study sidebar can resize the split without touching its divider.
+  // Do not turn a manual zoom back into fit-width, or undo a browser pinch.
+  const split = viewer.parentElement;
+  if (split?.classList.contains('pdf-bilingual-open') &&
+      (!stateController.isFitWidth() || split.hasAttribute('data-bilingual-viewport'))) return false;
+  // A column adjustment keeps explicit zoom. In fit-to-width mode avoid
+  // replacing the text layer under an active PDF selection.
+  if (viewer.dataset?.bilingualSplitWidth === String(viewer.clientWidth)) {
+    delete viewer.dataset.bilingualSplitWidth;
+    const selection = viewer.ownerDocument?.getSelection?.();
+    if (!stateController.isFitWidth() ||
+        (selection && !selection.isCollapsed && viewer.contains(selection.anchorNode))) return false;
+  }
   if (!stateController.isFitWidth() && !widthChanged) return false;
   if (nativeSemanticFocusActivity.deferAutomaticFitWidth()) return false;
   fitWidth();
@@ -1019,6 +1034,7 @@ function handlePdfSelectionAnchorRequest(event) {
       })) return;
   try {
     event.detail.pdfAnchor = globalThis.SciLLM.createPdfSelectionAnchor({
+      continuousRange: true,
       pageNumber,
       documentHash: event.detail.documentHash,
       contextHash: event.detail.contextHash,
@@ -1174,8 +1190,11 @@ function createPagePlaceholder(pageNumber, page, binding = {}) {
 }
 
 async function effectivePageTextContent(page, pageNumber) {
-  const extracted = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true });
-  const native = globalThis.SciLLM.orderPdfTextContentForReading(extracted, page);
+  const raw = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true });
+  const extracted = globalThis.SciLLM.withoutPdfMarginArtifacts(
+    await globalThis.SciLLM.visiblePdfCaptionContent(raw, page, OPS), page);
+  const ordered = globalThis.SciLLM.orderPdfTextContentForReading(extracted, page);
+  const native = globalThis.SciLLM.orderPdfCaptionBlocks(extracted, ordered, page);
   const ocr = ocrTextPages.get(pageNumber);
   if (ocr) {
     const content = globalThis.SciLLM.mineruPageToPdfTextContent(ocr,
@@ -1241,8 +1260,9 @@ function markNativePdfPageTextFailure(record, error) {
 }
 
 async function inspectNativePdfPageContent(record, textContent) {
+  const ligatures = new Set();
   const normalizedText = globalThis.SciLLM.normalizePdfNativePageText(textContent, {
-    maxLength: 50000
+    maxLength: 50000, ligatures
   });
   let classification;
   if (normalizedText.length >= 30) {
@@ -1260,7 +1280,7 @@ async function inspectNativePdfPageContent(record, textContent) {
           ocrCandidate: normalizedText ? false : undefined
         };
   }
-  return { normalizedText, classification };
+  return { normalizedText, classification, ligatures };
 }
 
 function withOcrProvenance(structure) {
@@ -1366,14 +1386,16 @@ async function preparePage(pageNumber, options = {}) {
   if (!isCurrent()) return null;
   const retainRaw = active && wantedPages.has(pageNumber);
   record.textContent = retainRaw ? textContent : null;
-  const { normalizedText, classification } = await inspectNativePdfPageContent(record, textContent);
+  const { normalizedText, classification, ligatures } = await inspectNativePdfPageContent(record, textContent);
   if (!isCurrent()) return null;
+  record.searchLigatures = ligatures.size ? { positions: ligatures, length: normalizedText.length } : null;
   record.textStatus = classification.textStatus;
   record.textErrorCode = '';
   record.errorCode = '';
   record.hasVisualContent = classification.hasVisualContent;
   record.ocrCandidate = classification.ocrCandidate;
   record.canonicalPage = createPdfSemanticCanonicalPage(record, textContent);
+  record.searchCellPairs = globalThis.SciLLM.pdfWrappedCellSearchPairs?.(textContent, record.canonicalPage);
   const retained = textBudget.retain(pageNumber, normalizedText);
   record.text = retained.text;
   if (active && wantedPages.has(pageNumber) && options.skipAutoMount !== true) {
@@ -1395,6 +1417,10 @@ function unmountHeavyLayers(record, options = {}) {
   dispatchPageLifecycleEvent('brevess:pdf-page-unmounted', record);
   record.section?.querySelectorAll?.('.pdf-native-semantic-focus-layer')
     .forEach(layer => layer.remove());
+  record.mountController?.abort();
+  // An aborted queued page must not consume one of the bounded waiting
+  // slots while both live renders are still finishing their link lookups.
+  if (renderQueue.pendingCount()) renderQueue.cancelPending(entry => entry.controller.signal.aborted);
   try { record.renderTask?.cancel?.(); } catch (_) {}
   if (record.canvas) { record.canvas.width = 0; record.canvas.height = 0; }
   record.canvas?.remove?.();
@@ -1466,7 +1492,7 @@ function paintNativeSelection() {
     if (!layerOf(range.startContainer) || !layerOf(range.endContainer)) return;
     ranges.push(range);
   }
-  const rectsByLayer = new Map();
+  const rangesByLayer = new Map();
   const acrossPages = [];
   for (const range of ranges) {
     const layer = layerOf(range.startContainer);
@@ -1474,24 +1500,27 @@ function paintNativeSelection() {
       acrossPages.push(range);
       continue;
     }
-    if (!rectsByLayer.has(layer)) rectsByLayer.set(layer, []);
-    rectsByLayer.get(layer).push(...range.getClientRects());
+    if (!rangesByLayer.has(layer)) rangesByLayer.set(layer, []);
+    rangesByLayer.get(layer).push(range);
   }
   for (const record of pageRecords.values()) {
     if (!record.mounted || !record.textLayerReady || !record.textLayer?.isConnected ||
         record.documentGeneration !== nativeDocumentGeneration ||
         record.selectionVisualGeneration !== renderGeneration.current() ||
         !record.selectionVisualRows?.length) continue;
-    const clientRects = rectsByLayer.get(record.textLayer) || [];
+    const localRanges = rangesByLayer.get(record.textLayer) || [];
     for (const range of acrossPages) {
-      if (range.intersectsNode(record.textLayer)) clientRects.push(...range.getClientRects());
+      if (range.intersectsNode(record.textLayer)) localRanges.push(range);
     }
-    if (!clientRects.length) continue;
+    if (!localRanges.length) continue;
     const pageRect = record.section.getBoundingClientRect();
-    const localRects = clientRects.map(rect => ({ left: rect.left - pageRect.left,
-      top: rect.top - pageRect.top, right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top }));
-    const rectangles = globalThis.SciLLM.pdfSelectionVisualRects(localRects, record.selectionVisualRows,
-      { bridgeSpaces: !projected });
+    // Whitespace within one selected range belongs to its highlight. Keep
+    // separate Alt/Control drags separate, including adjacent selections.
+    const localRects = localRanges.flatMap((range, selection) => Array.from(range.getClientRects(), rect => ({
+      selection, left: rect.left - pageRect.left, top: rect.top - pageRect.top,
+      right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top
+    })));
+    const rectangles = globalThis.SciLLM.pdfSelectionVisualRects(localRects, record.selectionVisualRows);
     if (!rectangles.length) continue;
     const layer = document.createElement('div');
     layer.className = 'pdf-native-selection-layer';
@@ -1568,9 +1597,12 @@ async function ensureMountedPageTextLayer(record, token, signal) {
         }
         stagedLayer.style.cssText = ownedLayer.style.cssText;
       }
-      // Match PDF.js's measurement canvas language. Generic serif fonts can
-      // otherwise resolve differently under the Chinese reader UI.
-      stagedLayer.lang = typeof textContent.lang === 'string' ? textContent.lang : '';
+      // With an empty lang, Chromium can resolve generic fonts differently
+      // on PDF.js's measuring canvas and the DOM under a Chinese reader UI.
+      // Use the same undetermined language on both without changing the source.
+      const layerContent = typeof textContent.lang === 'string' && textContent.lang.trim()
+        ? textContent : { ...textContent, lang: 'und' };
+      stagedLayer.lang = layerContent.lang;
       // Invalidate only the layer being replaced. A detached render must not
       // retire the still-visible old layer before its owner-checked commit.
       if (stagedLayer === ownedLayer) {
@@ -1578,7 +1610,7 @@ async function ensureMountedPageTextLayer(record, token, signal) {
       }
       stagedLayer.replaceChildren();
       const layer = new TextLayer({
-        textContentSource: textContent, container: stagedLayer, viewport
+        textContentSource: layerContent, container: stagedLayer, viewport
       });
       await layer.render().catch(error => {
         throw rememberRenderFailure(error, record.documentGeneration);
@@ -1595,7 +1627,15 @@ async function ensureMountedPageTextLayer(record, token, signal) {
         textContent, textDivs: layer.textDivs,
         textContentItemsStr: layer.textContentItemsStr
       });
-      if (globalThis.SciLLM.bindPdfTextPaint) void readPdfTextColors(record.page,textContent);
+      if (globalThis.SciLLM.bindPdfTextPaint) {
+        const wait = searchPriority.wait();
+        if (!wait) void readPdfTextColors(record.page, textContent);
+        else void wait.then(() => {
+          if (current() && record.textLayer === ownedLayer && record.textContent === textContent) {
+            return readPdfTextColors(record.page, textContent);
+          }
+        });
+      }
       markPdfWhitespaceSelectionLeaves(ownedLayer);
       const furniture = globalThis.SciLLM.markPdfTextLayerFurniture?.(ownedLayer, {
         pageNumber: record.pageNumber,
@@ -1637,11 +1677,12 @@ async function ensureMountedPageTextLayer(record, token, signal) {
         if (visualLine !== undefined) indexedRows = true;
         return [{ left: rect.left - pageRect.left, top: rect.top - pageRect.top,
           right: rect.right - pageRect.left, bottom: rect.bottom - pageRect.top,
+          horizontal: visualLine !== undefined && !span.style.transform.includes('rotate'),
           sourceLineId: visualLine === undefined ? sourceLineId : 'visual-' + visualLine }];
       });
       // Geometric lines are available even when the PDF omits explicit EOLs.
       if (indexedRows || sourceLineId > 0) {
-        record.selectionVisualRows = globalThis.SciLLM.buildPdfSelectionVisualRows(rectangles);
+        record.selectionVisualRows = globalThis.SciLLM.buildPdfSelectionVisualRows(rectangles, ownedLayer);
         record.selectionVisualGeneration = token.generation;
       }
     }
@@ -1660,6 +1701,7 @@ async function ensureMountedPageTextLayer(record, token, signal) {
 async function renderMountedPage(record, token, signal) {
   if (!record?.mounted || !renderGeneration.isCurrent(token) || signal?.aborted ||
       !wantedPages.has(record.pageNumber) || !active) return;
+  const owner = record.mountController;
   record.rendering = true;
   record.renderingGeneration = token.generation;
   let localTask = null;
@@ -1752,6 +1794,7 @@ async function renderMountedPage(record, token, signal) {
       }
       canvasReservation = null;
       record.canvasResident = true;
+      searchPriority.painted(record.pageNumber);
       record.outputScale = outputScale;
     } else if (!record.canvasResident &&
         (admissionRejected || exactVisiblePages.includes(record.pageNumber))) {
@@ -1765,6 +1808,7 @@ async function renderMountedPage(record, token, signal) {
     dispatchPageLifecycleEvent('brevess:pdf-page-rendered', record);
     await renderPdfLinkLayer(record, token, signal);
   } catch (error) {
+    if (owner.signal.aborted || record.mountController !== owner) return;
     if (error?.name === 'RenderingCancelledException' || error?.name === 'AbortError') {
       if (record.canvasResident) {
         record.rendered = true;
@@ -1781,7 +1825,7 @@ async function renderMountedPage(record, token, signal) {
       stagedCanvas.width = 0;
       stagedCanvas.height = 0;
     }
-    globalThis.SciLLM.completePdfNativeRender(record, {
+    if (record.mountController === owner) globalThis.SciLLM.completePdfNativeRender(record, {
       task: localTask,
       generation: token.generation,
       currentGeneration: renderGeneration.current(),
@@ -1888,7 +1932,10 @@ function mountPageLayers(record) {
     annotationLayer.className = 'pdf-native-annotation-layer';
     annotationLayer.dataset.pdfPageNumber = String(record.pageNumber);
     record.section.append(canvas, textLayer, linkLayer, annotationLayer);
-    Object.assign(record, { canvas, textLayer, linkLayer, annotationLayer, mounted: true });
+    // Returning to a page can replace its layers while an old link lookup
+    // is still in the render queue, without changing the zoom generation.
+    Object.assign(record, { canvas, textLayer, linkLayer, annotationLayer, mounted: true,
+      mountController: new AbortController(), mountRevision: (record.mountRevision || 0) + 1 });
     record.section.classList.remove('pdf-native-page-placeholder');
     updateRecordViewport(record);
     renderPdfAnnotationOverlay(record);
@@ -1942,9 +1989,9 @@ async function scheduleMountedPageRender(record, current = false, options = {}) 
   if (!record.rendered || !record.canvasResident || needsScaleUpgrade) {
     const pending = renderQueue.schedule(({ signal }) => renderMountedPage(record, token, signal), {
       priority: exactVisible ? 100 : 50,
-      key: `page-${record.pageNumber}`,
+      key: `page-${record.pageNumber}-${record.mountRevision}`,
       generation: token.generation,
-      signal: token.signal,
+      signal: AbortSignal.any([token.signal, record.mountController.signal]),
       wanted: () => active && record.mounted && wantedPages.has(record.pageNumber)
     });
     await pending;
@@ -2061,11 +2108,13 @@ async function ensureNativePdfPageIndexed(pageNumber, expected = {}, navigationS
   return pageRecords.get(normalizedPage);
 }
 
-function getPageProjection(pageNumber) {
+function getPageProjection(pageNumber, options = {}) {
   let normalizedPage = null;
   try { normalizedPage = Number(pageNumber); } catch (_) {}
   if (!Number.isSafeInteger(normalizedPage) || normalizedPage < 1) return null;
-  return globalThis.SciLLM.createPdfNativePageProjection(pageRecords.get(normalizedPage), {
+  const record = pageRecords.get(normalizedPage);
+  if (options?.requireCanvas && !(record?.rendered && record.canvasResident)) return null;
+  return globalThis.SciLLM.createPdfNativePageProjection(record, {
     documentHash: loadedDocumentHash,
     documentGeneration: nativeDocumentGeneration,
     renderGeneration: renderGeneration.current()
@@ -2183,13 +2232,18 @@ async function readPageArtworkHints(pageNumber) {
   if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > sourceDocument.numPages)
     throw new Error('PDF_TEXT_PAGE_OUT_OF_RANGE');
   const page = await sourceDocument.getPage(pageNumber);
+  await searchPriority.wait();
   if (!nativeDocumentMatches(sourceDocument, documentHash, documentGeneration))
     throw new Error('PDF_TEXT_DOCUMENT_CHANGED');
   const operators = await page.getOperatorList();
   if (!nativeDocumentMatches(sourceDocument, documentHash, documentGeneration))
     throw new Error('PDF_TEXT_DOCUMENT_CHANGED');
+  const artwork = globalThis.SciLLM.measureNativePdfArtwork(operators, page.view, OPS);
+  // Two independently eligible plates must each occupy at least 8% of the page.
+  const stackedPlates = !artwork.raster && artwork.imageCoverage >= 0.16
+    ? globalThis.SciLLM.measurePdfPlateGeometry(operators, page.view, OPS) : null;
   return Object.freeze({ documentHash, documentGeneration, pageNumber,
-    ...globalThis.SciLLM.measureNativePdfArtwork(operators, page.view, OPS) });
+    rotate: page.rotate, userUnit: page.userUnit, ...artwork, stackedPlates });
 }
 
 async function renderPanelCrop(pageNumber, rect, pageSize, documentHash, edge = 1200, mask) {
@@ -2327,6 +2381,7 @@ function applyScale(scale, options = {}) {
   // Direct controls are user navigation and always retire the prior semantic
   // target. Resize-driven fit-width is gated before it reaches this function.
   retireNativePdfSemanticNavigation();
+  const scaleNavigation = nativeNavigationSequence;
   const viewerTop = viewer.getBoundingClientRect().top;
   const anchorHeight = anchor?.viewport.height;
   const anchorTop = anchor ? anchor.section.getBoundingClientRect().top - viewerTop : null;
@@ -2340,8 +2395,17 @@ function applyScale(scale, options = {}) {
     });
     updateRecordViewport(record);
   });
-  if (anchor && Number.isFinite(anchorTop)) {
+  const pointer = options.zoomPoint;
+  if (anchor && pointer && [pointer.x,pointer.y,pointer.clientX,pointer.clientY].every(Number.isFinite)) {
+    // Apply before the next wheel event, so each step sees the same glyph
+    // under the pointer even as the fitted page gains horizontal gutters.
+    const rect = anchor.section.getBoundingClientRect();
+    viewer.scrollBy({left:rect.left + rect.width * pointer.x - pointer.clientX,
+      top:rect.top + rect.height * pointer.y - pointer.clientY, behavior:'instant'});
+  } else if (anchor && Number.isFinite(anchorTop)) {
     requestAnimationFrame(() => {
+      // A later page link may navigate without changing the render generation.
+      if (scaleNavigation !== nativeNavigationSequence) return;
       if (!renderGeneration.isCurrent(generation) || !anchor.section.isConnected) return;
       const nextTop = anchor.section.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
       const target = globalThis.SciLLM.pdfNativeAnchoredScrollTop({
@@ -2421,6 +2485,7 @@ function deactivate() {
 }
 
 async function releaseNativeResources({ destroyDocument = true } = {}) {
+  searchPriority.release();
   cancelNativeSelectionPaint();
   nativeTextSelection.clear();
   resizeScheduler.cancel();
@@ -2553,10 +2618,27 @@ function enterFallback(error) {
   }));
 }
 
+function navigationInset(context = 0) {
+  const bar = document.getElementById('pdfReaderToolbar');
+  // The floating reader bar may reappear as soon as the user moves the
+  // mouse. Reserve its expanded height even when currently translated out.
+  return Math.min(viewer.clientHeight * .35, (bar?.offsetHeight || 0) + 12 + context);
+}
+
 function focusPage(pageNumber, options = {}) {
   const requestedSequence = Number(options.navigationSequence) || 0;
   if (requestedSequence && requestedSequence !== nativeNavigationSequence) return false;
-  const navigationSequence = requestedSequence || beginNativePdfNavigation();
+  // Closing figure review widens the viewport before the delayed resize fit.
+  // Fit before claiming a direct jump so that its first canvas and text layer
+  // survive the timer, and the fit's old scroll anchor cannot win the jump.
+  if (!requestedSequence && options.semantic !== true && stateController.isFitWidth() &&
+      lastViewerWidth > 0 && !viewer.parentElement?.classList.contains('pdf-bilingual-open') &&
+      viewer.dataset.bilingualSplitWidth !== String(viewer.clientWidth) &&
+      Math.abs(viewer.getBoundingClientRect().width - lastViewerWidth) >= 1) {
+    applyAutomaticFitWidthIfIdle();
+  }
+  const search = options.searchMatch === true;
+  const navigationSequence = requestedSequence || beginNativePdfNavigation(null, search);
   if (options.semantic !== true) {
     nativeSemanticFocusOwnerToken = '';
     nativeSemanticFocusActivity.cancel();
@@ -2571,14 +2653,20 @@ function focusPage(pageNumber, options = {}) {
     pendingFocusNavigationSequence = navigationSequence;
     return false;
   }
+  if (search) {
+    searchPriority.start(normalizedPage, record.rendered && record.canvasResident);
+  }
   void updatePageWindow(normalizedPage, normalizedPage);
   // Scroll only the PDF viewport; scrolling every ancestor can move the reader
   // toolbar offscreen and makes a virtual page screenshot capture empty space.
   const targetTop = typeof options.targetTop === 'number' && Number.isFinite(options.targetTop) &&
     options.targetTop >= 0 && options.targetTop <= record.viewport.height / record.viewport.scale
     ? options.targetTop * record.viewport.scale : 0;
+  // Find will position the matched line below the toolbar after paint. Until
+  // then, avoid making a strip of the previous page visible and rendering it.
+  const inset = search ? 0 : navigationInset();
   viewer.scrollTo({ top: viewer.scrollTop + target.getBoundingClientRect().top -
-    viewer.getBoundingClientRect().top + targetTop - 12, behavior: 'instant' });
+    viewer.getBoundingClientRect().top + targetTop - inset, behavior: 'instant' });
   void updatePageWindow(normalizedPage, normalizedPage);
   target.classList.remove('pdf-native-page-focus');
   void target.offsetWidth;
@@ -2674,7 +2762,7 @@ function applyNativePdfSemanticRangeFocus(entries) {
   const pageBounds = firstRect.pageElement.getBoundingClientRect();
   viewer.scrollTo({
     top: viewer.scrollTop + pageBounds.top - viewer.getBoundingClientRect().top +
-      firstRect.rect.top - 28,
+      firstRect.rect.top - navigationInset(Math.min(96, firstRect.rect.height * 2.5)),
     behavior: 'instant'
   });
   return true;
@@ -3221,13 +3309,32 @@ async function initializeNativePdf() {
         check();
         return {
           numPages: sourceDocument.numPages, fingerprints: sourceDocument.fingerprints,
-          getPage(number) { check(); return sourceDocument.getPage(number); },
+          async getPage(number) {
+            await searchPriority.wait();
+            check();
+            return sourceDocument.getPage(number);
+          },
           releasePage(page) { if (!pageRecords.get(page.pageNumber)?.mounted) page.cleanup(); }
         };
       },
       setScale, zoomBy, fitWidth, updatePageWindow,
       ensurePageIndexed: ensureNativePdfPageIndexed,
+      getNavigationSequence: () => nativeNavigationSequence,
+      releaseSearchPriority: searchPriority.release,
       getPageProjection, readPageTextContent, readPageArtworkHints, renderPageImage, renderPanelCrop, installOcrTextLayer,
+      searchCellPairs(pageNumber, text) {
+        const record = pageRecords.get(pageNumber);
+        if (!record?.searchCellPairs || record.documentGeneration !== documentGeneration ||
+            record.documentHash !== documentHash || ocrTextPages.has(pageNumber) || !text ||
+            record.canonicalPage?.text.slice(0, text.length).replace(/\n/g, ' ') !== text) return null;
+        return record.searchCellPairs;
+      },
+      searchLigaturePositions(pageNumber, length) {
+        const record = pageRecords.get(pageNumber);
+        if (!record || record.documentGeneration !== documentGeneration || record.documentHash !== documentHash ||
+            ocrTextPages.has(pageNumber) || record.searchLigatures?.length !== length) return null;
+        return record.searchLigatures.positions;
+      },
       getState: () => notifyState(), getCurrentPageNumber: () => currentPageRecord()?.pageNumber || 0,
       focusPage, focusSemanticTarget: focusPdfSemanticTarget,
       cancelOwnedSemanticFocus,

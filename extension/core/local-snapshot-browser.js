@@ -4,6 +4,9 @@
   root.BrevessLocalSnapshotBrowser = api;
 })(globalThis, function (codec) {
   'use strict';
+  const privacy = typeof module==='object' && module.exports
+    ? {...require('./outbound-policy'),...require('./settings-store'),...require('./migration-bundle')}
+    : globalThis.SciLLM;
   const JOURNAL = 'brevessLocalSnapshotRecoveryV1';
   const DETACHED_AUTH = 'brevessLocalSnapshotDetachedAuthorizationV1';
   const PAIRING_KEYS = ['brevess-mcp-bridge-v1','brevess-mcp-client-id-v1'];
@@ -97,6 +100,18 @@
       // Keep pairing history in the encrypted archive and an inert local slot.
       // Never reactivate another browser/profile's bearer token or client ID.
       const local=content.storage.local,authorization=Object.create(null);
+      // Transform only the verified, decoded copy. Use deterministic values for
+      // interrupted-restore resume and readback. Never import another device's grants.
+      const restrictions = privacy.migrationPrivacyChanges(undefined,local.brevessOutboundPolicyV1);
+      restrictions.brevessAiPrivacyAcknowledgementV1.updatedAt = 0;
+      Object.assign(local,restrictions);
+      if (local.sciLlmSettingsV2) local.sciLlmSettingsV2 = privacy.localOnlySettings(local.sciLlmSettingsV2);
+      if (local.sciLlmSettingsV5Backup) local.sciLlmSettingsV5Backup = privacy.stripCredentialFields(local.sciLlmSettingsV5Backup);
+      delete local.brevessPortableConfigKeyCacheV1;
+      // An upgraded, otherwise empty browser already carries this device marker.
+      delete local.brevessPrivacyReviewedV92;
+      if ((await chromeApi.storage.local.get('brevessPrivacyReviewedV92')).brevessPrivacyReviewedV92 === true)
+        local.brevessPrivacyReviewedV92 = true;
       for(const key of PAIRING_KEYS)if(Object.hasOwn(local,key)){authorization[key]=local[key];delete local[key];}
       if(Object.keys(authorization).length){
         const previous=Object.hasOwn(local,DETACHED_AUTH)?local[DETACHED_AUTH]:{version:1,records:[]};

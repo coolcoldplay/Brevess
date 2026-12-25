@@ -1,4 +1,15 @@
-(function(){'use strict';if(globalThis.__wfgUXEntry)return;globalThis.__wfgUXEntry=true;const b=chrome;let page,reading,readingSession=null,readingSourcesSignature=null,pausedPresentation=null;
+(function(){'use strict';if(globalThis.__wfgUXEntry)return;globalThis.__wfgUXEntry=true;const b=chrome;
+// A filter owns DOM patches, observers and navigation timers. Tear down that
+// entire instance when the URL is disabled; a restored page gets a fresh one.
+let unmount;
+function applyMode(mode) {
+ if(mode==='all'){unmount?.();unmount=null;}
+ else if(!unmount)unmount=mount();
+}
+if(globalThis.BrevessPageAccess?.observePage)globalThis.BrevessPageAccess.observePage(applyMode);
+else applyMode('normal');
+function mount(){
+let page,reading,readingSession=null,readingSourcesSignature=null,pausedPresentation=null;
 const engine=WFGEngine.create({document,abstractReceipt:()=>{if(!reading)throw Error('PUBMED_RESULTS_REQUIRED');return reading.abstractReceipt();},shadow:el=>b.dom?.openOrClosedShadowRoot?.(el)||el.shadowRoot,closedCapable:typeof b.dom?.openOrClosedShadowRoot==='function',onChange:e=>{if(e.type==='dynamic'||e.type==='failed')void b.runtime.sendMessage({type:'WFG_UX',command:'OUTLINE_CHANGED'}).catch(()=>{});if(e.type==='navigation'){pausedPresentation=null;page?.clear();void b.runtime.sendMessage({type:'WFG_UX',command:'PAGE_CHANGED'}).catch(()=>{});}}});
 if(window===window.top)globalThis.BrevessSnapshotFilterPresentation=()=>{
  const current=engine.archivePresentation(), paused=pausedPresentation?.url===location.href && pausedPresentation.display;
@@ -42,12 +53,16 @@ function publishReadingChange(){
  const signature=JSON.stringify([readingSnapshot.session,(reading.blocks()||[]).map(x=>[x.sourceId,x.sourceHash,readingSourceNodeKey(x.element)])]);if(signature!==readingSourcesSignature){readingSourcesSignature=signature;document.dispatchEvent(new Event('brevess:reading-sources-changed'));}void b.runtime.sendMessage({type:'WFG_UX',command:'OUTLINE_CHANGED'}).catch(()=>{});if(reading&&reading.snapshot().session!==readingSession)void reloadReading().catch(()=>{});
 }
 function scheduleReadingChange(){if(!readingNotificationsSuspended&&readingNotificationTimer===null)readingNotificationTimer=setTimeout(publishReadingChange,40);}
-window.addEventListener('pagehide',()=>{readingNotificationsSuspended=true;clearTimeout(readingNotificationTimer);readingNotificationTimer=null;});
-window.addEventListener('pageshow',()=>{readingNotificationsSuspended=false;scheduleReadingChange();});
-async function reloadReading(){if(!reading)return;const session=reading.snapshot().session;readingSession=session;try{const config=await readingCall('CONFIG',{session});if(reading.snapshot().session===session)reading.setConfig(config);}catch(error){if(reading.snapshot().session===session)reading.configurationError();throw error;}}
+function suspend(){readingNotificationsSuspended=true;clearTimeout(readingNotificationTimer);readingNotificationTimer=null;}
+function resume(){readingNotificationsSuspended=false;scheduleReadingChange();}
+window.addEventListener('pagehide',suspend);
+window.addEventListener('pageshow',resume);
+async function reloadReading(){if(!reading)return;const session=reading.snapshot().session;readingSession=session;try{const config=await readingCall('CONFIG',{session});if(reading?.snapshot().session===session)reading.setConfig(config);}catch(error){if(reading?.snapshot().session===session)reading.configurationError();throw error;}}
 if(window===window.top&&globalThis.WFGReadingPage){reading=WFGReadingPage.create({document,loadAbstract:async(pmid,session)=>(await readingCall('ABSTRACT',{pmid,session})).xml,cancelAbstract:session=>void readingCall('CANCEL_ABSTRACTS',{session}).catch(()=>{}),onChange:scheduleReadingChange});globalThis.BrevessPublisherReadingLayout=()=>reading.readingLayout();globalThis.BrevessReadingSources={listBlocks:()=>reading.blocks(),get:ref=>reading.block({...ref,session:reading.snapshot().session})};void reloadReading().catch(()=>{});}
 page=WFGUXPage.create({document,engine,onDirect:data=>send('DIRECT',data)});
-b.runtime.onMessage.addListener((m,s,reply)=>{if(m?.type!=='WFG_FRAME'||s.id!==b.runtime.id||s.tab)return false;Promise.resolve().then(async()=>{
+let disposed=false;
+function receive(m,s,reply){if(m?.type!=='WFG_FRAME'||s.id!==b.runtime.id||s.tab)return false;Promise.resolve().then(async()=>{
+if(disposed)throw Error('DOCUMENT_CHANGED');
 if(m.command==='READING_FIGURE_HD'){
  if(m.session!==engine.session()||window!==window.top)throw Error('DOCUMENT_CHANGED');
  if(typeof globalThis.BrevessReadingFigure!=='function')throw Error('请先在当前论文激活 BREVESS，再加载高清图。');
@@ -84,6 +99,25 @@ if(m.command==='APPLY'){pausedPresentation=null;if(m.plan?.operations.some(op=>o
  return before?{...result,textWidth:{before,after}}:result;
 }catch(e){reading?.setPreview(false);throw e;}}
 throw Error('FRAME_COMMAND_INVALID');
-}).then(data=>reply({ok:true,data}),e=>reply({ok:false,error:e.message}));return true;});
-if(window===window.top)setTimeout(()=>send('AUTO').catch(()=>{}),500);
+}).then(data=>reply({ok:true,data}),e=>reply({ok:false,error:e.message}));return true;}
+b.runtime.onMessage.addListener(receive);
+const timer=window===window.top ? setTimeout(()=>send('AUTO').catch(()=>{}),500) : null;
+return ()=>{
+ disposed=true;
+ suspend();
+ clearTimeout(timer);
+ b.runtime.onMessage.removeListener(receive);
+ window.removeEventListener('pagehide',suspend);
+ window.removeEventListener('pageshow',resume);
+ page.destroy();
+ engine.destroy();
+ reading?.destroy();
+ reading=null;
+ if(window===window.top){
+  delete globalThis.BrevessSnapshotFilterPresentation;
+  delete globalThis.BrevessPublisherReadingLayout;
+  delete globalThis.BrevessReadingSources;
+ }
+};
+}
 })();

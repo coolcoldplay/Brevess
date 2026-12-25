@@ -61,6 +61,12 @@ body.settings-focus[data-ui-surface="settings"] {
 .settings-focus .focus-row-value { flex:none; max-width:45%; font-size:12px; color:var(--bv-muted, #74777c); overflow-wrap:anywhere; text-align:right; }
 .settings-focus .focus-row-arrow { color:var(--bv-subtle, #c9cbcd); }
 .settings-focus .focus-row-arrow svg { width:14px; height:14px; }
+.settings-focus #focus-agent-connections [data-detected="true"][data-saved="false"] .focus-row-value {background:var(--bv-selected,#25272a);color:var(--bv-on-selected,#fff);padding:7px 13px;border-radius:8px;font-weight:550;}
+.settings-focus #focus-agent-connections [data-saved="true"] .focus-row-value {color:var(--bv-teal,#287153);}
+.settings-focus #focus-agent-connections .focus-row {padding:12px 16px;gap:12px}
+.settings-focus #focus-agent-connections .focus-row .focus-row-arrow {display:none}
+.settings-focus #focus-agent-connections .focus-row:last-child {border-bottom:1px solid var(--bv-line,#ededee)}
+.settings-focus #focus-agent-connections .focus-connection {min-height:66px}
 .settings-focus .focus-connection { display:flex; align-items:center; width:100%; min-height:84px; gap:12px; padding:14px 0; border:0; border-bottom:1px solid var(--bv-line, #ededee); background:var(--bv-surface, #fff); text-align:left; cursor:pointer; }
 .settings-focus .focus-connection:hover { background:var(--bv-hover, #fcfcfc); }
 .settings-focus .focus-service-icon { display:grid; place-items:center; width:34px; height:34px; border-radius:11px; color:var(--bv-muted, #555b60); background:var(--bv-raised, #f5f5f6); }

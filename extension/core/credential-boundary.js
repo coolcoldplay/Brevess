@@ -1,5 +1,5 @@
 (function(root,factory){
-  if(root.SciLLM?.credentialBoundaryVersion===1)return;
+  if(root.SciLLM?.credentialBoundaryVersion===2)return;
   const api=factory(root);if(typeof module==='object'&&module.exports)module.exports=api;
   root.SciLLM=Object.assign(root.SciLLM||{},api);
 })(globalThis,function(root){
@@ -80,5 +80,11 @@
     });
     return ready;
   }
-  return {credentialBoundaryVersion:1,assertCredentialMessageOwner,restrictCredentialStorage,handlePublicPageStorage,publicPageStorage,onPublicPreferencesChanged,installCredentialBoundary};
+  async function assertReadingResource(url) {
+    if (!/^https?:/i.test(url)) return;
+    if (root.SciLLM.outboundPrivacy) return root.SciLLM.outboundPrivacy.assertResource();
+    const permission = await root.chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',resourceOnly:true});
+    if (!permission?.allowed) throw Object.assign(new Error('严格本地模式已暂停额外网络加载'),{code:'OUTBOUND_DENIED'});
+  }
+  return {credentialBoundaryVersion:2,assertReadingResource,assertCredentialMessageOwner,restrictCredentialStorage,handlePublicPageStorage,publicPageStorage,onPublicPreferencesChanged,installCredentialBoundary};
 });

@@ -43,14 +43,86 @@
   const active=()=>rt()?.ui.libraryEntries.find(entry=>entry.id===rt().ui.librarySelected);
   const groups=()=>rt()?.ui.libraryGroups||[];
   const requestKey=()=>crypto.randomUUID();
-  const scopeLabels={title:'标题',notes:'笔记',fulltext:'全文',abstract:'摘要',method:'方法',caption:'图注'};
+  const fieldMenu=document.getElementById('library-field-options');
+  const fieldButton=document.getElementById('library-query-field');
+  const fieldInputs=Array.from(fieldMenu?.querySelectorAll('input[type="checkbox"]')||[]);
+  const scopeLabels=new Map(fieldInputs.map(input=>[input.value,input.closest('label').textContent.trim()]));
+  scopeLabels.set('legacyTags','来源旧标签');
+  const scopeLabel=scope=>{
+    const label=scopeLabels.get(scope);
+    return label?window.SciLLM?.translateInterfaceText?.(label)||label:scope;
+  };
+  const names=scopes=>scopes.map(scopeLabel).join(window.SciLLM?.getInterfaceLanguage?.()==='en'?', ':'、');
+  let lastQuery;
+  function syncQueryFields(ui){
+    if(!fieldMenu)return;
+    // Keep an unsubmitted search intact across unrelated table redraws.
+    if(lastQuery!==ui.libraryQuery){
+      lastQuery=ui.libraryQuery;
+      document.getElementById('library-view-query').value=lastQuery||'';
+    }
+    const selected=[].concat(ui.libraryQueryField||'all');
+    for(const input of fieldInputs)input.checked=selected.includes(input.value);
+    const title=names(selected);
+    fieldButton.title=title;
+    document.getElementById('library-field-label').textContent=selected.length>2?scopeLabel(selected[0])+' +'+(selected.length-1):title;
+    document.getElementById('library-query-group').hidden=!selected.includes('tags');
+    if(fieldMenu.matches(':popover-open'))positionFields();
+  }
+  function positionFields(){
+    const anchor=fieldButton.getBoundingClientRect();
+    const below=innerHeight-anchor.bottom-14,above=anchor.top-14;
+    const up=below<200&&above>below;
+    fieldMenu.style.left=Math.max(8,Math.min(anchor.left,innerWidth-338))+'px';
+    fieldMenu.style.top=up?'auto':(anchor.bottom+6)+'px';
+    fieldMenu.style.bottom=up?(innerHeight-anchor.top+6)+'px':'auto';
+    fieldMenu.style.maxHeight=Math.max(0,up?above:below)+'px';
+  }
+  // One local scan per completed selection, even when many boxes change.
+  let pendingFieldsEpoch;
+  function refreshQuery(){
+    const runtime=rt();
+    if(!runtime?.ui.library||!runtime.ui.libraryQuery?.trim())return;
+    runtime.ui.libraryPage=1;
+    run(runtime.loadGlobalLibrary);
+  }
+  fieldMenu?.addEventListener('beforetoggle',event=>{
+    if(event.newState==='open'){
+      positionFields();
+      window.addEventListener('resize',positionFields);
+    }else{
+      window.removeEventListener('resize',positionFields);
+    }
+  });
+  fieldMenu?.addEventListener('toggle',event=>{
+    if(event.newState==='open'){
+      fieldMenu.querySelector('input:checked')?.focus();
+    }else{
+      if(pendingFieldsEpoch!=null&&pendingFieldsEpoch===rt()?.ui.catalogQueryEpoch)refreshQuery();
+      pendingFieldsEpoch=undefined;
+    }
+  });
+  fieldMenu?.addEventListener('change',event=>{
+    const ui=rt()?.ui;
+    if(!ui||!fieldInputs.includes(event.target))return;
+    const selected=event.target.value==='all'?[]:fieldInputs.filter(input=>input.checked&&input.value!=='all').map(input=>input.value);
+    ui.libraryQueryField=selected.length>1?selected:selected[0]||'all';
+    syncQueryFields(ui);
+    pendingFieldsEpoch=ui.catalogQueryEpoch;
+  });
+  fieldMenu?.addEventListener('keydown',event=>{
+    if(!fieldInputs.includes(event.target)||event.isComposing)return;
+    if(event.key==='Enter'){event.preventDefault();fieldMenu.hidePopover();fieldButton.focus();return;}
+    const delta={ArrowDown:1,ArrowRight:1,ArrowUp:-1,ArrowLeft:-1}[event.key];
+    if(delta){event.preventDefault();fieldInputs.at((fieldInputs.indexOf(event.target)+delta)%fieldInputs.length).focus();}
+  });
   function addedDate(value){
     if(typeof value!=='string'||!value||!Number.isFinite(Date.parse(value)))return '';
     return new Intl.DateTimeFormat(window.SciLLM?.getInterfaceLanguage?.()==='en'?'en':'zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
   }
   function coverageText(entry){
-    const scopes=Object.keys(scopeLabels),covered=scopes.filter(scope=>entry.coverage?.[scope]).map(scope=>scopeLabels[scope]),missing=scopes.filter(scope=>!entry.coverage?.[scope]).map(scope=>scopeLabels[scope]);
-    return `<p class="muted catalog-search-coverage">可检索内容：${covered.join('、')||'尚无已知覆盖'}${missing.length?'；未覆盖：'+missing.join('、'):''}。</p>`;
+    const covered=[...scopeLabels.keys()].filter(scope=>entry.coverage?.[scope]===true);
+    return `<p class="muted catalog-search-coverage"><span>可检索内容：</span>${E(names(covered)||'尚无已知覆盖')}</p>`;
   }
   function legacyTagFilters(ui){
     const selected=ui.libraryLegacyTags||[],options=ui.libraryLegacyTagOptions||[];
@@ -69,7 +141,7 @@
   function searchEvidence(entry){
     const scopes=entry.hitScopes||[],snippets=entry.snippets||[];
     if(!scopes.length&&!snippets.length)return '';
-    return `<details class="catalog-search-evidence" open><summary>查询命中</summary>${scopes.length?`<p>命中范围：${scopes.map(scope=>E(scopeLabels[scope]||scope)).join('、')}</p>`:''}${snippets.map(hit=>`<article><small>${E(scopeLabels[hit.scope]||hit.scope||'已保存内容')}${hit.sourceLabel?' · '+E(hit.sourceLabel):''}${hit.label?' · '+E(hit.label):''}</small><p data-i18n-ignore>${E(hit.text)}</p></article>`).join('')}</details>`;
+    return `<details class="catalog-search-evidence" open><summary>查询命中</summary>${scopes.length?`<p><span>命中范围：</span>${E(names(scopes))}</p>`:''}${snippets.map(hit=>`<article><small>${E((hit.scopes?.length?names(hit.scopes):scopeLabel(hit.scope))||'已保存内容')}${hit.sourceLabel?' · '+E(hit.sourceLabel):''}${hit.label?' · '+E(hit.label):''}</small><p data-i18n-ignore>${E(hit.text)}</p></article>`).join('')}</details>`;
   }
   async function execute(command,revision=rt().ui.catalogRevision){
     const result=await rt().catalogStore.execute({expectedRevision:revision,idempotencyKey:requestKey(),command});
@@ -84,7 +156,7 @@
     return {entryId:result.targetId,revision:result.revision};
   }
   function table(entries,ui){
-    const groupSelect=document.getElementById('library-query-group');if(groupSelect){const value=ui.libraryQueryGroup||'';groupSelect.innerHTML='<option value="">全部标签组</option>'+groups().filter(g=>!g.removedAt).map(g=>`<option value="${E(g.id)}">${E(g.name)}</option>`).join('');groupSelect.value=value;groupSelect.hidden=(ui.libraryQueryField||'all')!=='tags';}
+    const groupSelect=document.getElementById('library-query-group');if(groupSelect){const value=ui.libraryQueryGroup||'';groupSelect.innerHTML='<option value="">全部标签组</option>'+groups().filter(g=>!g.removedAt).map(g=>`<option value="${E(g.id)}">${E(g.name)}</option>`).join('');groupSelect.value=value;if(value&&!groupSelect.value)ui.libraryQueryGroup='';}
     ui.catalogSelection ||= new Map();
     const available=new Map(groups().filter(g=>!g.removedAt).map(g=>[g.id,g]));
     const columns=displayColumns(ui.libraryPreferences).filter(key=>labels[key]||available.has(key));
@@ -98,10 +170,12 @@
       if(key==='attachments')return String(entry.attachments?.length||0);
       if(key==='legacyTags')return E((entry.legacyTags||[]).join(' · '));
       const value=key==='addedAt'?addedDate(entry.addedAt):entry[key];
-      return key==='title'?`<button class="catalog-title" type="button" title="${E(value||'未命名文献')}">${E(value||'未命名文献')}</button>${entry.removedAt?'<small>已移除</small>':''}`:`<span title="${E(value||'')}">${E(value||'—')}</span>`;
+      const hits=key==='title'&&entry.hitScopes?.length?`<small class="catalog-hit-scopes">${E(names(entry.hitScopes))}</small>`:'';
+      return key==='title'?`<button class="catalog-title" type="button" title="${E(value||'未命名文献')}">${E(value||'未命名文献')}</button>${hits}${entry.removedAt?'<small>已移除</small>':''}`:`<span title="${E(value||'')}">${E(value||'—')}</span>`;
     };
-    const exactNote=ui.libraryQueryOperator==='exact'&&['all','notes','fulltext','abstract','method','caption'].includes(ui.libraryQueryField||'all')?'<p class="muted catalog-search-coverage">正文等内容的精确匹配仅检查已取得的索引文本；旧来源仅提供包含检索，未覆盖内容不会作为精确命中。可改用“包含”继续检索。</p>':'';
-    return `${legacyTagFilters(ui)}${exactNote}<div class="catalog-summary" role="status"><span>${ui.libraryMatchedCount??entries.length} / ${ui.libraryTotalCount??entries.length} 篇${ui.libraryIncludeRemoved?' · 含已移除条目':''}</span>${ui.catalogSelection.size?`<button type="button" data-catalog-batch-remove>移除选中（${ui.catalogSelection.size}）</button>`:''}</div><div class="catalog-table-scroll"><table class="catalog-table"><thead><tr><th class="catalog-pick"><input type="checkbox" data-catalog-select-all aria-label="选择本页全部条目" ${entries.length&&entries.every(e=>ui.catalogSelection.has(e.id))?'checked':''}></th>${columns.map(key=>extra.includes(key)?`<th scope="col">${E(labels[key])}</th>`:`<th scope="col" aria-sort="${headerSort?.field===key?(headerSort.direction==='asc'?'ascending':'descending'):'none'}"><button type="button" data-catalog-sort="${E(key)}">${E(labels[key]||available.get(key)?.name)}${headerSort?.field===key?(headerSort.direction==='asc'?' ↑':' ↓'):''}</button></th>`).join('')}</tr></thead><tbody>${entries.map(entry=>`<tr data-library-entry="${E(entry.id)}" aria-selected="${entry.id===ui.librarySelected}" class="${entry.id===ui.librarySelected?'selected':''}"><td class="catalog-pick"><input type="checkbox" data-catalog-pick="${E(entry.id)}" aria-label="选择 ${E(entry.title)}" ${ui.catalogSelection.has(entry.id)?'checked':''}></td>${columns.map(key=>`<td class="catalog-col-${labels[key]?key:'tags'}" data-i18n-ignore>${cell(entry,key)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    const exactNote=ui.libraryQueryOperator==='exact'?'<p class="muted catalog-search-coverage">精确匹配会逐一比对完整字段或段落。</p>':'';
+    const selection=ui.libraryQuery?.trim()?` · ${E(names([].concat(ui.libraryQueryField||'all')))}`:'';
+    return `${legacyTagFilters(ui)}${exactNote}<div class="catalog-summary" role="status"><span>${ui.libraryMatchedCount??entries.length} / ${ui.libraryTotalCount??entries.length} 篇${selection}${ui.libraryIncludeRemoved?' · 含已移除条目':''}</span>${ui.catalogSelection.size?`<button type="button" data-catalog-batch-remove>移除选中（${ui.catalogSelection.size}）</button>`:''}</div><div class="catalog-table-scroll"><table class="catalog-table"><thead><tr><th class="catalog-pick"><input type="checkbox" data-catalog-select-all aria-label="选择本页全部条目" ${entries.length&&entries.every(e=>ui.catalogSelection.has(e.id))?'checked':''}></th>${columns.map(key=>extra.includes(key)?`<th scope="col">${E(labels[key])}</th>`:`<th scope="col" aria-sort="${headerSort?.field===key?(headerSort.direction==='asc'?'ascending':'descending'):'none'}"><button type="button" data-catalog-sort="${E(key)}">${E(labels[key]||available.get(key)?.name)}${headerSort?.field===key?(headerSort.direction==='asc'?' ↑':' ↓'):''}</button></th>`).join('')}</tr></thead><tbody>${entries.map(entry=>`<tr data-library-entry="${E(entry.id)}" aria-selected="${entry.id===ui.librarySelected}" class="${entry.id===ui.librarySelected?'selected':''}"><td class="catalog-pick"><input type="checkbox" data-catalog-pick="${E(entry.id)}" aria-label="选择 ${E(entry.title)}" ${ui.catalogSelection.has(entry.id)?'checked':''}></td>${columns.map(key=>`<td class="catalog-col-${labels[key]?key:'tags'}" data-i18n-ignore>${cell(entry,key)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
   function detail(entry){
     const getURL=path=>window.chrome?.runtime?.getURL?.(path)||new URL('../'+path,location.href).href;
@@ -226,10 +300,12 @@
       const entry=active(),groupId=select.dataset.catalogTags,tagIds=[...select.selectedOptions].map(option=>option.value).filter(Boolean),revision=rt().ui.catalogRevision;select.disabled=true;
       run(async()=>{try{const owner=await ensureEntry(entry,revision);await execute({type:'entry.tags.set',entryId:owner.entryId,groupId,tagIds},owner.revision);await rt().loadGlobalLibrary();}finally{select.disabled=false;}});
     }
-    if(['library-query-field','library-query-operator','library-query-group'].includes(event.target.id)){
-      rt().ui.libraryQueryField=document.getElementById('library-query-field').value;rt().ui.libraryQueryOperator=document.getElementById('library-query-operator').value;rt().ui.libraryQueryGroup=document.getElementById('library-query-group').value;document.getElementById('library-query-group').hidden=rt().ui.libraryQueryField!=='tags';
+    if(rt()&&['library-query-operator','library-query-group'].includes(event.target.id)){
+      rt().ui.libraryQueryOperator=document.getElementById('library-query-operator').value;
+      rt().ui.libraryQueryGroup=document.getElementById('library-query-group').value;
+      refreshQuery();
     }
   });
-  document.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.id==='library-view-query'){event.preventDefault();document.querySelector('[data-action="library-view-search"]')?.click();}});
-  window.BrevessLibraryCatalogUI={table,detail,ensureEntry,execute,tagFilter};
+  document.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing&&event.target.id==='library-view-query'){event.preventDefault();document.querySelector('[data-action="library-view-search"]')?.click();}});
+  window.BrevessLibraryCatalogUI={table,detail,ensureEntry,execute,tagFilter,syncQueryFields};
 })();

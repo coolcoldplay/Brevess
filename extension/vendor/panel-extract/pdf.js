@@ -56,7 +56,8 @@ const PaperPDF=(()=>{
     }
     const textBoxes=words.filter(v=>v.upright&&v.s.length<=40).map(v=>({s:v.s,b:v.b}));
     const marginText=words.filter(v=>!v.upright&&(v.b[2]<vp.width*.06||v.b[0]>vp.width*.94)&&v.s.length>6).map(v=>v.b);
-    return {lines,letters,textBoxes,marginText};
+    const angledBoxes=words.filter(v=>!v.upright&&v.s.length<=40&&v.size<15).map(v=>({b:v.b}));
+    return {lines,letters,textBoxes,angledBoxes,marginText};
   }
   // Adapted from BREVESS parseCaptionHeader under AGPL-3.0-or-later.
   // Here the caller only needs a yes/no hint before checking layout and language.
@@ -252,11 +253,20 @@ const PaperPDF=(()=>{
     }
     return blocks;
   }
-  async function scanPage(doc,number){
+  async function scanPage(doc,number,{textOnly=false,captionInput}={}){
     const lib=await runtime(),page=await doc.getPage(number),vp=page.getViewport({scale:1});
-    const text=await page.getTextContent(),{lines,letters,textBoxes,marginText}=textGeometry(lib,page,text,vp),{caps,tables}=describeLines(lines,vp.width,vp.height);
-    const meta={page:number,w:vp.width,h:vp.height,lines,letters,textBoxes,marginText,caps,tables,
-      captionInput:{pageNumber:number,view:page.view,textContent:text},transform:vp.transform};
+    const text=captionInput?.textContent??SciLLM.withoutPdfMarginArtifacts(await page.getTextContent(),page);
+    const {lines,letters,textBoxes,angledBoxes,marginText}=textGeometry(lib,page,text,vp),{caps,tables}=describeLines(lines,vp.width,vp.height);
+    const input={pageNumber:number,view:page.view,textContent:text};
+    if(textOnly){
+      // Keep exactly the original caption input, without retaining a canvas or
+      // every word's intermediate geometry for the whole document.
+      if(doc.releasePage)doc.releasePage(page);else page.cleanup();
+      return {page:number,w:vp.width,h:vp.height,caps,tables,captionInput:input,
+        transform:vp.transform,blocks:[],graphicsPending:true};
+    }
+    const meta={page:number,w:vp.width,h:vp.height,lines,letters,textBoxes,angledBoxes,marginText,caps,tables,
+      captionInput:input,transform:vp.transform};
     const scale=Math.min(1.55,1050/Math.max(vp.width,vp.height)),view=page.getViewport({scale}),c=canvas(Math.ceil(view.width),Math.ceil(view.height));
     try{
       await page.render({canvas:c,viewport:view,recordOperations:true,annotationMode:0,background:'white'}).promise;
@@ -276,7 +286,12 @@ const PaperPDF=(()=>{
         if(extras.length>=2||siblings || (overlay&&existing&&area(b)<.72*area(existing.b)))continue;
         if(!existing || existing.native || area(b)>.48*area(existing.b)){
           const box=expand(b,0,meta.w,meta.h);
-          const block={b:box,page:number,strength:2.8,points:Math.round(area(b)/12),letterCount:0,native:true,
+          // Keep the full rendered footprint as a second candidate. A single
+          // embedded image can omit overlaid plots or an entire adjacent row.
+          const composite=existing&&!existing.native&&area(existing.b)>1.12*area(b)&&
+            overlap(existing.b,b)>.98*area(b)&&!caps.some(c=>overlap(existing.b,c.b)>.3*area(c.b))&&
+            !meta.proseBoxes.some(p=>overlap(existing.b,p)>.5*area(p)) ? existing.b.slice() : null;
+          const block={b:box,composite,page:number,strength:2.8,points:Math.round(area(b)/12),letterCount:0,native:true,
             resolution:Math.max(1,Math.min(img.iw/(b[2]-b[0]),img.ih/(b[3]-b[1])))};
           if(existing&&!existing.native)Object.assign(existing,block);
           else if(!existing || overlap(existing.b,b)<.75*area(b))meta.blocks.push(block);
@@ -310,7 +325,23 @@ const PaperPDF=(()=>{
       edge=right ? Math.min(end,Math.max(box[2],...content.map(t=>t.b[2]+3),...candidates.map(r=>r.b[2]))) : end-2;
     return edge-left>page.w*.25 ? [left,top,edge,bottom] : box;
   }
+  const rowTolerance=21;
+  function staggeredRows(blocks){
+    if(blocks.length<3)return false;
+    const tops=blocks.map(b=>b.b[1]).sort((a,b)=>a-b);
+    let start=tops[0];
+    for(let i=1;i<tops.length;i++){
+      if(tops[i]-tops[i-1]>=rowTolerance)start=tops[i];
+      else if(tops[i]-start>=rowTolerance)return true;
+    }
+    return false;
+  }
   function collect(pages){
+    const deferred=pages.some(p=>p.graphicsPending);
+    // A chain of nearly aligned blocks can compare by x for neighbouring
+    // pairs but by y for the endpoints. Preserve the entire original sort
+    // input in that case, including unrelated pages with no matching edge.
+    if(deferred&&pages.some(p=>p.failed||staggeredRows(p.blocks)))return null;
     const blocks=pages.flatMap(p=>p.blocks||[]), anchors=pages.flatMap(p=>p.caps.map(c=>({...c,page:p.page})));
     const detached=anchors.filter(c=>c.kind==='main'&&c.b[1]<pages[c.page-1].h*.20&&pages[c.page-2]?.blocks.some(b=>
       b.native&&area(b.b)>.22*pages[c.page-2].w*pages[c.page-2].h));
@@ -341,7 +372,7 @@ const PaperPDF=(()=>{
     // artworks are on either side; nearest-caption greedy matching swaps them.
     for(const kind of ['main','ed','supp']){
       const keys=[...identities].filter(([,id])=>id.kind===kind).sort((a,b)=>a[1].n-b[1].n||a[1].page-b[1].page).map(t=>t[0]);
-      const candidates=blocks.filter(b=>!matched.has(b)).sort((a,b)=>a.page-b.page||(Math.abs(a.b[1]-b.b[1])<21?a.b[0]-b.b[0]:a.b[1]-b.b[1]));
+      const candidates=blocks.filter(b=>!matched.has(b)).sort((a,b)=>a.page-b.page||(Math.abs(a.b[1]-b.b[1])<rowTolerance?a.b[0]-b.b[0]:a.b[1]-b.b[1]));
       const byKey=new Map(keys.map(k=>[k,new Map()]));
       for(const e of edges){const m=byKey.get(e.key);if(m&&e.score>46&&e.score>(m.get(e.b)?.score??0))m.set(e.b,e);}
       const dp=Array.from({length:keys.length+1},()=>new Float64Array(candidates.length+1));
@@ -352,7 +383,12 @@ const PaperPDF=(()=>{
       let i=keys.length,j=candidates.length;
       while(i&&j){
         const e=byKey.get(keys[i-1]).get(candidates[j-1]);
-        if(e&&dp[i][j]===dp[i-1][j-1]+e.score){chosen.set(e.key,e);matched.add(e.b);i--;j--;}
+        if(e&&dp[i][j]===dp[i-1][j-1]+e.score){
+          // An unmatched column to the right can change which caption wins
+          // an exact tie. Resolve such ties against the original full matrix.
+          if(deferred&&dp[i][j]===dp[i-1][j])return null;
+          chosen.set(e.key,e);matched.add(e.b);i--;j--;
+        }
         else if(dp[i][j]===dp[i-1][j])i--;else j--;
       }
     }
@@ -362,6 +398,7 @@ const PaperPDF=(()=>{
     for(const kind of ['main','supp','ed']){
       const pending=[...identities].filter(([key,c])=>!chosen.has(key)&&c.kind===kind&&c.strength>=2);
       if(pending.length<2)continue;
+      if(deferred)return null;
       const platePages=pages.filter(p=>!p.caps.length&&!p.tables.length&&!p.form&&p.proseCount<12).map(p=>{
         const large=p.blocks.filter(b=>!matched.has(b)&&(b.native||b.letterCount>=3)&&area(b.b)>.18*p.w*p.h);
         return large.length===1?large[0]:null;
@@ -375,7 +412,7 @@ const PaperPDF=(()=>{
       const hit=chosen.get(key);
       if(!hit&&c.strength<2)continue;
       results.push({name:c.name+(c.continued?' (续 P'+c.page+')':''),groupId:c.kind+c.n,group:c.name,kind:c.kind,n:c.n,page:hit?.b.page??c.page,
-        box:hit && hit.b.page===hit.c.page ? labelledColumnBox(pages[hit.b.page-1],hit.c,hit.b.b) : hit?.b.b??null,resolution:hit?.b.resolution,captionPage:hit?.c.page??c.page,caption:(hit?.c??c).s,
+        box:hit && hit.b.page===hit.c.page ? labelledColumnBox(pages[hit.b.page-1],hit.c,hit.b.b) : hit?.b.b??null,composite:hit?.b.composite,resolution:hit?.b.resolution,captionPage:hit?.c.page??c.page,caption:(hit?.c??c).s,
         panelRun:serialPlates?(hit?.c??c).panelRun:null,uncertain:!hit||hit.score<79});
     }
     // Standalone graphical pages with no usable caption stay visible for review.

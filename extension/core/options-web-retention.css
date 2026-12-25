@@ -1,0 +1,93 @@
+#webRetention {
+  padding: 18px 20px;
+  margin-bottom: 12px;
+  border: 1px solid var(--bv-line, #e5e6e8);
+  border-radius: 10px;
+  color: var(--bv-text, #242629);
+  background: var(--bv-raised, #fafbfc);
+}
+#webRetention h2 { margin: 0; }
+#webRetentionForm, .retention-heading, .retention-value, .retention-footer, .retention-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.retention-heading { justify-content: space-between; }
+#webRetentionForm { margin: 14px 0; font-size: 14px; }
+.retention-value { gap: 6px; }
+#webRetentionDays { width: 82px; text-align: center; font-size: 16px; font-weight: 600; }
+#webRetentionDays[aria-invalid] { border-color: var(--bv-red, #a44336); }
+#webRetentionHint, #webRetention .retention-note, .retention-overview p {
+  margin: 4px 0 0;
+  color: var(--bv-muted, #62686f);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.retention-status { margin: 8px 0; font-size: 13px; }
+.retention-status:empty, .retention-warnings:empty, .retention-pagination[hidden] { display: none; }
+#webRetentionStatus, #webRetentionResult { color: var(--bv-teal, #287153); }
+#webRetention .is-error, .retention-dialog .retention-status.is-error, #webRetentionWarning { color: var(--bv-red, #a44336); }
+.settings-focus .retention-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.retention-dialog > :not(.retention-scroll) { flex-shrink: 0; }
+.retention-overview { padding: 12px 24px; }
+#webRetentionWarning { margin: 0 0 8px; }
+.retention-list, .retention-warnings { padding: 0; margin: 0; list-style: none; }
+.retention-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 24px; }
+.retention-warnings {
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: var(--bv-amber, #80521d);
+  background: var(--bv-amber-bg, #fff5e3);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.retention-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 4px;
+  border-top: 1px solid var(--bv-line, #e5e6e8);
+  overflow-wrap: anywhere;
+}
+label.retention-row:has(:enabled) { cursor: pointer; }
+label.retention-row:has(:enabled):hover { background: var(--bv-hover, #f8f8f8); }
+.retention-row input[type="checkbox"] { margin: 0; flex: none; }
+.retention-description { min-width: 0; flex: 1; }
+.retention-name, .retention-details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.retention-name bdi:first-child { font-weight: 550; }
+.retention-details, .retention-domain, .retention-meta { font-size: 12px; color: var(--bv-muted, #62686f); }
+.retention-details { margin-top: 4px; }
+.retention-category { padding: 1px 6px; background: var(--bv-raised, #f1f3f5); border-radius: 4px; }
+.retention-in-use { color: var(--bv-amber, #80521d); }
+.retention-meta { display: grid; justify-items: end; gap: 4px; }
+.retention-meta strong { color: var(--bv-text, #242629); font-size: 13px; }
+.retention-pagination { justify-content: center; padding: 12px 0; }
+.retention-footer { justify-content: flex-end; padding: 14px 24px; border-top: 1px solid var(--bv-line, #e5e6e8); }
+.retention-footer > span { margin-right: auto; font-weight: 550; }
+#webRetentionDelete { border: 1px solid transparent; background: var(--bv-red, #a44336); color: var(--bv-surface, #fff); }
+@media (max-width: 670px) {
+  #webRetention { padding: 14px; }
+  .settings-focus .retention-dialog[open] { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+  .retention-dialog > .focus-dialog-head, .retention-overview, .retention-footer { padding: 12px 14px; }
+  .retention-scroll { padding: 0 14px; }
+  .retention-row { align-items: start; flex-wrap: wrap; gap: 6px 10px; }
+  .retention-row input[type="checkbox"] { margin-top: 3px; }
+  .retention-meta { width: 100%; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+  label.retention-row .retention-meta { padding-left: 26px; }
+  .retention-footer > span:not(:empty) { flex-basis: 100%; }
+}
+@media (max-width: 500px) {
+  #webRetentionDialog .retention-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #webRetentionSelected, #webRetentionReview { grid-column: 1 / -1; }
+  #webRetentionDialog .retention-footer .button { min-width: 0; width: 100%; padding-inline: 8px; }
+}
+@media (max-height: 540px) {
+  .settings-focus .retention-dialog[open] { display: block; overflow: auto; }
+}

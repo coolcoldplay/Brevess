@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('sharing', install);
+})(function installCatalog() {
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SciLLM?.registerInterfaceTranslations?.(api.entries,api.patterns);})(globalThis,function(){
   'use strict';
   const entries=Object.fromEntries(`BREVESS · 共享中心	BREVESS · Sharing center
@@ -356,4 +361,5 @@ BREVESS 账号	BREVESS account
   ];
   for(const [prefix,en]of [['共享内容已清空：','Shared content cleared: '],['无法定位或权限已变化：','Cannot locate the source or permissions changed: '],['此条目不存在或当前无权阅读：','This item does not exist or access is denied: '],['评论操作未确认，内容已清空以重新核验权限：','The comment action was not confirmed. Content was cleared for a new access check: '],['已清除本机会话；远程退出未确认：','Local session cleared; remote sign-out unconfirmed: ']])patterns.push([new RegExp('^'+prefix+'(.+)$','u'),m=>en+t(m[1])]);
   return {entries,patterns};
+});
 });

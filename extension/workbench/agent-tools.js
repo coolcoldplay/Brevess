@@ -11,6 +11,30 @@
   const fault=(code,message,details)=>Object.assign(new Error(message||code),{code,...(details?{details}:{})});
   const fail=(message='参数无效',details={})=>{throw fault('WORKBENCH_AGENT_INVALID_ARGUMENT',message,{category:'argument',retry:'correct_arguments',field:details.field||'',path:details.path||[],reason:details.reason||'invalid',correction:details.correction||message,...details});};
   const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype;
+  // Compare the effective decision targets after a whole patch, including
+  // replacements of ancestor arrays, indirect node edits and history restores.
+  // This runs for both chat and the MCP bridge, inside the revision guard.
+  const reviewRequired = () => { throw fault('WORKBENCH_AGENT_REVIEW_REQUIRED','请在原图审查这项变更。Agent 不能代写研究判断、替换其依据或指定主图。'); };
+  function decisionState(p) {
+    const rows = [], targets = new Set();
+    for (const h of p?.hypotheses || []) {
+      const watched = h.edges.filter(e => e.watch != null);
+      const dependencies = new Set(watched.flatMap(e => e.watch.decision?.dependencies || []));
+      if (dependencies.size) watched.push(...h.edges.filter(e => e.watch == null && dependencies.has(e.id)));
+      if (!watched.length) continue;
+      const labels = new Map(h.nodes.map(n => [n.id,n.label]));
+      for (const e of watched) {
+        targets.add(h.id + '/' + e.id);
+        rows.push([h.id,e.id,e.watch,e.source,labels.get(e.source),e.target,labels.get(e.target),
+          e.kind,e.claim,e.condition,e.status,e.bindings,e.papers]);
+      }
+    }
+    const links = rows.length ? (p.materialLinks || []).filter(l => l.targetType === 'edge' && targets.has(l.hypothesisId + '/' + l.targetId)) : [];
+    return JSON.stringify([p?.mainHypothesisId,rows,links,rows.length ? p.question : null]);
+  }
+  function hasDecisions(p) {
+    return p?.mainHypothesisId != null || p?.hypotheses?.some(h => h.edges?.some(e => e.watch != null));
+  }
   function json(value,depth=0){
     if(depth>64)fail('数据嵌套过深');
     if(value===null||typeof value==='string'||typeof value==='boolean')return;
@@ -207,6 +231,7 @@
       if(source?.source){if(typeof adapter?.validateReference!=='function')throw fault('WORKBENCH_AGENT_CAPABILITY_UNAVAILABLE');await adapter.validateReference(source.source);}
       await session.edit('Agent · '+args.operation,p=>{
         check();
+        const prior = decisionState(p);
         const hypothesis=()=>entity(p,'hypothesis',args.hypothesisId),plan=()=>entity(p,'plan',args.planId),figure=()=>entity(p,'figure',args.figureId,args.planId);
         const scope=()=>scoped(p,args.scope),scopeObjects=o=>args.scope.kind==='hypothesis'?o.nodes:o.panels;
         switch(args.operation){
@@ -264,6 +289,7 @@
           case 'set_panel_status':{if(typeof M.updatePanelStatus!=='function')throw fault('WORKBENCH_AGENT_CAPABILITY_UNAVAILABLE');const panel=figure().panels.find(row=>row.id===args.panelId);if(!panel)throw fault('WORKBENCH_ENTITY_NOT_FOUND');Object.assign(panel,M.updatePanelStatus(panel,args.status));if(args.status!=='complete')for(const block of figure().evidenceBlocks||[])if(block.panelIds.includes(panel.id))block.status='draft';break;}
           case 'edit_group_table':{if(typeof M.editGroupTable!=='function'||typeof M.createGroupTable!=='function')throw fault('WORKBENCH_AGENT_CAPABILITY_UNAVAILABLE');const panel=figure().panels.find(row=>row.id===args.panelId);if(!panel)throw fault('WORKBENCH_ENTITY_NOT_FOUND');try{panel.groupTable=args.change.action==='create'?M.createGroupTable(args.change.rowCount??2,args.change.columnCount??2):M.editGroupTable(panel.groupTable,args.change);}catch(error){if(error.code!=='WORKBENCH_INVALID_GROUP_TABLE')throw error;const field=error.details?.field||'action',allowedValues=field==='rowId'?panel.groupTable?.rows.map(row=>row.id):field==='columnId'?panel.groupTable?.columns.map(column=>column.id):null;fail(error.message,{field:'change.'+field,path:['change',field],reason:error.details?.reason||'invalid_table',causeCode:error.code,...(allowedValues?{allowedValues}:{}),correction:panel.groupTable?'修正 change.'+field+' 后重试':'先用 change.action=create 创建表格'});}break;}
         }
+        if (decisionState(p) !== prior) reviewRequired();
       },{precondition:check});
       return receipt(result);
     }
@@ -271,8 +297,24 @@
     async function execute(name,input={}){
       if(!definitions.some(d=>d.name===name))throw fault('WORKBENCH_AGENT_UNKNOWN_TOOL');if(!isObject(input))fail();json(input);const args=M.clone(input),definition=definitions.find(d=>d.name===name);
       validateSchema(args,definition.inputSchema);
+      if (name === 'import_project' && Array.isArray(args.bundle?.projects)
+        && args.bundle.projects.some(row => hasDecisions(row?.project) || hasDecisions(row))) reviewRequired();
       const grant=permissionGuard?await permissionGuard.acquire(name,args,session.state):null,commits=[];
-      const write=Object.hasOwn(definition.inputSchema.properties,'expectedRevision'),baseCheck=write?precondition(args):null,check=(state=session.state)=>{if(permissionGuard)permissionGuard.assert(grant);baseCheck?.(state);};
+      const write=Object.hasOwn(definition.inputSchema.properties,'expectedRevision'),baseCheck=write?precondition(args):null;
+      const check=(state=session.state)=>{
+        if(permissionGuard)permissionGuard.assert(grant);
+        baseCheck?.(state);
+        if (name === 'remove_entity') {
+          const p = state.row?.project;
+          if ((args.kind === 'project' && hasDecisions(p)) || (args.kind === 'hypothesis'
+            && (p?.mainHypothesisId === args.id || p?.hypotheses.some(h => h.id === args.id && h.edges.some(e => e.watch != null))))) reviewRequired();
+        }
+        if (name === 'undo' || name === 'redo') {
+          const entry = state[name]?.at(-1);
+          if (entry?.kind === 'edit' && decisionState(entry.before) !== decisionState(entry.after)) reviewRequired();
+          if (name === 'redo' && entry?.kind === 'delete' && ['hypothesis','project'].includes(entry.spec?.kind) && hasDecisions(state.row?.project)) reviewRequired();
+        }
+      };
       if(permissionGuard){const permissionOnly=()=>permissionGuard.assert(grant),submit=async(fn,guard)=>{const value=await (permissionGuard.withCommit?permissionGuard.withCommit(grant,()=>{guard();return fn();}):(guard(),fn()));if(value?.success!==false&&!value?.conflict){const r=value?.data||value?.value||value;commits.push(r&&typeof r==='object'?Object.fromEntries(['id','projectId','revision','saved','deleted','created','opened','workspaceId','workspaceGeneration','relativePath','tombstoneId'].filter(k=>r[k]!==undefined).map(k=>[k,r[k]])):{committed:true});}return value;};const bind=verify=>{verify.after=permissionOnly;verify.commit=fn=>submit(fn,verify);verify.derive=bind;return verify;};bind(permissionOnly);bind(check);}check();
       try{switch(name){
         case 'read_context':return context();
@@ -283,7 +325,7 @@
           if(typeof adapter?.readWorkspace!=='function'||typeof adapter?.projectResources!=='function')throw fault('WORKBENCH_AGENT_CAPABILITY_UNAVAILABLE');const snapshot=await adapter.readWorkspace(args.source),result=adapter.projectResources(snapshot,projection),rows=M.versionedResources([...result.resources,...result.historicalResources],args.title||''),paper=rows.find(r=>r.type==='paper');for(const row of rows){if(paper&&row.type!=='paper')row.paperId=paper.id;resources.set(row.id,M.clone(row));}await hooks.onResources?.(M.clone(rows),{source:M.clone(args.source),title:args.title||''});return {snapshot,resources:rows.filter(r=>!r.sourceMismatch),historicalResources:rows.filter(r=>r.sourceMismatch)};
         }
         case 'create_project':{const project=M.project(text(args.name,'name'),args.question===undefined?'':text(args.question,'question'));permissionGuard?.expectOwner?.(project.id);const row=await session.create(project,{precondition:check});return receipt({createdId:row.id});}
-        case 'edit_project':{requireProject();if(!Array.isArray(args.operations)||!args.operations.length||args.operations.length>100)fail('需要 1 至 100 个编辑操作');await session.edit(args.label===undefined?'Agent · 编辑课题':text(args.label,'label'),p=>{check();const before=M.clone(p);for(const [index,operation]of args.operations.entries())try{applyPatch(p,operation);}catch(error){if(error.code==='WORKBENCH_AGENT_INVALID_ARGUMENT'&&!error.details.field){error.details.field='operations.'+index+'.path';error.details.path=['operations',index,'path'];}throw error;}validateEditedPanels(p,before);},{precondition:check});return receipt({});}
+        case 'edit_project':{requireProject();if(!Array.isArray(args.operations)||!args.operations.length||args.operations.length>100)fail('需要 1 至 100 个编辑操作');await session.edit(args.label===undefined?'Agent · 编辑课题':text(args.label,'label'),p=>{check();const before=M.clone(p);for(const [index,operation]of args.operations.entries())try{applyPatch(p,operation);}catch(error){if(error.code==='WORKBENCH_AGENT_INVALID_ARGUMENT'&&!error.details.field){error.details.field='operations.'+index+'.path';error.details.path=['operations',index,'path'];}throw error;}if(decisionState(before)!==decisionState(p))reviewRequired();validateEditedPanels(p,before);},{precondition:check});return receipt({});}
         case 'remove_entity':{requireProject();if(!['project','hypothesis','plan','figure'].includes(args.kind))fail('删除类型无效');id(args.id);if(args.kind==='project'&&args.id!==args.expectedProjectId)fail('只能删除当前课题');if(args.kind==='figure')id(args.parentId);const row=await session.remove(args.kind,args.id,args.parentId,{precondition:check});return receipt({recycleId:row.recycleId,deleted:row.deleted});}
         case 'undo':await session.undo({precondition:check});return receipt({});
         case 'redo':await session.redo({precondition:check});return receipt({});

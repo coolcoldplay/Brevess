@@ -302,6 +302,28 @@
   // PDF source order is not necessarily visual reading order. A confident
   // gutter lets the DOM place a complete left column before the right one,
   // which prevents a native drag in one column from selecting the other.
+  // A wide figure legend alongside a narrow prose column has its gutter
+  // outside the normal centre search. Require repeated aligned prose on
+  // both sides of the gap, in the same vertical band as the figure label.
+  function wideLegendLayout(items, bounds, gutter) {
+    const width = bounds.right - bounds.left;
+    const label = items.find(({rect:r,text}) => r.left < bounds.left+width*.15 &&
+      /^fig(?:ure)?\.?\s+S?\d+[.:]/iu.test(text?.trim()));
+    if (!label) return null;
+    const rows = items.filter(({rect:r,text}) => r.top >= label.rect.top-gutter &&
+      r.top < label.rect.top+gutter*36 && String(text).replace(/[^\p{L}]/gu,'').length >= 14);
+    const wide = rows.filter(({rect:r}) => r.right-r.left>width*.5 && r.right<bounds.left+width*.75);
+    if (wide.length<4) return null;
+    const edge = Math.max(...wide.map(item=>item.rect.right));
+    const narrow = rows.filter(({rect:r}) => r.left>=edge+gutter && r.right-r.left>=width*.18);
+    if (narrow.length<4) return null;
+    const start = Math.min(...narrow.map(item=>item.rect.left));
+    if (start-edge > gutter*3 || wide.filter(({rect:r})=>edge-r.right<gutter).length<4 ||
+        narrow.filter(({rect:r})=>r.left-start<gutter && wide.some(({rect:w}) =>
+          Math.abs(w.top-r.top)<gutter)).length<3) return null;
+    return { cuts:[(edge+start)/2] };
+  }
+
   function orderPdfTextSegmentsByGeometry(segments = [], pageRect = {}, options = {}) {
     if (!options.furnitureSeparated) {
       const classified = classifyPdfPageFurnitureSegments(segments, pageRect, options);
@@ -326,7 +348,8 @@
     const heights = measurable.map(item => item.rect.bottom - item.rect.top).sort((a,b) => a-b);
     const gutter = Math.max(3, heights[Math.floor(heights.length / 2)] * 0.85);
     const layout = options.columnCuts ? null :
-      threeColumnLayout(measurable, bounds, gutter) || narrowColumnLayout(measurable, bounds, gutter);
+      threeColumnLayout(measurable, bounds, gutter) || narrowColumnLayout(measurable, bounds, gutter) ||
+      wideLegendLayout(measurable, bounds, gutter);
     if (layout?.restartAt != null) {
       const upper = source.filter(item => item.rect && item.rect.top < layout.restartAt);
       const lower = source.filter(item => !item.rect || item.rect.top >= layout.restartAt);
@@ -644,7 +667,7 @@
     return result;
   }
 
-  function pdfTextLeafEntries(textLayer) {
+  function pdfTextLeafEntries(textLayer, includeFurniture = false) {
     if (!textLayer?.querySelectorAll) return [];
     const children = Array.from(textLayer.querySelectorAll('span, br'));
     const explicitLines = children.some(node => node.tagName === 'BR');
@@ -652,11 +675,16 @@
     let lineId = 0;
     for (const node of children) {
       if (node.tagName === 'BR') { lineId += 1; continue; }
-      if (node.childElementCount || node.dataset?.pdfPageFurniture ||
+      if (node.childElementCount || (!includeFurniture && node.dataset?.pdfPageFurniture) ||
           !String(node.textContent || '').trim()) continue;
       entries.push({ node, lineId: explicitLines ? lineId : undefined });
     }
     return entries;
+  }
+
+  function pdfPaintLine(node, lineId) {
+    const visual = pdfVisualLineIndex(node);
+    return visual === undefined ? lineId : 'visual-' + visual;
   }
 
   function repairPdfSelectionLineEnd(selection, textLayer, point, anchorPoint = null) {
@@ -752,10 +780,10 @@
   // Read the selected portion of each original leaf, not a marked-content
   // ancestor's bounding box. Ancestors can span columns or contain unselected
   // leaves. The source Range and its UTF-16 endpoints are never changed.
-  function readPdfRangeRects(range, textLayer) {
+  function readPdfRangeRects(range, textLayer, includeFurniture = false) {
     const ownerDocument = textLayer?.ownerDocument;
     if (!ownerDocument?.createRange || typeof range?.intersectsNode !== 'function') return null;
-    const entries = pdfTextLeafEntries(textLayer);
+    const entries = pdfTextLeafEntries(textLayer, includeFurniture);
     if (!entries.length) return null;
     const rects = [];
     try {
@@ -771,7 +799,7 @@
         }
         for (const rect of leaf.getClientRects()) {
           const normalized = normalizedRect(rect);
-          if (normalized) rects.push({ ...normalized, lineId });
+          if (normalized) rects.push({ ...normalized, lineId: pdfPaintLine(node, lineId) });
         }
       }
     } catch (_) { return []; } // A virtualized layer lost its original owner.
@@ -784,7 +812,8 @@
   function mergePdfRectsWithTextLayer(rects, textLayer, origin = {}) {
     const entries = pdfTextLeafEntries(textLayer).flatMap(({ node, lineId }) => {
       const bounds = normalizedRect(node.getBoundingClientRect?.());
-      return bounds && lineId !== undefined ? [{ lineId, rect: {
+      const sourceLine = pdfPaintLine(node, lineId);
+      return bounds && sourceLine !== undefined ? [{ lineId:sourceLine, rect: {
         left: bounds.left - (Number(origin.left) || 0), right: bounds.right - (Number(origin.left) || 0),
         top: bounds.top - (Number(origin.top) || 0), bottom: bounds.bottom - (Number(origin.top) || 0)
       } }] : [];
@@ -961,6 +990,64 @@
     // not retain a geometry cache across layers or render generations.
     if (options.captureGeometry === true) result.geometry = { segments: classified };
     return result;
+  }
+
+  function withoutPdfMarginArtifacts(content, page) {
+    const filtered = withoutPdfLineNumbers(content, page);
+    const view = page?.view, items = filtered?.items;
+    if (!Array.isArray(view) || !Array.isArray(items) || page.rotate) return filtered;
+    // Keep rotated axis labels. Only the complete publisher download stamp
+    // (notice, host and date on a common outer baseline) is page furniture.
+    const stamp = items.filter(item => {
+      const m = item?.transform;
+      return m && m[0]===0 && m[3]===0 && m[1]*m[2]<0 && item.str?.trim() &&
+        m[4] >= view[0]+.92*(view[2]-view[0]);
+    });
+    if (stamp.length!==3 || !stamp.every(t=>Math.abs(t.transform[4]-stamp[0].transform[4])<1) ||
+        !stamp.some(t=>/^Downloaded from$/iu.test(t.str.trim())) ||
+        !stamp.some(t=>/^[\w.-]+\.[a-z]{2,}$/iu.test(t.str.trim())) ||
+        !stamp.some(t=>/^on [a-z]+ \d{1,2}, \d{4}$/iu.test(t.str.trim()))) return filtered;
+    return { ...filtered, items:items.map(item => stamp.includes(item)
+      ? { ...item, str:'', width:0, height:0, marginSpacer:true } : item) };
+  }
+
+  // Review manuscripts sometimes paint one counter per line after the
+  // corresponding text. Preserve item offsets for notes and cross-format
+  // links, while omitting that gutter from the selectable/searchable layer.
+  function withoutPdfLineNumbers(content, page) {
+    const view = page?.view, items = content?.items;
+    if (!Array.isArray(items) || !Array.isArray(view) || view.length !== 4 ||
+        !view.every(Number.isFinite) || !(view[2] > view[0]) || page.rotate) return content;
+    const edge = view[0] + (view[2] - view[0]) * .09;
+    const counters = [], baselines = new Set();
+    for (const item of items) {
+      const t = item?.transform, text = item?.str?.trim();
+      if (!text || !t || t[1] || t[2] || t[0] <= 0 || !Number.isFinite(t[5])) continue;
+      const right = t[4] + item.width;
+      if (t[4] >= view[0] && right <= edge && item.width > 0 && /^[1-9]\d{0,4}$/u.test(text)) {
+        counters.push({item, right, y:t[5], number:Number(text)});
+      } else if (t[4] >= edge && text.length >= 5) baselines.add(Math.round(t[5]));
+    }
+    if (counters.length < 4 || counters.length > 200) return content;
+    counters.sort((a,b) => b.y - a.y);
+    // A table/list column is not evidence of line numbering. Require
+    // continuous numbering, a stable right edge, body-text alignment and
+    // a separate margin containing no other text.
+    const first = counters[0], drop = new Set();
+    let matches = 0;
+    for (const [i,c] of counters.entries()) {
+      if (i && (c.number !== first.number + i || Math.abs(c.right - first.right) > 1.5 ||
+          counters[i-1].y - c.y < 6 || counters[i-1].y - c.y > 36)) return content;
+      const y = Math.round(c.y);
+      if (baselines.has(y) || baselines.has(y-1) || baselines.has(y+1)) matches++;
+      drop.add(c.item);
+    }
+    if (matches < Math.max(3, counters.length * .6) ||
+        (counters.length < 8 && first.number <= 1) ||
+        items.some(item => item?.str?.trim() && !drop.has(item) && item.transform?.[4] < first.right + 7 &&
+          item.transform[5] <= first.y + 3 && item.transform[5] >= counters.at(-1).y - 3)) return content;
+    return { ...content, items:items.map(item => drop.has(item)
+      ? { ...item, str:'', width:0, height:0, marginSpacer:true, lineCounter:Number(item.str) } : item) };
   }
 
   function orderPdfTextContentForReading(textContent, page = {}) {
@@ -1248,6 +1335,32 @@
     return pdfLineBySpan.get(span)?.index;
   }
 
+  // A visual drag can produce one DOM Range per word. Join only neighbours
+  // in this drag, with the same verified column-local baseline and no omitted
+  // glyphs in DOM order. Never expand across a discarded hyphen or a citation.
+  function coalescePdfVisualRanges(pieces) {
+    const ranges = [];
+    for (const piece of pieces) {
+      const last = ranges.at(-1);
+      if (last) {
+        const left = pdfLineBySpan.get(last.endContainer.parentElement?.closest?.('span'));
+        const right = pdfLineBySpan.get(piece.startContainer.parentElement?.closest?.('span'));
+        if (left && left === right && !left.line.angle &&
+            last.comparePoint(piece.startContainer, piece.startOffset) >= 0) {
+          const gap = last.cloneRange();
+          gap.setStart(last.endContainer, last.endOffset);
+          gap.setEnd(piece.startContainer, piece.startOffset);
+          if (!gap.toString().trim()) {
+            last.setEnd(piece.endContainer, piece.endOffset);
+            continue;
+          }
+        }
+      }
+      ranges.push(piece.cloneRange());
+    }
+    return ranges;
+  }
+
   function pdfVisualLineEdge(from, x, y) {
     const startSpan=from?.node?.parentElement?.closest('span');
     const location=startSpan && pdfLineBySpan.get(startSpan);
@@ -1314,7 +1427,172 @@
     return {text,segments:clipped,scientificContext,appearance};
   }
 
-  function indexPdfTranslationParagraphs(items) {
+  // Reflow only the translation projection. Keep the existing physical groups
+  // for mouse drags and as an exact index into saved, pre-reflow translations.
+  const pdfLineText = line => line.runs.map(r=>r.text.trim()).join(' ');
+  const pdfLineFont = line => line.runs.reduce((a,b)=>
+    (!b.script && (a.script || b.text.length>a.text.length)) ? b : a).font;
+  const pdfCaptionStart = value => /^(?:fig(?:ure)?\.?|(?:supplementary\s+)?table|图|表)\s*S?\d+[a-z]?\s*(?:[.:|—–]|\s+[A-Z])/iu.test(value);
+  const pdfSectionHeading = value => /^(?:\d+(?:\.\d+)*\.?\s+)?(?:references|acknowledg(?:e)?ments|abstract|introduction|background|discussion|(?:materials and )?methods|results|conclusions?|摘要|讨论|结果|参考文献)$/iu.test(value) ||
+    /^[A-Z][A-Z ]{3,}$/u.test(value);
+  function pdfTranslationColumns(lines) {
+    // Repeated left edges of real prose establish candidate columns. A
+    // full-width heading or a run of numbers cannot establish a gutter.
+    if(lines.length<4 || lines.some(l=>l.runs.some(r=>r.sourceItem.dir==='rtl')))return null;
+    const candidates=lines.filter(l=>{
+      if(l.angle || l.right-l.x<8*l.em)return false;
+      const t=pdfLineText(l);
+      return (t.match(/\p{L}/gu)||[]).length>=12 && (/\p{L}\s+\p{L}/u.test(t)||/\p{Script=Han}{8}/u.test(t));
+    }).sort((a,b)=>a.em-b.em || a.x-b.x);
+    if(candidates.length<4)return null;
+    const bands=[];
+    for(const l of candidates){
+      let b=bands.find(b=>Math.abs(l.em-b.em)<=.045*l.em && Math.abs(l.x-b.x)<=1.18*l.em);
+      if(!b){b={x:l.x,em:l.em,rows:[]};bands.push(b);}
+      b.rows.push(l);
+    }
+    // Independent labels in repeated artwork can have the same x coordinates
+    // hundreds of points apart. At least one real line pair must be adjacent.
+    const strong=bands.filter(b=>{
+      if(b.rows.length<2)return false;
+      b.rows.sort((a,b)=>b.y-a.y);
+      return b.rows.some((l,i)=>i && b.rows[i-1].y-l.y>b.em*.65 && b.rows[i-1].y-l.y<b.em*1.65);
+    }).sort((a,b)=>b.rows.length-a.rows.length).slice(0,16);
+    for(const b of strong){
+      const xs=b.rows.map(l=>l.x).sort((a,b)=>a-b);
+      const ends=b.rows.map(l=>l.right).sort((a,b)=>a-b);
+      b.x=xs[Math.floor(xs.length*.15)];
+      b.right=ends[Math.floor(ends.length*.75)];
+      b.width=b.right-b.x;
+      b.top=Math.max(...b.rows.map(l=>l.y));b.bottom=Math.min(...b.rows.map(l=>l.y));
+    }
+    strong.sort((a,b)=>a.x-b.x);
+    function neighbours(a,b){
+      const gap=b.x-a.right;
+      return Math.abs(a.em-b.em)<=a.em*.05 && gap>=a.em*.45 && gap<=Math.max(a.em*6,a.width*.31) &&
+        Math.min(a.width,b.width)>=Math.max(a.width,b.width)*.7 &&
+        Math.min(a.top,b.top)-Math.max(a.bottom,b.bottom)>=a.em*.9;
+    }
+    let chosen=null,score=0;
+    for(const a of strong)for(const b of strong)if(neighbours(a,b)){
+      const c=strong.find(c=>neighbours(b,c)&&Math.abs(b.x-a.x-(c.x-b.x))<a.width*.25);
+      const group=c?[a,b,c]:[a,b];
+      const rank=group.reduce((n,x)=>n+x.rows.length,0);
+      if(rank>score){chosen=group;score=rank;}
+    }
+    return chosen;
+  }
+
+  function orderPdfTranslationGroups(groups,lines){
+    const columns=pdfTranslationColumns(lines);
+    if(!columns)return groups;
+    // Numbered reference lists use hanging indents and often paint the
+    // number separately. Leave their dedicated bibliography ordering intact.
+    const referenceStarts=lines.filter(line=>/^\d{1,4}\.\s*(?:$|\p{Lu})/u.test(pdfLineText(line)));
+    if(referenceStarts.length>=4 && referenceStarts.length*10>=lines.length)return groups;
+    const original=new Map();
+    const em=columns[0].em;
+    const separators=[];
+    for(const [index,group] of groups.entries()){
+      for(const line of group)original.set(line,index);
+      // A spanning title, caption or table divides the page into reading
+      // regions. Never continue across it even if the body fonts match.
+      if(group.some(l=>!l.angle && l.right-l.x>columns[0].width*1.35 &&
+        columns.slice(1).some(b=>l.x<b.x-em*3 && l.right>b.x+em)))
+        separators.push(group[0].y);
+    }
+    const region=y=>separators.filter(split=>split>y).length;
+    const assigned=new Map(),placed=new Set();
+    for(const [index,group] of groups.entries()){
+      const col=columns.find(c=>group.every(l=>!l.angle && l.x>=c.x-em*.45 && l.right<=c.right+em*.66 &&
+        (Math.abs(l.em-em)<em*.08 || (l.em<=em*1.6 && pdfSectionHeading(pdfLineText(l)))) &&
+        l.y>=c.bottom-em*2 && l.y<=c.top+em*2));
+      if(!col)continue;
+      const id=region(group[0].y);
+      if(!assigned.has(id))assigned.set(id,columns.map(()=>[]));
+      assigned.get(id)[columns.indexOf(col)].push(...group);
+      placed.add(index);
+    }
+    if(!placed.size)return groups;
+    // The old paragraph text is the authoritative offset space used by
+    // local edits. Record each run before reordering or joining fragments.
+    for(const i of placed)projectPdfTranslationGroup(groups[i],null,true);
+    function repair(rows,col) {
+      // PDF.js can paint a justified column as separate runs on the same
+      // baseline. Rejoin within the measured gutter only, never across it.
+      const fixed=[];
+      for(const l of rows.sort((a,b)=>Math.abs(a.y-b.y)<em*.22?a.x-b.x:b.y-a.y)){
+        const last=fixed.at(-1), gap=last && (l.x-last.right)/em;
+        if(last && Math.abs(last.y-l.y)<em*.22 && gap>=-.1 && gap<=1.38 &&
+          last.x<=col.x+em*1.25 && pdfLineFont(last)===pdfLineFont(l) &&
+          /\p{L}/u.test(pdfLineText(last)+pdfLineText(l))){
+          fixed[fixed.length-1]={...last,runs:last.runs.concat(l.runs),right:l.right,joined:true};
+        }else fixed.push({...l,index:original.get(l)});
+      }
+      const paragraphs=[];
+      for(const line of fixed){
+        const prev=paragraphs.at(-1), last=prev?.at(-1);
+        const adjacent=last && last.y-line.y>em*.65 && last.y-line.y<em*1.65;
+        const splitHeading=last && (pdfSectionHeading(pdfLineText(last)) ||
+          (pdfLineFont(last)!==pdfLineFont(line) && last.right<col.right-em*2 &&
+            !/[.!?。！？]$/u.test(pdfLineText(last))));
+        if(!splitHeading && last && (last.index===line.index ||
+          (adjacent && last.joined && continues(prev,[line],col,col))))prev.push(line);
+        else paragraphs.push([line]);
+      }
+      return paragraphs;
+    }
+    function continues(before,after,left,right){
+      const end=before.at(-1),start=after[0];
+      if(!end||!start||Math.abs(start.x-right.x)>.48*em || left.right-end.right>1.65*em ||
+        end.right-end.x<left.width*.7 || Math.abs(end.em-start.em)>.045*em ||
+        pdfLineFont(end)!==pdfLineFont(start))return false;
+      const tail=pdfLineText(end),head=pdfLineText(start);
+      if(pdfCaptionStart(pdfLineText(before[0]))||pdfCaptionStart(head)||pdfSectionHeading(head)||
+        /^(?:\d{1,4}[.)]\s|[•▪])/u.test(head) || !/\p{L}/u.test(tail) || !/\p{L}/u.test(head))return false;
+      // A column-local title may sit just outside the fitted body because
+      // its font size differs. It still prevents a jump into the next section.
+      if(left!==right && lines.some(l=>!l.angle && l.y-start.y>em*.45 && l.y-start.y<=em*3 &&
+        l.x>=right.x-em*.6 && l.right<=right.right+em &&
+        (l.em>em*1.08 || pdfSectionHeading(pdfLineText(l)) || pdfCaptionStart(pdfLineText(l)))))return false;
+      if(/[.!?。！？][”’")\]]*(?:\s*\d+(?:[,–-]\d+)*)?$/u.test(tail)){
+        // A flushed line ending exactly on a sentence boundary is ambiguous.
+        // Join only if this layout regularly indents its new paragraphs.
+        return left.right-end.right<.45*em && right.rows.some(l=>l.x-right.x>em*.65) &&
+          start.right-start.x>right.width*.8;
+      }
+      return !/[:：]$/u.test(tail) && (start.right-start.x>=right.width*.48 ||
+        /^[\p{Ll}\[(]/u.test(head) || /[-‐\u00ad]$/u.test(tail));
+    }
+    const output=groups.flatMap((group,index)=>placed.has(index)?[]:[{index,group}]);
+    for(const rowsets of assigned.values()){
+      const ordered=[];
+      let prior;
+      for(const [i,rows] of rowsets.entries()){
+        const col=columns[i],local=repair(rows,col);
+        if(prior && local.length && continues(ordered.at(-1),local[0],prior,col)){
+          ordered.at(-1).push(...local.shift());
+        }
+        ordered.push(...local);
+        prior=rows.length?col:null;
+      }
+      // Reassign only slots occupied by the detected regions. Keep page
+      // furniture, rotated labels and spanning content in the native stream.
+      const slots=ordered.map(group=>group[0].index).sort((a,b)=>a-b);
+      ordered.forEach((group,i)=>output.push({index:slots[i],group}));
+    }
+    return output.sort((a,b)=>a.index-b.index).map(row=>row.group);
+  }
+
+  function indexPdfTranslationParagraphs(items,legacy=false) {
+    // A verified, consecutive gutter distinguishes double-spaced manuscripts
+    // from unrelated labels at a similar distance on ordinary pages.
+    const counterByY = new Map();
+    for (const {sourceItem:item} of items) {
+      if (!item.marginSpacer || !Number.isInteger(item.lineCounter)) continue;
+      const y = Math.round(item.transform[5]);
+      for (const dy of [0,-1,1]) counterByY.set(y + dy,item.lineCounter);
+    }
     const runs = [], leftEdges = new Map();
     for (const {sourceItem, span, text} of items) {
       const m = sourceItem.transform;
@@ -1385,7 +1663,12 @@
       for (let i = nearbyParagraphs.length - 1; i >= 0; i--) {
         const candidate = nearbyParagraphs[i], last = candidate.at(-1), gap = (last.y-line.y)/line.em;
         if (last.angle !== line.angle || gap > 2.5) continue;
-        if (gap < .65 || gap > 1.65 || Math.abs(last.em - line.em) > line.em*.16) continue;
+        if (gap < .65 || Math.abs(last.em - line.em) > line.em*.16) continue;
+        if (gap > 1.65) {
+          const counter = counterByY.get(Math.round(last.y));
+          if (gap > 2.25 || line.angle || !counter || counterByY.get(Math.round(line.y)) !== counter + 1 ||
+              last.right-last.x < 12*line.em || last.runs[0].font !== line.runs[0].font) continue;
+        }
         const indent = (line.x - Math.min(last.x,candidate[0].x)) / line.em;
         if (indent > 1 || indent < -2.3 || last.right < line.x + line.em*2) continue;
         const previousEnd = last.runs.at(-1).text.trimEnd();
@@ -1403,11 +1686,17 @@
     for (const group of paragraphs) for (const line of group) {
       const location = {line, group, lines, index:lineIndex.get(line)};
       for (const run of line.runs) if (run.span) {
-        translationParagraphBySpan.set(run.span, group);
         pdfLineBySpan.set(run.span, location);
       }
     }
-    return paragraphs;
+    paragraphs.sort((a,b)=>a[0].runs[0].order-b[0].runs[0].order);
+    if(legacy)return paragraphs;
+    for(const [index,group] of paragraphs.entries())for(const line of group)
+      for(const run of line.runs)run.partIndex=index;
+    const ordered=orderPdfTranslationGroups(paragraphs,lines);
+    for(const group of ordered)for(const line of group)for(const run of line.runs)
+      if(run.span)translationParagraphBySpan.set(run.span,group);
+    return ordered;
   }
 
   // Some PDFs paint a selectable space over the final raised glyph, causing
@@ -1439,17 +1728,23 @@
     return true;
   }
 
-  function readPdfTranslationParagraph(span) {
-    const group = translationParagraphBySpan.get(span);
-    if (!group || !span.isConnected || span.closest('[data-pdf-page-furniture]')) return null;
+  function pdfTranslationParagraphKey(span,{legacy=false}={}) {
+    return !span.closest('[data-pdf-page-furniture]') &&
+      (legacy ? pdfLineBySpan.get(span)?.group : translationParagraphBySpan.get(span));
+  }
+  function readPdfTranslationParagraph(span,options) {
+    const group = pdfTranslationParagraphKey(span,options);
+    if (!group || !span.isConnected) return null;
     const segments = [];
     const source = projectPdfTranslationGroup(group, segments);
+    if(options?.legacy)delete source.parts;
     return source.text ? {key:group, element:span, ...source, segments} : null;
   }
 
-  function projectPdfTranslationGroup(group, segments = null) {
+  function projectPdfTranslationGroup(group, segments = null, recordLegacy = false) {
+    const parts = [];
     let text = '', previous = null;
-    const first=group[0].runs[0];
+    const first=group[0].runs[0],origin=[first.x,first.y];
     const source = globalThis.BrevessTranslationSource;
     const scientificContext = [], colors = [], notation = source?.scriptNotation;
     for (const line of group) {
@@ -1459,9 +1754,18 @@
         const joinLine = previous && line !== previous.line;
         const needsSpace = previous && (joinLine || /^\s/u.test(run.text) || /\s$/u.test(previous.run.text) ||
           run.x - previous.run.right > .14*line.em);
+        const continuation=joinLine && previous.run.partIndex!==run.partIndex;
+        const compound=continuation && (/\b[A-Z\d]{2,}[-‐]$/u.test(text) ||
+          /^(?:associated|based|dependent|derived|enhanced|induced|mediated|negative|positive|related|specific)\b/u.test(value));
         if (joinLine && !previous.run.script && (/\u00ad$/u.test(text) ||
-            (/[a-z]{2}[-‐]$/iu.test(text) && /^[a-z]/u.test(value) && !globalThis.SciLLM?.isPdfCompoundWrapPrefix?.(text)))) {
+            (/[a-z]{2}[-‐]$/iu.test(text) && /^[a-z]/u.test(value) && !compound &&
+              !globalThis.SciLLM?.isPdfCompoundWrapPrefix?.(text)))) {
           text = text.slice(0, -1);
+          if (recordLegacy) previous.run.oldEnd=text.length;
+          else if(parts.length) {
+            parts.at(-1).end=text.length;
+            if(previous.run.oldEnd===undefined)parts.at(-1).sourceEnd=text.length;
+          }
           const lastColor = colors.at(-1);
           if (lastColor && lastColor.end > text.length && --lastColor.end <= lastColor.start) colors.pop();
           const tail = segments?.at(-1);
@@ -1472,9 +1776,20 @@
           }
         }
         else if (needsSpace && !(joinLine && /[\p{L}][-‐]$/u.test(text)) &&
+          !(continuation && (/\d[-‐]$|[\p{L}\d]\/$/u.test(text) ||
+            (/\p{Script=Han}$/u.test(text) && /^\p{Script=Han}/u.test(value)))) &&
           !/^[,.;:!?)}\]]/u.test(value) && !(run.script && !joinLine)) text += ' ';
         const sourceStart = text.length;
         text += value;
+        if(recordLegacy){
+          run.oldStart=sourceStart;run.oldEnd=text.length;run.oldOrigin=origin;
+        } else if(Number.isInteger(run.partIndex)){
+          const part=parts.at(-1),start=run.oldStart??sourceStart,end=run.oldEnd??text.length;
+          if(!part || part.index!==run.partIndex || start<part.sourceEnd || start>part.sourceEnd+1)
+            parts.push({index:run.partIndex,origin:run.oldOrigin||origin,
+              start:sourceStart,end:text.length,sourceStart:start,sourceEnd:end});
+          else { part.end=text.length;part.sourceEnd=end; }
+        }
         const trimStart = run.text.length - run.text.trimStart().length;
         for (const color of pdfItemColors.get(run.sourceItem) || [])
           source?.addColor(colors,sourceStart+Math.max(0,color.start-trimStart),
@@ -1502,14 +1817,14 @@
     }
     globalThis.BrevessTranslationSource?.includeUnicodeScripts(text,scientificContext);
     const appearance = source?.sourceAppearance(text,colors);
-    return {text, scientificContext, origin:[first.x,first.y], ...(appearance ? {appearance} : {})};
+    return {text, scientificContext, origin, ...(parts.length?{parts}:{}), ...(appearance ? {appearance} : {})};
   }
 
-  function pdfTranslationPageParagraphs(textContent) {
+  function pdfTranslationPageParagraphs(textContent, {legacy=false}={}) {
     const items = (textContent?.items || []).filter(item => typeof item.str === 'string')
       .map(sourceItem => ({sourceItem, text:sourceItem.str}));
-    const groups = indexPdfTranslationParagraphs(items);
-    return groups.sort((a,b) => a[0].runs[0].order-b[0].runs[0].order).map(group => projectPdfTranslationGroup(group)).filter(p => p.text);
+    const groups = indexPdfTranslationParagraphs(items,legacy);
+    return groups.map(group => projectPdfTranslationGroup(group)).filter(p => p.text);
   }
 
   function bindPdfTextLayerSourceItems(textLayer, source = {}) {
@@ -1601,7 +1916,8 @@
     } catch (_) { return null; }
   }
 
-  function createBoundRawOffsetProjection(textLayer) {
+  const rawOffsetControls = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu;
+  function createBoundRawOffsetProjection(textLayer, forSearch) {
     const empty = () => ({ text: '', starts: [], ends: [], mode: 'raw-offset' });
     const items = pdfTextLayerSourceItems.get(textLayer);
     try {
@@ -1614,7 +1930,12 @@
       for (const item of items) {
         // Reuse whole-item NFKC/control/whitespace handling and its atomic raw
         // offsets, including a grapheme split across multiple real Text nodes.
-        const part = createRawOffsetProjection([{ node: item.span, text: item.text }]);
+        // The native page index treats control glyphs as spaces. A single
+        // separator in a running footer would otherwise invalidate every
+        // match on this page. Preserve UTF-16 positions and leave stored
+        // annotation and selection projections on their original mapping.
+        const value = forSearch ? item.text.replace(rawOffsetControls, ' ') : item.text;
+        const part = createRawOffsetProjection([{ node: item.span, text: value }]);
         if (!part.text) continue;
         const point = (offset, isStart) => {
           let position = 0;
@@ -1650,6 +1971,14 @@
   // native page index, but is never inserted into PDF.js's positioned DOM.
   function rawOffsetItemPieces(raw) {
     const entries = [];
+    // Most PDF runs are printable ASCII. Each unit is already NFKC and one
+    // whole grapheme. Leave controls, CRLF and all Unicode to the full path.
+    if (/^[\x20-\x7e]+$/u.test(raw)) {
+      for (let i = 0; i < raw.length; i++) {
+        entries.push({ text: raw[i], start: i, end: i + 1 });
+      }
+      return entries;
+    }
     if (typeof Intl === 'object' && typeof Intl.Segmenter === 'function') {
       const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' });
       for (const entry of segmenter.segment(raw)) {
@@ -1667,11 +1996,10 @@
         } else entries.push({ text: character, start, end: offset });
       }
     }
-    const controls = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu;
     const pieces = entries.map(entry => ({ ...entry,
-      text: entry.text.normalize('NFKC').replace(controls, '') }))
+      text: entry.text.normalize('NFKC').replace(rawOffsetControls, '') }))
       .filter(entry => entry.text);
-    const normalizedItem = raw.normalize('NFKC').replace(controls, '');
+    const normalizedItem = raw.normalize('NFKC').replace(rawOffsetControls, '');
     return pieces.map(entry => entry.text).join('') === normalizedItem
       ? pieces : [{ text: normalizedItem, start: 0, end: raw.length }];
   }
@@ -1863,7 +2191,7 @@
   function readPdfTextProjection(textLayer, options = {}) {
     const mode = options?.mode === 'raw-offset' ? 'raw-offset' : 'selection';
     if (mode === 'raw-offset' && pdfTextLayerSourceItems.has(textLayer)) {
-      return createBoundRawOffsetProjection(textLayer);
+      return createBoundRawOffsetProjection(textLayer, options.forSearch === true);
     }
     const documentObject = textLayer.ownerDocument;
     const spans = [...textLayer.querySelectorAll('span')]
@@ -1881,14 +2209,18 @@
   // This geometry is cached once after mounting a text layer. Live visual
   // feedback uses the browser's one Range.getClientRects() result, never a
   // per-character range walk, and never changes the selected source nodes.
-  function buildPdfSelectionVisualRows(rectangles = []) {
+  const layerVisualRows = new WeakMap();
+  function buildPdfSelectionVisualRows(rectangles = [], textLayer) {
     const rows = [];
+    const paintOrder = (a,b) => verticalOrder({rect:a}, {rect:b}) || a.top-b.top;
     const source = rectangles.map(value => {
       const rect = normalizedRect(value);
-      return rect ? { ...rect, sourceLineId: value.sourceLineId } : null;
-    }).filter(rect => rect &&
-      rect.bottom - rect.top <= (rect.right - rect.left) * 2 &&
-      rect.right - rect.left >= 0.5).sort(verticalOrder);
+      if (!rect || rect.right-rect.left < 0.5) return null;
+      // Include narrow standalone letters in horizontal text, but keep
+      // vertical axis labels out of the paint rows of neighbouring prose.
+      if (rect.bottom-rect.top > (rect.right-rect.left)*2 && !value.horizontal) return null;
+      return { ...rect, sourceLineId: value.sourceLineId };
+    }).filter(Boolean).sort(paintOrder);
     for (const rect of source) {
       const height = rect.bottom - rect.top;
       const row = rows.find(candidate => {
@@ -1897,15 +2229,15 @@
         const overlap = Math.min(candidate.bottom, rect.bottom) - Math.max(candidate.top, rect.top);
         const gap = Math.max(rect.left - candidate.right, candidate.left - rect.right, 0);
         return overlap >= Math.min(candidate.bottom - candidate.top, height) * 0.4 &&
-          gap <= Math.max(24, height * 2.8);
+          gap <= Math.max(2, height * (rect.sourceLineId === undefined ? 0.45 : 1.5));
       });
       if (row) {
         row.left = Math.min(row.left, rect.left); row.right = Math.max(row.right, rect.right);
         row.top = Math.min(row.top, rect.top); row.bottom = Math.max(row.bottom, rect.bottom);
       } else rows.push({ ...rect });
     }
-    rows.sort(verticalOrder);
-    return rows.map((row, lineId) => {
+    rows.sort(paintOrder);
+    const result = rows.map((row, lineId) => {
       const height = row.bottom - row.top, center = (row.top + row.bottom) / 2;
       let clipTop = row.top - height * 0.25, clipBottom = row.bottom + height * 0.25;
       for (const other of rows) {
@@ -1926,6 +2258,12 @@
       }
       return { ...row, lineId, clipTop, clipBottom };
     });
+    if (textLayer) layerVisualRows.set(textLayer, result);
+    return result;
+  }
+
+  function pdfLayerVisualRows(textLayer) {
+    return layerVisualRows.get(textLayer) || [];
   }
 
   function pdfRowForPaint(rect, rows) {
@@ -1962,27 +2300,28 @@
       if (!row) continue;
       const clipped = normalizedRect({ left: Math.max(rect.left, row.left), right: Math.min(rect.right, row.right),
         top: Math.max(rect.top, row.clipTop), bottom: Math.min(rect.bottom, row.clipBottom) });
-      if (clipped) matched.push({ ...clipped, lineId: row.lineId });
+      if (clipped) matched.push({ ...clipped, lineId: row.lineId, selection: value.selection });
     }
     matched.sort((left, right) => left.lineId - right.lineId || left.left - right.left);
     const result = [];
     for (const rect of matched) {
       const previous = result.at(-1), row = rows[rect.lineId];
       if (previous && previous.lineId === rect.lineId &&
-          rect.left - previous.right <= (bridgeSpaces ? Math.max(24, (row.bottom - row.top) * 2.8) : 0.5)) {
+          rect.left - previous.right <= (bridgeSpaces && previous.selection === rect.selection
+            ? Math.max(2, (row.bottom - row.top) * 1.5) : 0)) {
         previous.right = Math.max(previous.right, rect.right);
         previous.top = Math.min(previous.top, rect.top); previous.bottom = Math.max(previous.bottom, rect.bottom);
       } else result.push({ ...rect });
     }
-    return result;
+    return result.map(({selection, ...rect}) => rect);
   }
 
-  function pdfProjectionRects(range, pageRect) {
+  function pdfProjectionRects(range, pageRect, options = {}) {
     const seen = new Set();
     const startElement = range.startContainer?.nodeType === 1
       ? range.startContainer : range.startContainer?.parentElement;
     const textLayer = startElement?.closest?.('.pdf-native-text-layer');
-    const rects = readPdfRangeRects(range, textLayer) || [...range.getClientRects()];
+    const rects = readPdfRangeRects(range, textLayer, options.includeFurniture === true) || [...range.getClientRects()];
     return rects.flatMap(rect => {
       const left = Math.max(pageRect.left, rect.left), top = Math.max(pageRect.top, rect.top);
       const right = Math.min(pageRect.right, rect.right), bottom = Math.min(pageRect.bottom, rect.bottom);
@@ -1996,39 +2335,182 @@
     });
   }
 
-  function findPdfTextMatches(text, query, limit = 10000) {
-    query = String(query || '').normalize('NFKC').trim().toLowerCase();
-    if (!query) return [];
-    const raw = String(text || '');
-        const chars = [], offsets = [];
-        let offset = 0;
-        for (const character of raw) {
-          for (const normalized of character.normalize('NFKC').toLowerCase()) { chars.push(normalized); offsets.push({start:offset,end:offset+character.length}); }
-          offset += character.length;
+  // Some PDF producers emit a separate text run for each Han character.
+  // Ignore horizontal typesetting gaps only in the search view. Source text,
+  // annotation offsets and stored citations must keep their original indices.
+  const hanGap = /(?<=\p{Script=Han})\p{Zs}+(?=\p{Script=Han})/gu;
+  // Only an isolated fi/fl run is evidence of an internal typesetting gap.
+  // A word starting with these letters ("in Figure") keeps its word boundary.
+  const ligatureGap = /(?<=[a-z])\p{Zs}+(?=f[il]\p{Zs}+[a-z])|(?<=[a-z]\p{Zs}+f[il])\p{Zs}+(?=[a-z])/gu;
+  // Repair a one-sided break only inside a requested ffi/ffl cluster,
+  // with a real ligature at the boundary. Never infer it from plain letters.
+  const splitCluster = /(?<=f)\p{Zs}+(?=f[il][a-z])|(?<=ff[il])\p{Zs}+(?=[a-z])/gu;
+  // A wrapped cell can be consecutive in the PDF stream but separated by
+  // other columns in reading order. Keep only the two original spans. Never
+  // rewrite the page string, paragraph offsets or selection projection.
+  function pdfWrappedCellSearchPairs(content, page) {
+    const source = pdfOriginalTextItems.get(content);
+    if (!source || page?.rotation !== 0 || page.readingOrderStatus?.inputOrder !== 'reading-order' ||
+        !Array.isArray(page.spans) || page.spans.length < 5 || page.spans.length > 4096) return null;
+    const pairs = [];
+    let byItem, checks = 0;
+    for (let i = 1; i < source.length; i++) {
+      const upper = source[i - 1], lower = source[i];
+      if (!upper.hasEOL || !lower.hasEOL || !upper.text || !lower.text ||
+          upper.text.length > 64 || lower.text.length > 64) continue;
+      const a = upper.item, b = lower.item;
+      const h = a.height;
+      if (!(h > 0) || h !== b.height || !a.fontName || a.fontName !== b.fontName ||
+          a.dir !== 'ltr' || b.dir !== 'ltr' || !a.transform || !b.transform ||
+          a.transform[1] || a.transform[2] || b.transform[1] || b.transform[2] ||
+          Math.abs(a.transform[4] - b.transform[4]) > h * .15) continue;
+      const step = (a.transform[5] - b.transform[5]) / h;
+      if (step < .95 || step > 1.6 || a.width > h * 14 || b.width > h * 14) continue;
+      byItem ||= new Map(page.spans.map(span => [content.items[span.sourceOrder], span]));
+      const top = byItem.get(a), bottom = byItem.get(b);
+      if (!top?.rect || !bottom?.rect || bottom.readingOrder <= top.readingOrder + 1 ||
+          !/[a-z]$/i.test(top.text) || !/^[a-z]/.test(bottom.text)) continue;
+      // Require separated cells on both sides of the first line. Reject a
+      // second row label, overlapping glyphs, and ambiguous continuations.
+      if (++checks > 24) break;
+      let left = false, right = false, conflict = false;
+      const edge = Math.max(top.rect.right, bottom.rect.right);
+      for (const span of page.spans) {
+        if (!span.rect || span === top || span === bottom) continue;
+        const dy = span.rect.bottom - top.rect.bottom;
+        if (dy < -.25 * h || dy > (step + .25) * h) continue;
+        if (span.rect.left >= edge + h) {
+          if (Math.abs(dy) <= .25 * h) right = true;
+        } else if (span.rect.right <= top.rect.left - h && Math.abs(dy) <= .25 * h) {
+          left = true;
+        } else {
+          conflict = true;
+          break;
         }
-        const joined = chars.join('');
-        const omitted = new Set();
-        for (const match of joined.matchAll(/(?<=[a-z])\s+(?=f[il]\s*[a-z])|(?<=[a-z]\s*f[il])\s+(?=[a-z])/gu)) {
-          for (let i=match.index;i<match.index+match[0].length;i++) omitted.add(i);
-        }
-        const map = offsets.filter((_,i)=>!omitted.has(i));
-        const value = chars.filter((_,i)=>!omitted.has(i)).join('');
-
-    const hits = [];
-    for (let start=value.indexOf(query);start>=0 && hits.length<limit;start=value.indexOf(query,start+query.length)) {
-      const from=map[start].start, end=map[start+query.length-1].end;
-      hits.push({start:from,end,quote:raw.slice(from,end)});
+      }
+      if (!conflict && left && right) pairs.push([top, bottom]);
     }
-    return hits;
+    return pairs.length ? pairs : null;
+  }
+
+  function findPdfTextMatches(text, query, limit = 10000, ligatures = null, cellPairs = null) {
+    query = String(query || '').normalize('NFKC').trim().toLowerCase()
+      .replace(hanGap, '').replace(ligatureGap, '');
+    if (!query || limit <= 0) return [];
+    const raw = String(text || '');
+    const joinCluster = /ff[il]/u.test(query);
+    const joinHan = /\p{Script=Han}/u.test(query);
+    // Native pages are usually already NFKC. If folding preserves UTF-16
+    // indices, avoid rebuilding two offsets for every character on every key.
+    let value = raw.toLowerCase();
+    function canJoinCluster(match, starts) {
+      const index = match.index;
+      const before = value[index - 1] === 'f';
+      const position = before ? index + match[0].length : index - 2;
+      const glyph = starts ? starts[position] : position;
+      if (raw[glyph] !== 'ﬁ' && raw[glyph] !== 'ﬂ' && !ligatures?.has(glyph)) return false;
+      // A phrase can contain both a broken cluster and a literal word
+      // boundary. Preserve an explicitly requested space in the same context.
+      const left = value.slice(Math.max(0, index - (before ? 2 : 4)), index);
+      const right = value.slice(index + match[0].length, index + match[0].length + (before ? 3 : 1));
+      return !query.includes(left + ' ' + right);
+    }
+    if (value.length === raw.length && raw.normalize('NFKC') === raw &&
+        value.search(ligatureGap) < 0 && (!joinHan || value.search(hanGap) < 0)) {
+      if (!joinCluster || !ligatures?.size) return collect(value);
+      // For native pages record only the omitted gaps. Hits are ordered and
+      // non-overlapping, so each gap is consumed once as offsets advance.
+      let compact = '', last = 0, skipped = 0, next = 0;
+      const gaps = [];
+      for (const match of value.matchAll(splitCluster)) {
+        if (!canJoinCluster(match)) continue;
+        compact += value.slice(last, match.index);
+        gaps.push({ at: compact.length, length: match[0].length });
+        last = match.index + match[0].length;
+      }
+      if (!last) return collect(value);
+      function original(index) {
+        while (next < gaps.length && gaps[next].at <= index) skipped += gaps[next++].length;
+        return index + skipped;
+      }
+      return collect(compact + value.slice(last), original, index => original(index) + 1);
+    }
+    const starts = [], ends = [];
+    value = '';
+    let offset = 0;
+    for (const character of raw) {
+      const normalized = character.normalize('NFKC').toLowerCase();
+      value += normalized;
+      // indexOf and DOM Range both use UTF-16 code units, including when
+      // normalization expands a glyph or a character occupies two units.
+      for (let i=0; i<normalized.length; i++) {
+        starts.push(offset);
+        ends.push(offset+character.length);
+      }
+      offset += character.length;
+    }
+    function omit(gaps, accept) {
+      let last = 0, write = 0, compact = '';
+      for (const match of value.matchAll(gaps)) {
+        if (accept && !accept(match)) continue;
+        compact += value.slice(last,match.index);
+        for (;last<match.index;last++,write++) {
+          starts[write]=starts[last];
+          ends[write]=ends[last];
+        }
+        last += match[0].length;
+      }
+      if (!last) return;
+      value = compact + value.slice(last);
+      for (;write<value.length;last++,write++) {
+        starts[write]=starts[last];
+        ends[write]=ends[last];
+      }
+    }
+    if (joinCluster) omit(splitCluster, match => canJoinCluster(match, starts));
+    omit(ligatureGap);
+    if (joinHan) omit(hanGap);
+    return collect(value, index => starts[index], index => ends[index]);
+
+    function collect(folded, fromOffset, endOffset) {
+      const hits = [];
+      const pairs = query.includes(' ') && cellPairs?.filter(([top, bottom]) =>
+        raw.slice(top.start, top.end) === top.text && raw.slice(bottom.start, bottom.end) === bottom.text);
+      for (let start = folded.indexOf(query); start >= 0 && hits.length < limit;
+           start = folded.indexOf(query, start + query.length)) {
+        const last = start + query.length - 1;
+        const from = fromOffset ? fromOffset(start) : start;
+        const end = endOffset ? endOffset(last) : last + 1;
+        // The two old boundaries lead into other columns. Discard these
+        // false phrases before counting them towards the result limit.
+        if (pairs && pairs.some(([top, bottom]) =>
+          (from < top.end && end > top.end) || (from < bottom.start && end > bottom.start))) continue;
+        hits.push({ start: from, end, quote: raw.slice(from, end) });
+      }
+      if (!pairs?.length) return hits;
+      for (const [top, bottom] of pairs) {
+        const joined = top.text + ' ' + bottom.text;
+        const foldedCell = joined.toLowerCase();
+        if (joined.length !== foldedCell.length) continue;
+        const seam = top.text.length;
+        const at = foldedCell.indexOf(query, Math.max(0, seam + 2 - query.length));
+        if (at < 0 || at >= seam) continue;
+        const first = { start: top.start + at, end: top.end, quote: top.text.slice(at) };
+        const length = at + query.length - seam - 1;
+        const second = { start: bottom.start, end: bottom.start + length, quote: bottom.text.slice(0, length) };
+        hits.push({ ...first, parts: [first, second] });
+      }
+      return hits.sort((a,b) => a.start - b.start).slice(0, limit);
+    }
   }
 
   return {
-    findPdfTextMatches,
+    findPdfTextMatches, pdfWrappedCellSearchPairs,
     createPdfTextSelectionController,
     classifyPdfPageFurnitureSegments,
     createPdfTextProjection,
     bindPdfTextLayerSourceItems, bindPdfTextPaint, pdfTextNodeColors, readPdfTranslationParagraph, readPdfVisualSelection, pdfVisualLineEdge, pdfVisualLineIndex, pdfTranslationPageParagraphs, repairPdfScriptSelection,
-    pdfTranslationParagraphKey: span => !span.closest('[data-pdf-page-furniture]') && translationParagraphBySpan.get(span),
+    pdfTranslationParagraphKey,
     retainPdfOriginalTextContent,
     readPdfOriginalCrossFormatBlocks, pdfTextContentInSourceOrder,
     createPdfCrossFormatBlockReader,
@@ -2037,6 +2519,7 @@
     pdfProjectionSelectionOffsets,
     pinPdfSelectionTextEndpoints,
     markPdfTextLayerFurniture,
+    withoutPdfMarginArtifacts,
     orderPdfTextContentForReading,
     mergePdfSelectionRects,
     readPdfRangeRects,
@@ -2047,6 +2530,6 @@
     pdfProjectionRange,
     readPdfTextProjection,
     pdfProjectionRects,
-    buildPdfSelectionVisualRows, pdfSelectionVisualRects, clipPdfAnnotationPaint
+    buildPdfSelectionVisualRows, pdfLayerVisualRows, coalescePdfVisualRanges, pdfSelectionVisualRects, clipPdfAnnotationPaint
   };
 });

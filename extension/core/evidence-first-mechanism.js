@@ -7,16 +7,16 @@
   // Runtime content semantics participate in the router's sealed stage-0
   // binding. Keep durable schema/ID contracts readable, but never resume a
   // checkpoint produced by the compatibility-folding implementation.
-  const EVIDENCE_FIRST_MECHANISM_VERSION = '3-scientific-prose';
+  const EVIDENCE_FIRST_MECHANISM_VERSION = '5-attribute-claims';
   const EVIDENCE_SCHEMA_VERSION = 3;
   const MECHANISM_SCHEMA_VERSION = 4;
   const CANONICAL_MECHANISM_VERSION = 'mechanism-v3';
   const EVIDENCE_FIRST_VERSIONS = Object.freeze({
     evidenceSchemaVersion: `evidence-record-schema-v${EVIDENCE_SCHEMA_VERSION}`,
     canonicalSchemaVersion: `mechanism-schema-v${MECHANISM_SCHEMA_VERSION}`,
-    promptVersion: 'evidence-first-prompt-v9',
+    promptVersion: 'evidence-first-prompt-v10',
     cacheVersion: 'cross-figure-evidence-v11',
-    normalizationVersion: 'mechanism-normalization-v4',
+    normalizationVersion: 'mechanism-normalization-v5',
     idAlgorithmVersion: CANONICAL_MECHANISM_VERSION
   });
   const EVIDENCE_FIRST_VERSION_KEYS = Object.freeze(
@@ -1652,6 +1652,7 @@
           ] : []),
           'Return exactly one response envelope per input Panel and echo every supplied temporary handle exactly.',
           'Never combine Panels into one record or omit a Panel, including controls and uncertain results.',
+          'Biological identities and actual interventions are the only mechanism entities. Treat processes, states, changes, measurements, group names and statistics as attributes, comparisons or qualifiers. Preserve the actual endpoint, unit, denominator and tested group pair. No measured owner means no inferred endpoint identity. A combination exposure cannot identify the effect of an individual component.',
           'A Panel may contain multiple atomic claims; keep claims separate and source-bound.',
           'For panelType=experimental, exclusionReason must be an empty string and claims must contain at least one source-supported claim. For other panel types, provide a nonempty exclusionReason and claims=[].',
           'A measurement, image-based observation, intervention/control comparison, or statistical result is experimental even if reported only in text/caption. Exclude a schematic only when it is a drawing/workflow without observed results; missing detail alone is not an exclusion.',
@@ -1660,6 +1661,8 @@
           'A fixed-order or otherwise uncontrolled condition comparison must remain descriptive or associational unless the supplied source states the design control that supports intervention inference. Store a condition as biological context; it must not be represented as a biological entity merely because it differs between groups or sessions.',
           'A deliberately assigned drug, gene perturbation, dose, or exposure duration may support causal semantics when the source provides an explicit control or comparator and a measured response. Do not reject a qualified intervention merely because dose or deliberately assigned exposure time is part of it.',
           'For a directional relation, subjectTerms are the explicit experimental manipulation or upstream variable and objectTerms are the measured readout or dependent variable. A comparison condition may be the subject only when the source supplies no more specific manipulated biological factor; it is never the measured outcome.',
+          'Use consistent variable names and explicit biologicalContexts. If a readout is studied again as an upstream variable, preserve its exact name, state and experimental setting. Keep the manipulation distinct from the intact variable. A shared variable does not establish a causal chain.',
+          'Keep independent replications, negative controls, boundary conditions and counterevidence as distinct source-bound claims. Do not duplicate an observation as an independent test or infer an untested intermediate step.',
           'effectSign reports the change in the objectTerms readout under the actual supplied comparison, not the grammatical direction of a sentence or the sign of the manipulation itself. For a loss-of-function comparison where the measured readout decreases, use effectSign=decreases; never invert that result into a claim that the readout promotes the perturbation or condition.',
           'When different endpoints have different effect signs or significance, emit separate atomic claims. One endpoint p-value or effect sign must not be inherited by another endpoint or by a composite target label.',
           'A nonsignificant comparison does not mean no effect and does not by itself refute a claim. Preserve the reported estimate direction when available, set outcome=inconclusive, and record statistical uncertainty in uncertaintyReasons. Use effectSign=no_change only when the source explicitly reports equivalence or a bounded no-change conclusion supported by the design.',
@@ -1743,22 +1746,41 @@
       `context-v2-${stableHash(stableSerialize(context))}`));
   }
 
+  // A readout may be the actual subject of a later comparison. Its role
+  // changes, but its identity does not. Reuse an existing outcome candidate
+  // only on an exact, case-sensitive match in a single explicit setting.
+  // Neither claim's endpoint bindings, polarity or evidence grade change.
+  function readoutKey(claim, terms) {
+    if (terms.length !== 1 || !['supports', 'refutes'].includes(claim.outcome) || !relationKindFor(claim) ||
+        !['increases', 'decreases'].includes(claim.effectSign) || claim.uncertaintyReasons.length ||
+        claim.biologicalContexts.length !== 1) return '';
+    const context = claim.biologicalContexts[0];
+    if (!context.condition && !context.tissue && !context.cellType && !context.compartment) return '';
+    return stableSerialize([terms[0].normalize('NFC'), context]);
+  }
+
   function collectCanonicalCandidates(records) {
     const candidates = new Map();
     const identities = new Map();
     const evidenceRecords = promptEvidenceRecords(records);
     if (evidenceRecords.reduce((sum, record) => sum + record.claims.length, 0) >
         MAX_ASSEMBLY_CLAIMS) throw promptError();
+    const readouts = new Set(evidenceRecords.flatMap(record =>
+      record.claims.filter(claim => claim.outcome === 'supports')
+        .map(claim => readoutKey(claim, claim.objectTerms))).filter(Boolean));
     for (const record of evidenceRecords) {
       for (const claim of record.claims) {
         const contexts = contextSignaturesFor(claim);
+        const sharedReadout = !claim.perturbations.length && claim.semantics === 'associational' &&
+          readouts.has(readoutKey(claim, claim.subjectTerms));
         const terms = sortedUnique([
           ...claim.candidateTerms, ...claim.subjectTerms, ...claim.objectTerms
         ]);
         for (const term of terms) {
           const termKey = researchTermKey(term);
           if (!termKey) continue;
-          const nodeType = promptNodeType(termKey, claim);
+          const nodeType = sharedReadout && term === claim.subjectTerms[0]
+            ? 'outcome' : promptNodeType(termKey, claim);
           const state = candidateState(termKey);
           const identity = stableSerialize({ termKey, nodeType, state, contexts });
           const candidateHandle = `candidate-v2-${stableHash(identity)}`;
@@ -1932,7 +1954,7 @@
     const byTerm = new Map();
     for (const candidate of candidates) {
       const key = stableSerialize({ term: researchTermKey(candidate.term),
-        nodeType: candidate.nodeType, state: candidate.state });
+        nodeType: candidate.nodeType, state: candidate.state, contexts: candidate.contextSignatures });
       if (!byTerm.has(key)) byTerm.set(key, []);
       byTerm.get(key).push(candidate);
     }
@@ -2173,6 +2195,7 @@
           'Copy expected_relation_kind, expected_evidence_class and effect_sign into relation_kind, evidence_class and polarity; these classifications are already validated locally.',
           'For node_only, target_node_handle must be empty. If a claim is uncertain (mixed/inconclusive outcome, unknown/mixed effect, or uncertainty_reasons), leave BOTH node handles empty and explain it in unmappedTerm.',
           'A source handle must be supplied for that claim as a subject handle; a target handle must be supplied as an object handle.',
+          'An outcome can be an allowed source on another claim in the same setting. Follow the supplied endpoint bindings for each claim independently. Never infer an extra link between the two experiments.',
           'Never reverse or reinterpret subject and object roles: source means the already validated manipulation or upstream variable and target means the already validated measured readout. When direction or endpoint identity is ambiguous, leave BOTH node handles empty and explain the ambiguity instead of guessing.',
           'Mapping must not upgrade Stage 1 semantics, causalTest, or evidence class. It must not merge separate atomic endpoints into a composite target; copy only the exact validated endpoint handles allowed for that claim.',
           'Candidate-only terms are not endpoints; return an unmapped term for compound or uncertain claims instead of guessing.',
@@ -3503,9 +3526,11 @@
     const transformed = [];
     const syntheticClaimIds = new Map();
     const directionConflictClaimIds = new Set();
-    for (let recordIndex = 0; recordIndex < exact.sourceRecords.length; recordIndex += 1) {
-      const source = exact.sourceRecords[recordIndex];
-      const promptRecord = exact.promptRecords[recordIndex];
+    // Prompt order is canonical, but extraction batches may arrive out of
+    // order. Position-based pairing attached another Panel's mapped endpoints.
+    const prompts = new Map(exact.promptRecords.map(record => [record.panelKey, record]));
+    for (const source of exact.sourceRecords) {
+      const promptRecord = prompts.get(ownData(source, 'panelKey'));
       const rawClaims = ownData(source, 'claims');
       const claims = rawClaims.map((rawClaim, claimIndex) => {
         const placeholder = promptRecord.claims[claimIndex].claimId;

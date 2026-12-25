@@ -19,8 +19,14 @@
   else if (host === 'copilot.microsoft.com') { family = 'copilot'; saved = /^\/(?:chats|shares)\/[\w-]+\/?$/.test(path); }
   else if (['yiyan.baidu.com','yiyanapp.baidu.com','chat.baidu.com'].includes(host)) { family = 'ernie'; saved = /^\/(?:chat|conversation)\/[\w-]+\/?$/.test(path); }
   else if (['chatglm.cn','chat.z.ai'].includes(host)) { family = 'zhipu'; saved = /^\/(?:main\/detail|c|chat)\/[\w-]+\/?$/.test(path); }
-  const feed = host === 't.bilibili.com' || (host === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(path));
-  return { family: family || (feed ? 'bilibili' : ''), conversation: Boolean(family), saved, feed };
+  const localPath = path.replace(/^\/[a-z]{2}(?:-[a-z]{2,4})?(?=\/|$)/i,'') || '/';
+  const youtube = /^(?:(?:www|m)\.)?youtube\.com$/.test(host) &&
+    /^\/(?:feed(?:\/.*)?|results|(?:@[^/]+|(?:user|c|channel)\/[^/]+)(?:\/(?:videos|streams|shorts|featured|posts|community))?)?\/?$/.test(path);
+  const bili = host === 't.bilibili.com' ||
+    (host === 'space.bilibili.com' && /^\/\d+\/(?:dynamic|video|upload\/video)\/?$/.test(localPath)) ||
+    (/^(?:(?:www|m)\.)?bilibili\.com$/.test(host) && /^\/(?:index\.html|v\/popular(?:\/.*)?|dynamic)?\/?$/.test(localPath)) ||
+    (host === 'search.bilibili.com' && /^\/(?:all|video)\/?$/.test(localPath));
+  return { family: family || (youtube ? 'youtube' : bili ? 'bilibili' : ''), conversation: Boolean(family), saved, feed: youtube || bili };
 }
   const ASSET_PATH='reading/web-page.json';
   const fail=code=>{throw Object.assign(new Error(code),{code});};
@@ -128,7 +134,7 @@
     }
     function serial(s,fn){const key=sourceUrl(s.sourceUrl),prior=locks.get(key)||Promise.resolve();const job=prior.catch(()=>{}).then(fn);locks.set(key,job);job.finally(()=>{if(locks.get(key)===job)locks.delete(key);}).catch(()=>{});return job;}
     async function read(s){
-      const identity=await sourceIdentity(s);let owner=await store.getWorkspace(identity.workspaceId),asset=owner?await store.getAsset(identity.workspaceId,ASSET_PATH):null;
+      const identity=await sourceIdentity(s);let owner=await (store.visitWebWorkspace || store.getWorkspace)(identity.workspaceId),asset=owner?await store.getAsset(identity.workspaceId,ASSET_PATH):null;
       if(owner?.deletionPending)fail('WORKSPACE_DELETION_PENDING');
       // Recover this exact URL namespace from the already-authorized folder.
       if(!asset&&directorySync){
@@ -176,7 +182,11 @@
       if(revision!==Number(expectedRevision)){if(!noteGuard&&!anchorGuard)fail('ASSET_REVISION_CONFLICT');expectedRevision=revision;}
       if(!current.owner){
         const identity=await workspaceApi.createArticleWorkspaceIdentity({canonicalUrl:current.identity.sourceUrl,title:s.title,contentHash:await sha256(JSON.stringify(s))});
-        await store.ensureWorkspace({...identity,workspaceId:current.identity.workspaceId,directoryName:workspaceApi.createWorkspaceDirectoryName(identity.title,current.identity.workspaceId),aliases:[]});
+        const state=await store.getWorkspaceGenerationState?.(current.identity.workspaceId);
+        await store.ensureWorkspace({...identity,workspaceId:current.identity.workspaceId,
+          workspaceGeneration:1+(state?.deletionGeneration||0),
+          directoryName:workspaceApi.createWorkspaceDirectoryName(identity.title,current.identity.workspaceId),aliases:[]},
+          {newWebSession:!s.researchOwner && /^https?:/.test(current.identity.sourceUrl)});
       }
       const owner=await store.getWorkspace(current.identity.workspaceId);
       const content=mergeSaved(current.asset?.content,s,patch);
@@ -186,7 +196,13 @@
       result.sync=await sync(result,current.asset);return result;
     }
     async function turns(s){const current=await read(s);if(!current.owner)return{items:[],hasMore:false};let legacy=[];if(!current.asset?.content?.legacyTurnsDeleted){let afterSequence=0,page;do{page=await store.pageTurns(current.identity.workspaceId,{limit:1000,afterSequence});legacy.push(...page.items);afterSequence=page.nextSequence;}while(page.hasMore&&page.items.length);}const items=new Map(legacy.map(t=>[t.turnId,t]));for(const t of current.asset?.content?.turns||[])items.set(t.turnId,t);return{items:[...items.values()],hasMore:false};}
-    return{beginActivity:(s,id)=>{const key=sourceUrl(s.sourceUrl);if(!activities.has(key))activities.set(key,new Set());activities.get(key).add(id);return()=>{activities.get(key)?.delete(id);if(!activities.get(key)?.size)activities.delete(key);};},read,save:(s,p,r)=>serial(s,()=>saveNow(s,p,r)),turns,append:(s,turn)=>serial(s,async()=>{const current=await read(s),history=await turns(s);const items=history.items.filter(t=>t.turnId!==turn.turnId);items.push(turn);return saveNow(s,{turns:items},current.asset?.revision||0);}),sync:s=>serial(s,async()=>{const current=await read(s);if(!current.asset)return current;current.sync=await sync(current,current.asset);return current;})};
+    function isActive(url){
+      if(!activities.size && !locks.size)return false;
+      const canonical=workspaceApi.normalizeWorkspaceCanonicalUrl || sourceUrl;
+      const target=canonical(url);
+      return [...activities.keys(), ...locks.keys()].some(key=>canonical(key)===target);
+    }
+    return{isActive,beginActivity:(s,id)=>{const key=sourceUrl(s.sourceUrl);if(!activities.has(key))activities.set(key,new Set());activities.get(key).add(id);return()=>{activities.get(key)?.delete(id);if(!activities.get(key)?.size)activities.delete(key);};},read,save:(s,p,r)=>serial(s,()=>saveNow(s,p,r)),turns,append:(s,turn)=>serial(s,async()=>{const current=await read(s),history=await turns(s);const items=history.items.filter(t=>t.turnId!==turn.turnId);items.push(turn);return saveNow(s,{turns:items},current.asset?.revision||0);}),sync:s=>serial(s,async()=>{const current=await read(s);if(!current.asset)return current;current.sync=await sync(current,current.asset);return current;})};
   }
   return{siteInfo:r18SiteInfo,ASSET_PATH,sha256,sourceUrl,sourceIdentity,selectScope,prepareRequest,mergeSaved,runAnswer,createStore};
 });

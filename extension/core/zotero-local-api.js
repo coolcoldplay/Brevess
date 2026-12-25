@@ -71,6 +71,10 @@
     const store=options.keyStorage || globalThis.chrome?.storage?.local;
     const request=async(path,{method='GET',body,headers={},onSend}={})=>{
       const signal=options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(110000)]):AbortSignal.timeout(110000);
+      if (globalThis.chrome?.storage?.local &&
+          (await chrome.storage.local.get('brevessOutboundPolicyV1')).brevessOutboundPolicyV1?.strictLocal) {
+        throw Object.assign(Error('严格本地模式已暂停向 Zotero 导出'),{code:'OUTBOUND_DENIED'});
+      }
       signal.throwIfAborted();
       onSend?.();
       const r=await fetchImpl(new URL(path,base),{method,body,headers:{'Zotero-Allowed-Request':'1','Zotero-API-Version':'3',
@@ -114,32 +118,55 @@
     const get=async path=>(await request(path)).json();
     const {library,collection}=await resolveScope(target,get);
     const container=collection?library+'/collections/'+collection:library;
-    const matches=[];
-    let libraryVersion=null;
-    for(let start=0;;start+=100){
-      const response=await request(container+'/items/top?limit=100&start='+start);
-      const version=response.headers.get('Last-Modified-Version');
-      if(start&&libraryVersion!==version)throw Error('读取期间 Zotero 文献库已更新，请重新导出。');
-      libraryVersion=version;
-      const page=await response.json();
-      for(const item of page)if(!item.data.deleted && !['note','attachment','annotation'].includes(item.data.itemType) &&
-          cleanDoi(item.data.DOI)===cleanDoi(article.DOI)) matches.push(item);
-      if(page.length<100)break;
-    }
-    if(matches.length>1)throw Error('当前合集中有多个同 DOI 条目，请在 Zotero 合并后再导出。');
-    const parentKey=matches[0]?.key || itemKey(), attachmentKey=itemKey(), rows=[];
-    if(!matches.length)rows.push({...article,key:parentKey,version:0,itemType:'journalArticle',
-      accessDate:new Date().toISOString(),collections:collection?[collection]:[],tags:[{tag:'Brevess'}]});
-    rows.push({key:attachmentKey,version:0,itemType:'attachment',linkMode:'imported_url',parentItem:parentKey,
-      title:article.title+' — Brevess 增强快照',url:article.url,filename:'snapshot.html',contentType:'text/html',charset:'utf-8'});
-    for(const note of notes)rows.push({itemType:'note',parentItem:parentKey,note});
     const bytes=new TextEncoder().encode(snapshotContent), checksum=md5(bytes);
-    const metadataHeaders={'Content-Type':'application/json'};
-    if(libraryVersion!==null)metadataHeaders['If-Unmodified-Since-Version']=libraryVersion;
-    const result=await (await write(library+'/items',JSON.stringify(rows),metadataHeaders,started)).json();
-    const attachmentIndex=matches.length?0:1;
-    if(matches.length||result.success?.[0])metadataSaved(Object.keys(result.success||{}).filter(i=>Number(i)>attachmentIndex).length);
-    if(!result.success?.[attachmentIndex]||Object.keys(result.failed||{}).length)throw Error('Zotero 部分条目未保存：'+String(Object.values(result.failed||{})[0]?.message||'未确认附件'));
+    let previousParent='';
+    const saveMetadata=async()=>{
+      for(let attempt=0;;attempt++){
+        const matches=[];
+        let libraryVersion=null;
+        for(let start=0;;start+=100){
+          const response=await request(container+'/items/top?limit=100&start='+start);
+          const version=response.headers.get('Last-Modified-Version');
+          if(start&&libraryVersion!==version)throw Error('读取期间 Zotero 文献库已更新，请重新导出。');
+          libraryVersion=version;
+          const page=await response.json();
+          for(const item of page)if(!item.data.deleted && !['note','attachment','annotation'].includes(item.data.itemType) &&
+              cleanDoi(item.data.DOI)===cleanDoi(article.DOI)) matches.push(item);
+          if(page.length<100)break;
+        }
+        if(matches.length>1)throw Error('当前合集中有多个同 DOI 条目，请在 Zotero 合并后再导出。');
+        // A different writer may have added this DOI. Never append a second
+        // set of notes to it on an implicit retry.
+        if (attempt && (matches[0]?.key || '') !== previousParent) {
+          throw Error('导出期间同 DOI 条目发生变化，请先核对 Zotero。');
+        }
+        previousParent=matches[0]?.key || '';
+        const parentKey=matches[0]?.key || itemKey(), attachmentKey=itemKey(), rows=[];
+        if(!matches.length)rows.push({...article,key:parentKey,version:0,itemType:'journalArticle',
+          accessDate:new Date().toISOString(),collections:collection?[collection]:[],tags:[{tag:'Brevess'}]});
+        rows.push({key:attachmentKey,version:0,itemType:'attachment',linkMode:'imported_url',parentItem:parentKey,
+          title:article.title+' — Brevess 增强快照',url:article.url,filename:'snapshot.html',contentType:'text/html',charset:'utf-8'});
+        for(const note of notes)rows.push({itemType:'note',parentItem:parentKey,note});
+        const metadataHeaders={'Content-Type':'application/json'};
+        if(libraryVersion!==null)metadataHeaders['If-Unmodified-Since-Version']=libraryVersion;
+        let response;
+        try {
+          response=await write(library+'/items',JSON.stringify(rows),metadataHeaders,started);
+        } catch(error) {
+          // Only a rejected conditional metadata write has a known no-write
+          // outcome. Do not replay timeouts, partial successes or file uploads.
+          if(error.status!==412 || libraryVersion===null || attempt)throw error;
+          await checkTarget();
+          continue;
+        }
+        const result=await response.json();
+        const attachmentIndex=matches.length?0:1;
+        if(matches.length||result.success?.[0])metadataSaved(Object.keys(result.success||{}).filter(i=>Number(i)>attachmentIndex).length);
+        if(!result.success?.[attachmentIndex]||Object.keys(result.failed||{}).length)throw Error('Zotero 部分条目未保存：'+String(Object.values(result.failed||{})[0]?.message||'未确认附件'));
+        return {parentKey,attachmentKey,reused:!!matches.length};
+      }
+    };
+    const {parentKey,attachmentKey,reused}=await saveMetadata();
     const path=library+'/items/'+attachmentKey+'/file', headers={'Content-Type':'application/x-www-form-urlencoded','If-None-Match':'*'};
     const upload=await (await write(path,new URLSearchParams({filename:'snapshot.html',filesize:String(bytes.length),mtime:String(Date.now()),md5:checksum,contentType:'text/html',charset:'utf-8'}),headers)).json();
     if(!upload.exists){
@@ -148,7 +175,7 @@
       await request(url.pathname,{method:'POST',body:bytes,headers:{'Content-Type':'application/octet-stream'}});
       await write(path,new URLSearchParams({upload:upload.uploadKey}),headers);
     }
-    return {parentKey,attachmentKey,reused:!!matches.length,snapshotAttached:true};
+    return {parentKey,attachmentKey,reused,snapshotAttached:true};
   }
   function saveSerial(input){
     const result=queue.then(()=>save(input));

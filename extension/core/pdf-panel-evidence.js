@@ -1,7 +1,7 @@
 /* PDF artwork is addressed by the SHA-256 of its original bytes. The index
  * stores page-space geometry and author text. Pixels are rendered on demand. */
 (() => {
-  const revision = 'panel-extract-8f90c70-3';
+  const revision = 'panel-extract-8f90c70-7';
   const hashPattern = /^[a-f0-9]{64}$/;
   function open() {
     return new Promise((resolve, reject) => {
@@ -292,6 +292,20 @@
           ['manifest','user-selection'].includes(figure.artworkPageEvidence)) continue;
       const matches = catalog.figures.filter(row => row.figureId === figure.figureId);
       const row = matches.length === 1 ? matches[0] : null;
+      if (figure.bookmarkedArtworkPage && !row?.edit) continue;
+      if (figure.nativeArtworkCrop && matches.length) {
+        const page = figure.nativeArtworkCrop.page;
+        // A later layout pass must not move a plate to another page silently.
+        // Missing panel letters alone do not contradict the plate geometry.
+        if (!row || row.page !== page || row.captionPage !== page) {
+          delete figure.nativeArtworkCrop;
+          figure.artworkPageEvidence = 'caption-anchor-page';
+          figure.artworkPageNumbers = [figure.pageNumber];
+          figure.artworkCoverage = 'partial';
+          figure.panelExtractPageIndex = false;
+          continue;
+        }
+      }
       if (row?.verifiedPage && (figure.captionPageNumbers || [figure.pageNumber]).includes(row.captionPage)) {
         figure.artworkPageEvidence = 'verified-page-regions';
         figure.artworkPageNumbers = [row.page];

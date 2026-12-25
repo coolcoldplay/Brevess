@@ -49,6 +49,22 @@
       close() {
         void request('close');
       },
+      askFigureMap(expectedRevision) {
+        return request('studioAskFigureMap', {expectedRevision});
+      },
+      async mergePaper(expectedRevision, selection) {
+        const {paper} = await request('studioMergePaper', {expectedRevision});
+        // Share identity only. The destination must resolve the live workspace
+        // again and obtain explicit confirmation before making any change.
+        const key = 'paper-merge=' + crypto.randomUUID();
+        await chrome.storage.session.set({[key]:{...paper, selection}});
+        try {
+          await chrome.tabs.create({url:chrome.runtime.getURL('workbench/index.html#' + key)});
+        } catch (error) {
+          await chrome.storage.session.remove(key);
+          throw error;
+        }
+      },
       locate(src) {
         return src.kind === 'figure'
           ? request('locateFigure', { figureId: src.figureId })

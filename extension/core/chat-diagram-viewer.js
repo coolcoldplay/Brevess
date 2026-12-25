@@ -112,6 +112,25 @@ function create(source, options = {}) {
         scale = fit ? Math.max(.02, Math.min(1, width / naturalWidth, height / naturalHeight)) : 1;
         x = naturalWidth * scale <= width ? (viewport.clientWidth - naturalWidth * scale) / 2 : 12;
         y = naturalHeight * scale <= height ? (viewport.clientHeight - naturalHeight * scale) / 2 : 12;
+        // A wide, branching flowchart often starts in the middle of an
+        // otherwise empty first row. At 1:1 anchor the first actual node.
+        if (!fit && (naturalWidth > width || naturalHeight > height)) {
+            const box = svg.getBoundingClientRect();
+            const direction = source.match(/^\s*(?:flowchart|graph)\s+(LR|RL|BT)\b/im)?.[1]?.toUpperCase();
+            const rank = r => direction === 'LR' ? r.left : direction === 'RL' ? -r.right :
+                direction === 'BT' ? -r.bottom : r.top;
+            let first;
+            for (const n of svg.querySelectorAll('g.node')) {
+                const r = n.getBoundingClientRect();
+                if (r.width && r.height && (!first || rank(r) < rank(first))) first = r;
+            }
+            if (first && box.width && box.height) {
+                const cx = (first.left + first.width / 2 - box.left) * naturalWidth / box.width;
+                const cy = (first.top + first.height / 2 - box.top) * naturalHeight / box.height;
+                if (naturalWidth > width) x = 12 + Math.max(width - naturalWidth, Math.min(0, width / 2 - cx));
+                if (naturalHeight > height) y = 12 + Math.max(height - naturalHeight, Math.min(0, height / 2 - cy));
+            }
+        }
         schedulePaint();
     }
     function button(text, label, action) {

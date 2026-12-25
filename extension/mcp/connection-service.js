@@ -8,7 +8,7 @@ const { ensureService, verifyInstalledService, selfCheck, runtimeRevision } = re
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 async function control(request, options = {}) {
-  if (!request || !['status', 'pair'].includes(request.action)) fail('AGENT_ACTION_INVALID', 'Choose status or pair.');
+  if (!request || !['status', 'pair', 'wake'].includes(request.action)) fail('AGENT_ACTION_INVALID', 'Choose status, pair or wake.');
   const payloadRoot = options.payloadRoot || path.join(__dirname, '..');
   const activePath = path.resolve(payloadRoot, '..', '..', 'active.json');
   let active;
@@ -20,7 +20,16 @@ async function control(request, options = {}) {
   if (!extensionIds.includes(extensionId)) fail('AGENT_ORIGIN_MISMATCH', 'This extension does not match the installed companion.');
   const parsed = parseArgs(['--state-dir', active.stateDir, '--port', String(active.port ?? 9537), active.allowWrite ? '--allow-write' : '--no-write']);
   let connection;
-  if (request.action === 'pair') connection = await ensureService(parsed);
+  // A wake may only start the exact service the browser already paired with.
+  // Never mint, rotate, or return a credential during automatic recovery.
+  if (request.action === 'wake') {
+    const crypto = require('node:crypto');
+    const token = fs.readFileSync(parsed.tokenFile, 'utf8').trim();
+    const fingerprint = crypto.createHash('sha256').update('http://127.0.0.1:' + parsed.port + '\n' + token).digest('hex');
+    if (!token || request.fingerprint !== fingerprint) fail('AGENT_PAIR_MISMATCH', 'Saved connection differs.');
+    connection = await ensureService(parsed);
+    if (connection.token !== token || connection.port !== parsed.port) fail('AGENT_PAIR_MISMATCH', 'Saved connection differs.');
+  } else if (request.action === 'pair') connection = await ensureService(parsed);
   else {
     let descriptor, token;
     try { descriptor = JSON.parse(fs.readFileSync(path.join(active.stateDir, 'service.json'), 'utf8')); token = fs.readFileSync(parsed.tokenFile, 'utf8').trim(); }

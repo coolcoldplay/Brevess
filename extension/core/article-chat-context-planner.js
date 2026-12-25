@@ -10,10 +10,31 @@
   const MIN_PANEL_OUTPUT_TOKENS = 1024;
   const MIN_ARTICLE_CONTEXT_TOKENS = 512;
 
-  function estimateTokens(value) {
+  // Keep the 1 token/CJK and 1 token/3.2 other characters estimate additive
+  // until the final rounding, including when budgeting individual JSON rows.
+  function tokenUnits(value) {
     const text = String(value || '');
     const cjk = (text.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/gu) || []).length;
-    return Math.max(text ? 1 : 0, Math.ceil(cjk + (text.length - cjk) / 3.2));
+    return cjk * 16 + (text.length - cjk) * 5;
+  }
+  function estimateTokens(value) {
+    return Math.ceil(tokenUnits(value) / 16);
+  }
+  function fitArticleChatFigureRows(source, budget, retained) {
+    if (!source?.rows?.length || !(budget > 0)) return null;
+    const keep = new Set(retained?.rows.map(row => row.key));
+    let remaining = 16 * budget - tokenUnits(JSON.stringify(retained || {...source,rows:[]}));
+    if (remaining < 0) return null;
+    const rows = [];
+    for (const row of source.rows) {
+      if (!keep.has(row.key)) {
+        const cost = tokenUnits(JSON.stringify(row)) + (keep.size || rows.length ? 5 : 0);
+        if (cost > remaining) continue;
+        remaining -= cost;
+      }
+      rows.push(row);
+    }
+    return rows.length ? {...source,rows} : null;
   }
 
   function contextError(details) {
@@ -334,18 +355,29 @@
     if (requiredChunks.some(chunk => !chunk)) {
       throw contextError({ phase: 'required-article-context', requiredChunkIds });
     }
-    const minimumArticleTokens = Math.max(MIN_ARTICLE_CONTEXT_TOKENS,
-      requiredChunks.reduce((sum, chunk) => sum + chunkTokenCost(chunk), 0));
+    const requiredTokenCost = requiredChunks.reduce((sum, chunk) => sum + chunkTokenCost(chunk), 0);
+    const minimumArticleTokens = Math.max(MIN_ARTICLE_CONTEXT_TOKENS, requiredTokenCost);
     const publicationMetadata = fitPublicationMetadata(input.metadata, Math.max(0, Math.min(
       Math.floor(inputBudgetTokens.available * 0.25), remainingForArticle - minimumArticleTokens
     )));
     const metadataTokens = publicationMetadata ? estimateTokens(JSON.stringify(publicationMetadata)) : 0;
     remainingForArticle -= metadataTokens;
-    const completeArticleTokens = articleChunks.reduce((sum, chunk) =>
-      sum + chunkTokenCost(chunk), 0);
     const broadQuery = typeof shared.isBroadArticleChatQuery === 'function'
       ? shared.isBroadArticleChatQuery(input.query) : false;
-    let mode = broadQuery && completeArticleTokens <= remainingForArticle
+    // A prior-work comparison needs evidence from both the introduction and
+    // the follow-up experiments. Add the entire article if it also leaves
+    // room for the public records. Preserve normal focused retrieval otherwise.
+    const extraRoom = !broadQuery && input.researchOverview === true &&
+      remainingForArticle >= 24000;
+    let completeArticleTokens = 0;
+    if (broadQuery || extraRoom) {
+      for (const chunk of articleChunks) {
+        completeArticleTokens += chunkTokenCost(chunk);
+        if (completeArticleTokens > remainingForArticle) break;
+      }
+    }
+    const fits = completeArticleTokens <= remainingForArticle;
+    const mode = fits && (broadQuery || (extraRoom && completeArticleTokens + 21000 <= remainingForArticle))
       ? 'full' : 'retrieval';
     let chunks;
     let retrieval = null;
@@ -362,6 +394,7 @@
           Math.ceil(remainingForArticle / 500)
         )),
         neighborRadius: input.neighborRadius ?? 1,
+        preferPdfOpening: input.preferPdfOpening === true,
         embedTexts: input.embedTexts
       });
       chunks = retrieval.chunks.slice();
@@ -375,9 +408,9 @@
       ];
     }
 
-    let chunkTokens = chunks.reduce((sum, chunk) => sum + chunkTokenCost(chunk), 0);
-    const requiredTokenCost = requiredChunks.reduce((sum, chunk) =>
-      sum + chunkTokenCost(chunk), 0);
+    // A retrieved chunk may be clipped, so do not index these costs by ID.
+    const costs = mode === 'full' && !requiredChunks.length ? null : chunks.map(chunk => chunkTokenCost(chunk));
+    let chunkTokens = costs ? costs.reduce((sum, cost) => sum + cost, 0) : completeArticleTokens;
     if (requiredTokenCost > remainingForArticle) {
       throw contextError({
         phase: 'required-article-context', inputBudgetTokens,
@@ -386,8 +419,8 @@
     }
     while (chunks.length > Math.max(1, requiredChunks.length) &&
         chunkTokens > remainingForArticle) {
+      chunkTokens -= costs[chunks.length - 1];
       chunks.pop();
-      chunkTokens = chunks.reduce((sum, chunk) => sum + chunkTokenCost(chunk), 0);
     }
     if (!requiredChunks.length && chunks.length === 1 && chunkTokens > remainingForArticle) {
       const fitted = fitChunkToBudget(chunks[0], remainingForArticle);
@@ -429,6 +462,7 @@
 
   return {
     estimateArticleChatTokens: estimateTokens,
+    fitArticleChatFigureRows,
     planArticleChatContext
   };
 });

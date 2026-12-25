@@ -100,6 +100,7 @@
     return {
       schemaVersion: 1,
       anchorKind: 'pdf_quad',
+      ...(input.continuousRange === true ? { continuousRange: true } : {}),
       pageNumber,
       documentHash: normalizeDocumentHash(input.documentHash),
       contextHash,
@@ -168,6 +169,7 @@
     return normalizePdfAnchor({
       schemaVersion: 1,
       anchorKind: 'pdf_quad',
+      continuousRange: input.continuousRange,
       pageNumber: input.pageNumber,
       documentHash: input.documentHash,
       contextHash: input.contextHash,
@@ -246,8 +248,15 @@
     } else if (!deleted) {
       fail('INVALID_PDF_ANNOTATION_ANCHOR');
     }
+    const { selectionGroupId, selectionGroupIndex, selectionGroupSize } = annotation;
+    const grouped = typeof selectionGroupId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(selectionGroupId);
+    const indexed = grouped && Number.isSafeInteger(selectionGroupIndex) && selectionGroupIndex >= 0;
     return {
       annotationId,
+      ...(grouped ? { selectionGroupId } : {}),
+      ...(indexed ? { selectionGroupIndex } : {}),
+      ...(indexed && Number.isSafeInteger(selectionGroupSize) && selectionGroupSize > selectionGroupIndex
+        ? { selectionGroupSize } : {}),
       ...(annotation.categoryId === null ? { categoryId: null, categorySnapshot: null } : { categorySnapshot: { name, color } }),
       ...(pdfAnchor ? { pdfAnchor } : {}),
       note,
@@ -540,16 +549,234 @@
     ) || null;
   }
 
+  // Older drags saved each word as a separate group member. Join the paint
+  // only where both contexts confirm adjacency on a single measured line.
+  // Keep the original hit targets, annotation ids and stored quads intact.
+  function bridgeLegacySelection(group, visualRows) {
+    group.sort((a,b) => a.index - b.index);
+    for (let i=1; i<group.length; i++) {
+      const a=group[i-1], b=group[i];
+      if (a.index+1 !== b.index || a.size !== b.size || a.fill !== b.fill ||
+          b.rect.left <= a.rect.right ||
+          !a.anchor.suffix.trimStart().startsWith(b.anchor.quote) ||
+          !b.anchor.prefix.trimEnd().endsWith(a.anchor.quote)) continue;
+      const joined = pdfGeometry()?.pdfSelectionVisualRects?.([a.rect,b.rect], visualRows);
+      if (joined?.length !== 1 || joined[0].left > a.rect.left + 1 || joined[0].right < b.rect.right - 1) continue;
+      const middle = (b.rect.left+a.rect.right)/2;
+      a.hit.style.width = (middle - a.left) + 'px';
+      a.hit.style.borderTopRightRadius = a.hit.style.borderBottomRightRadius = '0';
+      b.left = middle;
+      b.hit.style.left = middle + 'px';
+      b.hit.style.width = (b.rect.right - middle) + 'px';
+      b.hit.style.borderTopLeftRadius = b.hit.style.borderBottomLeftRadius = '0';
+    }
+  }
+
+  function noteKey(item) {
+    const data = item?.dataset || item;
+    return data?.selectionGroupId ? 'group:' + data.selectionGroupId :
+      data?.annotationId ? 'annotation:' + data.annotationId : '';
+  }
+
+  // Decide ownership from the entire document snapshot, before filtering down
+  // to a mounted page. A virtual page appearing must not create another badge.
+  function pdfNoteOwners(annotations, hash) {
+    const owners = new Map();
+    for (const item of annotations) {
+      if (!item || item.deleted || item.deletedAt || !String(item.note || '').trim() ||
+          !pdfAnchorMatchesDocument(item.pdfAnchor,hash)) continue;
+      const key = noteKey(item);
+      if (key && !owners.has(key)) owners.set(key,{note:item,end:null});
+    }
+    if (!owners.size) return owners;
+    for (const item of annotations) {
+      const owner = owners.get(noteKey(item));
+      if (!owner || item.deleted || item.deletedAt || !pdfAnchorMatchesDocument(item.pdfAnchor,hash)) continue;
+      const last = owner.end;
+      const indexed = Number.isSafeInteger(last?.selectionGroupIndex) && Number.isSafeInteger(item.selectionGroupIndex);
+      if (!last || (indexed ? item.selectionGroupIndex > last.selectionGroupIndex :
+          item.pdfAnchor.pageNumber >= last.pdfAnchor.pageNumber)) {
+        owner.end = item;
+        // A legacy group can carry the note text on the first piece alone.
+        if (String(item.note || '').trim()) owner.note = item;
+      }
+    }
+    return owners;
+  }
+
+  const noteStates = new WeakMap();
+  function refreshNoteClasses(doc, state) {
+    for (const target of doc.querySelectorAll?.('.pdf-native-annotation-hit,.pdf-native-note-badge') || []) {
+      applyNoteClasses(target,state);
+    }
+  }
+  function applyNoteClasses(target,state) {
+    const key = noteKey(target);
+    target.classList?.toggle('is-note-preview', Boolean(key && key === noteKey(state.hover || state.focus)));
+    target.classList?.toggle('is-note-editing', Boolean(key && key === state.editing));
+  }
+  function noteState(doc) {
+    if (!noteStates.has(doc)) {
+      const state = {hover:null,focus:null,editing:'',hash:''};
+      noteStates.set(doc,state);
+      // When a page replaces the button between two pointer events Chromium
+      // can omit mouseleave on both nodes. Clear that retained preview too.
+      doc.addEventListener?.('pointerover',event=>{
+        if (!state.hover || state.hover.contains(event.target)) return;
+        state.hover=null;
+        refreshNoteClasses(doc,state);
+      },true);
+      doc.addEventListener?.('brevess:pdf-page-unmounted',event => {
+        const page = String(event.detail?.pageNumber);
+        if (state.hover?.dataset.pdfPageNumber !== page && state.focus?.dataset.pdfPageNumber !== page) return;
+        if (state.hover?.dataset.pdfPageNumber === page) state.hover=null;
+        if (state.focus?.dataset.pdfPageNumber === page) state.focus=null;
+        refreshNoteClasses(doc,state);
+      });
+    }
+    return noteStates.get(doc);
+  }
+  function setPdfNoteEditing(doc, annotationOrElement) {
+    const state = noteState(doc);
+    state.editing = noteKey(annotationOrElement);
+    refreshNoteClasses(doc,state);
+  }
+
+  const noteTargetSize = 24;
+  function placePdfNoteBadge(anchor, viewport, lines, placed) {
+    const size = noteTargetSize, pad = 3, step = size + pad;
+    const width = Number(viewport.width), height = Number(viewport.height);
+    const xMax = Math.max(0,width-size-pad), yMax = Math.max(0,height-size-pad);
+    const center = (anchor.top+anchor.bottom)/2;
+    const y = Math.max(pad,Math.min(center-size/2,yMax));
+    const row = lines.find(r => r.left < anchor.right && r.right > anchor.left &&
+      r.top <= center && r.bottom >= center) || anchor;
+    const leftColumn = row.right < width*.56 && row.left < width*.3;
+    const rightColumn = row.left > width*.44 && row.right > width*.7;
+    // Measure the edge of this column from nearby lines, excluding full-width
+    // headings and the opposite column. Keep the entire hit target off text.
+    const local = lines.filter(r => Math.abs(r.top-center) < Math.max(96,(row.bottom-row.top)*6) &&
+      r.left < row.right && r.right > row.left &&
+      (!leftColumn || r.right < width*.56) && (!rightColumn || r.left > width*.44));
+    const left = local.reduce((v,r)=>Math.min(v,r.left),row.left)-step;
+    const right = local.reduce((v,r)=>Math.max(v,r.right),row.right)+pad;
+    const intersects = (a,b) => a.right > b.left-1 && a.left < b.right+1 &&
+      a.bottom > b.top-1 && a.top < b.bottom+1;
+    const box = (x,top) => ({left:x,top,right:x+size,bottom:top+size});
+    const free = rect => !placed.some(other=>intersects(rect,other));
+    const clear = rect => free(rect) && !lines.some(other=>intersects(rect,other));
+    const inPage = x => x >= pad && x <= xMax;
+    // Try the exact endpoint once, then stack in the nearest free margin slot.
+    const end = box(anchor.right+pad,y);
+    if (inPage(end.left) && clear(end)) return end;
+    const lanes = [...new Set((leftColumn ? [left,pad,right] : rightColumn ? [right,xMax,left] :
+      [right,xMax,left,pad]).filter(inPage))];
+    if (!lanes.length) lanes.push(leftColumn ? pad : xMax);
+    let fallback;
+    for (let distance=0;distance<=height+step;distance+=step) {
+      for (const top of distance ? [y+distance,y-distance] : [y]) {
+        if (top < pad || top > yMax) continue;
+        for (const x of lanes) {
+          const rect = box(x,top);
+          if (clear(rect)) return rect;
+          if (!fallback && free(rect)) fallback=rect;
+        }
+      }
+    }
+    // At small zoom the first lane can fill up. Use any remaining clear
+    // page margin before accepting a position over an edge-to-edge scan.
+    for (let offset=0;offset<=xMax;offset+=step) {
+      const x = leftColumn ? pad+offset : xMax-offset;
+      if (!inPage(x)) continue;
+      for (let top=pad;top<=yMax;top+=step) {
+        const rect=box(x,top);
+        if (clear(rect)) return rect;
+        if (!fallback && free(rect)) fallback=rect;
+      }
+    }
+    return fallback || box(lanes[0],y);
+  }
+
+  function appendNoteBadge({layer,annotation,anchor,rect,state,onActivate,bindNoteTooltip}) {
+    const doc = layer.ownerDocument;
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'pdf-native-note-badge';
+    button.dataset.annotationId = annotation.annotationId;
+    button.dataset.selectionGroupId = annotation.selectionGroupId || '';
+    button.dataset.pdfPageNumber = String(anchor.pageNumber);
+    button.dataset.sciPluginUi = '';
+    button.setAttribute('data-i18n-ignore','');
+    const label = globalThis.SciLLM?.translateInterfaceText?.('编辑备注') || '编辑备注';
+    button.setAttribute('aria-label',label + ' · ' + String(annotation.note).slice(0,120));
+    button.style.left = rect.left+'px';
+    button.style.top = rect.top+'px';
+    if (doc.createElementNS) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = doc.createElementNS(ns,'svg');
+      svg.setAttribute('viewBox','0 0 20 20');
+      svg.setAttribute('aria-hidden','true');
+      const bubble = doc.createElementNS(ns,'path');
+      bubble.setAttribute('d','M4 1.5h12a3 3 0 0 1 3 3V12a3 3 0 0 1-3 3H9l-5.5 4v-4A3 3 0 0 1 1 12V4.5a3 3 0 0 1 3-3Z');
+      bubble.setAttribute('fill','currentColor');
+      const lines = doc.createElementNS(ns,'path');
+      lines.setAttribute('d','M5 6.5h10M5 10h7');
+      lines.setAttribute('stroke','var(--pdf-note-ink,white)');
+      lines.setAttribute('stroke-linecap','round');
+      lines.setAttribute('stroke-width','1.65');
+      svg.append(bubble,lines);
+      button.append(svg);
+    }
+    if (bindNoteTooltip) bindNoteTooltip(button,()=>annotation);
+    else button.title=String(annotation.note);
+    function preview(channel,active) {
+      if (!active && state[channel] !== button) return;
+      state[channel] = active ? button : null;
+      refreshNoteClasses(doc,state);
+    }
+    const rememberPointer = event => { state.pointer = {x:event.clientX,y:event.clientY}; };
+    button.addEventListener('mouseenter',event=>{ rememberPointer(event); preview('hover',true); });
+    button.addEventListener('mousemove',rememberPointer);
+    button.addEventListener('mouseleave',()=>preview('hover',false));
+    button.addEventListener('focus',()=>preview('focus',button.matches(':focus-visible')));
+    button.addEventListener('blur',()=>preview('focus',false));
+    button.addEventListener('click',event=>{
+      event.preventDefault();
+      event.stopPropagation();
+      const temporary = state.hover !== button && state.focus !== button;
+      if (temporary) preview('focus',true);
+      onActivate?.({annotationId:annotation.annotationId,documentHash:anchor.documentHash},button);
+      if (temporary) preview('focus',false);
+    });
+    applyNoteClasses(button,state);
+    layer.appendChild(button);
+    return button;
+  }
+
   function syncPdfAnnotationOverlay({
     layer, annotations = [], pageNumber, viewport, documentHash, onActivate, bindNoteTooltip, textLayer, visualRows = []
   } = {}) {
     if (!layer?.ownerDocument?.createElement || typeof layer.replaceChildren !== 'function') {
       fail('INVALID_PDF_ANNOTATION_LAYER');
     }
+    const doc = layer.ownerDocument, state = noteState(doc);
+    if (state.hash && state.hash !== documentHash) {
+      state.editing = '';
+      state.hover = state.focus = null;
+    }
+    state.hash = documentHash;
+    const hoverKey = state.hover && layer.contains?.(state.hover) ? noteKey(state.hover) : '';
+    const focusKey = state.focus && layer.contains?.(state.focus) ? noteKey(state.focus) : '';
+    if (hoverKey) state.hover=null;
+    if (focusKey) state.focus=null;
     layer.replaceChildren();
     let rendered = 0;
     let skipped = 0;
-    for (const annotation of Array.isArray(annotations) ? annotations : []) {
+    const legacyGroups = new Map();
+    const records = Array.isArray(annotations) ? annotations : [];
+    const owners = pdfNoteOwners(records,documentHash);
+    const badges = [], fragments = [];
+    for (const annotation of records) {
       if (annotation?.deleted === true || annotation?.deletedAt) {
         skipped += 1;
         continue;
@@ -571,7 +798,7 @@
         };
         projected.push(projectPdfQuad(item, viewport));
       }
-      const rects = pdfGeometry()?.mergePdfRectsWithTextLayer?.(
+      const rects = projected.length === 1 ? projected : pdfGeometry()?.mergePdfRectsWithTextLayer?.(
         projected, textLayer, textLayer?.getBoundingClientRect?.()
       ) || projected;
       const noteOnly = annotation.categoryId === null;
@@ -583,14 +810,22 @@
         const hit = layer.ownerDocument.createElement('button');
         hit.type = 'button';
         hit.className = noteOnly ? 'pdf-native-annotation-hit sci-note-only' : 'pdf-native-annotation-hit';
-        if (noteOnly && quadIndex === rects.length - 1) hit.dataset.noteEnd = '';
         hit.dataset.annotationId = String(annotation.annotationId || '');
+        hit.dataset.selectionGroupId = annotation.selectionGroupId || '';
+        applyNoteClasses(hit,state);
         hit.dataset.pdfQuadIndex = String(quadIndex);
         hit.dataset.categoryColor = noteOnly ? '' : String(annotation.categorySnapshot?.color || '#F2D978');
         hit.style.left = `${rect.left}px`;
         hit.style.top = `${rect.top}px`;
         hit.style.width = `${rect.right - rect.left}px`;
         hit.style.height = `${rect.bottom - rect.top}px`;
+        if (visualRows.length && !noteOnly && !normalized.continuousRange && rects.length === 1 &&
+            annotation.selectionGroupId && Number.isSafeInteger(annotation.selectionGroupIndex)) {
+          const key = annotation.selectionGroupId;
+          if (!legacyGroups.has(key)) legacyGroups.set(key, []);
+          legacyGroups.get(key).push({ index:annotation.selectionGroupIndex, size:annotation.selectionGroupSize,
+            fill, hit, rect, left:rect.left, anchor:normalized });
+        }
         hit.style.setProperty?.('--sci-manual-color', fill);
         const t = value => globalThis.SciLLM?.translateInterfaceText?.(value) || value;
         hit.setAttribute('data-i18n-ignore', '');
@@ -607,9 +842,32 @@
           }, hit);
         });
         layer.appendChild(hit);
+        fragments.push(rect);
         rendered += 1;
       }
+      const owner = owners.get(noteKey(annotation));
+      if (owner?.end === annotation && rects.length) {
+        badges.push({annotation:owner.note,anchor:normalized,end:projected.at(-1)});
+        owners.delete(noteKey(annotation));
+      }
     }
+    for (const group of legacyGroups.values()) bridgeLegacySelection(group, visualRows);
+    const placed = [];
+    const lines = visualRows.length ? visualRows : fragments;
+    for (const {annotation,anchor,end} of badges) {
+      const rect = placePdfNoteBadge(end,viewport,lines,placed);
+      placed.push(rect);
+      const target = appendNoteBadge({layer,annotation,anchor,rect,state,onActivate,bindNoteTooltip});
+      if (focusKey === noteKey(annotation)) {
+        target.focus?.({preventScroll:true});
+        if (doc.activeElement === target) state.focus=target;
+      }
+      // Chromium can defer :hover until a later frame after replaceChildren.
+      // Recheck the real pointer position, never follow a relocated badge.
+      if (hoverKey === noteKey(annotation) && state.pointer &&
+          doc.elementFromPoint?.(state.pointer.x,state.pointer.y) === target) state.hover=target;
+    }
+    if (hoverKey || focusKey) refreshNoteClasses(doc,state);
     return { rendered, skipped };
   }
 
@@ -633,6 +891,8 @@
     readPdfTextLayerRange,
     readPdfTextLayerRanges,
     pickPdfAnnotationHit,
+    setPdfNoteEditing,
+    placePdfNoteBadge,
     syncPdfAnnotationOverlay
   };
 });

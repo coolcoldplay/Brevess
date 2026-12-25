@@ -1,6 +1,25 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('system', install);
+})(function installCatalog() {
 (function(root) {
   const api=root.SciLLM || (typeof module==='object'?require('./i18n.js'):{});
   const entries=Object.fromEntries(`
+严格本地模式	Strict local mode
+暂停联网研究服务、外部 Agent、MCP、Zotero 导出和额外取图。仍可本地研读、标注和保存。网页加载、语言包下载及文件同步由浏览器或系统控制。	Pause online research services, external agents, MCP, Zotero export and additional image requests. Local reading, annotation and saving remain available. The browser and system manage page loads, language packs and file sync.
+外发已暂停。恢复时请先核对下方规则，关闭禁发选项并保存。模型正文发送还需单独授权。	Outbound requests are paused. Review the rules below, turn off blocking and save. Sending article text to a model requires separate permission.
+保存 PDF 时联网补全书目信息	Look up bibliographic metadata online when saving a PDF
+只向 Crossref 和必要时的 DOI.org 发送 DOI。默认关闭，关闭后仍会保存 PDF 中已有的书目信息。	Only the DOI is sent to Crossref and, when needed, DOI.org. Off by default. Metadata in the PDF is still saved.
+普通导出移除模型密钥及自定义请求头，仍包含阅读记录和禁发域名。需要保留凭据时请选择加密导出。导入后暂停外发，需在本机重新授权。	Standard exports omit model keys and custom headers but include reading records and blocked domains. Choose encrypted export to keep credentials. Import pauses outbound requests until you authorize them here.
+导出（不含密钥）	Export without keys
+加密导出（含密钥）	Encrypted export with keys
+清除本机模型密钥与 MinerU 令牌	Clear local model keys and MinerU token
+研究资料如需保密，请选择个人专用且未同步到云端的目录。系统同步和已导出的文件需另行管理。	For confidential research, use a private folder without cloud sync. Manage system sync and exported files separately.
+请核对迁移文件的来源。导入后暂停外发并保留当前目录授权。	Check the source of this file. Import pauses outbound requests and keeps your current folder permissions.
+加密迁移文件	Encrypt migration file
+口令	Passphrase
+确认口令	Confirm passphrase
 返回	Back
 显示	Show
 隐藏	Hide
@@ -245,6 +264,8 @@ API Key 未通过验证，请检查密钥与服务商是否匹配。	The API key
 自定义描述会随论文阅读请求发送给所选模型。	Your description is sent to the selected model with paper reading requests.
 例如，天体物理研究者，关注观测方法和测量不确定性	For example, an astrophysicist interested in observational methods and measurement uncertainty
 显示 PDF 阅读工具栏	Show PDF reading toolbar
+固定 PDF 阅读工具栏	Pin PDF reading toolbar
+取消固定 PDF 阅读工具栏	Unpin PDF reading toolbar
 PDF 阅读工具栏	PDF reading toolbar
 更多阅读工具	More reading tools
 侧栏打开工作台	Open workbench in sidebar
@@ -546,8 +567,10 @@ PDF 书目信息未通过校验，保存已停止。	PDF bibliographic validatio
 无法连接当前 PDF 阅读页，请回到原页重试解图。	Could not connect to the PDF reader. Return to that page and retry Figure analysis.
 PDF 或图像已更新，请等待索引完成后重新解图。	The PDF or image changed. Wait for indexing, then retry Figure analysis.
 模型未返回有效的 Panel 目录，请重新解图。	The model returned an invalid Panel index. Retry Figure analysis.
+模型未返回有效的 Panel 目录。请核对原图后重试，也可选“仅用图注与正文”，此模式不核对图像。	The model returned an invalid Panel index. Check the original figure and retry, or select “Use captions and article text only” to proceed without checking the image.
 Panel 目录与当前 PDF 原图不匹配，请重新解图。	The Panel index does not match the current PDF image. Retry Figure analysis.
 模型返回了无法核验的 Panel 标签，请重新解图。	The model returned unverifiable Panel labels. Retry Figure analysis.
+模型返回的 Panel 标签无法核验。请核对原图后重试，也可选“仅用图注与正文”，此模式不核对图像。	The model returned unverifiable Panel labels. Check the original figure and retry, or select “Use captions and article text only” to proceed without checking the image.
 模型返回的 Panel 标签重复，请重新解图。	The model returned duplicate Panel labels. Retry Figure analysis.
 当前 Figure 的 Panel 数量超过单图支持范围。	This Figure exceeds the supported number of Panels per image.
 PDF 解图上下文不完整，请刷新图目录后重试。	PDF Figure context is incomplete. Refresh the Figure index and retry.
@@ -1206,3 +1229,4 @@ AI 请求字段无效。	Invalid AI request fields.
   api.registerInterfaceTranslations?.(entries,templates.map(pair=>api.compileInterfaceTemplate(pair)));
   if(typeof module==='object'&&module.exports)module.exports={entries,templates};
 })(globalThis);
+});

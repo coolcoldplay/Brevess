@@ -5,6 +5,77 @@
   const localId=paper=>key('local:',paper.paperId||paper.id||paper.workspaceId);
   const textScopes=new Set(['notes','fulltext','abstract','method','caption']);
   const tagKey=value=>value.normalize('NFKC').trim().toLowerCase();
+  // Only an explicit personal-library view may request snippets from the
+  // reader. Neither an MCP command nor JSON from an import enables this path.
+  const readingScopes=['navigation','highlights','figures','chat','notes','annotations','remarks',
+    'fulltext','abstract','method','caption'];
+  const metadataFields=['title','authors','journal','doi','pmid','publicationDate','addedAt','tags'];
+  function interactivePlan(options,value){
+    const operator=options.operator || 'contains';
+    const fields=options.fields===undefined ? [options.field || 'all'] : options.fields;
+    const valid=new Set([...metadataFields,...readingScopes]);
+    if(!Array.isArray(fields)||!fields.length||fields.length>valid.size||new Set(fields).size!==fields.length||
+       options.fields!==undefined&&options.field!==undefined||fields.length>1&&fields.includes('all')||
+       fields.some(field=>field!=='all'&&!valid.has(field))||options.groupId&&!fields.includes('tags')||
+       !['contains','exact','before','after'].includes(operator)||value.length>4000)throw fail('LIBRARY_CATALOG_QUERY_INVALID');
+    const all=fields[0]==='all';
+    if(['before','after'].includes(operator)&&fields.some(field=>!['addedAt','publicationDate'].includes(field)))
+      throw fail('LIBRARY_CATALOG_QUERY_INVALID');
+    const scopes=readingScopes.filter(key=>all||fields.includes(key));
+    const checks=(all?[...metadataFields,'legacyTags',...textScopes]:fields)
+      .filter(field=>metadataFields.includes(field)||textScopes.has(field)||field==='legacyTags')
+      .map(field=>[field,catalogModel.libraryCatalogConditionPredicate({field,operator,value,
+        ...(field==='tags'&&options.groupId?{groupId:options.groupId}:{})})]);
+    return {scopes,operator,query:value,match:row=>checks.filter(([,test])=>test(row)).map(([key])=>key)};
+  }
+
+  async function readingEvidence(adapter,plan,records,options){
+    const content=new Map(), availability=new Map(), extra=[];
+    if(!plan.scopes.length)return {content,availability,extra};
+    if(typeof adapter.searchReadingLibrary!=='function')throw fail('LIBRARY_CATALOG_READER_UNAVAILABLE');
+    const result=await adapter.searchReadingLibrary({query:plan.query,operator:plan.operator,scopes:plan.scopes});
+    if(!Array.isArray(result?.hits)||!Array.isArray(result.standalone))throw fail('LIBRARY_CATALOG_READER_UNAVAILABLE');
+    const byId=new Map(result.hits.map(hit=>[hit.workspaceId,hit]));
+    const tagged=source=>!options.tags?.length||(options.tagMode==='all'
+      ?options.tags.every(tag=>source.tags?.includes(tag)):options.tags.some(tag=>source.tags?.includes(tag)));
+    function attach(id,hits){
+      availability.set(id,new Set(hits.flatMap(hit=>hit.coverage)));
+      const matches=hits.filter(hit=>hit.hitScopes.length);
+      if(matches.length)content.set(id,{hitScopes:matches.flatMap(hit=>hit.hitScopes),
+        snippets:matches.flatMap(hit=>hit.snippets)});
+    }
+    for(const row of records){
+      if(row.sourceKind!=='local'||row.inventoryOnly)continue;
+      attach(row.sourceId,row.sourceDocuments.filter(tagged).map(doc=>byId.get(doc.workspaceId)).filter(Boolean));
+    }
+    if(!options.tags?.length)for(const orphan of result.standalone){
+      // A standalone highlighted page can be discovered without inventing a
+      // writable workspace or changing an existing catalog entry.
+      const {paperId,title,url,updatedAt}=orphan;
+      const record=sourceRecord({paperId,title,url,updatedAt,sourceDocuments:[{title,url,sourceKind:'html',
+        contentType:'web',hasSavedWebContent:false}]},'local');
+      extra.push(record);
+      attach(record.sourceId,[orphan]);
+    }
+    return {content,availability,extra};
+  }
+  function distinctSnippets(hits){
+    const unique=new Map();
+    for(const hit of hits.flatMap(row=>row.snippets||[])){
+      const key=JSON.stringify([hit.sourceWorkspaceId,hit.sourceLabel,hit.label,hit.text]);
+      const first=unique.get(key);
+      if(!first)unique.set(key,{...hit});
+      else if(first.scope!==hit.scope)first.scopes=[...new Set([...(first.scopes||[first.scope]),hit.scope])];
+    }
+    const seen=new Set(),preferred=[],extra=[];
+    for(const hit of unique.values()){
+      const labels=hit.scopes||[hit.scope];
+      if(labels.some(scope=>!seen.has(scope)))preferred.push(hit);
+      else extra.push(hit);
+      for(const scope of labels)seen.add(scope);
+    }
+    return [...preferred,...extra].slice(0,12);
+  }
   async function resolveTagFilters(result,options,allMatches,refineRows) {
     const selected=(options.tagFilters||[]).map(tagKey), choices=new Map(), matched=[];
     for(const row of result.items){
@@ -93,17 +164,22 @@
       const records=[...local.map(paper=>sourceRecord(paper,'local')),...legacy.radarReadPapers(includeRadarRead?state:null).map(paper=>sourceRecord(paper,'radar')),...imported.map(paper=>sourceRecord(paper,'import')),...queueSources(projects,state)];
       return {records,catalog,warnings};
     }
-    async function query(options={}, {allMatches=false, sourceSnapshot, metadataOnly=false, refineRows}={}){
+    async function query(options={}, {allMatches=false, sourceSnapshot, metadataOnly=false, refineRows, interactive=false}={}){
       const activeProjectIds=Array.isArray(options.activeProjectIds)?new Set(options.activeProjectIds):null;
       if(options.tagFilters!==undefined&&(!Array.isArray(options.tagFilters)||options.tagFilters.some(t=>typeof t!=='string')))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
       if(options.scope&&!/^project:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(options.scope)&&!['all','unclassified','literature','web','research-session','local','radar','metadata-only','complete','partial','missing','unknown'].includes(options.scope))throw fail('LIBRARY_CATALOG_SCOPE_INVALID');
       if(options.tags!==undefined&&(!Array.isArray(options.tags)||options.tags.some(tag=>typeof tag!=='string'))||options.tagMode&&!['any','all'].includes(options.tagMode))throw fail('LIBRARY_CATALOG_QUERY_INVALID');
-      const {records,catalog,warnings}=sourceSnapshot || await snapshot(options),conditions=options.conditions?structuredClone(options.conditions):[];
+      const {records:baseRecords,catalog,warnings}=sourceSnapshot || await snapshot(options),conditions=options.conditions?structuredClone(options.conditions):[];
       const queryText=String(options.query||'').trim(),field=options.field||'all',operator=options.operator||'contains';
-      if(queryText)conditions.push({field,operator,value:queryText,...(options.groupId?{groupId:options.groupId}:{})});
+      const plan=queryText&&interactive&&!metadataOnly?interactivePlan(options,queryText):null;
+      if(queryText&&!plan&&options.fields!==undefined)throw fail('LIBRARY_CATALOG_QUERY_INVALID');
+      if(queryText&&!plan)conditions.push({field,operator,value:queryText,...(options.groupId?{groupId:options.groupId}:{})});
       // Validate before issuing any auxiliary content query. External matches never
       // become fake document text, and all filtering stays before pagination.
-      catalogModel.queryLibraryCatalog(records,{catalog,conditions,page:1,pageSize:1});
+      catalogModel.queryLibraryCatalog(baseRecords,{catalog,conditions,page:1,pageSize:1});
+      const reading=plan?await readingEvidence(adapter,plan,baseRecords,options):null;
+      const records=reading?.extra.length?baseRecords.concat(reading.extra):baseRecords;
+      const matchesSelected=row=>!plan||plan.match(row).length>0||row.sourceRecords.some(source=>reading.content.has(source.sourceId));
       const tagFilters=options.tags?.length?{tags:options.tags,tagMode:options.tagMode||'any'}:{};
       const taggedLocalIds=options.tags?.length?new Set((await scanLocal('','all',tagFilters)).map(localId)):null;
       const matchesLegacyTags=row=>!taggedLocalIds||row.sourceRecords.some(source=>source.sourceKind==='local'?taggedLocalIds.has(source.sourceId):
@@ -117,7 +193,7 @@
       }
       const result=await resolveTagFilters(catalogModel.queryLibraryCatalog(records,{catalog,conditions,allMatches:true,match:options.match||'all',
         sort:options.sort||catalog.preferences.sort,page:Math.max(1,Math.floor(Number(options.page)||1)),pageSize:Math.max(1,Math.min(100,Math.floor(Number(options.pageSize)||40))),includeRemoved:options.includeRemoved===true,
-        includeRow:row=>inScope(row,options.scope,activeProjectIds)&&matchesLegacyTags(row),
+        includeRow:row=>inScope(row,options.scope,activeProjectIds)&&matchesLegacyTags(row)&&matchesSelected(row),
         evaluateCondition:(row,condition,defaultMatch)=>{
           const hits=external.get(condition),sourceMatch=hits&&row.sourceRecords.some(source=>hits.has(source.sourceId));
           return defaultMatch||Boolean(sourceMatch);
@@ -129,10 +205,16 @@
       for(const id of activeProjectIds||[])scopeCounts['project:'+id]??=0;
       const sourceCoverage=new Map(records.filter(record=>record.sourceKind==='local'&&!record.inventoryOnly).map(record=>[record.sourceId,record.coverage||{}]));
       const items=result.items.map(row=>{
-        const entry=decorateRow(row),hits=row.sourceRecords.map(source=>contentHits.get(source.sourceId)).filter(Boolean);
-        const coverage=Object.fromEntries(['title',...textScopes].map(scope=>[scope,
-          (scope==='title'?Boolean(row.title):row.searchText[scope]?.some(Boolean))||row.sourceRecords.some(source=>sourceCoverage.get(source.sourceId)?.[scope]===true)]));
-        return {...entry,coverage,hitScopes:[...new Set(hits.flatMap(hit=>hit.hitScopes||[]))],snippets:hits.flatMap(hit=>hit.snippets||[]).slice(0,12)};
+        const entry=decorateRow(row),hits=row.sourceRecords.flatMap(source=>
+          [reading?.content.get(source.sourceId),contentHits.get(source.sourceId)].filter(Boolean));
+        const coverage=Object.fromEntries(['title',...(interactive?readingScopes:textScopes)].map(scope=>[scope,
+          (scope==='title'?Boolean(row.title):row.searchText[scope]?.some(Boolean))||row.sourceRecords.some(source=>{
+            const available=reading?.availability.get(source.sourceId);
+            return available?available.has(scope):sourceCoverage.get(source.sourceId)?.[scope]===true;
+          })]));
+        const metadata=plan?.match(row)||[];
+        return {...entry,coverage,hitScopes:[...new Set([...metadata,...hits.flatMap(hit=>hit.hitScopes||[])])],
+          snippets:distinctSnippets(hits)};
       });
       return {...result,items,scopeCounts,legacyTagOptions,counts:{...result.counts,inventoryOnly:allRows.filter(row=>decorateRow(row).inventoryOnly).length},catalogRevision:catalog.revision,groups:catalog.groups,preferences:catalog.preferences,warnings:[...warnings,...result.warnings]};
     }

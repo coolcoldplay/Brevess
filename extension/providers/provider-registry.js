@@ -206,11 +206,13 @@
   function buildModelCapabilityCatalog(providerId, config, models, fetchedAt = Date.now()) {
     const entries = [];
     for (const item of (Array.isArray(models) ? models : []).slice(0, 500)) {
-      const id = String(item?.id || item?.model || '').trim();
-      if (!id || id.length > 256) continue;
+      const id = String(typeof item === 'string' ? item : item?.id || item?.model || '').trim();
+      if (!id || id.length > 256 || /[\u0000-\u001f\u007f]/u.test(id)) continue;
       const reasoning = modelReasoningMetadata(item, providerId);
       const web = item?.capabilities?.server_tools?.web_search?.supported ?? item?.webSearchSupported;
-      if (!reasoning && typeof web !== 'boolean') continue;
+      // Most API directories provide only IDs. Keep those for local model
+      // switching without inferring either reasoning or search support.
+      if (!reasoning && typeof web !== 'boolean' && DEFINITIONS[providerId]?.localOnly) continue;
       entries.push({ id, ...(reasoning ? { reasoning } : {}), ...(typeof web === 'boolean' ? { webSearch: web } : {}) });
       if (providerId === 'codex-local' && item.isDefault === true) entries.push({ ...entries[entries.length - 1], id: 'auto' });
     }

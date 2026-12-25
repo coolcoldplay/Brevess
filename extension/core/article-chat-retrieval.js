@@ -34,9 +34,7 @@
     return scores;
   }
 
-  function jaccard(left, right) {
-    const first = new Set(left || []);
-    const second = new Set(right || []);
+  function jaccard(first, second) {
     if (!first.size || !second.size) return 0;
     let intersection = 0;
     first.forEach(token => { if (second.has(token)) intersection += 1; });
@@ -49,23 +47,28 @@
     const lambda = Math.max(0, Math.min(1, Number(options.lambda) || 0.72));
     const maxScore = Math.max(1, ...source.map(item => Number(item.score) || 0));
     const selected = [];
-    const remaining = source.slice();
+    // Only the most recently chosen item is new to each candidate's maximum
+    // redundancy. Keep stable input order for ties and build token sets once.
+    const remaining = source.map(item => ({ item, terms: new Set(item.tokens || []), redundancy: 0 }));
+    let previous;
     while (selected.length < limit && remaining.length) {
-      const ranked = remaining.map(item => {
-        const redundancy = selected.length ? Math.max(...selected.map(chosen =>
-          jaccard(item.tokens, chosen.tokens) +
-          (item.sectionId && item.sectionId === chosen.sectionId ? 0.25 : 0)
-        )) : 0;
-        return {
-          item,
-          mmr: lambda * ((Number(item.score) || 0) / maxScore) -
-            (1 - lambda) * redundancy
-        };
-      }).sort((left, right) => right.mmr - left.mmr ||
-        (right.item.score || 0) - (left.item.score || 0));
-      const next = ranked[0].item;
-      selected.push(next);
-      remaining.splice(remaining.indexOf(next), 1);
+      let best = 0, highest = -Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const candidate = remaining[i], { item } = candidate;
+        if (previous) {
+          const similarity = jaccard(candidate.terms, previous.terms) +
+            (item.sectionId && item.sectionId === previous.item.sectionId ? 0.25 : 0);
+          candidate.redundancy = Math.max(candidate.redundancy, similarity);
+        }
+        const score = lambda * ((Number(item.score) || 0) / maxScore) -
+          (1 - lambda) * candidate.redundancy;
+        if (score > highest || (score === highest && (item.score || 0) > (remaining[best].item.score || 0))) {
+          highest = score;
+          best = i;
+        }
+      }
+      previous = remaining.splice(best, 1)[0];
+      selected.push(previous.item);
     }
     return selected;
   }
@@ -163,6 +166,125 @@
     return aliases[kind]?.test(normalizedQuery) ? 2 : 0;
   }
 
+  // Match general evidence types rather than translating or rewriting the question.
+  // Score source text only. These patterns never become answer or citation text.
+  const EVIDENCE_CUES = [
+    [/样本|人数|受试|患者|参与者|例数|多少例|\b(?:sample size|cohort|participants?)\b/iu,
+      /\b(?:participants?|patients?|individuals?|subjects?|samples?|cohorts?|enrolled|recruited)\b|\bn\s*=\s*\d/iu],
+    [/比例|百分|占比|频率|\b(?:percent|proportion)\b/iu, /\d\s*%|\b(?:percent|proportion|fraction)\b/iu],
+    [/倍数|几倍|多少倍|放大|\bfold\b/iu, /\d\s*[x×]|\b(?:fold|times|factor|magnification)\b/iu],
+    [/\br\s*2(?!\d)|决定系数/iu, /\br\s*2\b|\bcoefficient of determination\b/iu],
+    [/均值|平均|标准差|标准误|误差|置信区间|\b(?:mean|standard deviation|error bars?)\b/iu,
+      /\b(?:mean|standard (?:deviation|error)|sd|sem|std|confidence interval|error bars?)\b|±/iu],
+    [/统计|显著|检验|\bstatistic/iu, /\b(?:statistic\w*|ANOVA|test|significant\w*|p.values?)\b|\bp\s*[<=>]/iu],
+    [/方差|回归|校正|调整|协变量|\b(?:regression|variance|covariates?)\b/iu,
+      /\b(?:regression|variance|adjust\w*|covariates?|multivaria\w*)\b|\br\s*2\s*=/iu],
+    [/分组|分层|对照组|\b(?:stratif\w*|control group)\b/iu, /\b(?:groups?|stratif\w*|quartile\w*|median|controls?)\b/iu],
+    [/影响|相关|关联|增加|变化|降低|方向|\b(?:associat\w*|correlat\w*)\b/iu,
+      /\b(?:associat\w*|correlat\w*|increas\w*|decreas\w*|higher|lower|positive\w*|negative\w*)\b/iu],
+    [/年龄|月龄|性别|\b(?:age|sex)\b/iu, /\b(?:age\w*|months?|years?|sex|gender|female\w*|male\w*)\b/iu],
+    [/采用|设计|方法|模型|分析|软件|技术|仪器|\b(?:methods?|design|procedure|software)\b/iu,
+      /\b(?:methods?|design|using|used|instrument|software|technique\w*|model\w*|assay\w*|analysis)\b/iu],
+    [/多少次|几次|重复|独立|\b(?:replicates?|repetitions?)\b/iu, /\b(?:independent|replicates?|repeated|trials?|runs)\b/iu],
+    [/局限|不足|限制|\blimitations?\b/iu, /\b(?:limitations?|caution|cannot|uncertaint\w*|restricted)\b/iu]
+  ];
+
+  function evidenceProfile(query) {
+    const clauses = query.split(/[?？;；\n]+/u).filter(text => text.trim()).slice(-12);
+    const needs = clauses.map(clause => EVIDENCE_CUES
+      .filter(([ask]) => ask.test(clause)).map(([, evidence]) => evidence)).filter(group => group.length);
+    return { needs, multiple: clauses.length > 1, wantsMethods: /方法|采用|设计|参数|软件|仪器|检测|技术|测量|检验|\b(?:methods?|protocol|assay|measure\w*)\b/iu.test(query) };
+  }
+
+  function sectionRole(chunk) {
+    const title = [chunk.sectionKind, chunk.sectionTitle, ...(chunk.headingPath || []).map(h => h.title)].join(' ');
+    if (/\b(?:abstract|summary)\b|摘要/iu.test(title)) return 'abstract';
+    if (/\b(?:methods?|methodology|experimental procedures?)\b|方法/iu.test(title)) return 'methods';
+    if (/\b(?:results?|findings?)\b|结果/iu.test(title)) return 'results';
+    return '';
+  }
+
+  // A native PDF paragraph is usually a full page, with the caption embedded
+  // in the body. Prefer legend headers over incidental mentions. Keep original
+  // record types and source spans so the verifier can resolve PDF highlights.
+  function figureAnchors(chunks, requested) {
+    const captions = new Map(), mentions = new Map();
+    if (!requested.size) return { captions, mentions };
+    const owners = new Map();
+    for (const chunk of chunks) {
+      if (chunk.recordType === 'figure-caption') {
+        const owner = chunk.paragraphIds[0];
+        if (!owners.has(owner)) {
+          const number = shared.articleChatFigureNumbers(chunk.text || chunk.sectionTitle)[0];
+          owners.set(owner, number);
+        }
+        const number = owners.get(owner);
+        if (requested.has(number)) captions.set(chunk.chunkId, [number]);
+      } else if (chunk.recordType === 'body') {
+        const hits = shared.articleChatFigureNumbers(chunk.text).filter(n => requested.has(n));
+        if (!hits.length) continue;
+        mentions.set(chunk.chunkId, hits);
+        const headers = shared.articleChatLegendHeaders(chunk.text).filter(n => requested.has(n));
+        if (headers.length) captions.set(chunk.chunkId, headers);
+      }
+    }
+    return { captions, mentions };
+  }
+
+  // Reserve one slot per independent need before filling with diverse matches.
+  // Reserve headers first, then round-robin continuations in source order.
+  // The token planner drops the tail first when the model budget is tight.
+  function prioritizeEvidence(candidates, ranked, requested, anchors, profile, limit) {
+    const chosen = new Map();
+    const add = item => {
+      if (item && chosen.size < limit) chosen.set(item.chunkId, item);
+    };
+    const captionFor = (item, number) => anchors.captions.get(item.chunkId)?.includes(number);
+    const continuations = [];
+    for (const number of requested) {
+      if (chosen.size >= limit) break;
+      const typed = candidates.filter(item => item.recordType === 'figure-caption' && captionFor(item, number))
+        .sort((a, b) => a.position - b.position);
+      if (typed.length) {
+        add(typed[0]);
+        continuations.push(typed.slice(1));
+        continue;
+      }
+      const header = candidates.filter(item => captionFor(item, number)).sort((a,b) =>
+        (a.sourceSpans[0].sourceStart - b.sourceSpans[0].sourceStart) || (b.score - a.score))[0];
+      if (!header) {
+        // A body mention may be the only available evidence for this figure.
+        add(candidates.find(item => anchors.mentions.get(item.chunkId)?.includes(number)));
+        continue;
+      }
+      add(header);
+      // A PDF column break can separate the legend from its continuation.
+      continuations.push(candidates.filter(item => item.position > header.position &&
+        item.paragraphIds.some(id => header.paragraphIds.includes(id)))
+        .sort((a,b) => a.position - b.position).slice(0, 2));
+    }
+    for (let i = 0; chosen.size < limit && continuations.some(parts => parts[i]); i++) {
+      for (const parts of continuations) add(parts[i]);
+    }
+    for (const number of requested) {
+      if (chosen.size >= limit) break;
+      add(candidates.find(item => anchors.mentions.get(item.chunkId)?.includes(number) && !captionFor(item, number)));
+    }
+    if (profile.multiple) {
+      candidates.filter(item => item.recordType === 'body' && item.explanation.overview)
+        .sort((a,b) => a.position - b.position).slice(0, 3).forEach(add);
+    }
+    if (profile.wantsMethods) add(candidates.find(item => item.recordType === 'body' && sectionRole(item) === 'methods'));
+    for (const group of profile.needs) {
+      if (chosen.size >= limit) break;
+      if ([...chosen.values()].some(item => item.recordType === 'body' &&
+          group.every(test => test.test(item.text)))) continue;
+      add(candidates.find(item => item.recordType === 'body' && group.every(test => test.test(item.text))));
+    }
+    ranked.forEach(add);
+    return [...chosen.values()];
+  }
+
   function fitWithinBudget(items, maxChars) {
     const selected = [];
     let characters = 0;
@@ -206,7 +328,10 @@
     const scientificPhrases = quotedPhrases(query, normalizeScientificPhrase);
     const eligible = index.chunks.filter(chunk =>
       referencesIntent || chunk.recordType !== 'reference');
-    const requestedFigures = shared.articleChatFigureNumbers(normalizedQuery);
+    const requestedFigures = new Set(shared.articleChatFigureNumbers(normalizedQuery));
+    const anchors = figureAnchors(eligible, requestedFigures);
+    const profile = evidenceProfile(normalizedQuery);
+    const cues = [...new Set(profile.needs.flat())];
     const figureEvidence = /哪(?:一|几|些)?(?:张|幅|个)?(?:结果)?图|图.{0,14}(?:证明|证实|支持|证据)|(?:which|what)\s+(?:results?\s+)?(?:fig(?:ure)?s?|panels?)\b/i.test(normalizedQuery);
     const scored = eligible.map(chunk => {
       const normalizedText = normalize(chunk.text);
@@ -218,22 +343,31 @@
       const scientificPhraseBoost = scientificPhrases.reduce((sum, phrase) =>
         sum + (scientificDisplays.some(display => display.includes(phrase)) ? 5 : 0), 0);
       const headingBoost = sectionBoost(chunk, normalizedQuery);
-      const captionFigures = chunk.recordType === 'figure-caption'
-        ? shared.articleChatFigureNumbers(chunk.text || chunk.sectionTitle).slice(0,1) : [];
-      const result = /^(?:results?|findings?|结果|研究结果)/i.test(chunk.sectionKind) ||
+      const role = sectionRole(chunk);
+      const overview = chunk.recordType === 'body' && (role === 'abstract' ||
+        chunk.paragraphIds.includes('pdf-page-1') || (chunk.position < 4 && /\babstract\b/i.test(chunk.text)));
+      const evidenceBoost = (overview && profile.multiple ? 4 : 0) +
+        (profile.wantsMethods && role === 'methods' ? 1 : 0) +
+        cues.reduce((score, pattern) => score + (pattern.test(chunk.text) ? 1 : 0), 0) +
+        profile.needs.filter(group => group.length > 1 && group.every(pattern => pattern.test(chunk.text))).length;
+      const result = role === 'results' || /\bresults\s+(?:and discussion|[A-Z])/.test(chunk.text) ||
+        /^(?:results?|findings?|结果|研究结果)/i.test(chunk.sectionKind) ||
         /^(?:results?|findings?|结果|研究结果)/i.test(chunk.sectionTitle);
-      const figureBoost = (requestedFigures.some(number => captionFigures.includes(number)) ? 12 : 0) +
+      const figureBoost = (anchors.captions.has(chunk.chunkId) ? 15 :
+        anchors.mentions.has(chunk.chunkId) ? result ? 10 : 8 : 0) +
         (figureEvidence ? result && /(?:fig(?:ure)?\.?\s*\d|图\s*\d)/i.test(chunk.text) ? 10 :
           chunk.recordType==='figure-caption' ? 7 : result ? 4 : chunk.sectionKind==='methods' ? -2 : 0 : 0);
       return {
         ...chunk,
-        score: bm25 + exactPhraseBoost + scientificPhraseBoost + headingBoost + figureBoost,
+        score: bm25 + exactPhraseBoost + scientificPhraseBoost + headingBoost + figureBoost + evidenceBoost,
         explanation: {
           bm25,
           exactPhraseBoost,
           scientificPhraseBoost,
           sectionBoost: headingBoost,
           figureBoost,
+          overview,
+          evidenceBoost,
           embeddingSimilarity: 0,
           rrf: 0
         }
@@ -264,14 +398,38 @@
       item.score += item.explanation.rrf * 10 +
         Math.max(0, item.explanation.embeddingSimilarity) * 2;
     });
+    // Keep distinct raw text (case and scientific symbols are significant).
+    // Only collapse repeated passages within the same section and record type.
+    const distinct = new Set();
     const candidates = scored.sort((left, right) =>
-      right.score - left.score || left.position - right.position);
+      right.score - left.score || left.position - right.position).filter(item => {
+      const key = JSON.stringify([item.sectionId, item.recordType, item.text, item.scientificContext]);
+      if (distinct.has(key)) return false;
+      distinct.add(key);
+      return true;
+    });
     const limit = Math.max(1, Math.min(candidates.length || 1, Number(options.limit) || 8));
     let selected = maximalMarginalRelevance(candidates, {
       limit,
       lambda: options.mmrLambda ?? 0.72
     });
     if (broadQuery) selected = ensureBroadCoverage(selected, candidates, limit);
+    if (!broadQuery || requestedFigures.size) {
+      selected = prioritizeEvidence(candidates, selected, requestedFigures, anchors, profile, limit);
+    }
+
+    // A native PDF can assign the last subheading on page one to its
+    // abstract. A translated query then matches Conclusion and misses the
+    // study population. Keep existing rankings if the opening is present.
+    if (options.preferPdfOpening && !requestedFigures.size && !profile.multiple &&
+        /摘要|\babstract\b/iu.test(normalizedQuery) &&
+        !selected.some(chunk => chunk.sectionKind === 'abstract' || /^(?:abstract|摘要)$/iu.test(chunk.sectionTitle)) &&
+        !/(?:不要|不用|不看|排除|忽略|不依据|不使用).{0,8}摘要|\b(?:ignore|exclude|without)\b.{0,12}\babstract\b/iu.test(normalizedQuery)) {
+      const opening = eligible.find(chunk => chunk.recordType === 'body' &&
+        chunk.paragraphIds.includes('pdf-page-1'));
+      const first = opening && candidates.find(chunk => chunk.chunkId === opening.chunkId);
+      if (first && !selected.includes(first)) selected = [first, ...selected.slice(0, limit - 1)];
+    }
 
     const neighborRadius = Math.max(0, Math.min(3, Number(options.neighborRadius ?? 1)));
     const selectedIds = new Set(selected.map(item => item.chunkId));
@@ -284,6 +442,8 @@
             item.position === seed.position + distance * direction);
           if (!candidate || candidate.sectionId !== seed.sectionId ||
               candidate.recordType !== seed.recordType) continue;
+          if (candidate.recordType === 'figure-caption' && requestedFigures.size &&
+              !anchors.captions.has(candidate.chunkId)) continue;
           const included = !selectedIds.has(candidate.chunkId);
           neighborDecisions.push({
             seedChunkId: seed.chunkId,
@@ -310,7 +470,12 @@
       return left.position - right.position;
     });
     const maxChars = Math.max(200, Number(options.maxChars) || 12000);
-    selected = fitWithinBudget(selected, maxChars);
+    // Expand nearby paragraphs only up to the seed budget for a focused
+    // request. Always keep the selected seeds when the caller's budget allows.
+    const seedChars = rankedSeeds.reduce((sum, item, i) => sum + item.text.length + (i ? 2 : 0), 0);
+    const targetChars = !broadQuery && (requestedFigures.size || profile.multiple)
+      ? Math.min(maxChars, Math.max(seedChars, 9000)) : maxChars;
+    selected = fitWithinBudget(selected, targetChars);
     const selectedChars = selected.reduce((sum, item) => sum + item.text.length, 0);
     return {
       indexId: index.indexId,

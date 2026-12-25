@@ -676,6 +676,57 @@ const PanelEngine = (() => {
         Math.max(item.rough[2],item.box[2]),Math.max(item.rough[3],item.box[3])];
     });
   }
+  // A white letter set against a timestamp bar is too close to the next
+  // characters for the page-wide glyph detector. Look inside the individual
+  // photographs only when the page-wide pass found no usable A/B anchors.
+  function photoGrid(source,a,run) {
+    if(run.length<8 || !'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.startsWith(run))return null;
+    const tiles=[],badges=[];
+    components(a.ink,a.w,a.h,b=>{
+      if(b.area<.8*b.w*b.h||b.w<10||b.h<10)return;
+      const tile={x:b.x,y:b.y,r:b.x+b.w,b:b.y+b.h};
+      if(b.area>a.w*a.h*.004)tiles.push(tile);
+      else if(b.w<.04*a.w && b.h<.06*a.h && b.w/b.h<1.6 && b.w/b.h>.7)badges.push(tile);
+    });
+    if(tiles.length<run.length-2||tiles.length>run.length)return null;
+    const width=median(tiles.map(t=>t.r-t.x)),height=median(tiles.map(t=>t.b-t.y));
+    if(tiles.some(t=>Math.abs((t.r-t.x)/width-1)>.25))return null;
+    // Occasional diagrams have a dark label box in place of a photograph.
+    const marks=tiles.slice();
+    if(tiles.length<run.length)for(const b of badges){
+      if(b.b-b.y>height*.25||!tiles.some(t=>Math.abs(t.y-b.y)<height*.2)||
+         tiles.some(t=>b.x<t.r&&b.r>t.x&&b.y<t.b&&b.b>t.y))continue;
+      marks.push(b);
+    }
+    if(marks.length!==run.length)return null;
+    const rows=[];
+    for(const t of marks.sort((l,r)=>l.y-r.y)){
+      if(!rows.length||t.y-rows.at(-1)[0].y>height*.38)rows.push([]);
+      rows.at(-1).push(t);
+    }
+    // Exclude the pale antialiased edge from the character mask only. A
+    // white letter touching that rim otherwise merges with the paper.
+    const ordered=rows.flatMap(row=>row.sort((l,r)=>l.x-r.x)).map(t=>{
+      function inset(step,along){
+        const start=t.y*a.w+t.x;
+        for(let off=0;off<4;off++){
+          let dark=0;
+          for(let i=0;i<12;i++)if(a.tileTone[start+off*step+i*along]<80)dark++;
+          if(dark>=4)return off;
+        }
+        return 0;
+      }
+      return {...t,x:t.x+inset(1,a.w),y:t.y+inset(a.w,1)};
+    });
+    const size=Math.max(7,Math.round(width*.08));
+    const corners=PanelPlate.cornerLetters(source,a,ordered,size,run,{makeCanvas,components,templates,shape},true);
+    const anchors=ordered.map((t,i)=>(corners.get(run[i])||[]).filter(c=>
+      c.tile===t && c.light && c.error<.27 && c.ambiguity<.08 && c.x>=t.x && c.y>=t.y &&
+      c.x-t.x<size && c.y-t.y<size*.75).sort((l,r)=>l.error-r.error)[0]);
+    // Each proposed label has to match its own pixels, including the last
+    // row. Tile count alone cannot identify or number a scientific panel.
+    return anchors.every(Boolean)?{anchors,tiles}:null;
+  }
   function analyze(source,pdfLetters=[],textBoxes=[],panelRun='',options={}) {
     const a=readRaster(source,!!panelRun,!!options.neutralGlyphs,!!options.plate);
     const candidates=glyphCandidates(a);
@@ -729,7 +780,11 @@ const PanelEngine = (() => {
       }
     }
     let tiles=[],plate=false,aligned=[];
-    if(options.plate&&panelRun&&anchors.length&&a.coverage>.22){
+    if(options.plate&&panelRun&&!anchors.length&&a.coverage>.36){
+      const grid=photoGrid(source,a,panelRun);
+      if(grid){anchors=grid.anchors;tiles=grid.tiles;plate=true;}
+    }
+    if(!plate&&options.plate&&panelRun&&anchors.length&&a.coverage>.22){
       const height=median(anchors.slice(0,3).map(p=>p.h));
       tiles=PanelPlate.rectangles(a,height);
       if(tiles.length>=3){

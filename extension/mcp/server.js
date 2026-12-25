@@ -291,7 +291,8 @@ function sendJson(response, status, value, headers = {}) {
 
 function sendError(response, error) {
   const value = publicError(error);
-  sendJson(response, Number(error?.status) || 500, { ok: false, error: value });
+  sendJson(response, Number(error?.status) || 500, { ok: false, error: value },
+    error?.code === 'BRIDGE_CLOSED' ? {connection:'close'} : {});
 }
 
 function connectPage({extensionId,language}) {
@@ -399,7 +400,10 @@ function createHttpServer(options) {
         const job = requestUrl.pathname === '/bridge/poll'
           ? await hub.poll(body || {},poll.signal)
           : await hub.controlPoll(body || {},poll.signal);
-        if (!response.destroyed && !response.writableEnded) sendJson(response, 200, job);
+        // A Chromium connection pool can otherwise keep talking to the retired
+        // process on an existing socket after its replacement has bound the port.
+        if (!response.destroyed && !response.writableEnded)
+          sendJson(response, 200, job, job?.type === 'closed' ? {connection:'close'} : {});
         return;
       }
       if (request.method === 'POST' && requestUrl.pathname === '/bridge/result') {

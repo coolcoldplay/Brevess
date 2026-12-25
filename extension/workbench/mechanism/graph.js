@@ -126,7 +126,9 @@
     return updated;
   }
   function drawnLabel(state, edge) {
-    if (state.workspace !== 'figure') return edgeLabelLayout(edge, S.counts(state, edge.id));
+    if (state.workspace !== 'figure') {
+      return S.boardEvidence?.layout(state, edge, wrapLines, textWidth) || edgeLabelLayout(edge, S.counts(state, edge.id));
+    }
     const figure = figureWorkspace();
     return figure.labelLayout(state, edge, wrapLines, textWidth);
   }
@@ -182,14 +184,34 @@
     return `<text x="${l.x}" y="${firstY}" text-anchor="middle">${contents}</text>`;
   }
   function routingLabelSize(edge, saved, state) {
-    if (state && (state.workspace === 'figure' || edge.hideName === true)) return drawnLabel(state, edge);
+    if (state && (state.workspace === 'figure' || S.boardEvidence || edge.hideName === true)) return drawnLabel(state, edge);
     const { width, height } = edgeLabelLayout(edge);
     const stored = saved?.[edge.id];
     if (stored?.name === S.edgeLabel(edge) && Number.isFinite(stored.width) && stored.width > 0)
       return { width: Math.min(width, stored.width), height };
     return { width: !edge.name || S.edgeLabel(edge) === S.actions[edge.polarity] ? 84 : width, height };
   }
-  function routeGeometry(state, previous = [], movedId = '', preview = false) {
+  function routeGeometry(state, previous = [], movedId = '', preview = false, grouped = false) {
+    if (!grouped && state.edges.length > 1 && state.nodes.length > 2) {
+      const parts = routing.components(state.nodes, state.edges);
+      if (parts.length > 1) {
+        // Distant subgraphs must retain their own ports, lanes and routing
+        // budget. If the solved envelopes touch, route against all obstacles.
+        const separate = boxes => boxes.every((b,i) => !boxes.some((o,j) => i > j && overlap(b,o,16)));
+        if (separate(parts.map(part => extent(part, [])))) {
+          const routes = parts.map(({nodes,edges}) => {
+            if (!edges.length) return [];
+            const ids = new Set(edges.map(e=>e.id));
+            const routeOrder = state.routeOrder?.filter(id=>ids.has(id));
+            return routeGeometry({...state,nodes,edges,routeOrder}, previous, movedId, preview, true);
+          });
+          if (separate(parts.map((part,i) => extent(part,routes[i])))) {
+            const byId = new Map(routes.flat().map(r => [r.edgeId,r]));
+            return state.edges.map(e => byId.get(e.id));
+          }
+        }
+      }
+    }
     const positions = Object.fromEntries(state.nodes.map((n) => [n.id, n]));
     const originals = new Map(state.edges.map((e) => [e.id, e]));
     const pairs = new Map();
@@ -217,7 +239,14 @@
         return item;
       }
       const siblings = pairs.get([edge.from, edge.to].sort().join('|'));
-      if (siblings.length < 2 || edge.from === edge.to) return item;
+      if (siblings.length < 2) return item;
+      if (edge.from === edge.to) {
+        const i=siblings.indexOf(edge.id), sides=['right','top','left','bottom'];
+        const offset=(Math.floor(i/4)+1)/(Math.ceil(siblings.length/4)+1);
+        item.sourcePort ??= {side:sides[i%4],offset};
+        item.targetPort ??= {side:sides[(i+1)%4],offset};
+        return item;
+      }
       const from = positions[edge.from],
         to = positions[edge.to];
       const dx = to.x + to.width / 2 - from.x - from.width / 2,
@@ -456,7 +485,7 @@
         labelBox: { x: x - width / 2, y: y - height / 2, width, height }
       };
     });
-    if (state.labelWidths)
+    if (state.labelWidths || S.boardEvidence)
       for (const [i, r] of painted.entries()) {
         if (r.blocked || !r.labelBox.width || pinned.has(r.edgeId)) continue;
         const peers = painted.filter((p, j) => j !== i && !p.blocked);
@@ -609,12 +638,13 @@
   function textWidth(text, size, weight) {
     const key = size + '/' + weight + '/' + text;
     if (textWidths.has(key)) return textWidths.get(key);
-    let measure = measures.get(size);
+    const keyFont = size + '/' + weight;
+    let measure = measures.get(keyFont);
     if (measure === undefined && typeof document !== 'undefined') {
       measure = document.createElement('canvas').getContext('2d');
       if (measure)
         measure.font = `${weight} ${size}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-      measures.set(size, measure);
+      measures.set(keyFont, measure);
     }
     const width = measure
       ? measure.measureText(text).width
@@ -678,23 +708,47 @@
   }
   function fittedNodeBox(n, label = n.label) {
     const size = fittedNodeSize(label);
+    if (Object.values(n.qualifiers||{}).some(Boolean)) size.height+=15;
     return { ...size, x: n.x + (n.width - size.width) / 2, y: n.y + (n.height - size.height) / 2 };
   }
   function nodeMinHeight(label, width) {
     return Math.max(routing.minSize.height, (nameLines(label, width).length - 1) * 19 + 34);
   }
-  function nodeContent(n, interactive = true) {
-    const caption = String(n.caption ?? '').trim(),
-      lines = nameLines(n.label, n.width);
-    const spacing = Math.min(19, Math.max(1, n.height - 8) / lines.length);
+  function nodeContent(n, interactive = true, badge) {
+    const qualifier = Object.values(n.qualifiers||{}).filter(Boolean).join(' · ');
+    const caption = [n.caption,qualifier].filter(Boolean).join(' · ');
+    // Never split a trailing abbreviation or leave a single Chinese character
+    // orphaned if the whole entity fits at a slightly smaller type size.
+    const wide = badge && n.height >= 58 && n.width >= 116;
+    const sizeLimit = wide ? Math.max(15, Math.min(19,Math.floor(
+      (n.width-14)*18 / Math.max(1,textWidth(n.label,18,650))))) : 15;
+    let lines = wide ? wrapLines(n.label,n.width-14, t=>textWidth(t,sizeLimit,650)) : nameLines(n.label,n.width);
+    if (wide && lines.length===2 && !/\r|\n/.test(n.label) && lines[1].length<=3) {
+      const pieces = Array.from(n.label);
+      let score=Infinity;
+      for(let i=1;i<pieces.length;i++){
+        if (/[A-Za-z0-9]/.test(pieces[i-1]) && /[A-Za-z0-9]/.test(pieces[i])) continue;
+        const pair=[pieces.slice(0,i).join(''),pieces.slice(i).join('')];
+        const width=Math.max(...pair.map(s=>textWidth(s,sizeLimit,650)));
+        if(width<=n.width-14 && width<score){lines=pair;score=width;}
+      }
+    }
+    const subtitle = badge?.count && n.height >= lines.length * 14 + 16 ? badge.markup : '';
+    const subSize = subtitle ? Math.min(n.height >= lines.length*19+28 ? 16 : 12,
+      (n.width-6)*16/Math.max(1,textWidth(badge.detail,16,700))) : 0;
+    const subOffset = Math.min(10,(n.height - subSize)/3);
+    const subY = n.height - (n.height>=lines.length*19+28 ? 18 : subSize/2+3);
+    const reserve=qualifier ? Math.min(15,Math.max(4,n.height-16*lines.length-(subtitle?subSize+4:0))) : 0;
+    const padding=qualifier && lines.length===1 && n.height<44 ? 2 : 8;
+    const spacing = Math.min(wide ? 21 : 19, Math.max(1,n.height-reserve-(subtitle ? (subSize+7) : padding)) / lines.length);
     const x = n.width / 2,
-      y = n.height / 2 - ((lines.length - 1) * spacing) / 2;
+      y = (n.height+reserve) / 2 - ((lines.length - 1) * spacing) / 2 - (subtitle ? subOffset : 0);
     const fill = /^#[0-9a-f]{6}$/i.test(n.color) ? n.color : '';
     const luminance = [1,3,5].reduce((sum,offset,index)=>{
       const channel=parseInt(fill.slice(offset,offset+2),16)/255;
       return sum+[0.2126,0.7152,0.0722][index]*(channel<=0.04045?channel/12.92:((channel+0.055)/1.055)**2.4);
     },0);
-    const font = (spacing < 19 ? `font-size:${(15 * spacing) / 19}px;` : '') +
+    const font = (wide || spacing<19 ? `font-size:${sizeLimit*Math.min(1,spacing/19)}px;` : '') +
       (fill ? 'fill:'+(luminance>0.179?'#000':'#fff') : '');
     const size = font ? ` style="${font}"` : '';
     const text =
@@ -710,18 +764,49 @@
       interactive && (n.layoutPinned || n.locked)
         ? `<g class="node-pin" aria-hidden="true" pointer-events="none" transform="translate(${n.width - 19} -5)"><rect width="16" height="15" rx="4"/><path d="M5 3h6m-1 0v3l2 3H4l2-3V3m2 6v3"/></g>`
         : '';
-    return `${accessible}<rect class="object-box"${fill ? ` style="fill:${fill}"` : ''} width="${n.width}" height="${n.height}" rx="8"/><text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" class="node-title"${size}>${text}</text>${pin}`;
+    const tag=qualifier ? (textWidth(qualifier,11,550)<n.width-8?qualifier:
+      Array.from(qualifier).slice(0,Math.max(1,Math.floor((n.width-18)/12))).join('')+'…'):'';
+    const qualifierLabel=tag?`<g transform="translate(0 ${reserve-5})" pointer-events="none"><title>${esc(qualifier)}</title><rect x="1" y="-10" width="${n.width-2}" height="15" rx="5" fill="#e0efed"/><text x="${x}" y="1" text-anchor="middle" style="font-size:11px;fill:#13584d">${esc(tag)}</text></g>`:'';
+    return `${accessible}<rect class="object-box"${fill ? ` style="fill:${fill}"` : ''} width="${n.width}" height="${n.height}" rx="8"/><text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" class="node-title"${size}>${text}</text>${subtitle ? `<text x="${x}" y="${subY}" xml:space="preserve" style="font-size:${subSize}px;font-weight:700" dominant-baseline="central" text-anchor="middle" class="node-ref"${fill ? ' data-shade="'+(luminance>0.179?'light':'dark')+'"' : ''}>${subtitle}</text>` : ''}${qualifierLabel}${pin}`;
   }
   function canEditLabels(ui) {
     return ui.view === 'board' && ui.tool === 'select' && ['inspect', 'routing'].includes(ui.panel);
   }
+  function hierarchyLayer(state, hierarchy) {
+    if(!hierarchy)return '';
+    const {children,hidden,links}=hierarchy;
+    const boxes=[];
+    for(const n of state.nodes){
+      if(hidden.has(n.id)||!children.has(n.id))continue;
+      const all=children.get(n.id), family=all.filter(x=>!hidden.has(x.id));
+      const b=extent({nodes:[n,...family]},[]);
+      // Do not surround unrelated nodes with a misleading family boundary.
+      if(family.length && state.nodes.some(x=>x!==n&&!family.includes(x)&&!hidden.has(x.id)&&overlap(x,b)))continue;
+      const label=family.length?'分类 · '+n.label:'折叠 '+all.length+' 个实例';
+      const width=Math.min(b.width+8,Math.ceil(textWidth(label,11,600))+12);
+      boxes.push(`<g class="entity-frame" pointer-events="none">
+        <rect x="${b.x-8}" y="${b.y-11}" width="${b.width+16}" height="${b.height+22}" rx="12" stroke="#799a96" stroke-dasharray="3 4" fill="none"/>
+        <rect x="${b.x-5}" y="${b.y-24}" width="${width}" height="13" rx="4" fill="#e0efed"/>
+        <text x="${b.x+width/2-5}" y="${b.y-14}" style="font-size:11px;fill:#13584d" text-anchor="middle">${esc(textWidth(label,11,600)<=width-8?label:Array.from(label).slice(0,Math.max(1,Math.floor(width/12)-1)).join('')+'…')}</text></g>`);
+    }
+    if(!links.length)return boxes.join('');
+    const nodes=state.nodes.filter(n=>!hidden.has(n.id));
+    const groups=new Map();
+    for(const {a,b} of links)groups.set(JSON.stringify([a.id,b.id].sort()),{from:a.id,to:b.id});
+    const edges=[...groups.values()].map((item,i)=>({...item,id:'nav'+i,omitLabel:true}));
+    const positions=Object.fromEntries(nodes.map(n=>[n.id,n]));
+    const lines=drawing.routeMechanismDrawingEdges({nodes,edges,positions});
+    return boxes.join('')+lines.filter(l=>!l.blocked).map(l=>
+      `<path class="entity-summary-line" fill="none" stroke="#698984" stroke-dasharray="1 3" stroke-width="2.5" pointer-events="none" d="${l.path}"><title>分类导航 · 展开查看实际端点，不计入父类证据</title></path>`).join('');
+  }
   function artwork(state, routes, ui = {}, controls = '') {
+    const hierarchy=S.entities?.hierarchy(state),hidden=hierarchy?.hidden||new Map();
     const lines = [],
       labels = [];
     let selectedLabel = '';
     for (const route of routes) {
       const edge = state.edges.find((e) => e.id === route.edgeId);
-      if (!edge || route.blocked) continue;
+      if (!edge || route.blocked || hidden.has(edge.from) || hidden.has(edge.to)) continue;
       const id = esc(edge.id),
         selected = ui.edgeId === edge.id,
         cls = selected ? ' selected' : '';
@@ -731,10 +816,11 @@
         (S.lineStyle(edge) === 'dashed' ? 'stroke-dasharray="5 4"' : '') +
         (marker === 'none' ? '' : ` marker-end="url(#${marker})"`);
       const figureLabel = state.workspace === 'figure' ? drawnLabel(state, edge) : null;
-      const counts = figureLabel ? null : S.counts(state, edge.id);
+      const inline = !figureLabel && S.boardEvidence ? drawnLabel(state,edge) : null;
+      const counts = figureLabel ? null : inline?.counts || S.counts(state, edge.id);
       const evidenceNames = figureLabel
         ? figureLabel.materials.map((m) => m.src.locator + ' ' + figureWorkspace().grades[m.grade].label)
-        : Object.entries(counts).map(([key, n]) => S.stances[key] + n);
+        : Object.entries(counts).map(([key, n]) => (S.boardEvidence?.voteLabels[key] || S.stances[key]) + n + ' 篇');
       const name = [edgeName(state, edge), ...evidenceNames].join('，');
       lines.push(
         `<g class="edge${cls}${candidate}" data-edge="${id}"${ui.view && !route.labelBox.width ? ` role="button" tabindex="0" aria-label="${esc(name)}" aria-pressed="${selected}"` : ''}>${ui.view ? '' : `<title>${esc(edge.claim ? name + ' · ' + edge.claim : name)}</title>`}<path class="edge-hit" d="${route.path}"/><path class="edge-line" d="${linePath(route.points, edge)}" ${attrs}/></g>`
@@ -751,26 +837,27 @@
       const title = name + (canEditLabels(ui) ? '。点击查看证据，拖动标签沿线移动，左右键微调。' : '');
       const contents = figureLabel
         ? materialLabelMarkup(figureLabel, l, !!ui.view)
-        : countLabelMarkup(edge, counts, l);
-      const label = `<g class="edge-label-set${cls}" data-edge="${id}" role="${figureLabel ? 'group' : 'button'}" aria-label="${esc(title)}" ${figureLabel ? 'aria-current' : 'aria-pressed'}="${selected}" tabindex="0">${ui.view ? '' : `<title>${esc(edge.claim || name)}</title>`}<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="5"/>${contents}</g>`;
+        : inline ? S.boardEvidence.markup(inline,l) : countLabelMarkup(edge, counts, l);
+      const label = `<g class="edge-label-set${cls}" ${inline ? `data-tone="${inline.tone}"` : ''} data-edge="${id}" role="${figureLabel ? 'group' : 'button'}" aria-label="${esc(title)}" ${figureLabel ? 'aria-current' : 'aria-pressed'}="${selected}" tabindex="0">${ui.view ? '' : `<title>${esc(edge.claim || name)}</title>`}<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="5"/>${contents}</g>`;
       if (selected) selectedLabel = label;
       else labels.push(label);
     }
     const selected = state.edges.find((e) => e.id === ui.edgeId);
-    const nodes = state.nodes.map((n) => {
+    const nodes = state.nodes.filter(n=>!hidden.has(n.id)).map((n) => {
       const cls =
         ui.nodeIds?.includes(n.id) || n.id === ui.nodeId || n.id === ui.connectFrom
           ? ' selected'
           : selected && (n.id === selected.from || n.id === selected.to)
             ? ' selected-node-link'
             : '';
-      return `<g class="node${cls}" data-node="${esc(n.id)}" role="button" tabindex="0" ${ui.view ? `aria-pressed="${ui.nodeIds?.includes(n.id) || n.id === ui.nodeId}"` : ''} aria-label="节点 ${esc(n.label)}${ui.view && (n.layoutPinned || n.locked) ? '，位置已固定' : ''}" transform="translate(${n.x} ${n.y})">${nodeContent(n, !!ui.view)}</g>`;
+      const badge = state.workspace!=='figure' && S.boardEvidence?.nodeStyle(state,n);
+      return `<g class="node${cls}" ${badge ? `data-tone="${badge.tone}"` : ''} data-node="${esc(n.id)}" role="button" tabindex="0" ${ui.view ? `aria-pressed="${ui.nodeIds?.includes(n.id) || n.id === ui.nodeId}"` : ''} aria-label="节点 ${esc(n.label)}${badge?.description ? '，存在性，'+esc(badge.description):''}${ui.view && (n.layoutPinned || n.locked) ? '，位置已固定' : ''}" transform="translate(${n.x} ${n.y})">${nodeContent(n, !!ui.view, badge)}</g>`;
     });
     const tiles =
       state.workspace === 'figure' && state.materialTiles?.length
         ? figureWorkspace().svgTiles(state, !!ui.view, esc)
         : '';
-    return lines.join('') + tiles + nodes.join('') + controls + labels.join('') + selectedLabel;
+    return hierarchyLayer(state,hierarchy) + lines.join('') + tiles + nodes.join('') + controls + labels.join('') + selectedLabel;
   }
   function displayExtent(state, routes) {
     if (state.workspace !== 'figure' || !state.materialTiles?.length) return extent(state, routes);
@@ -830,13 +917,34 @@
       markup: `<g class="evidence-appendix" font-family="sans-serif" font-size="12">${items.join('')}</g>`
     };
   }
+  // A standalone image needs intrinsic dimensions, its own colours and fonts,
+  // and explicit marker colours even in viewers without SVG context-stroke.
+  function hypothesisImage(state, routes) {
+    const box = displayExtent(state, routes), pad = 26;
+    const x = Math.floor(box.x) - pad, y = Math.floor(box.y) - pad;
+    const width = Math.ceil(box.x + box.width) + pad - x;
+    const height = Math.ceil(box.y + box.height) + pad - y;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}">
+      <title>${esc(state.title)}</title>
+      <style>
+        text{fill:#202829;font-family:Arial,"PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;font-weight:600}
+        .object-box{fill:#fff;stroke:#596b78;stroke-width:1.6}
+        .edge-hit{display:none}.edge-line,.label-leader{fill:none;stroke:#788689;stroke-width:2}
+        .edge-label-set rect{fill:#fff;stroke:#d7dcde}
+        .wire-title{font-size:16px}.vote-support{fill:#08735e}.vote-oppose{fill:#b63832}.vote-pending{fill:#88530a}
+        .node-ref[data-shade="dark"] tspan{fill:white}
+      </style>
+      <rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#fff"/>
+      ${markers().replaceAll('context-stroke','#788689')}${artwork(state, routes)}</svg>`;
+    return { width, height, svg: svg.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu, '') };
+  }
   function exportSvg(state, routes, { includeAppendix = true } = {}) {
     const box = displayExtent(state, routes),
       appendix = includeAppendix ? materialAppendix(state, routes, box) : null,
       pad = 26;
     const style =
       '.object-box,.edge-label-set rect{fill:white;stroke:#b7b7b7}.edge-hit{display:none}.edge-line{fill:none;stroke:#53575b;stroke-width:1.7}.label-leader{fill:none;stroke:#81868a;stroke-dasharray:2 3}.node-title{font:bold 15px sans-serif}.edge-label-set text{font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.edge-badge{font-size:11px;font-weight:650}.edge-badge.support{fill:#2878ad}.edge-badge.oppose{fill:#b74c3e}.edge-badge.pending{fill:#737a80}';
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.x - pad} ${box.y - pad} ${(appendix?.width ?? box.width) + pad * 2} ${(appendix?.height ?? box.height) + pad * 2}"><title>${esc(state.title)}</title><desc>${state.workspace === 'figure' ? '图解证据。红色表示充分，蓝色表示必要，紫色表示充分且必要，灰色表示相关。' : '机制图。+ 支持，− 相反，? 待判断。'}来源与实验条件见 metadata。</desc><metadata>${esc(JSON.stringify({ documents: state.documents, sources: state.sources, bindings: state.bindings, edges: state.edges, nodes: state.nodes, nodeMaterials: state.nodeMaterials || [], ...(state.materialTiles ? { materialTiles: state.materialTiles } : {}) }))}</metadata><style>${style}</style>${markers()}${artwork(state, routes)}${appendix?.markup || ''}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.x - pad} ${box.y - pad} ${(appendix?.width ?? box.width) + pad * 2} ${(appendix?.height ?? box.height) + pad * 2}"><title>${esc(state.title)}</title><desc>${state.workspace === 'figure' ? '图解证据。红色表示充分，蓝色表示必要，紫色表示充分且必要，灰色表示相关。' : '机制图。节点表示存在性，连线表示关系。+ 支持，− 反对，? 待核查。同一条线上每篇论文只计一次。'}来源与实验条件见 metadata。</desc><metadata>${esc(JSON.stringify({ documents: state.documents, sources: state.sources, bindings: state.bindings, edges: state.edges, nodes: state.nodes, nodeMaterials: state.nodeMaterials || [], ...(state.materialTiles ? { materialTiles: state.materialTiles } : {}) }))}</metadata><style>${style}</style>${markers()}${artwork(state, routes)}${appendix?.markup || ''}</svg>`;
   }
   function createBoard(svg, ops) {
     // The same saved graph can have intentionally preserved tracks from a node move.
@@ -859,6 +967,7 @@
     };
     const world = (p) => ({ x: (p.x - view.x) / view.zoom, y: (p.y - view.y) / view.zoom });
     const multi = S.nodeSelection;
+    const navigation = root.SciLLM.canvasNavigation(svg);
     const groupMode = (ui) =>
       ui.view === 'board' &&
       ['select', 'multi'].includes(ui.tool) &&
@@ -872,13 +981,15 @@
     }
     const others = (ids) => ops.state().nodes.filter((n) => !ids.has(n.id));
     const overlay = multi.createOverlay(svg, document.getElementById('group-tools'), (action) => {
+      if (action === 'pin-selection') return ops.pinNodes();
+      if (multi.commands.some(([key]) => key === action)) return ops.layoutSelection(action);
       const members = selectedNodes(),
         ids = new Set(members.map((n) => n.id));
       if (members.length < 2 || members.every((n) => n.locked)) return;
       const updated = multi.alignGroup(members, others(ids), action);
       const name = multi.actions.find(([key]) => key === action)[1];
       ops.editGroup(name, updated);
-    });
+    }, () => [...ops.state().nodes, ...routes.filter(r => !r.blocked && r.labelBox.width).map(r => r.labelBox)]);
     const tooltip = document.getElementById('node-description');
     let tipTimer,
       tipOwner = null,
@@ -902,7 +1013,7 @@
           ? state.edges.find((e) => e.id === id)?.claim
           : state.nodes.find((n) => n.id === node.dataset.node)?.caption) ?? ''
       ).trim();
-      if (gesture || ops.ui().tool === 'connect') return;
+      if (gesture || ops.ui().tool === 'connect' || S.boardEvidence) return;
       const materials=ops.ui().presenting && S.presentationMaterials(state,id,node.dataset.node,caption);
       if (!caption && !materials) return;
       tipOwner = node;
@@ -941,7 +1052,32 @@
       const b = tooltip.getBoundingClientRect();
       return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
     }
+    // Put the grip above labels so that dense graphs and small zoom levels
+    // cannot redirect a connection drag to an existing edge.
+    function showLinkGrip(e) {
+      if (e.target.closest('.quick-link')) return;
+      const group = e.target.closest('g.node');
+      const old = svg.querySelector('.quick-link');
+      if (group && old?.dataset.from === group.dataset.node) return;
+      old?.remove();
+      if (!group || gesture || pressConnection || e.pointerType === 'touch' ||
+          !svg.classList.contains('can-link') || ops.nameEditor()) return;
+      const bounds = group.querySelector('.object-box').getBoundingClientRect();
+      const rect = svg.getBoundingClientRect(), below = bounds.top - rect.top < 26;
+      const x = bounds.left + bounds.width * .32 - rect.left;
+      const y = (below ? bounds.bottom : bounds.top) - rect.top;
+      const grip = document.createElementNS(svg.namespaceURI, 'g');
+      grip.setAttribute('class','quick-link');
+      grip.setAttribute('transform',`translate(${x} ${y}) scale(1 ${below ? -1 : 1})`);
+      grip.setAttribute('aria-hidden','true');
+      grip.dataset.from = group.dataset.node;
+      grip.innerHTML = '<title>拖到另一节点建立联系</title><rect x="-11" y="-25" width="22" height="25" fill="transparent"/><circle cy="-14" r="10"/><path d="M-5 -14h10m-4 -4 4 4-4 4"/>';
+      svg.append(grip);
+    }
+    svg.addEventListener('pointerleave', () => svg.querySelector('.quick-link')?.remove());
     svg.addEventListener('pointerover', (e) => {
+      showLinkGrip(e);
+      if (e.target.closest('.quick-link')) return hideDescription();
       if (e.target.closest('[data-chip-source]')) return hideDescription();
       const node = e.target.closest(descriptionTarget);
       if (e.pointerType !== 'touch' && node && !node.contains(e.relatedTarget) && !overTip(e))
@@ -993,8 +1129,8 @@
       },
       true
     );
-    function drawConnection(point = lastCursor, hovered = '') {
-      const ui = ops.ui(),
+    function drawConnection(point = lastCursor, hovered = '', from = '') {
+      const ui = from ? {tool:'connect', connectFrom:from} : ops.ui(),
         layer = svg.querySelector('.world');
       if (!layer) return;
       let ghost = layer.querySelector('.connection-draft');
@@ -1007,7 +1143,7 @@
       const state = ops.state(),
         src = state.nodes.find((n) => n.id === ui.connectFrom);
       if (!src) return;
-      const targetId = ui.connectTo || (hovered !== src.id ? hovered : '');
+      const targetId = ui.connectTo || hovered || '';
       const cx = src.x + src.width / 2,
         cy = src.y + src.height / 2;
       let tip = point || { x: src.x + src.width + 26, y: cy };
@@ -1077,8 +1213,14 @@
           .querySelector('.node[data-node="' + CSS.escape(targetId) + '"]')
           ?.classList.add('connect-target');
     }
+    const shownNodes=()=>{
+      const graph=ops.state();
+      if(!S.entities?.hasFolds())return graph.nodes;
+      const {hidden}=S.entities.hierarchy(graph);
+      return graph.nodes.filter(n=>!hidden.has(n.id));
+    };
     const nodeAt = (p) =>
-      ops.state().nodes.find((n) => p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height)
+      shownNodes().find((n) => p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height)
         ?.id || '';
     function editableRoute() {
       const ui = ops.ui();
@@ -1206,35 +1348,44 @@
       );
     }
     function transform() {
+      svg.querySelector('.quick-link')?.remove();
       svg.style.setProperty('--route-handle-scale', String(1 / view.zoom));
       const grips = svg.querySelector('.route-handles');
       if (grips && grips.dataset.zoom !== String(view.zoom)) grips.outerHTML = handles();
-      svg
-        .querySelector('.world')
-        ?.setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.zoom})`);
+      const layer = svg.querySelector('.world');
+      const matrix = `translate(${view.x} ${view.y}) scale(${view.zoom})`;
+      if (layer && layer.getAttribute('transform') !== matrix) layer.setAttribute('transform', matrix);
       document.getElementById('zoom-label').textContent = Math.round(view.zoom * 100) + '%';
-      overlay.paint(selectedNodes(), view);
+      const ui = ops.ui();
+      if (ui.nodeId && !ui.presenting && groupMode(ui)) {
+        const n = ops.state().nodes.find((n) => n.id === ui.nodeId);
+        if (n) return overlay.paintSingle(n, view);
+      }
+      overlay.paint(selectedNodes(), view, false, false, ops.state().edges);
     }
-    function fit(overview = true) {
+    function fit(overview = true, reserved = 0, focusNodes, cross = false) {
       const r = svg.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return;
-      const b = displayExtent(ops.state(), routes),
+      const graph = ops.state();
+      const group = focusNodes?.size ? graph.nodes.filter((n) => focusNodes.has(n.id)) : [];
+      const b = group.length ? extent({ nodes: group }, []) : displayExtent(graph, routes),
         small = r.width < 500;
       const rail = document.getElementById('tool-rail');
-      const left = Math.max(small ? 18 : 66, rail.offsetLeft + rail.offsetWidth + 10),
-        right = small ? 14 : 24,
-        pad = small ? 35 : 44;
+      const left = Math.max(cross && r.width>800 ? 446 : small ? 18 : 66, rail.offsetLeft + rail.offsetWidth + 10),
+        right = (small ? 14 : 24) + Math.min(reserved, Math.max(0,r.width - 260)),
+        pad = S.boardEvidence ? 0 : small ? 35 : 44;
+      const top = cross ? 62 : S.boardEvidence ? 19 : pad, bottom = cross && r.width<=800 ? Math.min(r.height*.44,305) : S.boardEvidence ? 60 : pad;
       view.zoom = clamp(
         Math.min(
           (r.width - left - right) / Math.max(1, b.width),
-          (r.height - 2 * pad) / Math.max(1, b.height)
+          (r.height - top - bottom) / Math.max(1, b.height)
         ),
         0.005,
         1.15
       );
       view.x = left + (r.width - left - right - b.width * view.zoom) / 2 - b.x * view.zoom;
-      view.y = (r.height - b.height * view.zoom) / 2 - b.y * view.zoom;
-      if (small && !overview && ops.ui().edgeId && view.zoom < 0.84) {
+      view.y = top + (r.height - top - bottom - b.height * view.zoom) / 2 - b.y * view.zoom;
+      if (!S.boardEvidence && small && !overview && ops.ui().edgeId && view.zoom < 0.84) {
         const state = ops.state(),
           focus = state.edges.find((e) => e.id === ops.ui().edgeId) || state.edges[0];
         const endpoints = focus
@@ -1262,6 +1413,38 @@
       // refit the recovered drawing so its nodes and labels become readable again.
       if (!visiblePin || view.zoom < 0.24) fit();
     }
+    // Keep the SVG mounted while only the selected nodes change. Compare
+    // the actual artwork, not just a graph revision: source votes, catalogue
+    // folds and labels can all change independently of a document write.
+    let selectionArt = null;
+    function paintBoard(state, ui) {
+      if (state.workspace !== 'hypothesis' || !canEditLabels(ui) || ui.edgeId ||
+          ui.locked || ui.presenting || ui.connectFrom) {
+        selectionArt = null;
+        svg.innerHTML = markers() + '<g class="world">' + artwork(state, routes, ui, handles()) + '</g>';
+        return;
+      }
+      const art = artwork(state, routes, { ...ui, nodeIds: [], nodeId: '' });
+      if (selectionArt !== art) {
+        svg.innerHTML = markers() + '<g class="world">' + art + '</g>';
+        selectionArt = art;
+      }
+      const layer = svg.querySelector('.world');
+      const selected = new Set(ui.nodeIds);
+      for (const node of layer.querySelectorAll('.node[data-node]')) {
+        const active = selected.has(node.dataset.node);
+        if (node.classList.contains('selected') === active) continue;
+        node.classList.toggle('selected', active);
+        node.setAttribute('aria-pressed', String(active));
+      }
+      layer.querySelector('.resize-handles')?.remove();
+      const grips = handles();
+      if (grips) {
+        const firstLabel = layer.querySelector('.edge-label-set');
+        if (firstLabel) firstLabel.insertAdjacentHTML('beforebegin', grips);
+        else layer.insertAdjacentHTML('beforeend', grips);
+      }
+    }
     function render(movedId = '', preview = null) {
       hideDescription();
       if (pressConnection && ops.ui().tool !== 'connect') {
@@ -1276,13 +1459,16 @@
         gesture = null;
       }
       svg.classList.remove('routing-drag', 'node-drag', 'group-drag', 'marquee-drag');
+      if (shell && ops.ui().presenting) stage.style.height = '';
       const state = ops.state(),
         sig = JSON.stringify([
           state.nodes.map((n) => [n.id, n.x, n.y, n.width, n.height]),
           state.routeOrder,
           state.refineRoutes,
           state.labelWidths,
-          state.workspace === 'figure'
+          S.boardEvidence
+            ? [state.bindings.map(b=>[b.edgeId,b.sourceId,b.stance,b.needsReview,b.evidenceTags]),state.sources.map(s=>[s.id,s.locator])]
+            : state.workspace === 'figure'
             ? state.bindings.map((b) => [b.edgeId, b.sourceId])
             : state.edges.some((e) => e.hideName)
               ? state.bindings.map((b) => [b.edgeId, b.stance])
@@ -1317,9 +1503,10 @@
         labelSignature = labels;
       }
       savedLayouts.set(state, geometry);
-      svg.innerHTML = markers() + '<g class="world">' + artwork(state, routes, ops.ui(), handles()) + '</g>';
+      paintBoard(state, ops.ui());
       svg.parentElement.dataset.tool = ops.ui().tool;
       svg.classList.toggle('labels-editable', canEditLabels(ops.ui()));
+      svg.classList.toggle('can-link', canEditLabels(ops.ui()) && !ops.ui().presenting);
       transform();
       if (!hasFit) fit(false);
       drawConnection();
@@ -1329,7 +1516,7 @@
       const r = svg.getBoundingClientRect();
       p ||= { x: r.width / 2, y: r.height / 2 };
       const w = world(p);
-      view.zoom = clamp(view.zoom * factor, Math.min(0.24, view.zoom), 2.5);
+      view.zoom = clamp(view.zoom * factor, Math.min(0.04, view.zoom), 2.5);
       view.x = p.x - w.x * view.zoom;
       view.y = p.y - w.y * view.zoom;
       transform();
@@ -1458,7 +1645,9 @@
             rect.setAttribute('width', r.labelBox.width);
             rect.setAttribute('height', r.labelBox.height);
             const materials = tag.querySelector('.figure-label-contents');
-            if (materials && resized)
+            const copy = tag.querySelector('.wire-copy');
+            if (copy) copy.setAttribute('transform', 'translate('+r.label.x+' '+r.label.y+')');
+            else if (materials && resized)
               materials.outerHTML = materialLabelMarkup(drawnLabel(draft, edge), r.label, true);
             else if (materials)
               materials.setAttribute('transform', 'translate(' + r.label.x + ' ' + r.label.y + ')');
@@ -1488,7 +1677,7 @@
       }
       const group = worldGroup.querySelector('.node[data-node="' + CSS.escape(moved.id) + '"]');
       group.setAttribute('transform', `translate(${point.x} ${point.y})`);
-      if (g.resize) group.innerHTML = nodeContent(moved);
+      if (g.resize) group.innerHTML = nodeContent(moved,true,S.boardEvidence?.nodeStyle(draft,moved));
       showAlignment(g.guides);
       group.classList.add('moving-node');
       group.classList.toggle(
@@ -1519,7 +1708,7 @@
       }
       return g.resize
         ? multi.resizeGroup(g.members, g.resize, delta)
-        : g.members.map((n) => (n.locked ? n : { ...n, x: n.x + delta.x, y: n.y + delta.y }));
+        : multi.translateGroup(g.members, delta);
     }
     function drawGroupFrame(g) {
       g.frame = 0;
@@ -1538,11 +1727,11 @@
     function boxSelection(g, p) {
       const box = multi.rectBetween(world(g.start), world(p)),
         ids = new Set(g.base);
-      for (const n of ops.state().nodes) if (overlap(box, n)) ids.add(n.id);
+      for (const n of shownNodes()) if (overlap(box, n)) ids.add(n.id);
       return [...ids];
     }
     function endpointProposal(g, p, fine) {
-      const hit = routing.targetPort(ops.state().nodes, p, view.zoom, fine);
+      const hit = routing.targetPort(shownNodes(), p, view.zoom, fine);
       g.guides = [];
       if (hit && !fine) {
         const source = g.end === 'source',
@@ -1647,10 +1836,13 @@
       }
       guide.setAttribute('d', guides.join(' '));
     }
+    // Selection redraws the SVG between presses. Match the browser's second
+    // click by stable node ID, even if the original element was replaced.
+    let firstNode = '';
     svg.addEventListener('dblclick', (e) => {
       if (
-        e.button !== 0 ||
-        ops.ui().tool !== 'select' ||
+        e.button !== 0 || additive(e) || e.altKey || ops.ui().presenting || navigation.held() ||
+        e.target.closest('.quick-link') || ops.ui().tool !== 'select' ||
         ops.ui().locked ||
         e.target.closest(
           '[data-node],[data-edge],[data-handle],[data-resize],[data-group-grip],[data-leader],[data-tile-id]'
@@ -1661,10 +1853,24 @@
       ops.newNodeAt(world(screen(e)));
     });
     svg.addEventListener('click', (e) => {
+      const previous = firstNode;
+      firstNode = '';
       if (e.target.closest('[data-chip-source],[data-more-edge]')) return;
       if (ignoreClick && e.detail !== 0) {
         ignoreClick = false;
         return;
+      }
+      const ui = ops.ui();
+      const id = e.target.closest('[data-node]')?.dataset.node;
+      if (id && e.button === 0 && !additive(e) && !e.altKey && groupMode(ui) && !ui.presenting &&
+          !e.target.closest('[data-resize],[data-group-grip],[data-handle]')) {
+        if (e.detail === 2 && previous === id) {
+          e.preventDefault();
+          hideDescription();
+          ops.renameNode(id);
+          return;
+        }
+        if (e.detail === 1) firstNode = id;
       }
       choose(e.target, additive(e));
     });
@@ -1696,7 +1902,7 @@
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && groupMode(ops.ui())) {
         e.preventDefault();
-        ops.selectNodes(ops.state().nodes.map((n) => n.id));
+        ops.selectNodes(shownNodes().map((n) => n.id));
         return;
       }
       const resize = e.target.closest('[data-resize]');
@@ -1810,7 +2016,13 @@
       'wheel',
       (e) => {
         e.preventDefault();
-        if (!gesture || gesture.pan) zoom(Math.exp(-e.deltaY * 0.002), screen(e));
+        if (ops.nameEditor() || gesture || pressConnection) return;
+        const motion = navigation.wheel(e);
+        if (motion.factor) return zoom(motion.factor, screen(e));
+        hideDescription();
+        view.x += motion.x;
+        view.y += motion.y;
+        transform();
       },
       { passive: false }
     );
@@ -1823,8 +2035,19 @@
         ui = ops.ui(),
         n = e.target.closest('[data-node]'),
         edge = e.target.closest('[data-edge]');
-      if (ui.presenting) {
+      if (e.button === 1 || navigation.held()) e.preventDefault();
+      if (ui.presenting || e.button === 1 || navigation.held()) {
+        ignoreClick = navigation.held();
         gesture={id:e.pointerId,start:p,original:{...view},node:null,pan:true,moved:false};
+        return;
+      }
+      const gripSource = e.target.closest('.quick-link')?.dataset.from;
+      svg.querySelector('.quick-link')?.remove();
+      if (gripSource && groupMode(ui) && ui.tool === 'select' && !ops.nameEditor()) {
+        e.preventDefault();
+        selectionArt = null;
+        pressConnection = { pointer:e.pointerId, nodeId:gripSource, quick:true };
+        svg.setPointerCapture(e.pointerId);
         return;
       }
       if (ui.tool === 'connect' && e.button === 0 && n && !ui.connectFrom) {
@@ -1855,12 +2078,13 @@
         if (
           !n &&
           !e.target.closest('[data-resize],[data-handle]') &&
-          (ui.tool === 'multi' || e.ctrlKey || e.metaKey || (!edge && e.shiftKey))
+          (ui.tool === 'multi' || additive(e) || (!edge && e.pointerType !== 'touch'))
         ) {
           gesture = {
             id: e.pointerId,
             kind: 'marquee',
             start: p,
+            anchor: world(p),
             base: additive(e) ? ui.nodeIds : [],
             moved: false
           };
@@ -1917,7 +2141,7 @@
         if (h) h.focus({ preventScroll: true });
         return;
       }
-      const pan = e.button === 1 || ui.tool === 'pan' || (!n && !edge);
+      const pan = ui.tool === 'pan' || (!n && !edge);
       const node = n && ops.state().nodes.find((item) => item.id === n.dataset.node);
       if (!pan && (!node || ui.tool === 'connect' || ui.locked)) return;
       gesture = {
@@ -1929,8 +2153,34 @@
         moved: false
       };
     });
+    function previewMarquee(g) {
+      const {x,y}=g.anchor;
+      g.start={x:view.x+x*view.zoom,y:view.y+y*view.zoom};
+      overlay.marquee(g.start,g.cursor);
+      const ids=new Set(boxSelection(g,g.cursor));
+      for (const n of svg.querySelectorAll('.node'))
+        n.classList.toggle('group-preview', ids.has(n.dataset.node));
+    }
+    // Keep the first corner in document coordinates while extending a
+    // selection beyond the visible board, including on a small laptop.
+    function scrollMarquee(g) {
+      if (gesture!==g) return;
+      g.frame=0;
+      const speed=(p,size)=>clamp((p<24?24-p:p>size-24?size-24-p:0)*.4,-14,14);
+      const x=speed(g.cursor.x,svg.clientWidth),y=speed(g.cursor.y,svg.clientHeight);
+      if (!x&&!y) return;
+      view.x+=x;view.y+=y;
+      transform();
+      previewMarquee(g);
+      g.frame=requestAnimationFrame(()=>scrollMarquee(g));
+    }
     svg.addEventListener('pointermove', (e) => {
       const ui = ops.ui();
+      if (pressConnection?.quick && pressConnection.pointer === e.pointerId) {
+        const at = world(screen(e));
+        drawConnection(at, nodeAt(at), pressConnection.nodeId);
+        return;
+      }
       if (ui.tool === 'connect' && !ui.connectTo && !gesture) {
         const cursor = screen(e),
           worldPoint = world(cursor);
@@ -1960,6 +2210,8 @@
           ignoreClick = true;
           return ops.message('此节点已锁定，可在属性中解除。');
         }
+        // Drag previews mutate the live paths and must be discarded on cancel.
+        if (!gesture.pan) selectionArt = null;
         gesture.moved = true;
         svg.setPointerCapture(e.pointerId);
         if (gesture.kind === 'label') {
@@ -1973,10 +2225,10 @@
       }
       if (gesture.kind === 'marquee') {
         svg.classList.add('marquee-drag');
-        overlay.marquee(gesture.start, p);
-        const ids = new Set(boxSelection(gesture, p));
-        for (const n of svg.querySelectorAll('.node'))
-          n.classList.toggle('group-preview', ids.has(n.dataset.node));
+        const current=gesture;
+        current.cursor=p;
+        previewMarquee(current);
+        if(!current.frame)current.frame=requestAnimationFrame(()=>scrollMarquee(current));
         return;
       }
       if (gesture.kind === 'group') {
@@ -2036,6 +2288,20 @@
       if (pressConnection?.pointer === e.pointerId) {
         const pressed = pressConnection;
         pressConnection = null;
+        if (pressed.quick) {
+          ignoreClick = true;
+          if (svg.hasPointerCapture(e.pointerId)) svg.releasePointerCapture(e.pointerId);
+          const from = pressed.nodeId, to = !cancel && nodeAt(world(screen(e)));
+          if (!to || !groupMode(ops.ui())) return render();
+          if(to===from) return ops.quickLink(world(screen(e)),{from,to});
+          drawConnection(null, to, from);
+          const wire = svg.querySelector('.draft-wire');
+          if (!wire) return render();
+          const point = wire.getPointAtLength(wire.getTotalLength() / 2);
+          ops.quickLink(point, { from, to });
+          if (!ops.nameEditor()) render();
+          return;
+        }
         if (pressed.drag) {
           ignoreClick = true;
           if (svg.hasPointerCapture(e.pointerId)) svg.releasePointerCapture(e.pointerId);
@@ -2113,7 +2379,20 @@
     }
     svg.addEventListener('pointerup', (e) => end(e, false));
     svg.addEventListener('contextmenu',e=>{if(e.ctrlKey)e.preventDefault();});
-    window.addEventListener('blur',()=>{if(gesture?.kind==='marquee')end({pointerId:gesture.id},true);});
+    function cancelQuickLink() {
+      if (pressConnection?.quick) end({pointerId:pressConnection.pointer},true);
+    }
+    window.addEventListener('blur',()=>{
+      cancelQuickLink();
+      if(gesture?.kind==='marquee')end({pointerId:gesture.id},true);
+    });
+    document.addEventListener('keydown', e => {
+      if (pressConnection?.quick && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cancelQuickLink();
+      }
+    },true);
     svg.addEventListener('pointercancel', (e) => end(e, true));
     svg.addEventListener('lostpointercapture', (e) => {
       if (e.target === svg) end(e, true);
@@ -2138,15 +2417,27 @@
       const id = e.target.closest('[data-edge]')?.dataset.edge;
       ops.drop(sourceId, id || '', e.target.closest('.node[data-node]')?.dataset.node, world(screen(e)));
     });
+    // A percentage-height stage in the flex layout can cause Chromium to
+    // remeasure every SVG label whenever a neighbouring popover changes.
+    // Track the actual available space instead. The paper editor has its
+    // own split layout. Presentations use the full viewport immediately.
+    const stage = svg.parentElement;
+    const shell = ops.state().workspace === 'hypothesis' && stage.closest('#canvas-shell');
     let lastSize = '';
-    new ResizeObserver(() => {
+    new ResizeObserver(([entry]) => {
+      if (shell && entry.contentRect.height > 0) {
+        stage.style.height = ops.ui().presenting ? '' : entry.contentRect.height + 'px';
+      }
       const r = svg.getBoundingClientRect(),
         size = r.width + ' ' + r.height;
+      document.getElementById('tool-rail').classList.toggle('compact', r.height < 360);
       if (r.width > 0 && size !== lastSize) {
         lastSize = size;
-        fit(false);
+        const editor = ops.nameEditor();
+        if (editor) editor.place();
+        else fit(false);
       }
-    }).observe(svg);
+    }).observe(shell || svg);
     return {
       render,
       viewport: () => ({...view}),
@@ -2155,6 +2446,25 @@
         const rect=svg.getBoundingClientRect();
         lastSize=rect.width+' '+rect.height;
         transform();
+      },
+      centerOn(kind,id,reserved=0) {
+        const n = kind==='node' ? ops.state().nodes.find(n=>n.id===id) : null;
+        const label = kind==='edge' ? routes.find(r=>r.edgeId===id && !r.blocked)?.label : null;
+        if (!n && !label) return false;
+        const {width,height}=svg.getBoundingClientRect();
+        if(reserved){
+          const available=Math.max(200,width-reserved-70);
+          view.zoom=Math.min(Math.max(view.zoom,0.95),available/620);
+          view.x=70+available/2-(n ? n.x+n.width/2 : label.x)*view.zoom;
+          view.y=height/2-(n ? n.y+n.height/2 : label.y)*view.zoom;
+          transform();
+          return true;
+        }
+        view.zoom = Math.max(view.zoom,0.95);
+        view.x=(width>820 ? width*0.4 : width/2)-(n ? n.x+n.width/2 : label.x)*view.zoom;
+        view.y=height/2-(n ? n.y+n.height/2 : label.y)*view.zoom;
+        transform();
+        return true;
       },
       refreshConnection: () => drawConnection(),
       isInteracting: () => Boolean(gesture || pressConnection),
@@ -2168,6 +2478,22 @@
       focusHandle: () => svg.querySelector('[data-handle]')?.focus({ preventScroll: true }),
       fit,
       frameArrangement,
+      revealTarget(id) {
+        const state=ops.state(), edge=state.edges.find(e=>e.id===id);
+        const nodes=state.nodes.filter(n=>edge ? n.id===edge.from||n.id===edge.to : n.id===id);
+        const r=svg.getBoundingClientRect();
+        if(!nodes.length||r.width<120||r.height<120)return;
+        const b=extent({nodes},[]);
+        if(view.zoom>=0.82 && b.x*view.zoom+view.x>65 && b.y*view.zoom+view.y>10 &&
+           (b.x+b.width)*view.zoom+view.x<r.width-12 && (b.y+b.height)*view.zoom+view.y<r.height-40)return;
+        // The first ResizeObserver delivery must not replace the requested target with a fit.
+        lastSize=r.width+' '+r.height;
+        view.zoom=Math.min(1.05,(r.width-105)/Math.max(1,b.width),(r.height-90)/Math.max(1,b.height));
+        view.x=r.width/2+24-(b.x+b.width/2)*view.zoom;
+        view.y=r.height/2-12-(b.y+b.height/2)*view.zoom;
+        hasFit=true;
+        transform();
+      },
       zoom,
       reroute() {
         savedLayouts.delete(ops.state());
@@ -2177,7 +2503,8 @@
       routes: () => routes,
       toWorld: (clientX, clientY) => world(screen({ clientX, clientY })),
       center: () => world({ x: svg.clientWidth / 2, y: svg.clientHeight / 2 }),
-      export: (graph = ops.state()) => exportSvg(graph, routes)
+      export: (graph = ops.state()) => exportSvg(graph, routes),
+      image: () => hypothesisImage(ops.state(), routes)
     };
   }
   Object.assign(S, {

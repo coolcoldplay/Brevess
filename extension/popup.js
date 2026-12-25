@@ -738,2686 +738,6 @@ function createFigureWorkspaceEditorLifecycleCoordinator(options) {
     });
 }
 
-// DOM-independent popup UI helpers: start
-const PopupUiHelpers = (() => {
-    function describePdfSemanticFocusResult(response = {}) {
-        const result = response?.citationResult && typeof response.citationResult === 'object'
-            ? response.citationResult : response;
-        const reasonCode = String(result?.reasonCode || result?.reason || result?.degradedReasonCode || response?.code || '');
-        if (response?.success === false || result?.focused !== true) {
-            if (/(?:UNAVAILABLE|WAITING|INDEX_NOT_READY|PAGE_UNAVAILABLE)/u.test(reasonCode)) {
-                return Object.freeze({ state: 'waiting', message: 'PDF 索引或页面尚未就绪，请稍后重新点击。' });
-            }
-            if (/(?:DOCUMENT_CHANGED|IDENTITY_MISMATCH)/u.test(reasonCode)) {
-                return Object.freeze({ state: 'changed', message: '来源文档已变化，需要重新核验原文。' });
-            }
-            if (/AMBIGUOUS/u.test(reasonCode)) {
-                return Object.freeze({ state: 'ambiguous', message: '来源原文存在多个匹配，无法精确定位。' });
-            }
-            if (/(?:NOT_FOUND|ANCHOR_MISSING|TARGET_MISSING)/u.test(reasonCode)) {
-                return Object.freeze({ state: 'missing', message: '未找到已保存的来源原文，请重新核对。' });
-            }
-            return /(?:STALE|SUPERSEDED|CONTEXT_CHANGED)/u.test(reasonCode)
-                ? Object.freeze({ state: 'stale', message: '定位请求已失效，请重新点击。' })
-                : Object.freeze({ state: 'failed', message: '定位失败，请刷新 PDF 导航后重试。' });
-        }
-        const granularity = String(result.focusedGranularity || '');
-        const precision = String(result.precision || '');
-        const pageNumber = Number(result.pageNumber ?? result.page);
-        if (granularity === 'page' || precision === 'page-only') {
-            return Object.freeze({
-                state: 'page',
-                message: Number.isSafeInteger(pageNumber) && pageNumber > 0
-                    ? `仅定位到第 ${pageNumber} 页。` : '仅定位到对应页。'
-            });
-        }
-        if (!['sentence', 'paragraph'].includes(granularity) ||
-            !['exact-raw', 'normalized-equivalent'].includes(precision)) {
-            return Object.freeze({
-                state: 'failed', message: '定位结果精度无法确认，请刷新 PDF 导航后重试。'
-            });
-        }
-        const unit = granularity === 'sentence' ? '句子' : '段落';
-        if (precision === 'normalized-equivalent') {
-            return Object.freeze({
-                state: 'normalized', message: `已按规范化等价文本定位到${unit}。`
-            });
-        }
-        return Object.freeze({ state: 'exact', message: `${unit}精确定位完成。` });
-    }
-
-    function describeLiteratureNoteSourceFocusResult(response = {}) {
-        const result = response?.citationResult || response;
-        const code = String(result.reasonCode || result.reason || response.code || '');
-        if (!result.precision && !result.pageNumber && !result.focusedGranularity && !code.startsWith('PDF_')) {
-            if (/(CHANGED|MISMATCH|AMBIGUOUS|NOT_FOUND|MISSING|STALE|SUPERSEDED)/u.test(code)) {
-                return describePdfSemanticFocusResult(response);
-            }
-            return response.success && response.focused
-                ? Object.freeze({ state: 'located', message: '已定位来源，请核对它是否支持当前笔记。' })
-                : Object.freeze({ state: 'failed', message: '当前页面未找到这条引文对应的原文。' });
-        }
-        return describePdfSemanticFocusResult(response);
-    }
-
-    function createLiteratureNoteSourceFocusCoordinator({ focus, isCurrent, publish } = {}) {
-        let sequence = 0;
-        return Object.freeze({
-            async focus(target, context) {
-                const request = ++sequence;
-                const current = () => request === sequence && isCurrent(context);
-                try {
-                    const response = await focus(target, context);
-                    if (!current()) return false;
-                    publish(describeLiteratureNoteSourceFocusResult(response), response);
-                    return Boolean(response?.success && response?.focused);
-                } catch (_) {
-                    if (current()) publish({ state: 'failed', message: '来源定位失败，笔记内容已保留。' });
-                    return false;
-                }
-            }
-        });
-    }
-
-    function createPdfSemanticFocusCoordinator(options = {}) {
-        const focus = typeof options.focus === 'function'
-            ? options.focus : async () => ({ success: false });
-        const isCurrent = typeof options.isCurrent === 'function'
-            ? options.isCurrent : () => true;
-        const setPending = typeof options.setPending === 'function'
-            ? options.setPending : () => {};
-        const announce = typeof options.announce === 'function'
-            ? options.announce : () => {};
-        let sequence = 0;
-        async function run(target, context) {
-            const requestSequence = ++sequence;
-            setPending(true, target, context);
-            let response;
-            try {
-                response = await focus(target, context);
-            } catch (error) {
-                response = { success: false, error: error?.message || String(error) };
-            }
-            if (requestSequence !== sequence) {
-                return Object.freeze({ applied: false, reasonCode: 'PDF_FOCUS_SUPERSEDED' });
-            }
-            if (!isCurrent(context)) {
-                setPending(false, target, context);
-                const description = Object.freeze({
-                    state: 'stale', message: 'PDF 导航已刷新，本次定位请求已失效。'
-                });
-                announce(description, response, target, context);
-                return Object.freeze({
-                    applied: false,
-                    reasonCode: 'PDF_FOCUS_CONTEXT_CHANGED',
-                    description,
-                    response
-                });
-            }
-            setPending(false, target, context);
-            const description = describePdfSemanticFocusResult(response);
-            announce(description, response, target, context);
-            return Object.freeze({ applied: true, description, response });
-        }
-        function invalidate() {
-            sequence += 1;
-            setPending(false, null, null);
-        }
-        return Object.freeze({ run, invalidate });
-    }
-
-    function semanticArticleStructureEventSignature(message, senderTabId) {
-        const coverage = message?.coverage;
-        const counts = [coverage?.sectionCount, coverage?.paragraphCount, coverage?.pageCount];
-        const tabId = Number(senderTabId);
-        if (message?.type !== 'ARTICLE_STRUCTURE_CHANGED' ||
-            !Number.isSafeInteger(tabId) || tabId < 0 ||
-            typeof message.documentId !== 'string' || !message.documentId ||
-            typeof message.documentHash !== 'string' || !message.documentHash ||
-            !Number.isSafeInteger(message.documentGeneration) ||
-            message.documentGeneration < 1 ||
-            !Number.isSafeInteger(message.revision) || message.revision < 1 ||
-            typeof message.semanticCacheKey !== 'string' || !message.semanticCacheKey ||
-            typeof message.semanticProvenanceKey !== 'string' ||
-            !message.semanticProvenanceKey ||
-            counts.some(value => !Number.isSafeInteger(value) || value < 0)) return '';
-        return JSON.stringify([
-            tabId,
-            message.documentId,
-            message.documentHash,
-            message.documentGeneration,
-            message.revision,
-            message.semanticCacheKey,
-            message.semanticProvenanceKey,
-            ...counts
-        ]);
-    }
-
-    function createArticleStructureRefreshCoordinator(options = {}) {
-        const schedule = typeof options.schedule === 'function'
-            ? options.schedule : (callback, delay) => setTimeout(callback, delay);
-        const cancelSchedule = typeof options.cancelSchedule === 'function'
-            ? options.cancelSchedule : token => clearTimeout(token);
-        const refresh = typeof options.refresh === 'function'
-            ? options.refresh : async () => null;
-        const delay = Number.isFinite(options.delay)
-            ? Math.max(0, Number(options.delay)) : 90;
-        let timer = null;
-        let pending = null;
-        let running = null;
-        let activeSignature = '';
-        let activeDuplicateSignal = false;
-        let lastCompletedSignature = '';
-        let generation = 0;
-
-        function scheduleTrailing() {
-            if (timer !== null) cancelSchedule(timer);
-            timer = schedule(() => {
-                timer = null;
-                return flush();
-            }, delay);
-        }
-
-        async function flush() {
-            if (running || !pending) return running;
-            const entry = pending;
-            pending = null;
-            if (entry.signature === lastCompletedSignature) return null;
-            activeSignature = entry.signature;
-            activeDuplicateSignal = false;
-            const runGeneration = generation;
-            let succeeded = false;
-            running = Promise.resolve()
-                .then(() => refresh(entry.message, entry.context))
-                .then(result => {
-                    succeeded = result !== null && result !== false;
-                    if (runGeneration === generation && succeeded) {
-                        lastCompletedSignature = entry.signature;
-                    }
-                    return result;
-                })
-                .catch(() => null)
-                .finally(() => {
-                    if (runGeneration !== generation) return;
-                    const boundedRetry = !succeeded && activeDuplicateSignal &&
-                        Number(entry.retryCount || 0) < 1 && !pending
-                        ? { ...entry, retryCount: 1 } : null;
-                    activeSignature = '';
-                    activeDuplicateSignal = false;
-                    running = null;
-                    if (boundedRetry) pending = boundedRetry;
-                    if (pending) scheduleTrailing();
-                });
-            return running;
-        }
-
-        function enqueue(message, senderTabId, context) {
-            const signature = semanticArticleStructureEventSignature(message, senderTabId);
-            if (!signature) {
-                let result;
-                try {
-                    result = refresh(message, context);
-                } catch (_) {
-                    result = null;
-                }
-                void Promise.resolve(result).catch(() => null);
-                return Object.freeze({ kind: 'legacy', queued: false });
-            }
-            if (signature === activeSignature) {
-                activeDuplicateSignal = true;
-                return Object.freeze({ kind: 'semantic', queued: false, duplicate: true });
-            }
-            if (signature === lastCompletedSignature || signature === pending?.signature) {
-                return Object.freeze({ kind: 'semantic', queued: false, duplicate: true });
-            }
-            pending = { signature, message, context, retryCount: 0 };
-            if (!running) scheduleTrailing();
-            return Object.freeze({ kind: 'semantic', queued: true, duplicate: false });
-        }
-
-        function invalidate() {
-            generation += 1;
-            if (timer !== null) cancelSchedule(timer);
-            timer = null;
-            pending = null;
-            running = null;
-            activeSignature = '';
-            activeDuplicateSignal = false;
-            lastCompletedSignature = '';
-        }
-
-        return Object.freeze({ enqueue, flush, invalidate });
-    }
-
-    function getCategoryEntry(entries, categoryId) {
-        const found = (Array.isArray(entries) ? entries : [])
-            .find(([entryId]) => entryId === categoryId);
-        return found || null;
-    }
-
-    function getCurrentViewCategoryEntries({
-        entries,
-        preparedState,
-        configuredCategoryIds = []
-    }) {
-        void preparedState;
-        const categoryIds = configuredCategoryIds;
-        return [...new Set(categoryIds)]
-            .map(categoryId => getCategoryEntry(entries, categoryId))
-            .filter(Boolean);
-    }
-
-    function getMoreCategoryGroups({
-        readingViews = {},
-        activeCategoryIds = [],
-        entries,
-        searchTerm = ''
-    }) {
-        const active = new Set(activeCategoryIds);
-        const query = String(searchTerm || '').trim().toLocaleLowerCase();
-        return Object.entries(readingViews).map(([viewId, view]) => {
-            const groupedEntries = [...new Set(view?.categoryIds || [])]
-                .filter(categoryId => !active.has(categoryId))
-                .map(categoryId => getCategoryEntry(entries, categoryId))
-                .filter(Boolean)
-                .filter(([categoryId, category]) => {
-                    if (!query) return true;
-                    return `${categoryId} ${category?.name || ''}`
-                        .toLocaleLowerCase()
-                        .includes(query);
-                });
-            return {
-                viewId,
-                name: view?.name || viewId,
-                entries: groupedEntries
-            };
-        }).filter(group => group.entries.length > 0);
-    }
-
-    function createAsyncIntentQueue({ onPendingChange } = {}) {
-        let tail = Promise.resolve();
-        let latestIntent = 0;
-        let latestCompletion = Promise.resolve();
-        let pending = false;
-        let pendingListener = onPendingChange;
-
-        function publishPending(nextPending, intent) {
-            if (pending === nextPending) return;
-            pending = nextPending;
-            if (pendingListener) pendingListener(nextPending, intent);
-        }
-
-        async function drainLatest() {
-            const expectedIntent = latestIntent;
-            const expectedCompletion = latestCompletion;
-            try {
-                await expectedCompletion;
-            } catch {
-                // A failed mutation is settled too; its rollback owns the UI state.
-            }
-            if (latestIntent !== expectedIntent || pending) {
-                return drainLatest();
-            }
-        }
-
-        return Object.freeze({
-            beginIntent() {
-                latestIntent += 1;
-                return latestIntent;
-            },
-            currentIntent() {
-                return latestIntent;
-            },
-            isCurrent(intent) {
-                return intent === latestIntent;
-            },
-            isPending() {
-                return pending;
-            },
-            setOnPendingChange(listener) {
-                pendingListener = listener;
-            },
-            drainLatest,
-            enqueue(intent, operation) {
-                if (intent === latestIntent) publishPending(true, intent);
-                const run = tail.then(() => operation({
-                    intent,
-                    isCurrent: () => intent === latestIntent
-                }));
-                const completion = run.finally(() => {
-                    if (intent === latestIntent) publishPending(false, intent);
-                });
-                tail = completion.catch(() => undefined);
-                if (intent === latestIntent) latestCompletion = completion;
-                return completion;
-            }
-        });
-    }
-
-    function runSavedMutation({
-        coordinator,
-        intent,
-        save,
-        onSaved,
-        refresh,
-        onSaveFailed,
-        onRefreshFailed
-    }) {
-        return coordinator.enqueue(intent, async ({ isCurrent }) => {
-            let saved;
-            try {
-                saved = await save();
-            } catch (error) {
-                if (isCurrent() && onSaveFailed) await onSaveFailed(error);
-                return { status: 'save_failed', error };
-            }
-            if (onSaved) await onSaved(saved, { isCurrent });
-            if (!isCurrent()) return { status: 'superseded', saved };
-            if (!refresh) return { status: 'saved', saved };
-            try {
-                const refreshed = await refresh(saved, { isCurrent });
-                return isCurrent()
-                    ? { status: 'refreshed', saved, refreshed }
-                    : { status: 'superseded', saved };
-            } catch (error) {
-                if (isCurrent() && onRefreshFailed) await onRefreshFailed(error);
-                return isCurrent()
-                    ? { status: 'refresh_failed', saved, error }
-                    : { status: 'superseded', saved };
-            }
-        });
-    }
-
-    function runFigurePanelHeaderFieldsMutation(options) {
-        const {
-            isPending,
-            previous,
-            next,
-            persist,
-            normalizeSaved,
-            setState,
-            setPending,
-            render,
-            onSaveFailed,
-            onRenderFailed
-        } = options;
-        if (isPending()) return Promise.resolve({ status: 'pending' });
-        const reportRenderFailure = (error, phase) => {
-            try { onRenderFailed?.(error, phase); } catch (_) { /* Best-effort UI report. */ }
-        };
-        const renderSafely = (value, phase) => {
-            try {
-                render(value, { phase });
-                return null;
-            } catch (error) {
-                reportRenderFailure(error, phase);
-                return error;
-            }
-        };
-        const sameState = (left, right) =>
-            JSON.stringify(left || {}) === JSON.stringify(right || {});
-
-        setState(next);
-        setPending(true);
-        const optimisticRenderError = renderSafely(next, 'optimistic');
-        return Promise.resolve().then(() => persist(next)).then(
-            saved => {
-                let reconciled = next;
-                try {
-                    reconciled = normalizeSaved(saved, next);
-                    setState(reconciled);
-                } catch (error) {
-                    try { setState(next); } catch (_) { /* Retain persisted optimistic state. */ }
-                    setPending(false);
-                    reportRenderFailure(error, 'reconcile');
-                    return {
-                        status: 'saved_reconcile_failed', saved, state: next, error
-                    };
-                }
-                setPending(false);
-                if (sameState(reconciled, next)) {
-                    return {
-                        status: optimisticRenderError ? 'saved_render_failed' : 'saved',
-                        saved,
-                        state: reconciled,
-                        error: optimisticRenderError || undefined
-                    };
-                }
-                const renderError = renderSafely(reconciled, 'reconciled');
-                return {
-                    status: renderError ? 'saved_render_failed' : 'reconciled',
-                    saved,
-                    state: reconciled,
-                    error: renderError || undefined
-                };
-            },
-            error => {
-                setState(previous);
-                setPending(false);
-                const renderError = renderSafely(previous, 'rollback');
-                try { onSaveFailed?.(error); } catch (_) { /* Best-effort UI report. */ }
-                return {
-                    status: 'save_failed', error, state: previous,
-                    renderError: renderError || undefined
-                };
-            }
-        );
-    }
-
-    function shouldApplyPreparedResult({
-        isCurrent,
-        expectedDocumentHash,
-        expectedViewId,
-        prepared
-    }) {
-        return Boolean(isCurrent) && Boolean(prepared) &&
-            (!expectedDocumentHash || prepared.documentHash === expectedDocumentHash) &&
-            prepared.readingViewId === expectedViewId;
-    }
-
-    function getAvailableCategoryEntries(
-        availableCategories, engine, { includeUnsupported = false } = {}
-    ) {
-        return (Array.isArray(availableCategories) ? availableCategories : [])
-            .filter(category => category?.categoryId && category.retired !== true)
-            .filter(category => {
-                const engines = Array.isArray(category.enabledEngines)
-                    ? category.enabledEngines : ['llm', 'regex'];
-                return engines.length > 0 &&
-                    (includeUnsupported || engines.includes(engine));
-            })
-            .map(category => [category.categoryId, { ...category }]);
-    }
-
-    function escapeRegexPhrase(value) {
-        return String(value || '')
-            .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-            .replace(/\\\.\\\*/g, '.*?');
-    }
-
-    function translateUnifiedRegexCategories(details) {
-        const translated = {};
-        (Array.isArray(details) ? details : []).forEach(detail => {
-            const category = detail?.category || detail;
-            const categoryId = String(category?.categoryId || '');
-            if (!categoryId || category.retired === true) return;
-            const regex = category.regex || {};
-            const literal = value => {
-                const escaped = escapeRegexPhrase(value);
-                if (!regex.wholeWord || !escaped) return escaped;
-                const left = /^[\u3400-\u9fff]/u.test(value) ? '' : '\\b';
-                const right = /[\u3400-\u9fff]$/u.test(value) ? '' : '\\b';
-                return left + '(?:' + escaped + ')' + right;
-            };
-            const phrases = (regex.phrases || []).map(literal).filter(Boolean);
-            const expressions = (Array.isArray(regex.expressions) ? regex.expressions : [])
-                .map(value => String(value || '').trim())
-                .filter(Boolean)
-                .map(expression => `(?:${expression})`);
-            const excludePatterns = [...(regex.excludePhrases || []).map(literal), ...(regex.excludeExpressions || [])].filter(Boolean);
-            const parts = [...phrases, ...expressions];
-            if (!parts.length) return;
-            translated[categoryId] = {
-                name: String(category.name || categoryId),
-                color: String(category.color || '#0B4778'),
-                patterns: [`(?:${parts.join('|')})`],
-                excludePatterns,
-                ...(regex.caseSensitive ? {caseSensitive:true} : {}),
-                isRegex: true,
-                isBuiltIn: category.builtIn !== false
-            };
-        });
-        return translated;
-    }
-
-    function shouldApplyRegexSnapshot({
-        requestId,
-        currentRequestId,
-        tabId,
-        currentTabId,
-        documentId,
-        currentDocumentId,
-        revision,
-        currentRevision,
-        selectedIds,
-        currentSelectedIds
-    }) {
-        return requestId === currentRequestId && tabId === currentTabId &&
-            String(documentId || '') === String(currentDocumentId || '') &&
-            Number(revision || 0) === Number(currentRevision || 0) &&
-            JSON.stringify([...(selectedIds || [])].sort()) ===
-                JSON.stringify([...(currentSelectedIds || [])].sort());
-    }
-
-    async function resolveRegexDetailsAtomically({
-        categoryIds,
-        fetchDetail,
-        refreshState,
-        validate
-    }) {
-        const details = await Promise.all(
-            [...(categoryIds || [])].map(categoryId => fetchDetail(categoryId))
-        );
-        const state = await refreshState();
-        if (!await validate(state)) {
-            const error = new Error('分类规则或当前论文已变化，请重新应用');
-            error.code = 'STALE_POPUP_STATE';
-            throw error;
-        }
-        return { details, state };
-    }
-
-    async function runManualClear({ documentId, clearDocument, unwrap }) {
-        const cleared = await clearDocument({ documentId });
-        if (cleared?.record?.documentId !== documentId ||
-            (cleared?.record?.annotations || []).length !== 0) {
-            throw new Error('手动标注数据未完成清除');
-        }
-        const completionType = 'ANNOTATION_CLEAR_DOCUMENT';
-        const unwrapped = await unwrap({
-            documentId,
-            completed: true,
-            completionType
-        });
-        if (!unwrapped?.success) {
-            const error = new Error(unwrapped?.error || '页面标记清除失败');
-            error.backgroundCleared = true;
-            error.record = cleared.record;
-            throw error;
-        }
-        return { record: cleared.record, completionType };
-    }
-
-    function createInFlightActionGuard() {
-        let pending = null;
-        const release = () => { pending = null; };
-        return Object.freeze({
-            isPending: () => Boolean(pending),
-            run(operation) {
-                if (pending) return pending;
-                pending = Promise.resolve().then(operation);
-                pending.then(release, release);
-                return pending;
-            }
-        });
-    }
-
-    function createLatestStateRefresher({ load, apply }) {
-        let latestRequest = 0;
-        return Object.freeze({
-            async refresh() {
-                const requestId = ++latestRequest;
-                const state = await load();
-                if (requestId !== latestRequest) return { status: 'stale', state };
-                apply(state);
-                return { status: 'applied', state };
-            }
-        });
-    }
-
-    function getPublicRouteSummaryRows(settings) {
-        const profiles = settings?.profiles || {};
-        const global = profiles[settings?.globalProfileId];
-        const profileLabel = profile => {
-            if (!profile || typeof profile !== 'object') return '未配置';
-            const name = String(profile.name || '').trim() || '未命名配置';
-            const model = String(profile.config?.model || '').trim() || '未填写模型';
-            return `${name} · ${model}`;
-        };
-        const routeLabel = taskType => {
-            const route = settings?.taskRoutes?.[taskType];
-            const profile = route?.mode === 'profile' ? profiles[route.profileId] : global;
-            return profileLabel(profile);
-        };
-        return [
-            ['全局', profileLabel(global)],
-            ['高亮', routeLabel('highlight')],
-            ['摘要', routeLabel('summary')],
-            ['解图', routeLabel('figure')],
-            ['多图', routeLabel('crossFigure')]
-        ];
-    }
-
-    function createLiteratureNotePaperMetaProjection(value = {}) {
-        const meta = value?.meta && typeof value.meta === 'object'
-            ? value.meta : (value && typeof value === 'object' ? value : {});
-        const logic = meta.researchLogic && typeof meta.researchLogic === 'object'
-            ? meta.researchLogic : {};
-        const safeText = (raw, maximum = 2400) => String(raw || '')
-            .normalize('NFC')
-            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-            .trim().slice(0, maximum);
-        const asItems = raw => Array.isArray(raw) ? raw.slice(0, 64) : [];
-        const itemText = item => safeText(
-            item && typeof item === 'object'
-                ? item.text || item.value || item.statement : item,
-            1200
-        );
-        const sourceLabel = raw => {
-            const source = raw && typeof raw === 'object' ? raw : {};
-            const parts = [];
-            const sectionPath = asItems(source.sectionPath)
-                .map(item => safeText(item, 180)).filter(Boolean);
-            if (sectionPath.length) parts.push(sectionPath.join(' > '));
-            const identity = safeText(
-                source.paragraphId || source.sourceIdentity || source.sourceKey, 240
-            );
-            if (identity && !parts.includes(identity)) parts.push(identity);
-            const citations = asItems(source.citationRefs)
-                .map(item => safeText(item, 80)).filter(Boolean);
-            if (citations.length) parts.push(citations.join('、'));
-            return parts.join(' · ');
-        };
-        const evidenceAtoms = asItems(logic.atomicEvidence);
-        const evidenceIndex = new Map(evidenceAtoms.map(atom => [
-            safeText(atom?.evidenceId, 80), atom
-        ]).filter(([id]) => id));
-        const unique = values => [...new Set(values.filter(Boolean))];
-        const sourceLabels = (evidenceIds, directRefs = []) => {
-            const labels = asItems(directRefs).map(sourceLabel);
-            const ids = asItems(evidenceIds).map(id => safeText(id, 80)).filter(Boolean);
-            ids.forEach(id => {
-                const atom = evidenceIndex.get(id);
-                labels.push(...asItems(atom?.sourceRefs).map(sourceLabel));
-            });
-            const grounded = unique(labels);
-            return grounded.length ? grounded : unique(ids);
-        };
-        const tag = (label, values) => {
-            const normalized = unique(asItems(values).map(item => safeText(item, 360)));
-            return normalized.length ? ` [${label}：${normalized.join('；')}]` : '';
-        };
-        const bullet = (text, tags = '') => text ? `- ${text}${tags}` : '';
-        const backgroundTypes = new Set([
-            'background', 'known_mechanism', 'prior_evidence', 'knowledge_gap',
-            'rationale', 'author_aim'
-        ]);
-        let backgroundRows = evidenceAtoms.filter(atom =>
-            backgroundTypes.has(safeText(atom?.type, 80).toLowerCase()) &&
-            itemText(atom)
-        ).map(atom => bullet(
-            itemText(atom),
-            tag('正文证据来源', sourceLabels([atom.evidenceId], atom.sourceRefs))
-        ));
-        if (!backgroundRows.length) {
-            backgroundRows = asItems(meta.backgroundItems)
-                .map(item => bullet(itemText(item))).filter(Boolean);
-        }
-
-        const formatQuestion = (raw, fallbackId) => {
-            const question = raw && typeof raw === 'object' ? raw : {};
-            const text = itemText(question);
-            if (!text) return '';
-            const questionId = safeText(question.questionId, 40) || fallbackId;
-            const rows = [bullet(
-                `${questionId}：${text}`,
-                tag('正文证据来源', sourceLabels(question.evidenceIds))
-            )];
-            const details = [
-                ['来自', asItems(question.generatedFrom)
-                    .map(item => safeText(item, 80)).filter(Boolean).join('、')],
-                ['假设', safeText(question.hypothesis, 1200)],
-                ['如何检验', safeText(question.test, 1200)],
-                ['得到什么', safeText(question.result, 1200)],
-                ['允许得出的结论', safeText(question.warrantedConclusion, 1200)],
-                ['局限', safeText(question.remainingGap, 1200)]
-            ];
-            details.filter(([, detail]) => detail).forEach(([label, detail]) => {
-                rows.push(`  - ${label}：${detail}`);
-            });
-            return rows.join('\n');
-        };
-        const questions = [];
-        const coreQuestion = logic.questionTrace?.coreQuestion;
-        if (coreQuestion) questions.push(formatQuestion(coreQuestion, 'Q0'));
-        asItems(logic.progression).slice(0, 4).forEach((question, index) => {
-            questions.push(formatQuestion(question, `Q${index + 1}`));
-        });
-        if (!questions.filter(Boolean).length) {
-            asItems(meta.scientificQuestions).forEach((question, index) => {
-                questions.push(formatQuestion(question, index === 0 ? 'Q0' : `Q${index}`));
-            });
-        }
-
-        const formatPoints = (detailItems, legacyItems) => {
-            const detailed = asItems(detailItems).map(point => {
-                const text = itemText(point);
-                if (!text) return '';
-                const sources = sourceLabels(point?.evidenceIds);
-                const scope = safeText(point?.scope, 1200);
-                const confidence = safeText(point?.confidence, 80);
-                return bullet(text,
-                    tag('正文证据来源', sources) +
-                    tag('局限', scope ? [scope] : []) +
-                    tag('置信度', confidence ? [confidence] : [])
-                );
-            }).filter(Boolean);
-            return detailed.length ? detailed : asItems(legacyItems)
-                .map(item => bullet(itemText(item))).filter(Boolean);
-        };
-        const details = meta.paperMetaDetails && typeof meta.paperMetaDetails === 'object'
-            ? meta.paperMetaDetails : {};
-        const researchBackground = backgroundRows.filter(Boolean).join('\n').slice(0, 12000);
-        const scientificQuestions = questions.filter(Boolean).join('\n').slice(0, 12000);
-        const innovations = formatPoints(
-            details.innovationPoints, meta.innovationPoints
-        ).join('\n').slice(0, 12000);
-        const limitations = formatPoints(
-            details.limitationPoints, meta.limitationPoints
-        ).join('\n').slice(0, 12000);
-        return Object.freeze({
-            research_background: researchBackground,
-            scientific_questions: scientificQuestions,
-            innovations,
-            limitations,
-            research_logic: [
-                researchBackground ? `研究背景\n${researchBackground}` : '',
-                scientificQuestions
-                    ? `科学问题与逻辑子问题\n${scientificQuestions}` : ''
-            ].filter(Boolean).join('\n\n').slice(0, 12000)
-        });
-    }
-
-    function applyLiteratureNotePaperMetaProjection({
-        templates = [],
-        state,
-        projection = {},
-        initialFieldRevisions = new Map(),
-        currentFieldRevisions = new Map()
-    }) {
-        if (!state || typeof state !== 'object') return { changedFields: [] };
-        state.valuesByTemplate ||= {};
-        state.fieldStatusByTemplate ||= {};
-        const valueForField = field => {
-            const id = String(field?.id || '').toLowerCase();
-            const label = String(field?.label || '').normalize('NFKC').toLowerCase();
-            const identity = `${id} ${label}`;
-            if (id === 'research_logic' || /研究逻辑/u.test(label)) {
-                return projection.research_logic;
-            }
-            if (['research_background', 'background'].includes(id) ||
-                /研究背景/u.test(label)) return projection.research_background;
-            if (['scientific_questions', 'research_questions', 'key_questions'].includes(id) ||
-                /(?:科学|研究|关键).*问题/u.test(label)) {
-                return projection.scientific_questions;
-            }
-            if (['innovations', 'innovation', 'novelty'].includes(id) ||
-                /创新|新颖|特殊性/u.test(identity)) return projection.innovations;
-            if (['limitations', 'limitation'].includes(id) ||
-                /局限|适用边界/u.test(identity)) return projection.limitations;
-            return '';
-        };
-        const changedFields = [];
-        (Array.isArray(templates) ? templates : []).forEach(template => {
-            const templateId = String(template?.id || '');
-            if (!templateId) return;
-            const fields = Array.isArray(template?.fields) ? template.fields : [];
-            fields.forEach(field => {
-                const fieldId = String(field?.id || '');
-                if (!fieldId) return;
-                const generated = String(valueForField(field) || '').slice(0, 12000);
-                if (!generated) return;
-                const dirtyKey = `${templateId}\u0000${fieldId}`;
-                const wasEditedInFlight = Number(
-                    currentFieldRevisions.get(dirtyKey) || 0
-                ) !== Number(initialFieldRevisions.get(dirtyKey) || 0);
-                const current = String(
-                    state.valuesByTemplate?.[templateId]?.[fieldId] || ''
-                );
-                if (current || wasEditedInFlight) return;
-                state.valuesByTemplate[templateId] ||= {};
-                state.valuesByTemplate[templateId][fieldId] = generated;
-                state.fieldStatusByTemplate[templateId] ||= {};
-                state.fieldStatusByTemplate[templateId][fieldId] = 'supported';
-                changedFields.push({ templateId, fieldId });
-            });
-        });
-        return { changedFields };
-    }
-
-    function markLiteratureNoteFieldUpdated(state, templateId, fieldId, mutationAt = 0) {
-        state.fieldUpdatedAtByTemplate ||= {};
-        const hasAnyExplicitFieldRevision = Object.values(
-            state.fieldUpdatedAtByTemplate
-        ).some(fields => Object.keys(fields || {}).length > 0);
-        const previousDocumentUpdatedAt = Number(state.updatedAt) || 0;
-        if (!hasAnyExplicitFieldRevision && previousDocumentUpdatedAt > 0) {
-            const templateIds = new Set([
-                ...Object.keys(state.valuesByTemplate || {}),
-                ...Object.keys(state.fieldStatusByTemplate || {}),
-                ...Object.keys(state.fieldEvidenceByTemplate || {})
-            ]);
-            templateIds.forEach(existingTemplateId => {
-                const fieldIds = new Set([
-                    ...Object.keys(state.valuesByTemplate?.[existingTemplateId] || {}),
-                    ...Object.keys(state.fieldStatusByTemplate?.[existingTemplateId] || {}),
-                    ...Object.keys(state.fieldEvidenceByTemplate?.[existingTemplateId] || {})
-                ]);
-                if (!fieldIds.size) return;
-                state.fieldUpdatedAtByTemplate[existingTemplateId] ||= {};
-                fieldIds.forEach(existingFieldId => {
-                    state.fieldUpdatedAtByTemplate[existingTemplateId][existingFieldId] =
-                        previousDocumentUpdatedAt;
-                });
-            });
-        }
-        const fields = state.fieldUpdatedAtByTemplate[templateId] ||= {};
-        const requested = Number(mutationAt);
-        const clock = Number.isSafeInteger(requested) && requested > 0
-            ? requested : Date.now();
-        const previous = Number(fields[fieldId]) || 0;
-        const next = Math.max(clock, previous + 1, previousDocumentUpdatedAt + 1);
-        fields[fieldId] = next;
-        state.updatedAt = next;
-        return next;
-    }
-
-    function applyLiteratureNoteAutofillResult({
-        template, evidenceTemplate = template,
-        state,
-        initialValues = {},
-        initialFieldRevisions = new Map(),
-        currentFieldRevisions = new Map(),
-        replaceFieldIds = [],
-        mutationAt = 0,
-        result = {}
-    }) {
-        const templateId = String(template?.id || '');
-        const replaceFields = new Set(
-            (Array.isArray(replaceFieldIds) ? replaceFieldIds : [])
-                .map(fieldId => String(fieldId || '')).filter(Boolean)
-        );
-        state.valuesByTemplate ||= {};
-        state.fieldStatusByTemplate ||= {};
-        state.fieldEvidenceByTemplate ||= {};
-        const currentValues = state.valuesByTemplate[templateId] ||= {};
-        const currentStatuses = state.fieldStatusByTemplate[templateId] ||= {};
-        const currentEvidence = state.fieldEvidenceByTemplate[templateId] ||= {};
-        const hasEvidenceTable = result.fieldEvidence &&
-            typeof result.fieldEvidence === 'object' &&
-            !Array.isArray(result.fieldEvidence);
-        const normalizeEvidence = value => {
-            if (typeof SciLLM === 'undefined' ||
-                typeof SciLLM.normalizeLiteratureNoteEvidenceRecord !== 'function') {
-                return null;
-            }
-            return SciLLM.normalizeLiteratureNoteEvidenceRecord(value);
-        };
-        const counts = { filled: 0, missing: 0, preserved: 0, invalid: 0 };
-        const changedFields = [];
-        const preservedFields = [];
-        const sourceWarnings = [];
-        const pendingFields = new Set(Array.isArray(result.pendingFieldIds) ? result.pendingFieldIds : []);
-
-        (Array.isArray(template?.fields) ? template.fields : []).forEach(field => {
-            const fieldId = String(field?.id || '');
-            if (!fieldId) return;
-            if (pendingFields.has(fieldId)) return;
-            const dirtyKey = `${templateId}\u0000${fieldId}`;
-            const before = String(initialValues[fieldId] || '');
-            const current = String(currentValues[fieldId] || '');
-            const wasEditedInFlight = Number(currentFieldRevisions.get(dirtyKey) || 0) !==
-                Number(initialFieldRevisions.get(dirtyKey) || 0);
-            const replaceExisting = replaceFields.has(fieldId);
-            const fieldStatus = result.fieldStatus?.[fieldId];
-            if ((!replaceExisting && before) || current !== before || wasEditedInFlight ||
-                (replaceExisting && before && fieldStatus === 'missing')) {
-                counts.preserved += 1;
-                preservedFields.push(fieldId);
-                return;
-            }
-            const evidence = hasEvidenceTable
-                ? normalizeEvidence(result.fieldEvidence[fieldId]) : null;
-            if (hasEvidenceTable && !evidence) {
-                counts.invalid += 1;
-                return;
-            }
-            const generated = String(result.values?.[fieldId] || '').trim().slice(0, 12000);
-            const sources = result.sources?.[fieldId];
-            if (fieldStatus === 'missing' && !generated &&
-                Array.isArray(sources) && sources.length === 0) {
-                delete currentValues[fieldId];
-                currentStatuses[fieldId] = 'missing';
-                if (evidence) currentEvidence[fieldId] = evidence;
-                else delete currentEvidence[fieldId];
-                markLiteratureNoteFieldUpdated(
-                    state, templateId, fieldId, mutationAt
-                );
-                counts.missing += 1;
-                changedFields.push(fieldId);
-                return;
-            }
-            if (fieldStatus === 'supported' && generated &&
-                Array.isArray(sources) && sources.length > 0) {
-                const htmlSources = !hasEvidenceTable && typeof SciLLM !== 'undefined' &&
-                    typeof SciLLM.prepareLiteratureNoteHtmlSources === 'function'
-                    ? SciLLM.prepareLiteratureNoteHtmlSources({
-                        value: generated, sourceIds: sources,
-                        template: evidenceTemplate, noteEvidencePolicy: result.noteEvidencePolicy,
-                        receipt: result.evidenceReceipt, documentHash: result.documentHash
-                    }) : null;
-                currentValues[fieldId] = htmlSources?.value ?? generated;
-                if (htmlSources?.warning) sourceWarnings.push({ fieldId, warning: htmlSources.warning });
-                currentStatuses[fieldId] = 'supported';
-                if (evidence) currentEvidence[fieldId] = evidence;
-                else delete currentEvidence[fieldId];
-                markLiteratureNoteFieldUpdated(
-                    state, templateId, fieldId, mutationAt
-                );
-                counts.filled += 1;
-                changedFields.push(fieldId);
-                return;
-            }
-            counts.invalid += 1;
-        });
-        if (!Object.keys(currentStatuses).length) {
-            delete state.fieldStatusByTemplate[templateId];
-        }
-        if (!Object.keys(currentEvidence).length) {
-            delete state.fieldEvidenceByTemplate[templateId];
-        }
-        const review = typeof SciLLM !== 'undefined'
-            ? SciLLM.normalizeLiteratureNoteReviewRecord?.({
-                version: result.findingsReview?.version,
-                status: result.findingsReview?.status,
-                failedStage: result.findingsReview?.stages?.failedStage
-            }) : null;
-        const reviewFieldIds = new Set(changedFields);
-        if (review && Array.isArray(result.findingsReview?.fieldIds)) {
-            for (const fieldId of preservedFields) {
-                if (result.findingsReview.fieldIds.includes(fieldId) &&
-                    currentStatuses[fieldId] === result.fieldStatus?.[fieldId] &&
-                    String(currentValues[fieldId] || '') === String(result.values?.[fieldId] || '').trim()) {
-                    reviewFieldIds.add(fieldId);
-                }
-            }
-        }
-        for (const fieldId of reviewFieldIds) {
-            const beforeReview = JSON.stringify(state.fieldReviewByTemplate?.[templateId]?.[fieldId] || null);
-            if (state.fieldReviewByTemplate?.[templateId]) {
-                delete state.fieldReviewByTemplate[templateId][fieldId];
-            }
-            if (review && Array.isArray(result.findingsReview?.fieldIds) &&
-                result.findingsReview.fieldIds.includes(fieldId)) {
-                state.fieldReviewByTemplate ||= {};
-                state.fieldReviewByTemplate[templateId] ||= {};
-                state.fieldReviewByTemplate[templateId][fieldId] = { ...review };
-            }
-            if (!changedFields.includes(fieldId) && beforeReview !==
-                JSON.stringify(state.fieldReviewByTemplate?.[templateId]?.[fieldId] || null)) {
-                markLiteratureNoteFieldUpdated(state, templateId, fieldId, mutationAt);
-                changedFields.push(fieldId);
-            }
-        }
-        state.schemaVersion = Math.max(3, Number(state.schemaVersion) || 0);
-        return { counts, changedFields, preservedFields, sourceWarnings };
-    }
-
-    function literatureNoteTemplateSignaturePayload(template = {}) {
-        return {
-            id: String(template?.id || ''),
-            name: String(template?.name || ''),
-            studyFamily: String(template?.studyFamily || ''),
-            fields: (Array.isArray(template?.fields) ? template.fields : []).map(field => ({
-                id: String(field?.id || ''),
-                label: String(field?.label || ''),
-                prompt: String(field?.prompt || ''),
-                placeholder: String(field?.placeholder || ''),
-                multiline: field?.multiline !== false,
-                required: field?.required === true
-            }))
-        };
-    }
-
-    function validateLiteratureNoteGenerationReceipt({
-        result, template, stableHash, requestedFieldIds
-    } = {}) {
-        if (typeof stableHash !== 'function') return false;
-        let expected = '';
-        try {
-            expected = String(stableHash(
-                literatureNoteTemplateSignaturePayload(template)
-            ) || '');
-        } catch (_) {
-            return false;
-        }
-        if (requestedFieldIds !== undefined) {
-            if (!Array.isArray(requestedFieldIds) || !requestedFieldIds.length ||
-                requestedFieldIds.some(id => !template?.fields?.some(field => field.id === id))) return false;
-            const requested = new Set(requestedFieldIds);
-            if (requested.size !== requestedFieldIds.length ||
-                JSON.stringify(result?.requestedFieldIds) !== JSON.stringify(requestedFieldIds) ||
-                JSON.stringify(result?.operationReceipt?.requestedFieldIds) !== JSON.stringify(requestedFieldIds) ||
-                ['values', 'fieldStatus', 'sources'].some(key =>
-                    Object.keys(result?.[key] || {}).some(id => !requested.has(id))) ||
-                ['pendingFieldIds', 'completedFieldIds'].some(key => result?.[key] !== undefined &&
-                    (!Array.isArray(result[key]) || result[key].some(id => !requested.has(id))))) return false;
-        }
-        return Boolean(expected) &&
-            String(result?.operationReceipt?.cacheIdentity?.templateSignature || '') === expected &&
-            String(result?.evidenceReceipt?.templateSignature || '') === expected;
-    }
-
-    function applyLiteratureNoteManualInput({
-        state, templateId, fieldId, value, mutationAt = 0
-    }) {
-        const safeTemplateId = String(templateId || '');
-        const safeFieldId = String(fieldId || '');
-        state.valuesByTemplate ||= {};
-        const values = state.valuesByTemplate[safeTemplateId] ||= {};
-        const previousValue = String(values[safeFieldId] || '');
-        const nextValue = String(value || '').slice(0, 12000);
-        const format = typeof SciLLM !== 'undefined' ? SciLLM : {};
-        const previousSemantic = format.literatureNoteSemanticSignature?.(previousValue);
-        const nextSemantic = format.literatureNoteSemanticSignature?.(nextValue);
-        const preservedEvidence = previousValue === nextValue ||
-            (previousSemantic?.ok === true && nextSemantic?.ok === true &&
-            previousSemantic.signature === nextSemantic.signature);
-        values[safeFieldId] = nextValue;
-        const statuses = state.fieldStatusByTemplate?.[safeTemplateId];
-        if (statuses && !preservedEvidence) {
-            delete statuses[safeFieldId];
-            if (!Object.keys(statuses).length) {
-                delete state.fieldStatusByTemplate[safeTemplateId];
-            }
-        }
-        const evidence = state.fieldEvidenceByTemplate?.[safeTemplateId];
-        if (!preservedEvidence && state.fieldReviewByTemplate?.[safeTemplateId]) {
-            delete state.fieldReviewByTemplate[safeTemplateId][safeFieldId];
-        }
-        if (evidence && !preservedEvidence) {
-            delete evidence[safeFieldId];
-            if (!Object.keys(evidence).length) {
-                delete state.fieldEvidenceByTemplate[safeTemplateId];
-            }
-        }
-        state.schemaVersion = Math.max(3, Number(state.schemaVersion) || 0);
-        markLiteratureNoteFieldUpdated(
-            state, safeTemplateId, safeFieldId, mutationAt
-        );
-        return { dirtyField: `${safeTemplateId}\u0000${safeFieldId}`, preservedEvidence };
-    }
-
-    function describeLiteratureNoteFieldEvidence(value) {
-        const evidence = typeof SciLLM !== 'undefined' &&
-            typeof SciLLM.normalizeLiteratureNoteEvidenceRecord === 'function'
-            ? SciLLM.normalizeLiteratureNoteEvidenceRecord(value) : null;
-        if (!evidence) return Object.freeze({
-            kind: 'none', label: '', trusted: false, focusable: false
-        });
-        if (evidence.status === 'verified' && evidence.locators.length) {
-            return Object.freeze({
-                kind: 'verified',
-                label: `正文来源 ${evidence.locators.length}`,
-                trusted: true,
-                focusable: true
-            });
-        }
-        if (evidence.status === 'degraded' && evidence.precision === 'page-only' &&
-            evidence.pageAnchor) {
-            return Object.freeze({
-                kind: 'page-only', label: '页级·待核验',
-                trusted: false, focusable: true
-            });
-        }
-        if (evidence.status === 'historical-unsaved') {
-            return Object.freeze({
-                kind: 'historical', label: '历史内容，来源未保存',
-                trusted: false, focusable: false
-            });
-        }
-        return Object.freeze({
-            kind: String(evidence.status || 'none'),
-            label: { stale: '来源已过期，待重新核验', ambiguous: '来源存在歧义，待核验',
-                missing: '未找到正文来源', invalid: '来源记录无效，无法定位',
-                degraded: '来源精度不足，待核验' }[evidence.status] || '来源待核验',
-            trusted: false, focusable: false
-        });
-    }
-
-    function createLiteratureNoteEvidenceFocusTarget(value, locatorIndex = 0) {
-        const evidence = typeof SciLLM !== 'undefined' &&
-            typeof SciLLM.normalizeLiteratureNoteEvidenceRecord === 'function'
-            ? SciLLM.normalizeLiteratureNoteEvidenceRecord(value) : null;
-        const description = describeLiteratureNoteFieldEvidence(evidence);
-        if (!evidence || !description.focusable) return null;
-        const documentRevision = Number(evidence.documentBinding?.revision) || 0;
-        if (description.kind === 'verified') {
-            const index = Number(locatorIndex);
-            if (!Number.isInteger(index) || index < 0 || index >= evidence.locators.length) return null;
-            const locator = { ...evidence.locators[index] };
-            return {
-                kind: 'article-chat-citation',
-                evidence: {
-                    ...locator,
-                    locator,
-                    quote: locator.expectedNormalizedQuote,
-                    pageAnchor: evidence.pageAnchor ? { ...evidence.pageAnchor } : null,
-                    status: evidence.status,
-                    precision: evidence.precision,
-                    degradedReasonCode: evidence.degradedReasonCode,
-                    rebound: evidence.rebound === true
-                },
-                documentRevision
-            };
-        }
-        const pageAnchor = { ...evidence.pageAnchor };
-        return {
-            kind: 'article-chat-citation',
-            evidence: {
-                paragraphId: pageAnchor.paragraphId,
-                pageNumber: pageAnchor.pageNumber,
-                pageAnchor,
-                status: evidence.status,
-                precision: evidence.precision,
-                degradedReasonCode: evidence.degradedReasonCode,
-                rebound: evidence.rebound === true
-            },
-            documentRevision
-        };
-    }
-
-    function applyLiteratureNoteEvidenceElementState(element, value) {
-        if (!element) return;
-        const description = describeLiteratureNoteFieldEvidence(value);
-        element.hidden = !description.label;
-        element.textContent = description.label;
-        element.disabled = !description.focusable;
-        element.dataset.evidenceKind = description.kind;
-        element.dataset.evidenceTrusted = String(description.trusted);
-        element.dataset.evidenceFocusable = String(description.focusable);
-        element.setAttribute('aria-label', description.label || '');
-        element.className = `literature-note-field-source is-${description.kind}`;
-        if (description.kind === 'verified' && element.dataset.literatureNoteEvidenceIndex !== undefined) {
-            const index = Number(element.dataset.literatureNoteEvidenceIndex);
-            const count = value.locators.length;
-            if (!Number.isInteger(index) || index < 0 || index >= count) {
-                element.disabled = true;
-                element.textContent = '来源序号已变化，请重新打开笔记';
-            } else if (count > 1) element.textContent = `正文来源 ${index + 1}/${count}`;
-            element.setAttribute('aria-label', element.textContent);
-        }
-    }
-
-    function createLiteratureNoteAutofillSummary(counts = {}, cacheHit = false, {
-        fieldLabel = '', unchanged = false, preservedReason = ''
-    } = {}) {
-        const filled = Number(counts.filled) || 0;
-        const missing = Number(counts.missing) || 0;
-        const preserved = Number(counts.preserved) || 0;
-        const invalid = Number(counts.invalid) || 0;
-        if (fieldLabel) {
-            const label = String(fieldLabel).slice(0, 120);
-            let message = '未产生可替换的新内容，当前笔记已保留';
-            let buttonLabel = '未更新内容';
-            let success = false;
-            if (preserved && preservedReason === 'edited') {
-                message = `请求期间“${label}”已有手工修改，已保留当前内容`;
-                buttonLabel = '保留手工修改';
-            } else if (preserved && preservedReason === 'missing') {
-                message = `本次返回的证据不足，已保留“${label}”的已有内容`;
-                buttonLabel = '保留已有内容';
-            } else if (invalid) {
-                message = `本次返回无效，未替换“${label}”的当前内容`;
-                buttonLabel = '返回无效';
-            } else if (filled && unchanged) {
-                message = `“${label}”重新生成后内容无变化，来源状态已保存`;
-                buttonLabel = '内容无变化';
-            } else if (filled) {
-                message = `已更新“${label}”并保存`;
-                buttonLabel = 'AI 已保存';
-                success = true;
-            } else if (missing) {
-                message = `正文未提供“${label}”所需的可用证据`;
-                buttonLabel = '证据不足';
-            }
-            return { success, tone: success ? 'success' : 'warning', buttonLabel,
-                message: message + (cacheHit ? '（已复用本地结果）' : '') };
-        }
-        const parts = [
-            `AI 已填写 ${filled} 个空白字段`,
-            `${missing} 个字段正文未提供`,
-            `保留 ${preserved} 个已有字段`
-        ];
-        if (invalid) parts.push(`${invalid} 个返回无效`);
-        const cacheLabel = cacheHit ? '（已复用本地结果）' : '';
-        return {
-            success: filled > 0,
-            tone: filled > 0 ? 'success' : 'warning',
-            message: `${parts.join('；')}${cacheLabel}`
-        };
-    }
-
-    function updateLiteratureNoteRenderedFields({
-        fields,
-        templateId,
-        state,
-        changedFields = [],
-        translate = value => value,
-        resize = () => {},
-        syncValue = (input, value) => { input.value = value; resize(input); }
-    }) {
-        if (!fields || !changedFields.length) return;
-        const inputs = [...fields.querySelectorAll('[data-literature-note-field]')];
-        const values = state.valuesByTemplate?.[templateId] || {};
-        const statuses = state.fieldStatusByTemplate?.[templateId] || {};
-        const evidenceByField = state.fieldEvidenceByTemplate?.[templateId] || {};
-        changedFields.forEach(fieldId => {
-            const input = inputs.find(item =>
-                item.dataset?.literatureNoteField === fieldId);
-            if (!input) return;
-            syncValue(input, String(values[fieldId] || ''));
-            const status = statuses[fieldId];
-            const statusText = input.closest('.literature-note-field')
-                ?.querySelector('.literature-note-field-status');
-            if (!statusText) return;
-            statusText.className = `literature-note-field-status is-${status || 'idle'}`;
-            statusText.textContent = status === 'missing'
-                ? translate('正文未提供')
-                : status === 'supported' ? translate('AI 生成已填写') : '';
-            const source = input.closest('.literature-note-field')
-                ?.querySelector('.literature-note-field-source');
-            if (source?.dataset?.literatureNoteEvidenceField) {
-                applyLiteratureNoteEvidenceElementState(source, evidenceByField[fieldId]);
-            }
-        });
-    }
-
-    function createContextRevisionGuard({ isCurrent = () => true } = {}) {
-        let revision = 0;
-        let activeMutations = 0;
-        return Object.freeze({
-            begin(context) {
-                revision += 1;
-                return Object.freeze({ revision, context });
-            },
-            invalidate() { revision += 1; },
-            beginMutation(context) {
-                revision += 1;
-                activeMutations += 1;
-                return Object.freeze({ revision, context, mutation: true });
-            },
-            endMutation(token) {
-                if (!token?.mutation) return false;
-                activeMutations = Math.max(0, activeMutations - 1);
-                revision += 1;
-                return true;
-            },
-            isCurrent(token) {
-                return Boolean(token && token.revision === revision &&
-                    activeMutations === 0 && isCurrent(token.context));
-            }
-        });
-    }
-
-    function literatureNoteUtf8Bytes(value) {
-        const text = String(value || '');
-        let bytes = 0;
-        for (let index = 0; index < text.length; index += 1) {
-            const code = text.charCodeAt(index);
-            if (code < 0x80) bytes += 1;
-            else if (code < 0x800) bytes += 2;
-            else if (code >= 0xD800 && code <= 0xDBFF && index + 1 < text.length &&
-                text.charCodeAt(index + 1) >= 0xDC00 &&
-                text.charCodeAt(index + 1) <= 0xDFFF) {
-                bytes += 4;
-                index += 1;
-            } else bytes += 3;
-        }
-        return bytes;
-    }
-
-    function createLiteratureNoteDeltaChunks(delta, {
-        documentKey = 'x'.repeat(800), legacyKey = 'f'.repeat(128)
-    } = {}) {
-        const fields = Array.isArray(delta?.fields) ? delta.fields : [];
-        const groups = new Map();
-        fields.forEach(field => {
-            const templateId = String(field?.templateId || '');
-            if (!groups.has(templateId)) groups.set(templateId, []);
-            groups.get(templateId).push(field);
-        });
-        const chunks = [];
-        groups.forEach(templateFields => {
-            for (let index = 0; index < templateFields.length; index += 40) {
-                const chunk = Object.freeze({
-                    templateId: String(delta?.templateId || '').slice(0, 80),
-                    fields: templateFields.slice(index, index + 40)
-                });
-                const bytes = literatureNoteUtf8Bytes(JSON.stringify({
-                    documentKey, legacyKey, delta: chunk
-                }));
-                if (bytes > 2 * 1024 * 1024) {
-                    const error = new Error('文献笔记内容无效或过大');
-                    error.code = 'LITERATURE_NOTE_DELTA_INVALID';
-                    throw error;
-                }
-                chunks.push(chunk);
-            }
-        });
-        return chunks;
-    }
-
-    function applyLiteratureNoteRetryOverlay({ resolvedState, retry, merge }) {
-        const asMap = value => {
-            try { return new Map(value || []); } catch (_) { return new Map(); }
-        };
-        const localPendingRevisions = asMap(retry?.localPendingRevisions);
-        const workspacePendingRevisions = asMap(
-            retry?.workspacePendingRevisions
-        );
-        const state = merge(
-                resolvedState,
-                retry?.state || {},
-                new Set(localPendingRevisions.keys())
-            );
-        if (retry?.localPendingDelta?.templateSelection ||
-            retry?.workspacePendingTemplateSelection) {
-            // A workspace-only retry must not overlay its already-saved choice
-            // onto a newer local selection made by another client.
-            state.templateId = retry.localPendingTemplateSelection?.templateId ||
-                resolvedState.templateId;
-        }
-        return Object.freeze({
-            state,
-            dirtyRevisions: new Map(workspacePendingRevisions),
-            templateSelection: retry?.localPendingTemplateSelection ||
-                retry?.workspacePendingTemplateSelection || null
-        });
-    }
-
-    async function persistLiteratureNoteWorkspacePending({
-        target,
-        committedState,
-        workspacePendingFieldKeys,
-        readWorkspace,
-        saveWorkspace,
-        merge
-    }) {
-        const pending = new Set(workspacePendingFieldKeys || []);
-        if (!target) {
-            return {
-                state: committedState,
-                clearDirty: true,
-                workspaceSaved: false,
-                workspaceTargetFound: false,
-                workspacePendingFieldKeys: pending
-            };
-        }
-        let latestState = committedState;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            let workspace;
-            try {
-                workspace = await readWorkspace(target);
-            } catch (_) {
-                return {
-                    state: latestState, clearDirty: false,
-                    workspaceSaved: false, workspaceTargetFound: true,
-                    workspacePendingFieldKeys: pending
-                };
-            }
-            if (!workspace?.target) {
-                return {
-                    state: latestState, clearDirty: false,
-                    workspaceSaved: false, workspaceTargetFound: true,
-                    workspacePendingFieldKeys: pending
-                };
-            }
-            const workspaceState = merge(
-                workspace.state, latestState, pending
-            );
-            let response;
-            try {
-                response = await saveWorkspace({ workspace, state: workspaceState });
-            } catch (_) {
-                response = null;
-            }
-            if (response?.success) {
-                return {
-                    state: workspaceState, clearDirty: true,
-                    workspaceSaved: true, workspaceTargetFound: true,
-                    workspacePendingFieldKeys: pending
-                };
-            }
-            if (response?.error?.code !== 'ASSET_REVISION_CONFLICT') break;
-        }
-        return {
-            state: latestState, clearDirty: false,
-            workspaceSaved: false, workspaceTargetFound: true,
-            workspacePendingFieldKeys: pending
-        };
-    }
-
-    function scheduleContextSyncAfterDrain({
-        drain,
-        generation,
-        currentGeneration,
-        schedule
-    }) {
-        return Promise.resolve(drain).then(() => {
-            if (currentGeneration() !== generation) return false;
-            schedule();
-            return true;
-        });
-    }
-
-    function createLiteratureNotePersistenceCoordinator({
-        clone = value => JSON.parse(JSON.stringify(value)),
-        merge,
-        contextKey = context => JSON.stringify(context || null),
-        getState,
-        setState,
-        getDirtyRevisions,
-        clearDirtyRevision,
-        getTemplateSelection = null,
-        clearTemplateSelection = () => {},
-        acceptTemplateSelectionAck = () => {},
-        isCurrent = () => true,
-        maxPendingContexts = 64,
-        maxPendingBytes = 16 * 1024 * 1024
-    }) {
-        let active = null;
-        let pendingBytes = 0;
-        let retryBytes = 0;
-        let drainPromise = null;
-        let resolveDrain = null;
-        const pendingByContext = new Map();
-        const retryByContext = new Map();
-        const committedRevisionsByContext = new Map();
-        const localTemplateRevisions = new Map();
-        const workspaceTemplateRevisions = new Map();
-        const templateControlsEnabled = typeof getTemplateSelection === 'function';
-        const selectionControl = selection => selection ? {
-            mode: 'set', expectedTemplateId: selection.expectedTemplateId,
-            expectedUpdatedAt: selection.expectedUpdatedAt
-        } : { mode: 'preserve' };
-        const withSelection = (delta, selection) => Object.freeze({
-            ...delta,
-            templateId: selection?.templateId || delta.templateId,
-            ...(templateControlsEnabled ? {
-                templateSelection: Object.freeze(selectionControl(selection))
-            } : {})
-        });
-        const advanceSelection = (selection, before, after) =>
-            selection && selection.expectedTemplateId === before.templateId &&
-            selection.expectedUpdatedAt === before.updatedAt ? {
-                ...selection, expectedTemplateId: after.templateId,
-                expectedUpdatedAt: after.updatedAt
-            } : selection;
-        const rememberTemplateRevision = (map, key, revision) => {
-            const previous = map.get(key) || 0;
-            map.delete(key);
-            map.set(key, Math.max(previous, revision));
-            while (map.size > 64) map.delete(map.keys().next().value);
-        };
-        const utf8Bytes = value => {
-            const text = String(value || '');
-            let bytes = 0;
-            for (let index = 0; index < text.length; index += 1) {
-                const code = text.charCodeAt(index);
-                if (code < 0x80) bytes += 1;
-                else if (code < 0x800) bytes += 2;
-                else if (code >= 0xD800 && code <= 0xDBFF &&
-                    index + 1 < text.length &&
-                    text.charCodeAt(index + 1) >= 0xDC00 &&
-                    text.charCodeAt(index + 1) <= 0xDFFF) {
-                    bytes += 4;
-                    index += 1;
-                } else bytes += 3;
-            }
-            return bytes;
-        };
-        const capacityError = () => {
-            const error = new Error('笔记保存队列已满，请稍后重试');
-            error.code = 'LITERATURE_NOTE_SAVE_QUEUE_CAPACITY';
-            return error;
-        };
-        const deltaSnapshot = (state, revisions) => {
-            const fields = [];
-            revisions.forEach((revision, fieldKey) => {
-                const [templateId = '', fieldId = ''] = String(fieldKey).split('\u0000');
-                if (!templateId || !fieldId) return;
-                const value = String(
-                    state?.valuesByTemplate?.[templateId]?.[fieldId] || ''
-                ).slice(0, 12000);
-                const rawStatus = state?.fieldStatusByTemplate?.[templateId]?.[fieldId];
-                const status = rawStatus === 'supported' || rawStatus === 'missing'
-                    ? rawStatus : null;
-                const rawEvidence = state?.fieldEvidenceByTemplate?.[templateId]?.[fieldId];
-                const evidence = rawEvidence && typeof rawEvidence === 'object'
-                    ? clone(rawEvidence) : null;
-                const rawFieldUpdatedAt =
-                    state?.fieldUpdatedAtByTemplate?.[templateId]?.[fieldId];
-                const fieldUpdatedAt = Number.isSafeInteger(rawFieldUpdatedAt) &&
-                    rawFieldUpdatedAt > 0 ? rawFieldUpdatedAt : null;
-                const field = {
-                    key: fieldKey, templateId, fieldId, value, status,
-                    revision: Number(revision) || 0
-                };
-                if (Number(state?.schemaVersion) >= 3 ||
-                    Object.hasOwn(state || {}, 'fieldEvidenceByTemplate')) {
-                    field.evidence = evidence;
-                    field.fieldUpdatedAt = fieldUpdatedAt;
-                }
-                if (Object.hasOwn(state || {}, 'fieldReviewByTemplate')) {
-                    field.review = state.fieldReviewByTemplate?.[templateId]?.[fieldId]
-                        ? clone(state.fieldReviewByTemplate[templateId][fieldId]) : null;
-                }
-                fields.push(field);
-            });
-            return Object.freeze({
-                templateId: String(state?.templateId || '').slice(0, 80),
-                fields: fields.map(field => Object.freeze(field))
-            });
-        };
-        const partialStateFromDelta = delta => {
-            const state = {
-                schemaVersion: 3,
-                templateId: delta.templateId,
-                valuesByTemplate: {},
-                fieldStatusByTemplate: {},
-                fieldEvidenceByTemplate: {},
-                fieldUpdatedAtByTemplate: {}
-            };
-            delta.fields.forEach(field => {
-                state.valuesByTemplate[field.templateId] ||= {};
-                state.valuesByTemplate[field.templateId][field.fieldId] = field.value;
-                if (field.status) {
-                    state.fieldStatusByTemplate[field.templateId] ||= {};
-                    state.fieldStatusByTemplate[field.templateId][field.fieldId] = field.status;
-                }
-                if (field.evidence) {
-                    state.fieldEvidenceByTemplate[field.templateId] ||= {};
-                    state.fieldEvidenceByTemplate[field.templateId][field.fieldId] =
-                        clone(field.evidence);
-                }
-                if (field.review) {
-                    state.fieldReviewByTemplate ||= {};
-                    state.fieldReviewByTemplate[field.templateId] ||= {};
-                    state.fieldReviewByTemplate[field.templateId][field.fieldId] = clone(field.review);
-                }
-                if (field.fieldUpdatedAt) {
-                    state.fieldUpdatedAtByTemplate[field.templateId] ||= {};
-                    state.fieldUpdatedAtByTemplate[field.templateId][field.fieldId] =
-                        field.fieldUpdatedAt;
-                }
-            });
-            return state;
-        };
-        const makeRecord = (commit, context) => {
-            const revisions = new Map(getDirtyRevisions());
-            const selection = templateControlsEnabled && getTemplateSelection()
-                ? clone(getTemplateSelection()) : null;
-            const delta = withSelection(deltaSnapshot(getState(), revisions), selection);
-            const frozenContext = clone(context);
-            const key = String(contextKey(frozenContext) || '').slice(0, 1000);
-            return refreshRecordBytes({
-                key,
-                commit,
-                context: frozenContext,
-                localPendingDelta: delta,
-                localPendingRevisions: revisions,
-                workspacePendingRevisions: new Map(revisions),
-                localPendingTemplateSelection: selection,
-                workspacePendingTemplateSelection: selection
-            });
-        };
-        const refreshRecordBytes = record => {
-            // Reserve the maximum base-tuple size so an exact own-ACK rebase
-            // cannot increase a previously accepted queue reservation.
-            const measuredDelta = record.localPendingDelta.templateSelection?.mode === 'set'
-                ? { ...record.localPendingDelta, templateSelection: {
-                    mode: 'set', expectedTemplateId: 'x'.repeat(80),
-                    expectedUpdatedAt: Number.MAX_SAFE_INTEGER
-                } } : record.localPendingDelta;
-            record.bytes = utf8Bytes(JSON.stringify({
-                localPendingDelta: measuredDelta,
-                workspacePendingRevisions: [...record.workspacePendingRevisions],
-                context: record.context
-            })) + (record.workspacePendingTemplateSelection ? 1024 : 0);
-            return record;
-        };
-        const storeRetry = record => {
-            const previous = retryByContext.get(record.key);
-            if (previous) retryBytes -= previous.bytes;
-            retryByContext.delete(record.key);
-            retryByContext.set(record.key, {
-                localPendingDelta: record.localPendingDelta,
-                context: record.context,
-                localPendingRevisions: record.localPendingRevisions,
-                workspacePendingRevisions: record.workspacePendingRevisions,
-                localPendingTemplateSelection: record.localPendingTemplateSelection,
-                workspacePendingTemplateSelection: record.workspacePendingTemplateSelection,
-                templateSelectionConflict: record.templateSelectionConflict === true,
-                bytes: record.bytes
-            });
-            retryBytes += record.bytes;
-        };
-        const clearRetry = key => {
-            const cached = retryByContext.get(key);
-            if (!cached) return;
-            retryBytes -= cached.bytes;
-            retryByContext.delete(key);
-        };
-        const execute = async record => {
-                const committedRevisions =
-                    committedRevisionsByContext.get(record.key) || new Map();
-                const workspaceSnapshotRevisions = new Map(
-                    [...record.workspacePendingRevisions].filter(([key, revision]) =>
-                        Number(revision) > Number(committedRevisions.get(key) || 0))
-                );
-                const localSnapshotRevisions = new Map(
-                    [...record.localPendingRevisions].filter(([key, revision]) =>
-                        workspaceSnapshotRevisions.get(key) === revision)
-                );
-                const localPendingFieldKeys = new Set(localSnapshotRevisions.keys());
-                const workspacePendingFieldKeys = new Set(
-                    workspaceSnapshotRevisions.keys()
-                );
-                const workspaceSelection = record.workspacePendingTemplateSelection &&
-                    record.workspacePendingTemplateSelection.revision >
-                        (workspaceTemplateRevisions.get(record.key) || 0)
-                    ? record.workspacePendingTemplateSelection : null;
-                const localSelection = workspaceSelection &&
-                    record.localPendingTemplateSelection?.revision >
-                        (localTemplateRevisions.get(record.key) || 0)
-                    ? record.localPendingTemplateSelection : null;
-                const localPendingDelta = withSelection({
-                    templateId: record.localPendingDelta.templateId,
-                    fields: record.localPendingDelta.fields.filter(field =>
-                        localPendingFieldKeys.has(field.key))
-                }, localSelection);
-                const snapshot = partialStateFromDelta(localPendingDelta);
-                const retryRecord = refreshRecordBytes({
-                    ...record,
-                    localPendingDelta,
-                    localPendingRevisions: localSnapshotRevisions,
-                    workspacePendingRevisions: workspaceSnapshotRevisions,
-                    localPendingTemplateSelection: localSelection,
-                    workspacePendingTemplateSelection: workspaceSelection
-                });
-                let committed;
-                try {
-                    if (record.templateSelectionConflict) {
-                        const error = new Error(
-                            '笔记模板保存冲突；草稿已保留，请重新选择模板后重试');
-                        error.code = 'LITERATURE_NOTE_TEMPLATE_CONFLICT';
-                        throw error;
-                    }
-                    committed = await record.commit({
-                        snapshot,
-                        delta: localPendingDelta,
-                        localPendingDelta,
-                        localPendingRevisions: localSnapshotRevisions,
-                        dirtyFields: workspacePendingFieldKeys,
-                        workspacePendingFieldKeys,
-                        workspacePendingRevisions: workspaceSnapshotRevisions,
-                        workspacePendingTemplateSelection: workspaceSelection,
-                        context: record.context
-                    });
-                } catch (error) {
-                    const remainingDelta = error?.literatureNoteRemainingDelta;
-                    retryRecord.templateSelectionConflict =
-                        error?.code === 'LITERATURE_NOTE_TEMPLATE_CONFLICT';
-                    if (retryRecord.templateSelectionConflict) {
-                        const pending = pendingByContext.get(record.key);
-                        if (pending?.localPendingTemplateSelection?.revision ===
-                            localSelection?.revision) {
-                            pending.templateSelectionConflict = true;
-                        }
-                    }
-                    if (remainingDelta && Array.isArray(remainingDelta.fields)) {
-                        const remainingKeys = new Set(
-                            remainingDelta.fields.map(field => field.key)
-                        );
-                        retryRecord.localPendingDelta = remainingDelta;
-                        retryRecord.localPendingRevisions = new Map(
-                            [...localSnapshotRevisions]
-                                .filter(([key]) => remainingKeys.has(key))
-                        );
-                        refreshRecordBytes(retryRecord);
-                    }
-                    storeRetry(retryRecord);
-                    throw error;
-                }
-                const before = committed.templateSelectionBase;
-                const localState = committed.localState;
-                if (templateControlsEnabled && before && localState &&
-                    Number.isSafeInteger(before.updatedAt) &&
-                    Number.isSafeInteger(localState.updatedAt)) {
-                    const after = { templateId: localState.templateId,
-                        updatedAt: localState.updatedAt };
-                    if (localSelection) {
-                        rememberTemplateRevision(localTemplateRevisions,
-                            record.key, localSelection.revision);
-                        retryRecord.localPendingTemplateSelection = null;
-                    }
-                    // Advance only queued intents which were actually based on
-                    // this transaction's before tuple, never a workspace merge.
-                    const pending = pendingByContext.get(record.key);
-                    if (pending) {
-                        const oldBytes = pending.bytes;
-                        pending.localPendingTemplateSelection = advanceSelection(
-                            pending.localPendingTemplateSelection, before, after);
-                        pending.localPendingDelta = withSelection(
-                            pending.localPendingDelta, pending.localPendingTemplateSelection);
-                        refreshRecordBytes(pending);
-                        pendingBytes += pending.bytes - oldBytes;
-                    }
-                    if (isCurrent(record.context)) {
-                        acceptTemplateSelectionAck(before, after);
-                    }
-                }
-                if (committed.clearDirty) {
-                    if (workspaceSelection) rememberTemplateRevision(
-                        workspaceTemplateRevisions, record.key, workspaceSelection.revision);
-                    workspaceSnapshotRevisions.forEach((version, key) => {
-                        committedRevisions.set(key, version);
-                    });
-                    committedRevisionsByContext.delete(record.key);
-                    committedRevisionsByContext.set(record.key, committedRevisions);
-                    while (committedRevisionsByContext.size > 64) {
-                        committedRevisionsByContext.delete(
-                            committedRevisionsByContext.keys().next().value
-                        );
-                    }
-                    clearRetry(record.key);
-                } else {
-                    if (committed.localPendingDelta &&
-                        Array.isArray(committed.localPendingDelta.fields)) {
-                        retryRecord.localPendingDelta = committed.localPendingDelta;
-                        const pendingKeys = new Set(
-                            committed.localPendingDelta.fields.map(field => field.key)
-                        );
-                        retryRecord.localPendingRevisions = new Map(
-                            [...localSnapshotRevisions]
-                                .filter(([key]) => pendingKeys.has(key))
-                        );
-                        refreshRecordBytes(retryRecord);
-                    }
-                    storeRetry(retryRecord);
-                }
-                const stale = !isCurrent(record.context);
-                if (!stale) {
-                    const currentRevisions = new Map(getDirtyRevisions());
-                    const newerDirty = new Set();
-                    currentRevisions.forEach((version, key) => {
-                        if (workspaceSnapshotRevisions.get(key) !== version) {
-                            newerDirty.add(key);
-                        }
-                    });
-                    const live = getState();
-                    const merged = merge(committed.state, live, newerDirty);
-                    if (templateControlsEnabled) {
-                        const liveSelection = getTemplateSelection();
-                        merged.templateId = liveSelection &&
-                            liveSelection.revision !== workspaceSelection?.revision
-                            ? liveSelection.templateId
-                            : localSelection && !committed.clearDirty
-                                ? localSelection.templateId : committed.state.templateId;
-                    }
-                    setState(merged);
-                    if (committed.clearDirty) {
-                        if (workspaceSelection) clearTemplateSelection(workspaceSelection.revision);
-                        workspaceSnapshotRevisions.forEach((version, key) => {
-                            if (getDirtyRevisions().get(key) === version) {
-                                clearDirtyRevision(key, version);
-                            }
-                        });
-                    }
-                }
-                return { ...committed, stale };
-        };
-        const pump = () => {
-            if (active || !pendingByContext.size) return;
-            const key = pendingByContext.keys().next().value;
-            const record = pendingByContext.get(key);
-            pendingByContext.delete(key);
-            pendingBytes -= record.bytes;
-            active = record;
-            Promise.resolve().then(() => execute(record)).then(
-                result => record.resolve(result),
-                error => record.reject(error)
-            ).finally(() => {
-                active = null;
-                pump();
-                if (!active && !pendingByContext.size && resolveDrain) {
-                    resolveDrain();
-                    drainPromise = null;
-                    resolveDrain = null;
-                }
-            });
-        };
-        const retainedContextCount = candidateKey => {
-            const keys = new Set([
-                ...(active ? [active.key] : []),
-                ...pendingByContext.keys(),
-                ...retryByContext.keys()
-            ]);
-            keys.add(candidateKey);
-            return keys.size;
-        };
-        const retainedBytes = () =>
-            (active?.bytes || 0) + pendingBytes + retryBytes;
-        const rejectedReservation = error => {
-            const promise = Promise.reject(error);
-            promise.catch(() => undefined);
-            return { accepted: false, error, promise };
-        };
-        const trySave = (commit, context = null) => {
-            const record = makeRecord(commit, context);
-            const existing = pendingByContext.get(record.key);
-            const retry = retryByContext.get(record.key);
-            if (retry) {
-                const liveFields = new Map(
-                    record.localPendingDelta.fields.map(field => [field.key, field])
-                );
-                const retryFields = new Map(
-                    retry.localPendingDelta.fields.map(field => [field.key, field])
-                );
-                const workspaceRevisions = new Map(retry.workspacePendingRevisions);
-                record.workspacePendingRevisions.forEach((revision, key) =>
-                    workspaceRevisions.set(key, revision));
-                const localRevisions = new Map();
-                const localFields = [];
-                workspaceRevisions.forEach((revision, key) => {
-                    const liveRevision = record.workspacePendingRevisions.get(key);
-                    const retryWorkspaceRevision = retry.workspacePendingRevisions.get(key);
-                    const localStillPending = retry.localPendingRevisions.get(key) === revision;
-                    const changedSinceRetry = liveRevision !== undefined &&
-                        liveRevision !== retryWorkspaceRevision;
-                    if (!localStillPending && !changedSinceRetry) return;
-                    const field = liveFields.get(key) || retryFields.get(key);
-                    if (!field) return;
-                    localFields.push(field);
-                    localRevisions.set(key, revision);
-                });
-                record.localPendingDelta = Object.freeze({
-                    templateId: record.localPendingDelta.templateId ||
-                        retry.localPendingDelta.templateId,
-                    fields: localFields
-                });
-                record.localPendingRevisions = localRevisions;
-                record.workspacePendingRevisions = workspaceRevisions;
-                const liveSelection = record.workspacePendingTemplateSelection;
-                const retrySelection = retry.workspacePendingTemplateSelection;
-                const changedSelection = liveSelection &&
-                    liveSelection.revision !== retrySelection?.revision;
-                record.templateSelectionConflict = retry.templateSelectionConflict === true &&
-                    !changedSelection;
-                record.workspacePendingTemplateSelection = liveSelection || retrySelection;
-                record.localPendingTemplateSelection = changedSelection
-                    ? liveSelection : retry.localPendingTemplateSelection;
-                record.localPendingDelta = withSelection(
-                    record.localPendingDelta, record.localPendingTemplateSelection);
-                refreshRecordBytes(record);
-            }
-            const replaceBytes = (existing?.bytes || 0) + (retry?.bytes || 0);
-            const projectedBytes = retainedBytes() - replaceBytes + record.bytes;
-            if (record.bytes > maxPendingBytes ||
-                projectedBytes > maxPendingBytes ||
-                retainedContextCount(record.key) > maxPendingContexts) {
-                return rejectedReservation(capacityError());
-            }
-            if (existing) {
-                existing.commit = record.commit;
-                existing.context = record.context;
-                existing.localPendingDelta = record.localPendingDelta;
-                existing.localPendingRevisions = record.localPendingRevisions;
-                existing.workspacePendingRevisions = record.workspacePendingRevisions;
-                existing.localPendingTemplateSelection = record.localPendingTemplateSelection;
-                existing.workspacePendingTemplateSelection = record.workspacePendingTemplateSelection;
-                existing.templateSelectionConflict = record.templateSelectionConflict === true;
-                const nextBytes = pendingBytes - existing.bytes + record.bytes;
-                existing.bytes = record.bytes;
-                pendingBytes = nextBytes;
-                if (retry) clearRetry(record.key);
-                return {
-                    accepted: true,
-                    promise: existing.promise,
-                    context: clone(existing.context)
-                };
-            }
-            record.promise = new Promise((resolve, reject) => {
-                record.resolve = resolve;
-                record.reject = reject;
-            });
-            if (retry) clearRetry(record.key);
-            pendingByContext.set(record.key, record);
-            pendingBytes += record.bytes;
-            pump();
-            return {
-                accepted: true,
-                promise: record.promise,
-                context: clone(record.context)
-            };
-        };
-        const save = (commit, context = null) => {
-            const reservation = trySave(commit, context);
-            reservation.promise.accepted = reservation.accepted;
-            return reservation.promise;
-        };
-        const getRetrySnapshot = context => {
-            const key = String(contextKey(context) || '').slice(0, 1000);
-            const cached = retryByContext.get(key);
-            return cached ? {
-                delta: clone(cached.localPendingDelta),
-                revisions: new Map(cached.localPendingRevisions),
-                localPendingDelta: clone(cached.localPendingDelta),
-                localPendingRevisions: new Map(cached.localPendingRevisions),
-                workspacePendingRevisions: new Map(cached.workspacePendingRevisions),
-                localPendingTemplateSelection: clone(cached.localPendingTemplateSelection),
-                workspacePendingTemplateSelection: clone(cached.workspacePendingTemplateSelection),
-                templateSelectionConflict: cached.templateSelectionConflict === true,
-                workspacePendingFieldKeys: new Set(
-                    cached.workspacePendingRevisions.keys()
-                ),
-                state: partialStateFromDelta(cached.localPendingDelta),
-                context: clone(cached.context),
-            } : null;
-        };
-        return Object.freeze({
-            save, trySave,
-            whenDrained() {
-                if (!active && !pendingByContext.size) return Promise.resolve();
-                if (!drainPromise) {
-                    drainPromise = new Promise(resolve => { resolveDrain = resolve; });
-                }
-                return drainPromise;
-            },
-            getRetrySnapshot,
-            restoreRetrySnapshot(context, { apply }) {
-                const snapshot = getRetrySnapshot(context);
-                if (!snapshot) return false;
-                apply(snapshot);
-                return true;
-            },
-            getQueueStats() {
-                return Object.freeze({
-                    active: active ? 1 : 0,
-                    pendingContexts: pendingByContext.size,
-                    pendingBytes,
-                    retryContexts: retryByContext.size,
-                    retryBytes,
-                    maxPendingContexts,
-                    maxPendingBytes
-                });
-            }
-        });
-    }
-
-    function flushLiteratureNoteBeforeContextLeave({
-        cancelScheduledSave,
-        enqueueSave,
-        resetContext,
-        showWarning = () => {}
-    }) {
-        cancelScheduledSave();
-        let reservation;
-        try {
-            const result = enqueueSave();
-            reservation = result && typeof result === 'object' &&
-                typeof result.accepted === 'boolean'
-                ? (result.promise ? result : {
-                    accepted: result.accepted,
-                    error: result.error,
-                    promise: result
-                })
-                : { accepted: result?.accepted !== false, promise: Promise.resolve(result) };
-        } catch (error) {
-            reservation = { accepted: false, error, promise: Promise.reject(error) };
-        }
-        if (!reservation.accepted) {
-            showWarning(reservation.error?.message || '笔记保存队列已满，请稍后重试');
-            reservation.promise.catch(() => undefined);
-        } else {
-            reservation.promise.catch(() => undefined);
-            resetContext();
-        }
-        reservation.then = (...args) => reservation.promise.then(...args);
-        reservation.catch = (...args) => reservation.promise.catch(...args);
-        reservation.finally = (...args) => reservation.promise.finally(...args);
-        return reservation;
-    }
-
-    const MECHANISM_GENERATION_STAGES = Object.freeze([
-        'collecting_panel_evidence',
-        'canonicalizing_nodes',
-        'mapping_claim_relations',
-        'assembling_graph',
-        'repairing_unresolved',
-        'validating_final_result'
-    ]);
-    const MECHANISM_GENERATION_STAGE_SET = new Set(MECHANISM_GENERATION_STAGES);
-    const MECHANISM_GENERATION_STAGE_TRANSITIONS = Object.freeze({
-        collecting_panel_evidence: Object.freeze([
-            'repairing_unresolved', 'canonicalizing_nodes'
-        ]),
-        canonicalizing_nodes: Object.freeze([
-            'mapping_claim_relations', 'assembling_graph'
-        ]),
-        mapping_claim_relations: Object.freeze([
-            'repairing_unresolved', 'assembling_graph'
-        ]),
-        repairing_unresolved: Object.freeze([
-            'canonicalizing_nodes', 'assembling_graph'
-        ]),
-        assembling_graph: Object.freeze(['validating_final_result']),
-        validating_final_result: Object.freeze([])
-    });
-    let mechanismOperationSequence = 0;
-
-    function mechanismGenerationOwnData(value, key) {
-        if (!value || (typeof value !== 'object' && typeof value !== 'function')) {
-            return undefined;
-        }
-        try {
-            const descriptor = Object.getOwnPropertyDescriptor(value, key);
-            return descriptor && Object.hasOwn(descriptor, 'value')
-                ? descriptor.value : undefined;
-        } catch (_) {
-            return undefined;
-        }
-    }
-
-    function isReachableMechanismGenerationStage(fromStage, toStage) {
-        if (fromStage === toStage) return true;
-        if (!MECHANISM_GENERATION_STAGE_SET.has(fromStage) ||
-            !MECHANISM_GENERATION_STAGE_SET.has(toStage)) return false;
-        const pending = [...(MECHANISM_GENERATION_STAGE_TRANSITIONS[fromStage] || [])];
-        const visited = new Set([fromStage]);
-        while (pending.length) {
-            const candidate = pending.shift();
-            if (candidate === toStage) return true;
-            if (visited.has(candidate)) continue;
-            visited.add(candidate);
-            pending.push(...(MECHANISM_GENERATION_STAGE_TRANSITIONS[candidate] || []));
-        }
-        return false;
-    }
-
-    function canonicalMechanismFingerprintValue(value, depth = 0, budget = { entries: 0 }) {
-        if (value === null || typeof value === 'boolean') return value;
-        if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-        if (typeof value === 'string') return value.normalize('NFKC').slice(0, 2000);
-        if (depth >= 6 || budget.entries >= 4096) return null;
-        if (Array.isArray(value)) {
-            const result = [];
-            for (let index = 0; index < Math.min(256, value.length); index += 1) {
-                budget.entries += 1;
-                result.push(canonicalMechanismFingerprintValue(
-                    mechanismGenerationOwnData(value, String(index)), depth + 1, budget
-                ));
-            }
-            return result;
-        }
-        if (!value || typeof value !== 'object') return null;
-        let descriptors;
-        try { descriptors = Object.getOwnPropertyDescriptors(value); } catch (_) { return null; }
-        const result = {};
-        Object.keys(descriptors).sort().slice(0, 128).forEach(key => {
-            const descriptor = descriptors[key];
-            if (!descriptor || !Object.hasOwn(descriptor, 'value') || budget.entries >= 4096) {
-                return;
-            }
-            budget.entries += 1;
-            result[key.slice(0, 160)] = canonicalMechanismFingerprintValue(
-                descriptor.value, depth + 1, budget
-            );
-        });
-        return result;
-    }
-
-    function mechanismChainFingerprint(chain, api = globalThis.SciLLM || {}) {
-        const canonical = canonicalMechanismFingerprintValue({
-            nodes: mechanismGenerationOwnData(chain, 'nodes') || [],
-            edges: mechanismGenerationOwnData(chain, 'edges') || []
-        });
-        const text = JSON.stringify(canonical);
-        let digest;
-        if (typeof api.stableHash === 'function') {
-            digest = String(api.stableHash(canonical) || '').toLowerCase();
-        } else {
-            let hash = 2166136261;
-            for (let index = 0; index < text.length; index += 1) {
-                hash ^= text.charCodeAt(index);
-                hash = Math.imul(hash, 16777619);
-            }
-            digest = (hash >>> 0).toString(16).padStart(8, '0');
-        }
-        return `mechanism-chain-v1-${digest.replace(/[^a-f0-9]/gu, '').slice(0, 64) || '00000000'}`;
-    }
-
-    function createMechanismOperationId(now = Date.now(), cryptoApi = globalThis.crypto) {
-        mechanismOperationSequence = (mechanismOperationSequence + 1) % 0x1000000;
-        let random = '';
-        try {
-            if (typeof cryptoApi?.randomUUID === 'function') {
-                random = cryptoApi.randomUUID().replace(/-/gu, '');
-            } else if (typeof cryptoApi?.getRandomValues === 'function') {
-                const bytes = new Uint8Array(12);
-                cryptoApi.getRandomValues(bytes);
-                random = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
-            }
-        } catch (_) {}
-        if (!random) {
-            random = `${Math.random().toString(36).slice(2)}0000000000000000`;
-        }
-        const timestamp = Math.max(0, Math.floor(Number(now) || 0)).toString(36);
-        const sequence = mechanismOperationSequence.toString(36).padStart(4, '0');
-        return `mechanism:${timestamp}:${sequence}:${random.slice(0, 32)}`.slice(0, 100);
-    }
-
-    function exactMechanismGenerationBinding(value) {
-        const binding = {
-            documentId: mechanismGenerationOwnData(value, 'documentId'),
-            workspaceId: mechanismGenerationOwnData(value, 'workspaceId'),
-            workspaceGeneration: mechanismGenerationOwnData(value, 'workspaceGeneration'),
-            workspaceLifecycle: mechanismGenerationOwnData(value, 'workspaceLifecycle'),
-            baseWorkspaceRevision: mechanismGenerationOwnData(value, 'baseWorkspaceRevision'),
-            mechanismChainFingerprint: mechanismGenerationOwnData(
-                value, 'mechanismChainFingerprint'
-            )
-        };
-        if (typeof binding.documentId !== 'string' || !binding.documentId ||
-            binding.documentId.length > 1000 ||
-            typeof binding.workspaceId !== 'string' || !binding.workspaceId ||
-            binding.workspaceId.length > 1000 ||
-            !Number.isSafeInteger(binding.workspaceGeneration) ||
-            binding.workspaceGeneration < 1 ||
-            !Number.isSafeInteger(binding.workspaceLifecycle) ||
-            binding.workspaceLifecycle < 0 ||
-            !Number.isSafeInteger(binding.baseWorkspaceRevision) ||
-            binding.baseWorkspaceRevision < 0 ||
-            typeof binding.mechanismChainFingerprint !== 'string' ||
-            !/^mechanism-chain-v1-[a-f0-9]{8,64}$/u.test(
-                binding.mechanismChainFingerprint
-            )) return null;
-        return Object.freeze(binding);
-    }
-
-    function sameMechanismGenerationBinding(left, right) {
-        const a = exactMechanismGenerationBinding(left);
-        const b = exactMechanismGenerationBinding(right);
-        return Boolean(a && b && Object.keys(a).every(key => a[key] === b[key]));
-    }
-
-    function isSeedableMechanismGenerationResult(value) {
-        const arrayKind = candidate => {
-            try { return Array.isArray(candidate); } catch (_) { return null; }
-        };
-        if (!value || typeof value !== 'object' || arrayKind(value) !== false) return false;
-        const edges = mechanismGenerationOwnData(value, 'mechanismEdges');
-        if (arrayKind(edges) !== true) return false;
-        const edgeCount = mechanismGenerationOwnData(edges, 'length');
-        if (!Number.isSafeInteger(edgeCount) || edgeCount < 1 || edgeCount > 256) return false;
-        for (let index = 0; index < edgeCount; index += 1) {
-            const edge = mechanismGenerationOwnData(edges, String(index));
-            if (!edge || typeof edge !== 'object' || arrayKind(edge) !== false) return false;
-            const from = mechanismGenerationOwnData(edge, 'from');
-            const to = mechanismGenerationOwnData(edge, 'to');
-            if (typeof from !== 'string' || !from.trim() || from.length > 240 ||
-                typeof to !== 'string' || !to.trim() || to.length > 240) return false;
-            const supportPanels = mechanismGenerationOwnData(edge, 'supportPanels');
-            if (supportPanels !== undefined) {
-                if (arrayKind(supportPanels) !== true) return false;
-                const panelCount = mechanismGenerationOwnData(supportPanels, 'length');
-                if (!Number.isSafeInteger(panelCount) ||
-                    panelCount < 0 || panelCount > 64) {
-                    return false;
-                }
-                for (let panelIndex = 0; panelIndex < panelCount; panelIndex += 1) {
-                    const panel = mechanismGenerationOwnData(
-                        supportPanels, String(panelIndex)
-                    );
-                    if (typeof panel !== 'string' || !panel.trim() || panel.length > 200) {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-    function mechanismGenerationBindingFromWorkspaceSnapshot(
-        snapshot, documentId, fingerprintApi = globalThis.SciLLM || {}
-    ) {
-        const workspace = mechanismGenerationOwnData(snapshot, 'localWorkspace');
-        const figures = mechanismGenerationOwnData(snapshot, 'figures');
-        const draft = mechanismGenerationOwnData(figures, 'draft') ||
-            mechanismGenerationOwnData(snapshot, 'figureWorkspaceDraft');
-        const mechanismChain = mechanismGenerationOwnData(draft, 'mechanismChain');
-        return exactMechanismGenerationBinding({
-            documentId: String(documentId ||
-                mechanismGenerationOwnData(snapshot, 'documentId') || ''),
-            workspaceId: mechanismGenerationOwnData(workspace, 'workspaceId'),
-            workspaceGeneration: mechanismGenerationOwnData(
-                workspace, 'workspaceGeneration'
-            ),
-            workspaceLifecycle: mechanismGenerationOwnData(figures, 'workspaceLifecycle'),
-            baseWorkspaceRevision: mechanismGenerationOwnData(draft, 'revision'),
-            mechanismChainFingerprint: mechanismChainFingerprint(
-                mechanismChain, fingerprintApi
-            )
-        });
-    }
-
-    function restoreMechanismGenerationControllerFromWorkspaceSnapshot(
-        controller, snapshot, documentId, fingerprintApi = globalThis.SciLLM || {}
-    ) {
-        if (!controller || typeof controller.restore !== 'function') return false;
-        const figures = mechanismGenerationOwnData(snapshot, 'figures');
-        const state = mechanismGenerationOwnData(figures, 'crossFigureLogic');
-        const binding = mechanismGenerationBindingFromWorkspaceSnapshot(
-            snapshot, documentId, fingerprintApi
-        );
-        return Boolean(binding && controller.restore(state, binding));
-    }
-
-    function createEvidenceFirstMechanismPopupRequest(
-        value, api = globalThis.SciLLM || {}
-    ) {
-        const invalid = () => {
-            const error = new Error('MECHANISM_REQUEST_INVALID');
-            error.code = 'MECHANISM_REQUEST_INVALID';
-            throw error;
-        };
-        const binding = exactMechanismGenerationBinding(value);
-        const operationId = mechanismGenerationOwnData(value, 'operationId');
-        const suppliedVersions = mechanismGenerationOwnData(
-            value, 'evidenceFirstVersions'
-        );
-        const evidenceFirstVersions =
-            typeof api.normalizeEvidenceFirstVersions === 'function'
-                ? api.normalizeEvidenceFirstVersions(suppliedVersions) : null;
-        if (mechanismGenerationOwnData(value, 'evidenceFirstVersion') !== '2' ||
-            mechanismGenerationOwnData(value, 'evidenceFirstRouterVersion') !== '2' ||
-            typeof operationId !== 'string' ||
-            !/^mechanism:[A-Za-z0-9:._-]{8,90}$/u.test(operationId) ||
-            !binding || !evidenceFirstVersions) {
-            return invalid();
-        }
-        return Object.freeze({
-            action: 'analyzeCrossFigureLogicWithLLM',
-            evidenceFirstVersion: '2',
-            evidenceFirstRouterVersion: '2',
-            evidenceFirstVersions,
-            operationId,
-            ...binding
-        });
-    }
-
-    function createMechanismGenerationUiController(options = {}) {
-        const now = typeof options.now === 'function' ? options.now : Date.now;
-        const durableCancel = typeof options.cancel === 'function'
-            ? options.cancel : async () => ({ success: false });
-        const normalizeEvidenceFirstVersions =
-            typeof options.normalizeEvidenceFirstVersions === 'function'
-                ? options.normalizeEvidenceFirstVersions
-                : globalThis.SciLLM?.normalizeEvidenceFirstVersions;
-        let active = null;
-        let status = 'idle';
-        let stage = '';
-        let code = '';
-        let heartbeatAt = 0;
-        let producerHeartbeatAt = 0;
-        let completed = 0;
-        let total = 0;
-        let progressSequence = 0;
-        let cancelPromise = null;
-
-        const publicOperation = operation => operation ? Object.freeze({
-            operationId: operation.operationId,
-            epoch: operation.epoch,
-            binding: operation.binding,
-            ...(operation.evidenceFirstVersions
-                ? { evidenceFirstVersions: operation.evidenceFirstVersions } : {})
-        }) : null;
-        const matches = event => {
-            if (!active || ['cancelling', 'cancelled', 'failed', 'complete', 'needs_review',
-                'revision_conflict'].includes(status)) return false;
-            const operationId = mechanismGenerationOwnData(event, 'operationId');
-            const operationEpoch = mechanismGenerationOwnData(event, 'operationEpoch');
-            if (operationId !== active.operationId || !Number.isSafeInteger(operationEpoch) ||
-                operationEpoch < 1 || (active.epoch > 0 && active.epoch !== operationEpoch)) {
-                return false;
-            }
-            if (active.evidenceFirstVersions &&
-                normalizeEvidenceFirstVersions?.(
-                    mechanismGenerationOwnData(event, 'evidenceFirstVersions')
-                ) !== active.evidenceFirstVersions) return false;
-            return sameMechanismGenerationBinding(event, active.binding);
-        };
-        const start = value => {
-            const operationId = mechanismGenerationOwnData(value, 'operationId');
-            const epoch = mechanismGenerationOwnData(value, 'epoch');
-            const binding = exactMechanismGenerationBinding(
-                mechanismGenerationOwnData(value, 'binding')
-            );
-            const evidenceFirstVersions = normalizeEvidenceFirstVersions?.(
-                mechanismGenerationOwnData(value, 'evidenceFirstVersions')
-            ) || null;
-            if (typeof operationId !== 'string' ||
-                !/^mechanism:[A-Za-z0-9:._-]{8,90}$/u.test(operationId) ||
-                !Number.isSafeInteger(epoch) || epoch < 0 || !binding ||
-                (normalizeEvidenceFirstVersions && !evidenceFirstVersions)) {
-                throw Object.assign(new Error('MECHANISM_REQUEST_INVALID'), {
-                    code: 'MECHANISM_REQUEST_INVALID'
-                });
-            }
-            active = {
-                operationId, epoch, binding,
-                ...(evidenceFirstVersions ? { evidenceFirstVersions } : {}),
-                startedAt: Math.max(0, Number(now()) || 0)
-            };
-            status = 'queued';
-            stage = 'collecting_panel_evidence';
-            code = '';
-            completed = 0;
-            total = 0;
-            progressSequence = 0;
-            heartbeatAt = active.startedAt;
-            producerHeartbeatAt = active.startedAt;
-            cancelPromise = null;
-            return publicOperation(active);
-        };
-        const progress = event => {
-            const nextStage = mechanismGenerationOwnData(event, 'phase');
-            if (!MECHANISM_GENERATION_STAGE_SET.has(nextStage) || !matches(event)) return false;
-            const nextSequence = mechanismGenerationOwnData(event, 'progressSequence');
-            if (!Number.isSafeInteger(nextSequence) || nextSequence < 1 ||
-                nextSequence > 1_000_000 || nextSequence <= progressSequence) return false;
-            if (active.epoch === 0) {
-                active = { ...active, epoch: mechanismGenerationOwnData(event, 'operationEpoch') };
-            }
-            const sameStage = stage === nextStage;
-            stage = nextStage;
-            const progressStatus = mechanismGenerationOwnData(event, 'status');
-            status = progressStatus === 'retrying' ? 'retrying' : 'working';
-            code = '';
-            const nextCompleted = Math.max(0, Math.min(100_000, Math.floor(Number(
-                mechanismGenerationOwnData(event, 'completed')
-            ) || 0)));
-            const nextTotal = Math.max(0, Math.min(100_000, Math.floor(Number(
-                mechanismGenerationOwnData(event, 'total')
-            ) || 0)));
-            if (!sameStage) {
-                completed = 0;
-                total = 0;
-            }
-            completed = Math.max(completed, Math.min(nextCompleted, nextTotal || nextCompleted));
-            total = Math.max(total, nextTotal, completed);
-            heartbeatAt = Math.max(0, Number(now()) || 0);
-            const suppliedProducerHeartbeat = mechanismGenerationOwnData(event, 'heartbeatAt');
-            producerHeartbeatAt = Number.isSafeInteger(suppliedProducerHeartbeat) &&
-                suppliedProducerHeartbeat >= 0 &&
-                suppliedProducerHeartbeat <= heartbeatAt + 5000
-                ? suppliedProducerHeartbeat : heartbeatAt;
-            progressSequence = nextSequence;
-            return true;
-        };
-        const restore = (snapshot, expectedBinding) => {
-            if ((active && ['cancelling', 'cancelled', 'failed', 'complete', 'needs_review',
-                'revision_conflict'].includes(status)) || cancelPromise) return false;
-            const operation = mechanismGenerationOwnData(snapshot, 'operation');
-            const restoredStatus = mechanismGenerationOwnData(snapshot, 'status');
-            const restoredProgress = mechanismGenerationOwnData(snapshot, 'progress');
-            const operationId = mechanismGenerationOwnData(operation, 'operationId');
-            const epoch = mechanismGenerationOwnData(operation, 'epoch');
-            const evidenceFirstVersions = normalizeEvidenceFirstVersions?.(
-                mechanismGenerationOwnData(operation, 'evidenceFirstVersions')
-            ) || null;
-            const binding = exactMechanismGenerationBinding(
-                mechanismGenerationOwnData(operation, 'binding')
-            );
-            const expected = exactMechanismGenerationBinding(expectedBinding);
-            const restoredStage = mechanismGenerationOwnData(restoredProgress, 'stage');
-            const startedAt = mechanismGenerationOwnData(operation, 'startedAt');
-            const restoredHeartbeatAt = mechanismGenerationOwnData(
-                restoredProgress, 'heartbeatAt'
-            );
-            const restoredSequence = mechanismGenerationOwnData(
-                restoredProgress, 'progressSequence'
-            );
-            const current = Math.max(0, Number(now()) || 0);
-            if (!['queued', 'working', 'retrying'].includes(restoredStatus) ||
-                mechanismGenerationOwnData(operation, 'cancelled') === true ||
-                typeof operationId !== 'string' ||
-                !/^mechanism:[A-Za-z0-9:._-]{8,90}$/u.test(operationId) ||
-                !Number.isSafeInteger(epoch) || epoch < 0 ||
-                (normalizeEvidenceFirstVersions && !evidenceFirstVersions) ||
-                !binding || !expected || !sameMechanismGenerationBinding(binding, expected) ||
-                !MECHANISM_GENERATION_STAGE_SET.has(restoredStage) ||
-                !Number.isSafeInteger(startedAt) || startedAt < 0 || startedAt > current + 5000 ||
-                !Number.isSafeInteger(restoredHeartbeatAt) || restoredHeartbeatAt < 0 ||
-                restoredHeartbeatAt > current + 5000 ||
-                !Number.isSafeInteger(restoredSequence) || restoredSequence < 0 ||
-                restoredSequence > 1_000_000 ||
-                (active && active.operationId !== operationId)) return false;
-            const restoredCompleted = Math.max(0, Math.min(100_000, Math.floor(Number(
-                mechanismGenerationOwnData(restoredProgress, 'completed')
-            ) || 0)));
-            const restoredTotal = Math.max(0, Math.min(100_000, Math.floor(Number(
-                mechanismGenerationOwnData(restoredProgress, 'total')
-            ) || 0)));
-            if (active) {
-                if (startedAt !== active.startedAt || epoch < active.epoch ||
-                    !isReachableMechanismGenerationStage(stage, restoredStage) ||
-                    (status !== 'queued' && restoredStatus === 'queued') ||
-                    restoredSequence <= progressSequence ||
-                    (restoredStage === stage &&
-                        (restoredCompleted < completed || restoredTotal < total))) {
-                    return false;
-                }
-            }
-            active = {
-                operationId, epoch, binding,
-                ...(evidenceFirstVersions ? { evidenceFirstVersions } : {}),
-                startedAt
-            };
-            status = restoredStatus;
-            stage = restoredStage;
-            code = '';
-            completed = Math.min(restoredCompleted, restoredTotal || restoredCompleted);
-            total = Math.max(restoredTotal, completed);
-            producerHeartbeatAt = restoredHeartbeatAt;
-            heartbeatAt = current;
-            progressSequence = restoredSequence;
-            cancelPromise = null;
-            return true;
-        };
-        const complete = event => {
-            if (!matches(event)) return false;
-            const terminal = mechanismGenerationOwnData(event, 'status');
-            if (!['complete', 'needs_review', 'failed', 'cancelled',
-                'revision_conflict'].includes(terminal)) {
-                return false;
-            }
-            status = terminal;
-            const suppliedCode = mechanismGenerationOwnData(event, 'errorCode');
-            code = /^[A-Z][A-Z0-9_-]{2,80}$/u.test(String(suppliedCode || ''))
-                ? String(suppliedCode) : '';
-            heartbeatAt = Math.max(0, Number(now()) || 0);
-            return true;
-        };
-        const fail = (operationId, suppliedCode = 'MECHANISM_GENERATION_FAILED') => {
-            if (!active || operationId !== active.operationId ||
-                ['cancelling', 'cancelled', 'complete', 'needs_review',
-                    'revision_conflict'].includes(status)) {
-                return false;
-            }
-            status = 'failed';
-            code = /^[A-Z][A-Z0-9_-]{2,80}$/u.test(String(suppliedCode || ''))
-                ? String(suppliedCode) : 'MECHANISM_GENERATION_FAILED';
-            heartbeatAt = Math.max(0, Number(now()) || 0);
-            return true;
-        };
-        const cancel = () => {
-            if (!active || ['cancelled', 'failed', 'complete', 'needs_review',
-                'revision_conflict'].includes(status)) {
-                return Promise.resolve({ success: true, cancelled: status === 'cancelled' });
-            }
-            if (cancelPromise) return cancelPromise;
-            status = 'cancelling';
-            const target = publicOperation(active);
-            cancelPromise = Promise.resolve().then(() => durableCancel(target)).then(response => {
-                if (active?.operationId !== target.operationId || active?.epoch !== target.epoch) {
-                    return { success: true, stale: true };
-                }
-                const responseEpoch = mechanismGenerationOwnData(response, 'epoch');
-                const exactReceipt =
-                    mechanismGenerationOwnData(response, 'success') === true &&
-                    mechanismGenerationOwnData(response, 'operationId') === target.operationId &&
-                    Number.isSafeInteger(responseEpoch) && responseEpoch >= 0 &&
-                    (target.epoch === 0 || responseEpoch === target.epoch);
-                if (exactReceipt &&
-                    mechanismGenerationOwnData(response, 'cancelled') === false &&
-                    mechanismGenerationOwnData(response, 'active') === false) {
-                    if (active.epoch === 0) active = { ...active, epoch: responseEpoch };
-                    status = 'working';
-                    code = '';
-                    return { success: true, active: false, cancelled: false };
-                }
-                if (!exactReceipt ||
-                    mechanismGenerationOwnData(response, 'cancelled') !== true) {
-                    status = 'failed';
-                    code = 'MECHANISM_CANCEL_FAILED';
-                    return { success: false, code: 'MECHANISM_CANCEL_FAILED' };
-                }
-                if (active.epoch === 0) {
-                    active = { ...active, epoch: responseEpoch };
-                }
-                status = 'cancelled';
-                code = 'MECHANISM_OPERATION_CANCELLED';
-                return { success: true, cancelled: true };
-            }).catch(() => {
-                if (active?.operationId === target.operationId && active?.epoch === target.epoch) {
-                    status = 'failed';
-                    code = 'MECHANISM_CANCEL_FAILED';
-                }
-                return { success: false, code: 'MECHANISM_CANCEL_FAILED' };
-            });
-            return cancelPromise;
-        };
-        const presentation = () => {
-            const current = Math.max(0, Number(now()) || 0);
-            const elapsedSeconds = active
-                ? Math.max(0, Math.min(3600, Math.floor((current - active.startedAt) / 1000)))
-                : 0;
-            return Object.freeze({
-                active: Boolean(active) && ['queued', 'working', 'retrying', 'cancelling']
-                    .includes(status),
-                operation: publicOperation(active),
-                status,
-                stage,
-                code,
-                completed,
-                total,
-                progressSequence,
-                producerHeartbeatAt,
-                elapsedSeconds,
-                stillProcessing: Boolean(active) && elapsedSeconds >= 60 &&
-                    ['queued', 'working', 'retrying'].includes(status) &&
-                    current - heartbeatAt <= 20_000,
-                cancellable: Boolean(active) && !cancelPromise &&
-                    ['queued', 'working', 'retrying'].includes(status)
-            });
-        };
-        return Object.freeze({ start, restore, progress, complete, fail, cancel, presentation });
-    }
-
-    function describeCommittedArticleRestore(result = {}) {
-        if (result.success === true || result.committed !== true ||
-            result.retryable !== false) return null;
-        const status = String(result.postCommitStatus || '');
-        let message;
-        if (result.persistenceCommitted === true && result.workspaceApplied === false) {
-            message = '恢复数据已提交到浏览器，但页面已有变化，未覆盖当前页面或草稿；请先保留当前编辑，再核对本机数据。';
-        } else if (status === 'panel-draft-retained') {
-            message = '恢复已提交，但侧栏出现新的编辑，已保留当前草稿并暂停刷新；请先保存草稿再核对恢复结果。';
-        } else if (status === 'in-page-commit-failed') {
-            message = '恢复已进入提交阶段，但页面应用结果无法确认；请勿再次执行恢复。';
-        } else if (status === 'manual-proof-failed') {
-            message = '恢复内容已应用，但人工标注状态校验失败，后续持久化未执行；请勿再次执行恢复。';
-        } else if (status === 'target-changed-after-commit') {
-            message = '恢复内容已应用，但页面随后发生变化，后续持久化未执行；请勿再次执行恢复。';
-        } else if (status === 'workspace-commit-failed') {
-            message = '恢复已进入工作区应用提交阶段，但提交失败且可能已部分写入；请勿再次执行恢复。';
-        } else if (status === 'target-changed-after-persistence') {
-            message = '恢复内容已应用并已持久化，但页面随后发生变化，恢复回执尚未登记；请勿再次执行恢复。';
-        } else if (status === 'receipt-registration-failed') {
-            message = '恢复内容已应用并已持久化，但恢复回执登记失败；请勿再次执行恢复。';
-        } else if (status === 'target-changed-after-receipt') {
-            message = '恢复内容已应用并已持久化，回执也已登记，但页面在提交后发生变化；请勿再次执行恢复。';
-        } else if (status === 'archive-background-commit-failed') {
-            message = '恢复内容已应用且页面回执已登记，但本地档案提交失败；请勿再次执行恢复。';
-        } else if (status === 'workspace-background-commit-failed') {
-            message = '恢复内容已应用且页面回执已登记，但本地工作区的后台提交失败；请勿再次执行恢复。';
-        } else if (status === 'content-reinitialize-proof-failed') {
-            message = '恢复内容与本地档案已提交，但页面重建后的身份校验失败；请勿再次执行恢复。';
-        } else if (result.durableFigureWorkspace !== true) {
-            message = '恢复内容已应用，但图解工作区持久化失败；请勿再次执行恢复。';
-        } else if (result.receiptRegistered !== true) {
-            message = '恢复内容已应用并已持久化，但恢复回执登记失败；请勿再次执行恢复。';
-        } else {
-            message = '恢复内容已应用，但提交后状态异常；请勿再次执行恢复。';
-        }
-        return Object.freeze({ committed: true, message, type: 'error' });
-    }
-
-    return Object.freeze({
-        getCategoryEntry,
-        getCurrentViewCategoryEntries,
-        getMoreCategoryGroups,
-        getAvailableCategoryEntries,
-        translateUnifiedRegexCategories,
-        shouldApplyRegexSnapshot,
-        resolveRegexDetailsAtomically,
-        runManualClear,
-        createInFlightActionGuard,
-        createLatestStateRefresher,
-        getPublicRouteSummaryRows,
-        createLiteratureNotePaperMetaProjection,
-        applyLiteratureNotePaperMetaProjection,
-        createAsyncIntentQueue,
-        runSavedMutation,
-        runFigurePanelHeaderFieldsMutation,
-        shouldApplyPreparedResult,
-        markLiteratureNoteFieldUpdated,
-        applyLiteratureNoteAutofillResult,
-        literatureNoteTemplateSignaturePayload,
-        validateLiteratureNoteGenerationReceipt,
-        applyLiteratureNoteManualInput,
-        describeLiteratureNoteFieldEvidence,
-        createLiteratureNoteEvidenceFocusTarget,
-        applyLiteratureNoteEvidenceElementState,
-        createLiteratureNoteAutofillSummary,
-        updateLiteratureNoteRenderedFields,
-        createContextRevisionGuard,
-        createLiteratureNoteDeltaChunks,
-        applyLiteratureNoteRetryOverlay,
-        persistLiteratureNoteWorkspacePending,
-        scheduleContextSyncAfterDrain,
-        createLiteratureNotePersistenceCoordinator,
-        flushLiteratureNoteBeforeContextLeave,
-        describeCommittedArticleRestore,
-        describePdfSemanticFocusResult,
-        describeLiteratureNoteSourceFocusResult,
-        createLiteratureNoteSourceFocusCoordinator,
-        createPdfSemanticFocusCoordinator,
-        semanticArticleStructureEventSignature,
-        createArticleStructureRefreshCoordinator,
-        mechanismGenerationOwnData,
-        mechanismChainFingerprint,
-        createMechanismOperationId,
-        createEvidenceFirstMechanismPopupRequest,
-        isSeedableMechanismGenerationResult,
-        mechanismGenerationBindingFromWorkspaceSnapshot,
-        restoreMechanismGenerationControllerFromWorkspaceSnapshot,
-        createMechanismGenerationUiController
-    });
-})();
-// DOM-independent popup UI helpers: end
 
 const {
     getCategoryEntry,
@@ -3469,7 +789,7 @@ const {
     mechanismGenerationBindingFromWorkspaceSnapshot,
     restoreMechanismGenerationControllerFromWorkspaceSnapshot,
     createMechanismGenerationUiController
-} = PopupUiHelpers;
+} = SciLLM.sidebarState;
 
 let selectedCategories = new Set();
 let regexSelectionStored = false;
@@ -3963,8 +1283,10 @@ const outlineExpansionOwners = new WeakMap();
 let pdfContextRecovery = null;
 let outlineRenderGeneration = 0;
 const navigationTreeRenderState = new WeakMap();
+const videoFeedRenderState = new WeakMap();
 const navigationViewportState = new WeakMap();
 const outlineTitleTranslations = new Map();
+let figureTitleTranslationDocumentHash = '';
 let outlineTitleTranslator = null;
 let outlineTitleTranslatorAvailability = null;
 let outlineTitleGlossary = null;
@@ -4391,6 +1713,9 @@ const abbreviationDrafts = new Map();
 let abbreviationGestureDisposers = [];
 const abbreviationFieldLabels = { meaningZh: "中文全称", definitionZh: "含义" };
 let articleChatSelectedProfileId = '';
+const chatAgentKey='brevess-chat-agent-selection-v1';
+let savedChatAgent='';
+try { savedChatAgent=localStorage.getItem(chatAgentKey)||''; } catch {}
 let articleChatWebSearchCustomized = false;
 let articleChatWebSearchEnabled = false;
 let articleChatWebSearchMode = 'off';
@@ -4446,6 +1771,76 @@ let tabContextSyncTimer = null;
 let panelOwnerWindowId = null;
 let pendingPanelTabId = null;
 let pendingForcedPanelSync = false;
+let lastReadingTab = null;
+
+// Keep the restriction on the bound document. The saved global model, prompt
+// and tool preferences must not change when moving between two articles.
+function renderPanelPageAccess(mode) {
+    const body = document.body;
+    if (body.dataset.pageAccess === mode) return;
+    body.dataset.pageAccess = mode;
+    let notice = document.getElementById('panelPageAccessNotice');
+    const app = document.getElementById('sidePanelApp');
+    if (mode === 'normal') {
+        notice?.remove();
+        document.getElementById('panelChatAccessHint')?.remove();
+        return;
+    }
+    if (!notice) {
+        notice = document.createElement('section');
+        notice.id = 'panelPageAccessNotice';
+        notice.setAttribute('role', 'status');
+    }
+    const english = document.documentElement.lang.startsWith('en');
+    if (mode === 'all') {
+        document.getElementById('panelChatAccessHint')?.remove();
+        const heading = document.createElement('strong'), info = document.createElement('p');
+        heading.textContent = english ? 'Brevess is off for this page' : '此页已停用 Brevess';
+        info.textContent = english ? 'Use the Brevess toolbar menu to turn it back on, or switch to another page.'
+            : '可在浏览器工具栏的 Brevess 菜单中恢复使用，或切换到其他网页。';
+        notice.replaceChildren(heading, info);
+        body.prepend(notice);
+        document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+    } else {
+        notice.textContent = english ? 'AI is off for this page' : '此页已停用 AI';
+        notice.title = english ? 'Use the Brevess toolbar menu to turn it back on.' : '可在浏览器工具栏的 Brevess 菜单中恢复使用';
+        app.querySelector('.workspace-main').before(notice);
+        const hint = document.createElement('p');
+        hint.id = 'panelChatAccessHint';
+        hint.textContent = english ? 'Turn AI back on in the Brevess toolbar menu to ask a question.'
+            : '在浏览器工具栏的 Brevess 菜单中恢复 AI 后，即可继续提问。';
+        document.getElementById('articleChatMessages').before(hint);
+    }
+}
+
+function updatePanelPageAccess(mode, samePage) {
+    const owner = activePanelTabContext;
+    if (mode !== 'normal' && samePage && owner.activated && owner.pageAccess !== mode) {
+        void cancelArticleChat().catch(() => {});
+        resetNavigationTitleTranslator();
+        documentAgentHost?.revoke();
+        pptAgentAccess?.revoke();
+    }
+    renderPanelPageAccess(mode);
+}
+
+function showSettingsReaderNotice(tab) {
+    const notice = document.getElementById('settingsReaderNotice');
+    if (!notice) return;
+    notice.hidden = (tab?.url || tab?.pendingUrl || '').split(/[?#]/)[0] !== chrome.runtime.getURL('options.html');
+    const back = document.getElementById('returnToReaderTab');
+    back.hidden = notice.hidden || !lastReadingTab || lastReadingTab.windowId !== tab?.windowId;
+    back.onclick = async () => {
+        const previous = lastReadingTab;
+        if (!previous || notice.hidden) return;
+        const live = await chrome.tabs.get(previous.id).catch(() => null);
+        if (live?.windowId !== previous.windowId || panelTabDocumentKey(live) !== previous.key) {
+            back.hidden = true;
+            return;
+        }
+        await chrome.tabs.update(previous.id, { active:true }).catch(() => { back.hidden = true; });
+    };
+}
 
 function indicatePanelTabChange(tabId) {
     pendingPanelTabId = tabId;
@@ -4527,6 +1922,7 @@ async function refreshBilingualTranslationState() {
 }
 
 async function toggleBilingualTranslation() {
+    if (activePanelTabContext.pageAccess === 'ai') return;
     if (bilingualTranslationPending || !activePanelTabContext.activated) return;
     if (bilingualTranslationState.stopPending || bilingualTranslationState.stopUnknown ||
         ['stopping', 'pending-receipt'].includes(bilingualTranslationState.phase)) {
@@ -4814,6 +2210,13 @@ async function queryPanelTargetTab() {
         ? { active: true, currentWindow: true }
         : { active: true, windowId: panelOwnerWindowId });
     if (!tab?.id || tab.url || tab.pendingUrl) return tab || null;
+    // Settings has no article content script. Resolve our own top frame before
+    // trying reader messages, even when activeTab omits the URL.
+    if (chrome.runtime.getContexts) {
+        const frames = await chrome.runtime.getContexts({contextTypes:['TAB'],tabIds:[tab.id]}).catch(() => []);
+        const url = frames.find(frame => frame.frameId === 0)?.documentUrl;
+        if (url?.split(/[?#]/)[0] === chrome.runtime.getURL('options.html')) return {...tab,url};
+    }
 
     // Without a tabs permission Chrome can omit our own reader URL, including
     // on the very first visit. Verify ownership with the live reader.
@@ -5593,11 +2996,18 @@ function resetPanelArticleState(viewAfterReset = 'navigation') {
     };
     clearTimeout(figureQuickNavHoverTimer);
     figureQuickNavHoverTimer = null;
+    globalThis.BrevessChatIndex?.reset();
+    globalThis.BrevessChatProgress?.resetSend?.(t('发送'));
     articleChatTurnElements.clear();
     articleChatProcessStates.clear();
     articleChatVisibleTurnCount = articleChatHistoryPageSize;
     articleChatFollowLatest = true;
     articleChatRenderedDocumentKey = '';
+    // Retire the old document's pending files immediately, including during
+    // the interval before the next article has delivered its first snapshot.
+    articleChatAttachmentReadSequence += 1;
+    articleChatAttachments = [];
+    renderArticleChatAttachmentChips();
     articleChatScrollToLatestActive = false;
     stopReviewOutlineProgressPolling();
     figureTaskGeneration += 1;
@@ -5707,6 +3117,7 @@ function renderInactiveTabState(tab = null) {
 }
 
 async function activateCurrentTabFromSidePanel() {
+    if (activePanelTabContext.pageAccess === 'all') return false;
     if (activePanelTabContext.activated) return true;
     const owner = activePanelTabContext;
     if (inactiveTabActivationOwner === owner) return inactiveTabActivationPromise;
@@ -5766,7 +3177,7 @@ async function activateCurrentTabFromSidePanel() {
 function setupInactiveTabClickActivation() {
     document.addEventListener('click', event => {
         // Account access does not depend on activating a paper in the current tab.
-        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#openBrevessAccount,#readingFocusRoot,#focusReminder,.figure-reading-trail,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings,#sidePanelMoreToolsSummary,.mechanism-plan-preview')) return;
+        if (document.getElementById('sidePanelApp')?.classList.contains('web-reading-active') || event.target?.closest?.('#settingsReaderNotice,#openBrevessAccount,#readingFocusRoot,#focusReminder,.figure-reading-trail,#readingFocusPreview,#webReadingRoot,#openSidePanelSettings,#sidePanelMoreToolsSummary,.mechanism-plan-preview')) return;
         if (!panelUiReady || activePanelTabContext.activated ||
             inactiveTabActivationPromise) return;
         event.preventDefault();
@@ -5823,10 +3234,16 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     const tab = await queryPanelTargetTab();
     if (lookupId !== tabContextLookupSequence) return null;
     const key = panelTabDocumentKey(tab);
-    if (key !== activePanelTabContext.key) indicatePanelTabChange(tab?.id ?? null);
-    const [activated, frame] = await Promise.all([
+    // Activation can arrive twice (browser + worker) and out of order.
+    // A fresh, current-window lookup supersedes a stale switching target.
+    const targetId = tab?.id ?? null;
+    if (key !== activePanelTabContext.key || pendingPanelTabId !== null && pendingPanelTabId !== targetId) {
+        indicatePanelTabChange(targetId);
+    }
+    const [activation, frame, pageAccess = 'normal'] = await Promise.all([
         key ? SciLLM.isTabActivated(chrome.storage.session, tab) : false,
-        key && (/^(https?|file):/.test(tab.url || '') || String(tab.url || '').startsWith(chrome.runtime.getURL(''))) ? chrome.webNavigation.getFrame({tabId: tab.id, frameId: 0}).catch(() => null) : null
+        key && (/^(https?|file):/.test(tab.url || '') || String(tab.url || '').startsWith(chrome.runtime.getURL(''))) ? chrome.webNavigation.getFrame({tabId: tab.id, frameId: 0}).catch(() => null) : null,
+        globalThis.BrevessPageAccess?.read(tab?.url || tab?.pendingUrl || '')
     ]);
     if (lookupId !== tabContextLookupSequence) return null;
     if (frame?.url && SciLLM.normalizeTabDocumentUrl(frame.url) !== SciLLM.normalizeTabDocumentUrl(tab.url)) {
@@ -5834,18 +3251,33 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
         return null;
     }
     const browserDocumentId = frame?.documentId || '';
+    const activated = pageAccess !== 'all' && activation;
+    if (globalThis.BrevessPageAccess) updatePanelPageAccess(pageAccess, key === activePanelTabContext.key);
     if (browserDocumentId && activePanelTabContext.key === key && activePanelTabContext.browserDocumentId &&
         activePanelTabContext.browserDocumentId !== browserDocumentId) force = true;
     if (lookupId !== tabContextLookupSequence) return null;
     if (!force && pendingTabContextTransition?.requestId === tabContextRequestSequence &&
         pendingTabContextTransition.key === key &&
-        pendingTabContextTransition.activated === activated) {
+        pendingTabContextTransition.activated === activated && pendingTabContextTransition.pageAccess === pageAccess) {
         // Observe the same pending target without stealing its force/cache policy.
         return activePanelTabContext;
     }
-    if (!force && activePanelTabContext.key === key &&
-        activePanelTabContext.activated === activated &&
+    if (!force && activePanelTabContext.key === key && activePanelTabContext.tabId === targetId &&
+        activePanelTabContext.activated === activated && (activePanelTabContext.pageAccess === 'all') === (pageAccess === 'all') &&
         tabContextBindingRequestSequence === tabContextRequestSequence) {
+        // Keep in-progress edits and drafts intact on AI-only changes.
+        if ((activePanelTabContext.pageAccess || 'normal') !== pageAccess) {
+            activePanelTabContext.pageAccess = pageAccess;
+            updateFigureButton();
+            updateReviewOutlineButton();
+            renderArticleChatModelStatus();
+            renderSidebarBatchActions();
+            if (pageAccess === 'normal') {
+                primeNavigationTitleTranslator();
+                void globalThis.BrevessChatAgentControls?.refresh();
+                if (activeWorkspaceView === 'chat') void globalThis.BrevessPresentationUI?.discoverClients();
+            }
+        }
         revealBoundPanel(tab?.id ?? null);
         void publishSidePanelShortcutScope(tab?.id, activated);
         return activePanelTabContext;
@@ -5854,7 +3286,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     // Same-binding observations must not cancel the initialization they observe.
     // A pending different binding (including A -> B -> A) still needs a new owner.
     const requestId = ++tabContextRequestSequence;
-    pendingTabContextTransition = { requestId, key, activated };
+    pendingTabContextTransition = { requestId, key, activated, pageAccess };
     let editorLeaveResult;
     try {
         editorLeaveResult = await figureWorkspaceEditorLifecycle.leaveContext();
@@ -5885,6 +3317,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     tabContextSequence += 1;
     activePanelTabContext = {
         tabId: tab?.id ?? null, browserDocumentId,
+        pageAccess,
         url: SciLLM.normalizeTabDocumentUrl(tab?.url || tab?.pendingUrl),
         key,
         activated,
@@ -5893,8 +3326,11 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
         tabContextSequence
     };
     tabContextBindingRequestSequence = requestId;
+    if (activated && key) lastReadingTab = { id:tab.id, windowId:tab.windowId, key };
+    showSettingsReaderNotice(tab);
     globalThis.BrevessFilterActivity?.bind(activePanelTabContext, tab);
-    globalThis.BrevessUnifiedReading?.watch?.(activePanelTabContext);
+    globalThis.BrevessUnifiedReading?.watch?.(pageAccess === 'all' ? null : activePanelTabContext);
+    if (pageAccess === 'normal') void globalThis.BrevessChatAgentControls?.refresh();
     const saveButton = document.getElementById('saveCurrentArticleWorkspace');
     if (saveButton) {
         saveButton.title = activePanelTabContext.pdfMode ? '保存 PDF 到文献附件' : '保存到本地文件夹';
@@ -5904,8 +3340,8 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
     if (title) title.textContent = tab?.title || '正在连接当前页面…';
     revealBoundPanel(tab?.id ?? null);
     publisherReaderLayoutPending = false;
-    void refreshPublisherReaderLayoutState();
-    void refreshBilingualTranslationState();
+    if (pageAccess !== 'all') void refreshPublisherReaderLayoutState();
+    if (pageAccess === 'normal') void refreshBilingualTranslationState();
     if (previousActivated && Number(previousTabId) !== Number(tab?.id)) {
         void publishSidePanelShortcutScope(previousTabId, false);
     }
@@ -5917,6 +3353,7 @@ async function synchronizeActiveTabContext({ force = false } = {}) {
 
     if (!activated) {
         renderInactiveTabState(tab);
+        if (pageAccess === 'all') return activePanelTabContext;
         if (/^(https?:|file:)/i.test(tab?.url || tab?.pendingUrl || '') || activePanelTabContext.pdfMode || activePanelTabContext.offlineMode) {
             queueMicrotask(() => { if (activePanelTabContext.key === key && !activePanelTabContext.activated) void activateCurrentTabFromSidePanel(); });
         }
@@ -6028,11 +3465,15 @@ function schedulePdfContextRecovery(key, state) {
         activePanelTabContext.key === key;
     const retryIndex = Boolean(state?.indexError && ['partial-index', 'text-ready'].includes(state.nativePhase));
     const permanent = state?.indexError === 'PDF_WORKSPACE_SOURCE_CHANGED';
-    if (permanent || state?.nativeFailed || retryIndex && recovery.failures >= 3) {
+    const manualTimeout = state?.indexError === 'PDF_MANUAL_PREPARE_TIMEOUT';
+    recovery.manualRetry = manualTimeout ? {manualRetrySequence: state.manualRetrySequence,
+        workspaceLifecycle: binding?.workspaceLifecycle} : null;
+    if (manualTimeout || permanent || state?.nativeFailed || retryIndex && recovery.failures >= 3) {
         clearTimeout(recovery.timer);
         recovery.timer = null;
         const detail = state.statusDetail || state.indexError;
-        const message = permanent ? 'PDF 原页可读，旧记录与当前文件无法匹配'
+        const message = manualTimeout ? '批注定位准备超时，可点大纲刷新重试'
+            : permanent ? 'PDF 原页可读，旧记录与当前文件无法匹配'
             : state.nativeFailed ? 'PDF 原页未能打开' : 'PDF 原页可读，文字索引保存失败，可点大纲刷新';
         renderArticleConnectionStage(message);
         document.getElementById('sidePanelDocumentStatus')?.classList.add('is-error');
@@ -6104,6 +3545,8 @@ function ensureArticleStructureRefreshCoordinator() {
 }
 
 function setupActiveTabSynchronization() {
+    if (globalThis.BrevessPageAccess) document.body.dataset.pageAccess = 'pending';
+    globalThis.BrevessPageAccess?.onChange(() => scheduleActiveTabContextSync());
     void chrome.windows.getCurrent().then(owner => { panelOwnerWindowId = owner.id; });
     function onActiveTab({tabId, windowId}) {
         if (panelOwnerWindowId !== null && windowId !== panelOwnerWindowId) return;
@@ -6121,23 +3564,19 @@ function setupActiveTabSynchronization() {
     const checkVisibleTab = async () => {
         if (checking || !panelUiReady || document.hidden || panelOwnerWindowId === null) return;
         checking = true;
+        const checkActivity = globalThis.BrevessFilterActivity?.pendingCheck?.();
         try {
             const [tab] = await chrome.tabs.query({active:true, windowId:panelOwnerWindowId});
             if (!tab) return;
+            checkActivity?.(tab);
             globalThis.BrevessUnifiedComposer?.observeActiveTab(tab.id, tab.windowId);
-            if (tab.id !== activePanelTabContext.tabId && pendingPanelTabId !== tab.id) onActiveTab({tabId:tab.id, windowId:tab.windowId});
+            if (tab.id !== activePanelTabContext.tabId || pendingPanelTabId !== null) {
+                if (!pendingTabContextTransition && tabContextSyncTimer === null) onActiveTab({tabId:tab.id, windowId:tab.windowId});
+            }
         } catch { /* The browser window can close while this query is in flight. */ }
         finally { checking = false; }
     };
-    const watchdog = setInterval(checkVisibleTab, 1500);
-    document.addEventListener('pointerenter', checkVisibleTab);
-    window.addEventListener('pagehide', () => clearInterval(watchdog), {once:true});
-    const reconcile = () => {
-        if (document.visibilityState !== 'hidden') scheduleActiveTabContextSync();
-    };
-    window.addEventListener('pageshow', reconcile);
-    window.addEventListener('focus', reconcile);
-    document.addEventListener('visibilitychange', reconcile);
+    SciLLM.sidebarState.monitorVisibleTab(window, document, checkVisibleTab, scheduleActiveTabContextSync);
     chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         globalThis.BrevessFilterActivity?.status(tabId, changeInfo.status);
         if (changeInfo.url && tab?.active && (panelOwnerWindowId === null || tab.windowId === panelOwnerWindowId)) {
@@ -6153,6 +3592,9 @@ function setupActiveTabSynchronization() {
     });
     chrome.webNavigation.onBeforeNavigate?.addListener(details => {
         if (details.frameId === 0) globalThis.BrevessFilterActivity?.status(details.tabId, 'loading');
+    });
+    chrome.webNavigation.onCompleted?.addListener(details => {
+        if (details.frameId === 0) globalThis.BrevessFilterActivity?.status(details.tabId, 'complete', details.documentId);
     });
     chrome.webNavigation.onErrorOccurred?.addListener(details => {
         if (details.frameId === 0) globalThis.BrevessFilterActivity?.status(details.tabId, 'complete');
@@ -6420,6 +3862,19 @@ function setupActiveTabSynchronization() {
             closeLiteratureNoteDrawer();
             switchWorkspaceView('chat');
             document.getElementById('articleChatQuestion')?.focus();
+        }
+        if (message?.type === 'ARTICLE_PARAGRAPH_NOTE_EDITED' && !sender.frameId &&
+            sender.tab?.id === activePanelTabContext.tabId && activePanelTabContext.activated &&
+            message.documentHash && message.documentHash === currentWorkspaceSnapshot?.documentHash) {
+            const note = message.entry;
+            const notes = currentWorkspaceSnapshot.paragraphNotes || [];
+            const index = notes.findIndex(item => item.paragraphId === note?.paragraphId);
+            if (index >= 0 && typeof note.note === 'string' && note.note.length <= 4000 &&
+                (!notes[index].sourceKey || notes[index].sourceKey === note.sourceKey) &&
+                (!notes[index].updatedAt || String(notes[index].updatedAt) <= String(note.updatedAt))) {
+                currentWorkspaceSnapshot.paragraphNotes = notes.map((item, i) => i === index ? note : item);
+                renderArticleNavigationTree(currentWorkspaceSnapshot);
+            }
         }
         if (message?.type === 'ARTICLE_PARAGRAPH_NOTE_REVEAL_REQUESTED' &&
             Number(sender?.tab?.id) === Number(activePanelTabContext.tabId) &&
@@ -6739,6 +4194,7 @@ function currentActiveWorkspaceUiState() {
         figureMetaExpansion: [...figureMetaExpansionState.entries()],
         figureOverviewExpansion: [...figureOverviewExpansionState.entries()],
         outlineExpansion: [...outlineExpansionState.entries()],
+        outlineTitleTranslationDocumentHash: currentWorkspaceSnapshot?.documentHash || '',
         outlineTitleTranslations: [...outlineTitleTranslations.values()]
     };
 }
@@ -7963,7 +5419,8 @@ function renderSidebarBatchActions() {
         const status = cleanupPending ? (intent.cleanupPendingReason || '来源清理回执未确认') + '，暂不可重试' : finalizationFailure ? '归档收尾失败，已保存图解保留' : pendingStop ? '停止确认中' : preparingSource ? '来源准备中' : task?.label || (intent?.busy ? '准备中' : '');
         const phase = cleanupPending ? 'outcome_unknown' : finalizationFailure ? 'saveFailed' : pendingStop ? 'stopping' : preparingSource ? 'source_preparation' : task?.status || (intent?.busy ? 'preparing' : 'idle');
         const suffix = task ? ` · ${task.completedUnits}/${task.totalUnits}` : '';
-        const title = `${label}：单击${module === 'note' ? '打开笔记' : '切换'}；${cleanupPending ? '双击核验/恢复来源（仅阻止已记录且未提交的来源写入）' : '双击或 Shift+Enter ' + (active ? '停止当前任务' : module === 'figures' ? (figureSelectedIds.size ? `仅解读所选 ${figureSelectedIds.size} 张 Figure` : '开始或继续全部未完成图解（保留此前费用预留）') : module === 'note' ? '生成当前选中字段' : '开始批量处理')}${status ? ` · ${status}${suffix}` : ''}`;
+        const title = activePanelTabContext.pageAccess === 'ai' ? label :
+            `${label}：单击${module === 'note' ? '打开笔记' : '切换'}；${cleanupPending ? '双击核验/恢复来源（仅阻止已记录且未提交的来源写入）' : '双击或 Shift+Enter ' + (active ? '停止当前任务' : module === 'figures' ? (figureSelectedIds.size ? `仅解读所选 ${figureSelectedIds.size} 张 Figure` : '开始或继续全部未完成图解（保留此前费用预留）') : module === 'note' ? '生成当前选中字段' : '开始批量处理')}${status ? ` · ${status}${suffix}` : ''}`;
         if (globalThis.BrevessIcons) {
             const uncertain = ['outcome_unknown', 'pending-receipt', 'failed', 'saveFailed', 'blocked', 'partial'].includes(phase);
             const stopped = pendingStop || task?.cancelRequested || ['stopped', 'cancelled', 'paused'].includes(phase);
@@ -7982,7 +5439,7 @@ function renderSidebarBatchActions() {
             renderAnalysisShortcut(shortcut, analysisShortcutAction(module, active, task));
         } else if (shortcut) {
             shortcut.setAttribute('aria-busy',String(Boolean(active)));
-            shortcut.title = active ? '停止当前 AI 任务' : shortcut.getAttribute('aria-label');
+            shortcut.title = active ? t('停止当前 AI 任务') : shortcut.getAttribute('aria-label') + SciLLM.sidebarModelHint();
         }
         const bar = button.querySelector('.workspace-nav-task-progress');
         if (!bar) return;
@@ -8120,7 +5577,7 @@ async function stopCurrentSidebarBatch(module, context, intent, existing) {
 async function performSidebarModuleBatch(
     module, trustedUserGesture = false, { noteFieldIds = null } = {}
 ) {
-
+    if (activePanelTabContext.pageAccess === 'ai' && !(module === 'highlights' && analysisMode !== 'llm')) return;
     const context = capturePanelContext();
     const key = sidebarBatchKey(module, context);
     let intent = sidebarBatchIntents.get(key);
@@ -8281,25 +5738,30 @@ function setupSidebarBatchActions() {
                 if (event.key==='ContextMenu' || event.shiftKey && event.key==='F10') showAnalysisMenu(event,button);
             });
         }
-        button.addEventListener('click', event => {
-            const module = button.dataset.batchShortcut;
-            const command = button.dataset.analysisAction;
-            if (command === 'pause' || command === 'resume') {
-                if (button.dataset.controlPending) return;
-                button.dataset.controlPending = 'true';
-                void controlActiveAnalysis(module === 'figures' ? 'figure' : 'highlight', command)
-                    .catch(error => showStatus(error.message, 'error'))
-                    .finally(() => { delete button.dataset.controlPending; renderSidebarBatchActions(); });
-                return;
+        SciLLM.bindSidebarModelPicker(button, {
+            owner: capturePanelContext, current: isCurrentPanelContext, send: sendLlmMessage,
+            onSettings: state => { llmSettingsState = state; },
+            notify: showStatus, canUse: () => !globalThis.BrevessPageAccess || activePanelTabContext.pageAccess === 'normal',
+            activate(event) {
+                const module = button.dataset.batchShortcut;
+                const command = button.dataset.analysisAction;
+                if (command === 'pause' || command === 'resume') {
+                    if (button.dataset.controlPending) return;
+                    button.dataset.controlPending = 'true';
+                    void controlActiveAnalysis(module === 'figures' ? 'figure' : 'highlight', command)
+                        .catch(error => showStatus(error.message, 'error'))
+                        .finally(() => { delete button.dataset.controlPending; renderSidebarBatchActions(); });
+                    return;
+                }
+                if (module === 'note') void generateSelectedLiteratureNoteFields(event.isTrusted === true);
+                else if (module === 'highlights' && analysisMode !== 'llm' && button.getAttribute('aria-busy') !== 'true') {
+                    const context = capturePanelContext();
+                    const trusted = event.isTrusted === true;
+                    void queueAnalysisModeMutation('llm').then(() => {
+                        if (analysisMode === 'llm' && isCurrentPanelContext(context)) return performSidebarModuleBatch(module, trusted);
+                    }).catch(error => showStatus(error.message, 'error'));
+                } else void performSidebarModuleBatch(module, event.isTrusted === true);
             }
-            if (module === 'note') void generateSelectedLiteratureNoteFields(event.isTrusted === true);
-            else if (module === 'highlights' && analysisMode !== 'llm' && button.getAttribute('aria-busy') !== 'true') {
-                const context = capturePanelContext();
-                const trusted = event.isTrusted === true;
-                void queueAnalysisModeMutation('llm').then(() => {
-                    if (analysisMode === 'llm' && isCurrentPanelContext(context)) return performSidebarModuleBatch(module, trusted);
-                }).catch(error => showStatus(error.message, 'error'));
-            } else void performSidebarModuleBatch(module, event.isTrusted === true);
         });
     });
     const labels = { navigation: '导航', highlights: '摘句', figures: '图解', note: '笔记' };
@@ -8396,6 +5858,15 @@ async function runWorkspaceRefreshButton(button) {
         const initialization = typeof articleInitializationState === 'undefined'
             ? null : articleInitializationState;
         if (activePanelTabContext.pdfMode && pdfContextRecovery?.key === activePanelTabContext.key) {
+            const recovery = pdfContextRecovery;
+            if (recovery.manualRetry) {
+                if (!activePanelTabContext.activated || recovery.running) return null;
+                recovery.running = true;
+                renderArticleConnectionStage('正在重新准备 PDF 批注定位…');
+                await sendTabMessage(activePanelTabContext.tabId, {action:'retryPdfWorkspaceIndex',
+                    documentHash:recovery.hash,readerGeneration:recovery.generation,...recovery.manualRetry}).catch(() => null);
+                if (pdfContextRecovery !== recovery || activePanelTabContext.key !== recovery.key) return null;
+            }
             clearPdfContextRecovery();
             return await synchronizeActiveTabContext({ force: true });
         }
@@ -8659,6 +6130,18 @@ function bindOutlineExpansionState(details, sourceKind, binding = {}) {
 }
 
 
+function bindFigureTitleTranslations(documentHash) {
+    if (!documentHash) return;
+    // Session UI can arrive before the first snapshot. Even identical caption
+    // text and figure IDs must not reuse a translation from a different paper.
+    if (figureTitleTranslationDocumentHash && figureTitleTranslationDocumentHash !== documentHash) {
+        for (const [key, row] of outlineTitleTranslations) {
+            if (row[1]?.startsWith('brevess:figure-title:')) outlineTitleTranslations.delete(key);
+        }
+    }
+    figureTitleTranslationDocumentHash = documentHash;
+}
+
 function restoreNavigationUiState(uiState = {}) {
     if (Array.isArray(uiState.outlineExpansion)) {
         outlineExpansionState.clear();
@@ -8680,6 +6163,8 @@ function restoreNavigationUiState(uiState = {}) {
                 outlineTitleTranslations.set(outlineExpansionKey(entry[0], entry[1]), [...entry]);
             }
         });
+        figureTitleTranslationDocumentHash = uiState.outlineTitleTranslationDocumentHash || '';
+        bindFigureTitleTranslations(currentWorkspaceSnapshot?.documentHash);
     }
 }
 
@@ -8692,6 +6177,8 @@ function navigationTitleDisplayNode(node, sourceKind) {
 }
 
 function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSnapshot) {
+    const catalog = snapshot?.figures;
+    const draft = catalog?.draft || snapshot?.figureWorkspaceDraft;
     snapshot=globalThis.BrevessUnifiedReading?.projectOutline(snapshot)||snapshot;
     const navigation = normalizePopupPdfSemanticNavigation(currentPdfSemanticNavigation, snapshot);
     const sourceKind = navigation ? 'pdf' : 'html';
@@ -8699,7 +6186,8 @@ function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSna
     const visit = (node, depth = 1, parentTitle = '', inheritedSection = '') => {
         const id = String(node?.sectionId || ''), title = String(node?.title || '');
         // An unheaded chat answer supplies a local excerpt, never a translation request.
-        const realHeading = sourceKind === 'pdf' ? ['outline', 'embedded-outline'].includes(node?.source)
+        const realHeading = sourceKind === 'pdf' ? ['outline', 'embedded-outline'].includes(node?.source) ||
+            globalThis.BrevessLocalTranslator?.isPrintedPdfNavigationHeading?.(node, navigation) === true
             : node?.conversationPart !== 'excerpt' && !['paragraph', 'paragraph-wrapper'].includes(node?.kind || node?.type);
         const sectionTitle = title.normalize('NFKC').trim()
             .replace(/^(?:\d+(?:\.\d+)*|[ivxlcdm]+)[.)]?\s+/iu, '').replace(/[:.。]$/u, '')
@@ -8724,6 +6212,11 @@ function collectNavigationTitleTranslationTargets(snapshot = currentWorkspaceSna
     };
     (navigation ? (navigation.outlineSections?.length ? navigation.outlineSections : navigation.sections)
         : (snapshot?.readingTranslationSourceNodes || snapshot?.nodes || [])).forEach(node => visit(node));
+    for (const target of globalThis.SciLLM?.figureNavigationTitleTargets?.(catalog?.figures, draft) || []) {
+        if (seen.has(target.sectionId)) continue;
+        seen.add(target.sectionId);
+        targets.push(target);
+    }
     return targets;
 }
 
@@ -8745,9 +6238,10 @@ function updateNavigationTitleTranslationButton(message = '') {
         const mode = outlineTitleTranslator?.getState?.().mode;
         const label = mode === 'local' ? '本地翻译导航标题' : mode === 'profile'
             ? '使用指定模型翻译导航标题' : mode === 'global' ? '使用全局模型翻译导航标题' : '导航标题翻译';
-        button.setAttribute('aria-label', running ? '取消导航标题翻译' : label);
+        const scope = label + '（含未解读、未改名的英文图题）';
+        button.setAttribute('aria-label', running ? '取消导航标题翻译' : scope);
         button.title = outlineTitleTranslationRun?.finishing ? '标题已处理，正在确认保存'
-            : running ? `已处理 ${outlineTitleTranslationRun.completed}/${outlineTitleTranslationRun.total} 个标题，点击取消` : label;
+            : running ? `已处理 ${outlineTitleTranslationRun.completed}/${outlineTitleTranslationRun.total} 个标题，点击取消` : scope;
     }
     const status = document.getElementById('navigationTitleTranslationAnnouncement');
     if (status && (message || message === null)) status.textContent = message || '';
@@ -8771,6 +6265,7 @@ function ensureNavigationTitleTranslator() {
             }
         };
         const localProvider = globalThis.BrevessLocalTranslator.createProvider({
+            pageUrl: () => activePanelTabContext?.url,
             onState, nativeTimeoutMs: 8000, queueTimeoutMs: 10000,
             articleTerms: () => outlineTitleGlossary?.article
         });
@@ -8829,6 +6324,7 @@ function resetNavigationTitleTranslator() {
 }
 
 function primeNavigationTitleTranslator({ force = false } = {}) {
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return;
     const termsChanged = !outlineTitleTranslationRun && outlineTitleTranslator?.getState?.().mode === 'local' &&
         outlineTitleGlossary && currentWorkspaceSnapshot?.abbreviations?.termRevision &&
         currentWorkspaceSnapshot.abbreviations.termRevision !== outlineTitleGlossary.article?.termRevision;
@@ -8869,6 +6365,9 @@ function primeNavigationTitleTranslator({ force = false } = {}) {
         if (!outlineTitleTranslations.size && saved?.uiState) {
             restoreNavigationUiState(saved.uiState);
             renderArticleNavigationTree();
+            if (typeof activeWorkspaceView !== 'undefined' && activeWorkspaceView === 'figures') {
+                figureWorkspaceRenderCoordinator.request(currentWorkspaceSnapshot);
+            }
         }
         if (isCurrent()) outlineTitleTranslatorAvailability = value || 'unavailable';
     }).catch(error => {
@@ -8969,6 +6468,7 @@ async function persistNavigationTitleWorkspaceRequest(type, identity, uiState) {
 }
 
 async function runNavigationTitleTranslation() {
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return;
     const startedAt = Date.now();
     if (outlineTitleTranslationRun) {
         if (outlineTitleTranslationRun.unsaved && isCurrentNavigationTitleTranslationIdentity(outlineTitleTranslationRun.context)) {
@@ -9180,9 +6680,11 @@ async function runNavigationTitleTranslation() {
         if (local && stopped) showNavigationTranslationRecovery();
         const remaining = pending.length - completed - failed;
         const ready = targets.length - remaining - failed;
-        const message = failed ? `已翻译 ${ready}/${targets.length} 个标题，${failed} 个失败${remaining ? `，${remaining} 个待翻译` : ''}。${navigationTitleTranslationErrorMessage(firstError)}`
+        const figureCount = targets.filter(target => target.figureId &&
+            outlineTitleTranslations.get(outlineExpansionKey(target.sourceKind, target.sectionId))?.[2] === target.sourceTitle).length;
+        const message = (failed ? `已翻译 ${ready}/${targets.length} 个标题，${failed} 个失败${remaining ? `，${remaining} 个待翻译` : ''}。${navigationTitleTranslationErrorMessage(firstError)}`
             : local ? `已完成 ${ready} 个导航标题翻译。本机翻译用时 ${Math.max(0, renderedAt - startedAt)} 毫秒，等待保存确认 ${Math.max(0, Date.now() - renderedAt)} 毫秒。`
-            : `已完成 ${ready} 个导航标题翻译。`;
+            : `已完成 ${ready} 个导航标题翻译。`) + (figureCount ? `解图中可查看 ${figureCount} 个图题译文。` : '');
         updateNavigationTitleTranslationButton(message);
         showStatus(message, failed ? 'warning' : 'success');
     } catch (error) {
@@ -9193,8 +6695,11 @@ async function runNavigationTitleTranslation() {
     } finally {
         clearTimeout(run.saveTimer);
         if (outlineTitleTranslationRun === run) {
+            const refreshFigures = targets.some(target => target.figureId) && isCurrent() &&
+                typeof activeWorkspaceView !== 'undefined' && activeWorkspaceView === 'figures';
             outlineTitleTranslationRun = null;
             updateNavigationTitleTranslationButton();
+            if (refreshFigures) figureWorkspaceRenderCoordinator.request(currentWorkspaceSnapshot);
         }
     }
 }
@@ -9634,8 +7139,14 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
         });
         details.addEventListener('toggle', updateToggle);
         updateToggle();
+        // A printed section can start with legends. Its first prose item
+        // may be a footer or text several pages after the actual heading.
+        const printedStart = section.paragraphBinding === 'printed-heading' &&
+            section.paragraphTargets.find(item => item.pageNumber === section.pageNumber &&
+                (!item.outlineRole || item.outlineRole === 'caption') &&
+                item.expectedNormalizedQuote?.trim() !== String(section.pageNumber));
         const firstTarget = isTrustedPopupPdfOutlineHeaderTarget(section.headerTarget, navigation, section)
-            ? section.headerTarget : prose[0] ||
+            ? section.headerTarget : printedStart || prose[0] ||
                 (section.source === 'inferred' && firstDescendantParagraph(section)) ||
                 media.find(target => target.outlineRole === 'caption') || media[0] || null;
         const jump = createWorkspaceElement(
@@ -9760,7 +7271,9 @@ function renderPopupPdfSemanticNavigation(container, navigation, treeState = {})
         details.appendChild(body);
         parent.appendChild(details);
     }
-    popupPdfNavigationSections(navigation).forEach(section => appendSection(section, container, 0));
+    const sections = popupPdfNavigationSections(navigation);
+    (globalThis.BrevessArticleReadingTools?.visibleHeadings?.(sections,'pdf',currentWorkspaceSnapshot) || sections)
+        .forEach(section => appendSection(section, container, 0));
 }
 
 function bindParagraphNoteGestures(button, paragraph, snapshot, options = {}) {
@@ -9803,12 +7316,12 @@ function bindParagraphNoteGestures(button, paragraph, snapshot, options = {}) {
     }, { capture: true });
 }
 
-function paragraphJumpTarget(paragraph = {}) {
-    // Citation matching requires whole words. A fixed character cut can end in
-    // the middle of a word and make a correctly bound long paragraph unfindable.
+function paragraphJumpTarget(paragraph = {}, wholeParagraph = false) {
+    // A navigation marker selects the entire paragraph. Keep the bounded,
+    // word-aligned excerpt only for callers that request a citation.
     const jumpQuote = value => {
         const text = String(value || '').normalize('NFKC').replace(/\s+/gu, ' ').trim();
-        if (text.length <= 600) return text;
+        if (wholeParagraph || text.length <= 600) return text;
         const prefix = text.slice(0, 600);
         return /[\p{L}\p{N}_]/u.test(text[600]) && /[\p{L}\p{N}_]$/u.test(prefix)
             ? prefix.replace(/[\p{L}\p{N}_]+$/u, '').trim() || prefix : prefix.trim();
@@ -9820,6 +7333,7 @@ function paragraphJumpTarget(paragraph = {}) {
     }
     return { kind: 'paragraph', paragraphId: String(paragraph.paragraphId || ''),
         sourceKey: String(paragraph.sourceKey || ''), quote: jumpQuote(paragraph.text),
+        ...(wholeParagraph ? { wholeParagraph: true } : {}),
         navigationRevision: Number(paragraph.navigationRevision) || 0 };
 }
 
@@ -9839,7 +7353,7 @@ function bindParagraphMarkerGestures(marker, paragraph, snapshot, options = {}) 
     };
     const jump = () => {
         if (!current()) return;
-        void focusWorkspaceSource(paragraphJumpTarget(paragraph), context).then(focused => {
+        void focusWorkspaceSource(paragraphJumpTarget(paragraph, true), context).then(focused => {
             if (!focused && current() && typeof showStatus === 'function') {
                 showStatus('无法定位到该段落，请在正文中手动查找。', 'warning');
             }
@@ -10252,6 +7766,9 @@ async function saveParagraphNoteValue(note) {
 }
 
 function navigationTreeSourceSignature(snapshot, semanticNavigation = null) {
+    if (snapshot?.liveFeedToken && !semanticNavigation) {
+        return JSON.stringify([snapshot.liveFeedToken, snapshot.url, snapshot.liveFeedRevision]);
+    }
     // Live conversations have their own document and jump IDs. Streaming prose
     // also changes the article snapshot, but only its outline belongs in this tree.
     if (snapshot?.liveConversationToken && !semanticNavigation) {
@@ -10386,8 +7903,6 @@ function appendUnifiedOutlineSource(details, node, nodeKey, expansionBinding) {
 }
 
 function renderSearchOutlineMetadata(jump, node) {
-    const size = Number(node.searchTitleFontSize);
-    if (Number.isFinite(size) && size > 0 && size < 200) jump.style.fontSize = `${size}px`;
     if (node.searchCitation || (typeof node.searchPublication === 'string' && node.searchPublication.trim())) {
         const publication = document.createElement('strong');
         publication.className = 'search-outline-publication';
@@ -10399,6 +7914,71 @@ function renderSearchOutlineMetadata(jump, node) {
 }
 
 let navigationRenderPending = false;
+function videoTimeLabel(postedAt) {
+    if (!postedAt) return document.documentElement.lang.startsWith('en') ? 'Date unavailable' : '未显示发布时间';
+    // Keep the site's date and timezone. The complete value remains available on hover.
+    return postedAt.replace(/^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?$/, '$1 $2');
+}
+
+function appendVideoMetadata(details, jump, node, number) {
+    const {author, postedAt} = node.videoMetadata;
+    const en = document.documentElement.lang.startsWith('en');
+    details.classList.add('workspace-video-item');
+    jump.dataset.videoNumber = String(number).padStart(2, '0');
+    const meta = createWorkspaceElement('span', 'workspace-video-metadata');
+    const creator = createWorkspaceElement('span', 'workspace-video-creator',
+        author || (en ? 'Creator unavailable' : '未显示博主'));
+    const date = createWorkspaceElement('span', 'workspace-video-date', videoTimeLabel(postedAt));
+    if (postedAt) date.title = postedAt;
+    if (author) creator.title = author;
+    meta.append(creator, date);
+    if (node.videoMetadata.creatorFirst && author?.trim()) {
+        jump.classList.add('workspace-video-creator-first');
+        jump.prepend(meta);
+    } else jump.append(meta);
+}
+
+// A video without children is a single jump target. No paragraph, selection
+// or expansion controls are needed, even on a feed with thousands of videos.
+function videoFeedRow(node, number, previous, dates) {
+    const {author, postedAt, videoId} = node.videoMetadata;
+    const trackMissingDate = date => {
+        if (postedAt || !videoId || !node.sectionId.startsWith('web:video:bilibili:')) return;
+        dates?.track(date, {videoId, tabId:activePanelTabContext.tabId, sourceUrl:node.unifiedLiveReference.sourceUrl});
+    };
+    const prior = previous?.node;
+    if (prior && prior.title === node.title && prior.videoMetadata.author === author &&
+        prior.videoMetadata.creatorFirst === node.videoMetadata.creatorFirst) {
+        if (prior.videoMetadata.postedAt !== postedAt) {
+            const date = previous.jump.querySelector('.workspace-video-date');
+            dates?.remove(date);
+            date.textContent = videoTimeLabel(postedAt);
+            date.title = postedAt || '';
+            trackMissingDate(date);
+            previous.node = node;
+        }
+        if (previous.number !== number) {
+            previous.jump.dataset.videoNumber = String(number).padStart(2, '0');
+            previous.number = number;
+        }
+        return previous;
+    }
+    const element = createWorkspaceElement('div', 'workspace-tree-node');
+    const summary = createWorkspaceElement('div', 'workspace-tree-summary workspace-video-summary');
+    const jump = createWorkspaceElement('button', 'workspace-tree-jump');
+    jump.id = 'bv-video-' + node.sectionId;
+    jump.type = 'button';
+    jump.dataset.readingSectionId = node.sectionId;
+    jump.dataset.outlineLevel = '1';
+    renderWorkspaceBilingualTitle(jump, navigationTitleDisplayNode(node, 'html'));
+    appendVideoMetadata(element, jump, node, number);
+    if (!postedAt) trackMissingDate(jump.querySelector('.workspace-video-date'));
+    jump.addEventListener('click', () => globalThis.BrevessUnifiedReading?.liveLocate(node.unifiedLiveReference));
+    summary.append(jump);
+    element.append(summary);
+    return {element, jump, node, number};
+}
+
 function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
     snapshot ||= readingNavigationPreview;
     if (snapshot && activeWorkspaceView !== 'navigation') { navigationRenderPending = true; return; }
@@ -10431,14 +8011,27 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         if (!needsRestore) return;
     }
     outlineRenderGeneration += 1;
-    const restoreViewport = preserveNavigationViewport(container, snapshot, outlineRenderGeneration);
+    const feed = snapshot?.liveFeedToken && snapshot.nodes?.length && !customPdfNodes && !semanticNavigation
+        ? {key:JSON.stringify([snapshot.liveFeedToken, snapshot.url, document.documentElement.lang,
+            [...outlineTitleTranslations.values()]]), rows:new Map()} : null;
+    const priorFeed = videoFeedRenderState.get(container);
+    const reuse = feed && priorFeed?.key === feed.key && container.childElementCount;
+    if (!reuse) priorFeed?.dates?.disconnect();
+    if (feed && /^https:\/\/(?:t|space|www|m|search)\.bilibili\.com\//i.test(snapshot.url)) {
+        feed.dates = reuse ? priorFeed.dates : globalThis.BrevessVideoPublication?.createObserver();
+    }
+    // Keep existing rows mounted so the browser can retain focus and scroll
+    // anchoring without measuring every item above the viewport.
+    const restoreViewport = reuse ? () => {} : preserveNavigationViewport(container, snapshot, outlineRenderGeneration);
     navigationTreeRenderState.set(container, renderSignature);
     const hadTree = Boolean(container.querySelector('details.workspace-tree-node'));
     const previouslyOpen = new Set(
         Array.from(container.querySelectorAll('details.workspace-tree-node[open]'))
             .map(details => details.dataset.nodeKey).filter(Boolean)
     );
-    container.replaceChildren();
+    if (!reuse) container.replaceChildren();
+    if (feed) videoFeedRenderState.set(container, feed);
+    else videoFeedRenderState.delete(container);
     globalThis.BrevessJournalMetrics?.outlineResults(container, []);
     delete container.dataset.pdfSemanticNavigation;
     container.removeAttribute('role');
@@ -10450,7 +8043,13 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         return;
     }
     if (currentPdfSemanticNavigation && !customPdfNodes) updatePopupPdfSemanticNavigation(null, snapshot);
-    const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
+    const originalNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
+    const nodes = globalThis.BrevessArticleReadingTools?.visibleHeadings?.(originalNodes,'html',snapshot) || originalNodes;
+    if (!nodes.length && originalNodes.length) {
+        container.append(createWorkspaceElement('p','workspace-tree-summary-text',t('大纲标题已隐藏，可在问答中输入“恢复大纲标题”。')));
+        restoreViewport();
+        return;
+    }
     if (!nodes.length) {
         if (snapshot?.pdfNativeMode === true) {
             const baseline = createWorkspaceElement(
@@ -10488,6 +8087,7 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
             sourceSignature === navigationTreeSourceSignature(globalThis.BrevessUnifiedReading?.projectOutline(currentWorkspaceSnapshot)||currentWorkspaceSnapshot)
     };
     const journalRows = [];
+    let videoNumber = 0;
     function appendNode(node, parent, depth = 0) {
         // Reading-layout headings scroll within the layout but use the matched
         // original section for its paragraphs and analysis selection.
@@ -10581,6 +8181,8 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         jump.dataset.outlineLevel = String(Math.min(6, Math.max(1, depth + 1)));
         renderWorkspaceBilingualTitle(jump, node.conversationPart === 'excerpt'
             ? node : navigationTitleDisplayNode(node, 'html'));
+        if (node.videoMetadata) appendVideoMetadata(details, jump, node, ++videoNumber);
+        if (node.outlineSummary) globalThis.BrevessUnifiedReading?.renderOutlineSummary?.(jump,node.outlineSummary);
         renderSearchOutlineMetadata(jump, node);
         if (node.searchCitation || typeof node.searchJournal === 'string') journalRows.push({
             ...node.searchCitation,
@@ -10613,7 +8215,13 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
                 kind: 'section', sectionId: node.sectionId, sourceKey: node.sourceKey
             });
         });
-        summary.append(analysisToggle, toggle, jump);
+        if (node.videoMetadata && analysisToggle.disabled && toggle.disabled) {
+            summary.classList.add('workspace-video-summary');
+            summary.append(jump);
+        } else if (feed && analysisToggle.disabled) {
+            summary.classList.add('workspace-feed-summary');
+            summary.append(toggle, jump);
+        } else summary.append(analysisToggle, toggle, jump);
         if ((!snapshot.pdfBookmarkPreview || sourceNode.paragraphCount > 0) && !node.unifiedLiveReference && !node.unifiedWebReference &&
             (!node.unifiedFilterReference || sourceNode !== node)) {
             const count = createWorkspaceElement(
@@ -10714,7 +8322,35 @@ function renderArticleNavigationTree(snapshot = currentWorkspaceSnapshot) {
         children.forEach(child => appendNode(child, details, depth + 1));
         parent.appendChild(details);
     }
-    nodes.forEach(node => appendNode(node, container, 0));
+    if (feed) {
+        const rows = new Set();
+        for (const node of nodes) {
+            if (!node.videoMetadata || node.children?.length || node.unifiedOutlineFullText) {
+                const branch = document.createDocumentFragment();
+                appendNode(node, branch);
+                rows.add(branch.firstElementChild);
+                continue;
+            }
+            const row = videoFeedRow(node, ++videoNumber, reuse && priorFeed.rows.get(node.sectionId), feed.dates);
+            feed.rows.set(node.sectionId, row);
+            rows.add(row.element);
+        }
+        // Remove stale and replaced items first. A changed date or interleaved
+        // text post must not detach all the videos that follow it.
+        if (reuse) {
+            for (const child of Array.from(container.children)) if (!rows.has(child)) child.remove();
+        }
+        let next = container.firstElementChild;
+        const pending = document.createDocumentFragment();
+        for (const element of rows) {
+            if (element === next) {
+                if (pending.firstChild) container.insertBefore(pending, next);
+                next = next.nextElementSibling;
+            } else pending.append(element);
+        }
+        if (pending.firstChild) container.append(pending);
+        feed.dates?.prune();
+    } else nodes.forEach(node => appendNode(node, container, 0));
     if (journalRows.length) globalThis.BrevessJournalMetrics?.outlineResults(container, journalRows);
     restoreViewport();
 }
@@ -11437,6 +9073,14 @@ function appendFigureWorkspaceOverview(parent, view, snapshot = currentWorkspace
         appendCustomExtractionValue(row, field);
         body.appendChild(row);
     });
+    const analysis = figure?.activeDepth === 'deep' ? figure.deep : figure?.standard;
+    if (analysis && !figure.deepLoading) {
+        const revise = createWorkspaceElement('button', 'btn btn-secondary workspace-figure-manual-action', '修订解读');
+        revise.type = 'button';
+        revise.title = '一起修订整图、证据块和各 Panel 的解读，保留模型原文';
+        revise.addEventListener('click', () => openFigureResultEditor(figure, analysis));
+        body.appendChild(revise);
+    }
     overview.appendChild(body);
     const rememberExpansion = () => {
         if (!overview.isConnected) return;
@@ -11467,197 +9111,6 @@ function appendFigureWorkspaceOverview(parent, view, snapshot = currentWorkspace
     });
     parent.appendChild(overview);
     return body;
-}
-
-const FIGURE_RESULT_EDITOR_OVERVIEW_FIELDS = Object.freeze([
-    ['figureQuestion', '本图问题'],
-    ['coreConclusion', '核心结论'],
-    ['claimBoundary', '证据边界'],
-    ['authorAssembly', '组图思想']
-]);
-const FIGURE_RESULT_EDITOR_PANEL_FIELDS = Object.freeze([
-    ['phenotypeName', '表型名称'],
-    ['methods', '方法（每行一项）', 'list'],
-    ['purpose', '目的'],
-    ['design', '设计'],
-    ['comparison', '比较'],
-    ['directObservation', '直接观察'],
-    ['localInference', '局部推论'],
-    ['contribution', '对论证链的贡献']
-]);
-const FIGURE_RESULT_EDITOR_DEEP_FIELDS = Object.freeze([
-    ['qualitativeQuantitativeLink', '定性与定量互证'],
-    ['negativeResultValue', '阴性结果的价值'],
-    ['paperArgumentRole', '全文论证角色'],
-    ['deepAuthorStrategy', '深层组图策略'],
-    ['alternativeExplanations', '替代解释（每行一项）', 'list'],
-    ['missingLinksIfPanelRemoved', '删除 Panel 后缺失的论证（每行一项）', 'list']
-]);
-
-function cloneFigureResultForEditor(value) {
-    if (!value || typeof value !== 'object') return null;
-    try {
-        return typeof structuredClone === 'function'
-            ? structuredClone(value) : JSON.parse(JSON.stringify(value));
-    } catch (_) {
-        return JSON.parse(JSON.stringify(value));
-    }
-}
-
-function setFigureResultEditorPath(target, path, value) {
-    let cursor = target;
-    path.slice(0, -1).forEach((part, index) => {
-        if (cursor?.[part] === undefined || cursor?.[part] === null) {
-            cursor[part] = typeof path[index + 1] === 'number' ? [] : {};
-        }
-        cursor = cursor[part];
-    });
-    if (cursor) cursor[path.at(-1)] = value;
-}
-
-function appendFigureResultEditorField(parent, label, value, path, {
-    valueType = 'text',
-    help = ''
-} = {}) {
-    const field = createWorkspaceElement('label', 'figure-result-editor-field');
-    field.appendChild(createWorkspaceElement('span', '', label));
-    const input = document.createElement('textarea');
-    input.rows = valueType === 'list' ? 3 : 4;
-    input.maxLength = valueType === 'list' ? 12000 : 6000;
-    input.value = valueType === 'list'
-        ? (Array.isArray(value) ? value.join('\n') : '')
-        : String(value || '');
-    input.dataset.figureEditPath = JSON.stringify(path);
-    input.dataset.figureEditValueType = valueType;
-    input.setAttribute('aria-label', label);
-    field.appendChild(input);
-    if (help) field.appendChild(createWorkspaceElement('small', '', help));
-    parent.appendChild(field);
-    return input;
-}
-
-function createFigureResultEditorSection(title, description = '') {
-    const section = createWorkspaceElement('section', 'figure-result-editor-section');
-    section.appendChild(createWorkspaceElement('h3', '', title));
-    if (description) section.appendChild(createWorkspaceElement('p', '', description));
-    return section;
-}
-
-function createFigureResultEditorSubsection(title, { open = false } = {}) {
-    const details = createWorkspaceElement('details', 'figure-result-editor-subsection');
-    details.open = open;
-    details.appendChild(createWorkspaceElement('summary', '', title));
-    const fields = createWorkspaceElement('div', 'figure-result-editor-subsection-fields');
-    details.appendChild(fields);
-    return { details, fields };
-}
-
-function renderFigureResultEditor(result) {
-    const body = document.getElementById('figureResultEditorBody');
-    if (!body) return;
-    body.replaceChildren();
-
-    const overview = createFigureResultEditorSection(
-        '整图结论',
-        '这里的修改会同步影响完成态的一句话结论和后续主图串解输入。'
-    );
-    FIGURE_RESULT_EDITOR_OVERVIEW_FIELDS.forEach(([key, label]) => {
-        appendFigureResultEditorField(overview, label, result?.[key], [key]);
-    });
-    body.appendChild(overview);
-
-    const panels = Array.isArray(result?.panels) ? result.panels : [];
-    if (panels.length) {
-        const panelSection = createFigureResultEditorSection(
-            `Panel 解读 · ${panels.length}`,
-            'Panel 编号、证据类型等结构字段保持不变；可修订所有面向读者的解释文字。'
-        );
-        panels.forEach((panel, index) => {
-            const panelId = String(panel?.panel || index + 1).toUpperCase();
-            const subsection = createFigureResultEditorSubsection(
-                `Panel ${panelId}`,
-                { open: index === 0 }
-            );
-            FIGURE_RESULT_EDITOR_PANEL_FIELDS.forEach(([key, label, type]) => {
-                appendFigureResultEditorField(
-                    subsection.fields,
-                    label,
-                    panel?.[key],
-                    ['panels', index, key],
-                    { valueType: type === 'list' ? 'list' : 'text' }
-                );
-            });
-            panelSection.appendChild(subsection.details);
-        });
-        body.appendChild(panelSection);
-    }
-
-    const chain = Array.isArray(result?.argumentChain) ? result.argumentChain : [];
-    if (chain.length) {
-        const chainSection = createFigureResultEditorSection('多米诺论证链');
-        chain.forEach((step, index) => {
-            const refs = (step?.panels || []).join('、') || '整图';
-            const subsection = createFigureResultEditorSubsection(
-                `步骤 ${index + 1} · ${refs}`
-            );
-            appendFigureResultEditorField(
-                subsection.fields, '确立了什么', step?.established,
-                ['argumentChain', index, 'established']
-            );
-            appendFigureResultEditorField(
-                subsection.fields, '为什么进入下一步', step?.handoff,
-                ['argumentChain', index, 'handoff']
-            );
-            chainSection.appendChild(subsection.details);
-        });
-        body.appendChild(chainSection);
-    }
-
-    const groups = Array.isArray(result?.panelGroups) ? result.panelGroups : [];
-    if (groups.length) {
-        const groupSection = createFigureResultEditorSection('证据组织');
-        groups.forEach((group, index) => {
-            const refs = (group?.panels || []).join('、') || `证据组 ${index + 1}`;
-            const subsection = createFigureResultEditorSubsection(`Panel ${refs}`);
-            appendFigureResultEditorField(
-                subsection.fields, '共同目标', group?.groupGoal,
-                ['panelGroups', index, 'groupGoal']
-            );
-            appendFigureResultEditorField(
-                subsection.fields, '组小结', group?.groupConclusion,
-                ['panelGroups', index, 'groupConclusion']
-            );
-            groupSection.appendChild(subsection.details);
-        });
-        body.appendChild(groupSection);
-    }
-
-    const bridges = Array.isArray(result?.logicBridges) ? result.logicBridges : [];
-    if (bridges.length) {
-        const bridgeSection = createFigureResultEditorSection('组间逻辑连接');
-        bridges.forEach((bridge, index) => {
-            const relation = [bridge?.fromGroup, bridge?.toGroup]
-                .filter(Boolean).join(' ⇒ ') || `连接 ${index + 1}`;
-            const subsection = createFigureResultEditorSubsection(relation);
-            appendFigureResultEditorField(
-                subsection.fields, '下一步必要性', bridge?.bridge,
-                ['logicBridges', index, 'bridge']
-            );
-            bridgeSection.appendChild(subsection.details);
-        });
-        body.appendChild(bridgeSection);
-    }
-
-    if (result?.analysisDepth === 'deep') {
-        const deepSection = createFigureResultEditorSection('深度证据审查');
-        FIGURE_RESULT_EDITOR_DEEP_FIELDS.forEach(([key, label, type]) => {
-            appendFigureResultEditorField(
-                deepSection, label, result?.[key], [key],
-                { valueType: type === 'list' ? 'list' : 'text' }
-            );
-        });
-        body.appendChild(deepSection);
-    }
 }
 
 function collectFigureResultEditorResult() {
@@ -11715,6 +9168,8 @@ function openFigureResultEditor(figure, result) {
         figureId: String(figure.figureId),
         analysisDepth,
         result: cloneFigureResultForEditor(result),
+        context: captureFigureWorkspaceEditContext(),
+        original: JSON.stringify(result),
         saving: false
     };
     const title = document.getElementById('figureResultEditorTitle');
@@ -11738,8 +9193,17 @@ function openFigureResultEditor(figure, result) {
         dialog.querySelector('textarea')?.focus({ preventScroll: true }));
 }
 
+function figureResultEditorIsCurrent() {
+    const {context, figureId, analysisDepth, original} = figureResultEditorState;
+    const figure = currentWorkspaceSnapshot?.figures?.figures?.find(row => row.figureId === figureId);
+    if (isCurrentFigureWorkspaceEditContext(context) && figure &&
+        original === JSON.stringify(figure[analysisDepth])) return true;
+    setFigureResultEditorPending(false, '论文或解读已变更，请重新打开修订。', true);
+    return false;
+}
+
 async function saveFigureResultEditor() {
-    if (figureResultEditorState.saving) return;
+    if (figureResultEditorState.saving || !figureResultEditorIsCurrent()) return;
     const result = collectFigureResultEditorResult();
     if (!result) return;
     if (![result.figureQuestion, result.coreConclusion, result.authorAssembly]
@@ -11754,6 +9218,8 @@ async function saveFigureResultEditor() {
     try {
         const response = await sendTabMessage(panelContext.tabId, {
             action: 'updateFigureAnalysisResult',
+            workspaceTarget: buildFigureWorkspaceEditTarget(figureResultEditorState.context),
+            expectedRevision: figureResultEditorState.context.draftRevision,
             figureId: figureResultEditorState.figureId,
             analysisDepth: figureResultEditorState.analysisDepth,
             result
@@ -11777,7 +9243,7 @@ async function saveFigureResultEditor() {
 }
 
 async function restoreFigureModelResult() {
-    if (figureResultEditorState.saving) return;
+    if (figureResultEditorState.saving || !figureResultEditorIsCurrent()) return;
     const restore = document.getElementById('restoreFigureModelResult');
     if (restore?.dataset.confirmRestore !== 'true') {
         if (restore) {
@@ -11792,6 +9258,8 @@ async function restoreFigureModelResult() {
     try {
         const response = await sendTabMessage(panelContext.tabId, {
             action: 'restoreFigureAnalysisResult',
+            workspaceTarget: buildFigureWorkspaceEditTarget(figureResultEditorState.context),
+            expectedRevision: figureResultEditorState.context.draftRevision,
             figureId: figureResultEditorState.figureId,
             analysisDepth: figureResultEditorState.analysisDepth
         });
@@ -12982,6 +10450,10 @@ function createFigureEvidenceBlockDetails(figureId, block, index, {
         appendFigureEvidenceEditableField(core, '直接证据', figureId, block, 'established');
     }
     body.appendChild(core);
+    if ((panelIds.length || (block?.sourceType==='argument' && block.established && !figure.panelHints?.length)) &&
+        blockId && typeof appendEvidenceKnowledge === 'function') {
+        appendEvidenceKnowledge(body, details, figure, block, groupingSource);
+    }
     if (panelCount > 0) {
         body.appendChild(createFigureEvidencePanelsDetails(figureId, block, panelCount));
     }
@@ -13858,7 +11330,7 @@ function formatFigureProgress(progress = {}, now = Date.now()) {
     return { phaseText, details, elapsedDetailIndex };
 }
 
-function figureSummaryPresentation(result, figure, view = null) {
+function figureSummaryPresentation(result, figure, view = null, allowTitleTranslation = true) {
     const text = value => typeof value === 'string'
         ? value.normalize('NFKC').replace(/\s+/gu, ' ').trim() : '';
     const fields = Array.isArray(view?.overview) ? view.overview : [];
@@ -13893,6 +11365,15 @@ function figureSummaryPresentation(result, figure, view = null) {
         return {text:'仅有分图说明', fullText:'', source:'', state:'missing'};
     }
     const sourceTitle = explicitTitle || text(fallback?.figureTitle);
+    // Display only. The original, manual fields and completion status stay intact.
+    const target = allowTitleTranslation && !result && typeof outlineTitleTranslations !== 'undefined' &&
+        SciLLM.figureNavigationTitleTarget?.(figure, view);
+    if (target) {
+        const saved = outlineTitleTranslations.get(outlineExpansionKey(target.sourceKind, target.sectionId));
+        if (saved?.[2] === target.sourceTitle && text(saved[3])) {
+            return { ...render(saved[3].trim(), 'translatedFigureTitle'), originalText: target.sourceTitle };
+        }
+    }
     if (sourceTitle) return render(sourceTitle.replace(/^[|:]\s*/u, ''),
         figure?.figureTitleSource === 'caption-excerpt' ? 'captionExcerpt' : 'figureTitle');
     if (text(figure?.title)) return render(text(figure.title), 'figureTitle');
@@ -14505,6 +11986,8 @@ function clickShortcutControl(elementId) {
 }
 
 function runGlobalKeyboardShortcut(actionId) {
+    if (activePanelTabContext.pageAccess === 'all' ||
+        (activePanelTabContext.pageAccess === 'ai' && actionId === 'semanticFind')) return false;
     if (actionId === 'focusReading') {
         const controller = sidebarFocusModeController || setupSidebarFocusMode();
         if (!controller) return false;
@@ -16147,7 +13630,13 @@ function setupDocumentAgentConnection() {
         approval: (manifest, decide) => SciLLM.showPptAgentApproval(document, manifest, decide),
         async call(name,args) { const result = await sendTabMessage(args.target.tabId, {action:'agentPptMaterials',tool:name,args}); if(result?.success!==true) throw Object.assign(new Error(result?.code || 'PPT_MATERIAL_FAILED'),{code:result?.code || 'PPT_MATERIAL_FAILED'}); return result.data; }
     });
-    const documentTransportHost = {execute: (name,args,meta) => name.startsWith('ppt.') ? pptAgentAccess.execute(name,args) : documentAgentHost.execute(name,args,meta), revoke: () => {documentAgentHost.revoke();pptAgentAccess.revoke();}};
+    const documentTransportHost = {
+        execute(name,args,meta) {
+            if (activePanelTabContext.pageAccess !== 'normal') throw Object.assign(new Error('当前网页未开启 AI'), {code:'PAGE_AI_DISABLED'});
+            return name.startsWith('ppt.') ? pptAgentAccess.execute(name,args) : documentAgentHost.execute(name,args,meta);
+        },
+        revoke: () => {documentAgentHost.revoke();pptAgentAccess.revoke();}
+    };
     documentAgentConnection = SciLLM.createDocumentAgentConnection({
         host: documentTransportHost, runtime: chrome.runtime, captureOwner: captureFigureUiOwnerBinding,
         sourceTarget: () => supplementalFigureImportTools.buildTarget(currentWorkspaceSnapshot, activePanelTabContext.tabId),
@@ -16168,7 +13657,17 @@ function ensureMechanismDrawingPanel() {
         getContext: captureFigureWorkspaceEditContext,
         getTarget: buildFigureWorkspaceEditTarget,
         flushEdits: flushMechanismDrawingInlineEdits,
-        persist: (mutation, context) => mechanismActionCoordinator.run(mutation, context),
+        persist: (mutation, context, guard) => mechanismActionCoordinator.run(mutation, context, guard),
+        askFigureMap: context => SciLLM.figureMapChatUI.sendPrompt({
+            context, isCurrent: isCurrentFigureBadgeContext, showStatus,
+            blocked: activePanelTabContext.pageAccess !== 'normal',
+            busy: currentWorkspaceSnapshot?.chat?.loading || (articleChatSubmitPending && isCurrentPanelContext(articleChatSubmitPending)),
+            scoped: activeReadingQuote() || articleChatAttachments.length || articleChatContextScopes.size ||
+                globalThis.BrevessUnifiedComposer?.isEditing?.(),
+            openChat: () => switchWorkspaceView('chat'),
+            submit: shortcut => submitArticleChat(null, shortcut),
+            language: document.documentElement.lang
+        }),
         async send(tabId, message) {
             if (message.action === 'openMechanismDrawing') {
                 const receipt = await SciLLM.sendTabMessageWithRecovery(chrome, tabId, {
@@ -18549,6 +16048,7 @@ function renderResearchLogicMapSnapshot(container, snapshot) {
         onLocate: openMechanismChainWorkspace,
         onAnalyze: () => {
             if (requested || crossFigureLogicRunning) return;
+            if (activePanelTabContext.pageAccess === 'ai') return;
             if (hasResult && !confirm(t('已有图表梳理内容。是否重新用 AI 生成？原有内容会保留，生成结果需审核后应用。'))) return;
             // Use the same evidence-aware draft as the article chat. Older
             // figure summaries without evidence blocks retain their existing path.
@@ -18561,7 +16061,7 @@ function renderResearchLogicMapSnapshot(container, snapshot) {
                     input.focus();
                     return;
                 }
-                input.value = '@@@解图 请重新绘制本文机制图，主线清楚，逐条核对主图与补图证据，明确未证实的环节。';
+                input.value = '@@@解图 绘制机制图，标明主图和补图的证据及未证实的环节。';
                 input.dispatchEvent(new Event('input', { bubbles: true }));
                 requested = true;
                 void submitArticleChat().catch(error => showStatus(error.message, 'error'))
@@ -18578,6 +16078,7 @@ function renderResearchLogicMapSnapshot(container, snapshot) {
     });
     supplementalPlacementBindingCleanups.add(dispose);
     actions.append(button);
+    globalThis.BrevessLocalPlan?.attach(actions,draft,context);
     if (snapshot?.figures?.crossFigureLogic?.pendingResult) {
         const review = createWorkspaceElement('button', 'side-panel-tool-button');
         review.id='figureBoardReview'; review.title='查看待审生成结果'; review.setAttribute('aria-label',review.title);
@@ -19966,6 +17467,7 @@ async function findPeerFigureImage(articleUrl, figure) {
     if (!peerFigureSources.has(source)) {
         if (peerFigureSources.size>=8) peerFigureSources.delete(peerFigureSources.keys().next().value);
         const lookup = (async()=>{
+            await globalThis.SciLLM.assertReadingResource(source);
             const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
             if (!response.ok || !/html/i.test(response.headers.get('content-type')||'')) return [];
             const html=await response.text();
@@ -20017,7 +17519,7 @@ function appendPaperEditionFigures(container, peers) {
             });
         }
         header.append(tag,
-            createWorkspaceElement('span','workspace-figure-summary-conclusion',figureSummaryPresentation(f.deep||f.standard,f,view).text || f.figureTitle || ''),
+            createWorkspaceElement('span','workspace-figure-summary-conclusion',figureSummaryPresentation(f.deep||f.standard,f,view,false).text || f.figureTitle || ''),
             createWorkspaceElement('small','workspace-figure-edition',peer.format==='pdf'?'PDF 来源':'网页来源'));
         card.appendChild(header);
         let loading=false,loaded=false;
@@ -20090,9 +17592,39 @@ function appendHistoricalFigureRecords(parent, { figures = [], panels = [], evid
     parent.appendChild(section);
 }
 
+let finishPendingPdfFigureJump = null;
 async function handleFigureWorkspaceJump(figure, button, panelContext = capturePanelContext()) {
     if (!isCurrentPanelContext(panelContext)) return null;
     if (button?.dataset.figureJumpPending === 'true') return null;
+    const localPdf = figure.sourceKind === 'pdf-page-caption' && !figure.sourceExternal;
+    const wasBusy = button?.getAttribute?.('aria-busy') === 'true';
+    let timer, progress;
+    const current = () => (!localPdf || finishPendingPdfFigureJump === finish) && isCurrentPanelContext(panelContext);
+    function finish() {
+        if (localPdf) {
+            if (finishPendingPdfFigureJump !== finish) return;
+            finishPendingPdfFigureJump = null;
+            clearTimeout(timer);
+            progress?.remove();
+        }
+        if (button?.isConnected && isCurrentPanelContext(panelContext)) {
+            delete button.dataset.figureJumpPending;
+            button.setAttribute('aria-busy', String(wasBusy));
+        }
+    }
+    if (localPdf) {
+        // Match the reader's latest-request rule. A cold artwork scan can outlast
+        // several clicks, including a return to the first badge.
+        finishPendingPdfFigureJump?.();
+        finishPendingPdfFigureJump = finish;
+        const summary = button?.closest('.workspace-figure-summary');
+        if (summary) timer = setTimeout(() => {
+            if (!current() || !button.isConnected) return;
+            progress = createWorkspaceElement('span', 'workspace-figure-summary-state', t('正在定位 PDF 原文…'));
+            progress.setAttribute('role', 'status');
+            summary.appendChild(progress);
+        }, 600);
+    }
     // Keep the badge interactive so a second click can still start figure analysis.
     if (button) { button.dataset.figureJumpPending = 'true'; button.setAttribute('aria-busy', 'true'); }
     try {
@@ -20103,7 +17635,7 @@ async function handleFigureWorkspaceJump(figure, button, panelContext = captureP
         const response = await focusWorkspaceSourceDetailed({
             kind: 'figure', figureId: figure.figureId
         }, panelContext);
-        if (!isCurrentPanelContext(panelContext)) return null;
+        if (!current()) return null;
         if (!response?.success || !response?.focused) {
             const reason = response?.error?.message || (typeof response?.error === 'string' && response.error);
             const message = currentWorkspaceSnapshot?.access?.status === 'public_preview' &&
@@ -20115,15 +17647,12 @@ async function handleFigureWorkspaceJump(figure, button, panelContext = captureP
         }
         return response;
     } catch (error) {
-        if (isCurrentPanelContext(panelContext)) showStatus(
+        if (current()) showStatus(
             `Figure 跳转失败：${error.message || '当前原文位置不可用'}`, 'error'
         );
         return null;
     } finally {
-        if (button?.isConnected && isCurrentPanelContext(panelContext)) {
-            delete button.dataset.figureJumpPending;
-            button.setAttribute('aria-busy', 'false');
-        }
+        finish();
     }
 }
 
@@ -20449,7 +17978,8 @@ function renderFigureWorkspaceSnapshot(
         );
         conclusion.hidden = false;
         if (!String(conclusion.textContent || '').trim()) conclusion.textContent = t('双击命名');
-        conclusion.title = [summaryPresentation.fullText, manuallyEdited && result ? t('当前显示人工修订版；模型原文仍可恢复') : '']
+        conclusion.title = [summaryPresentation.fullText, summaryPresentation.originalText,
+            manuallyEdited && result ? t('当前显示人工修订版；模型原文仍可恢复') : '']
             .filter(Boolean).join('\n');
         conclusion.dataset.summarySource = summaryPresentation.source;
         if (!conclusion.hidden) bindFigureWorkspaceNameEditor(conclusion, {
@@ -20683,6 +18213,11 @@ function renderFigureWorkspaceSnapshot(
 
 function reconcileArticleWorkspaceSnapshot(current, incoming) {
     if (!incoming || typeof incoming !== 'object') return incoming || null;
+    const live = current?.chat;
+    if (live?.liveDocument && live.liveDocument === incoming.chat?.liveDocument && live.stateRevision > incoming.chat.stateRevision &&
+        current.documentId === incoming.documentId && current.documentHash === incoming.documentHash &&
+        current.localWorkspace?.workspaceId === incoming.localWorkspace?.workspaceId &&
+        current.localWorkspace?.workspaceGeneration === incoming.localWorkspace?.workspaceGeneration) incoming = { ...incoming, chat: live };
     if (incoming.figures?.inventoryReady === false) return incoming;
     function identityOf(snapshot) {
         const workspace = snapshot?.localWorkspace;
@@ -20726,6 +18261,7 @@ function reconcileArticleWorkspaceSnapshot(current, incoming) {
 
 function renderArticleWorkspaceSnapshot(snapshot) {
     snapshot = reconcileArticleWorkspaceSnapshot(currentWorkspaceSnapshot, snapshot);
+    if (snapshot?.documentHash) bindFigureTitleTranslations(snapshot.documentHash);
     const previousNoteWorkspace = currentWorkspaceSnapshot?.localWorkspace;
     currentWorkspaceSnapshot = snapshot || null;
     const noteWorkspace = snapshot?.localWorkspace;
@@ -20825,11 +18361,14 @@ function getArticleChatProfiles() {
 }
 
 function hasUsableLlm() {
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return false;
     if (llmSettingsState?.settings?.consentGranted !== true) return false;
-    return getArticleChatProfiles().length > 0;
+    return getArticleChatProfiles().length > 0 || Object.entries(llmSettingsState.settings.taskPolicies || {})
+        .some(([task,policy]) => policy.mode === 'profile' && SciLLM.moduleClientProfile?.(policy.profileId,task));
 }
 
 function llmUnavailableMessage(featureLabel = '该功能') {
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return t('此页已停用 AI');
     const profiles = getArticleChatProfiles();
     if (profiles.length > 0 &&
         llmSettingsState?.settings?.consentGranted !== true) {
@@ -20902,31 +18441,54 @@ function renderArticleChatProfileOptions() {
     if (!select) return;
     const desktop=globalThis.BrevessPresentationUI;
     if (document.getElementById('workspace-chat')?.hidden === false) void desktop?.discoverClients();
-    const local=[...(desktop?.configured||[])];
     const profiles = getArticleChatProfiles();
-    const preferred = articleChatSelectedProfileId ||
+    const local=[...(desktop?.configured||[])].filter(client=>{
+        const provider=client==='codex'?'codex-local':client==='dsh'?'deepseek-harness':null;
+        return !provider || !profiles.some(([,p])=>p.providerId===provider);
+    });
+    const remembered=profiles.find(([id,p])=>id===savedChatAgent && ['codex-local','deepseek-harness'].includes(p.providerId))?.[0] ||
+        (local.includes(desktop?.externalId(savedChatAgent)) ? savedChatAgent : '');
+    const preferred = remembered || articleChatSelectedProfileId ||
         (llmSettingsState?.settings?.taskPolicies?.article_chat?.mode === 'profile'
             ? llmSettingsState.settings.taskPolicies.article_chat.profileId : '') ||
         llmSettingsState?.settings?.globalProfileId || profiles[0]?.[0] || '';
-    const signature = local.join(',')+JSON.stringify(profiles.map(([id, profile]) => [id, profile.name,
-        SciLLM.taskModelForProfile?.(llmSettingsState?.settings?.taskPolicies?.article_chat, profile, id) || profile.config?.model || '']));
+    const policy = llmSettingsState?.settings?.taskPolicies?.article_chat;
+    const options = profiles.map(([id, profile]) => {
+        const model = SciLLM.taskModelForProfile?.(policy, profile, id) || profile.config?.model || '';
+        return [id, profile.providerId, profile.name, model, SciLLM.getChatModelBrand?.(profile, model)?.id];
+    });
+    const signature = document.documentElement.lang+local.join(',')+JSON.stringify(options);
     if (articleChatProfileOptionsSignature !== signature || !select.options.length) {
         articleChatProfileOptionsSignature = signature;
         select.replaceChildren();
-        profiles.forEach(([profileId, profile]) => {
-            const option = document.createElement('option');
-            option.value = profileId;
-            const taskPolicy = llmSettingsState?.settings?.taskPolicies?.article_chat;
-            const taskModel = SciLLM.taskModelForProfile?.(taskPolicy, profile, profileId);
-            option.textContent = `${profile?.name || '未命名模型'} · ${taskModel || profile?.config?.model || ''}`;
-            select.appendChild(option);
+        const api = document.createElement('optgroup'), agents = document.createElement('optgroup');
+        api.label = document.documentElement.lang.startsWith('en') ? 'API connections' : 'API 连接';
+        agents.label = document.documentElement.lang.startsWith('en') ? 'Connected agents' : '已连接的 Agent';
+        select.classList.add('agent-picker');
+        const add = (group, label, id, source) => {
+            const option = new Option(label, id);
+            if (source?.model && globalThis.CSS?.supports?.('appearance','base-select')) {
+                const copy = document.createElement('span'), detail = document.createElement('small');
+                copy.className = 'chat-connection-label';
+                detail.textContent = source.model;
+                copy.append(source.profile.name || '未命名模型', ' ', detail);
+                option.replaceChildren(copy);
+            }
+            globalThis.BrevessAgentLogin?.decorate(option, source);
+            group.append(option);
+        };
+        options.forEach(([profileId, providerId, name, model]) => {
+            const native = {'codex-local':'Codex', 'deepseek-harness':'DeepSeek Harness'}[providerId];
+            if (native) {
+                add(agents, name?.replace(/\s*·\s*Agent\s*$/i, '').trim() || native, profileId, providerId);
+                return;
+            }
+            add(api, [name || '未命名模型', model].filter(Boolean).join(' · '), profileId,
+                {profile:llmSettingsState.settings.profiles[profileId], model});
         });
-        if(local.length){
-            const group=document.createElement('optgroup');
-            group.label=document.documentElement.lang.startsWith('en')?'Local Agent tasks':'本机 Agent 委托';
-            for(const id of local)group.append(new Option(SciLLM.articlePresentation.agents[id], 'local_agent:'+id));
-            select.appendChild(group);
-        }
+        for (const id of local) add(agents, SciLLM.articlePresentation.agents[id].split(' · ')[0], 'local_agent:'+id, id);
+        if (api.children.length) select.append(api);
+        if (agents.children.length) select.append(agents);
         if (!profiles.length && !local.length) {
             const option = document.createElement('option');
             option.value = '';
@@ -20934,7 +18496,7 @@ function renderArticleChatProfileOptions() {
             select.appendChild(option);
         }
     }
-    articleChatSelectedProfileId = (profiles.some(([profileId]) => profileId === preferred) || desktop?.externalId(preferred))
+    articleChatSelectedProfileId = (profiles.some(([profileId]) => profileId === preferred) || local.includes(desktop?.externalId(preferred)))
         ? preferred : (profiles[0]?.[0] || (local.length?'local_agent:'+local[0]:''));
     select.value = articleChatSelectedProfileId;
     select.disabled = profiles.length === 0 && !local.length;
@@ -20947,10 +18509,12 @@ function renderArticleChatHighlightCategoryOptions() {
     if (!select) return;
     const previous = select.value;
     const previousColor = document.getElementById('articleChatHighlightColor')?.value;
-    const categories = getAvailableCategoryEntries(
-        llmSettingsState?.availableCategories,
-        'llm'
-    );
+    const categories = getAvailableCategoryEntries(llmSettingsState?.availableCategories, 'llm');
+    if (llmSettingsState && !categories.some(([id]) => id === 'semantic_match') &&
+        !llmSettingsState.deletedBuiltInCategories?.some(row => row.categoryId === 'semantic_match')) {
+        const category = SciLLM.createUnifiedCategoryCatalog?.(llmSettingsState.settings?.categoryOverrides)?.semantic_match;
+        if (category && !category.retired && category.enabledEngines?.includes('llm')) categories.unshift(['semantic_match', category]);
+    }
     select.replaceChildren();
     categories.forEach(([categoryId, category]) => {
         const option = document.createElement('option');
@@ -20961,10 +18525,7 @@ function renderArticleChatHighlightCategoryOptions() {
         option.dataset.categoryColor = category.color || '#2F80ED';
         select.appendChild(option);
     });
-    const preferred = categories.some(([categoryId]) => categoryId === previous)
-        ? previous
-        : categories.some(([categoryId]) => categoryId === 'semantic_match')
-            ? 'semantic_match' : (categories[0]?.[0] || '');
+    const preferred = [previous, 'semantic_match'].find(id => categories.some(([key]) => key === id)) || categories[0]?.[0] || '';
     select.value = preferred;
     select.disabled = categories.length === 0;
     if (!(previous && preferred === previous && /^#[0-9a-f]{6}$/i.test(previousColor || ''))) {
@@ -20973,39 +18534,13 @@ function renderArticleChatHighlightCategoryOptions() {
 }
 
 function syncArticleChatHighlightColor() {
-    const select = document.getElementById('articleChatHighlightCategory');
+    const selected = document.getElementById('articleChatHighlightCategory')?.selectedOptions?.[0];
     const color = document.getElementById('articleChatHighlightColor');
-    const selected = select?.selectedOptions?.[0];
-    if (color && selected?.dataset.categoryColor) {
-        color.value = selected.dataset.categoryColor;
-    }
+    if (color && !color.disabled && selected?.dataset.categoryColor) color.value = selected.dataset.categoryColor;
 }
 
 function renderArticleSemanticHighlightControls() {
-    const select = document.getElementById('articleSemanticHighlightProfile');
-    if (!select) return;
-    const profiles = getArticleChatProfiles();
-    const preferred = select.value ||
-        llmSettingsState?.settings?.globalProfileId || profiles[0]?.[0] || '';
-    select.replaceChildren();
-    profiles.forEach(([profileId, profile]) => {
-        const option = document.createElement('option');
-        option.value = profileId;
-        option.textContent = `${profile?.name || '未命名模型'} · ${profile?.config?.model || ''}`;
-        select.appendChild(option);
-    });
-    if (!profiles.length) {
-        const option = document.createElement('option');
-        option.value = '';
-        option.textContent = t('尚未配置可用模型');
-        select.appendChild(option);
-    }
-    select.value = profiles.some(([profileId]) => profileId === preferred)
-        ? preferred : (profiles[0]?.[0] || '');
-    select.disabled = profiles.length === 0;
-    const highlight = document.getElementById('highlightArticleChatMatches');
-    if (highlight) highlight.disabled = !select.value ||
-        !document.getElementById('articleChatHighlightCategory')?.value;
+    SciLLM.articleChatHighlight?.updateControls(document, document.getElementById('articleChatQuestion'));
 }
 
 function articleChatOutlineScopes(snapshot = currentWorkspaceSnapshot) {
@@ -21819,7 +19354,7 @@ function renderArticleChatMarkdown(...args) { return articleChatMessageRenderer.
 function isUnsafeArticleChatWebHostname(...args) { return articleChatMessageRenderer.isUnsafeArticleChatWebHostname(...args); }
 
 function createArticleChatMermaid(source) {
-    return globalThis.BrevessDiagramViewer.create(source, { document, createElement: createWorkspaceElement });
+    return globalThis.BrevessDiagramViewer.create(source, { document, createElement: createWorkspaceElement, fit: true });
 }
 
 function normalizeArticleChatWebSource(source = {}) {
@@ -21969,7 +19504,7 @@ const ARTICLE_CHAT_FAILURE_MESSAGES = Object.freeze({
     AUTH_MISSING: '当前模型配置缺少认证信息。请在模型设置中补全后再试。',
     QUOTA_EXHAUSTED: '当前模型账户的可用额度不足。请检查账户额度后再试。',
     INVALID_RESPONSE: '回答格式或引用校验未通过。已完成的回答片段仍保留，可点击“重新生成”重试。',
-    CONTEXT_BUDGET_EXCEEDED: '当前模型上下文不足以同时容纳问题、证据和回答。请检查该模型配置的上下文窗口或缩小本次范围。',
+    CONTEXT_BUDGET_EXCEEDED: '模型的上下文容不下问题、证据和回答。请缩小提问范围，或换用支持更长上下文的模型。',
     CODEX_NOT_AUTHENTICATED: '插件专用 Codex 会话未登录或已过期。请在设置 → 模型设置 → 本机 Codex 中登录或重新登录。',
     CODEX_NOT_INSTALLED: '未找到本机 Codex。请检查本机 Codex 安装及模型设置中的连接测试。',
     CODEX_BRIDGE_UNAVAILABLE: '本机 Codex 桥不可用。请检查本机桥安装状态，并在模型设置中重新测试连接。',
@@ -21990,6 +19525,14 @@ const ARTICLE_CHAT_FAILURE_MESSAGES = Object.freeze({
     ARTICLE_WORKSPACE_TURN_SAVE_FAILED: '回答未能完整保存到当前论文工作区。当前可见内容不代表已保存，请检查目录访问权限和存储空间后重试。',
     ARTICLE_CHAT_FAILED: '本次问答未完成。可手动重试；若再次失败，请反馈错误码及所用模型。',
     OUTPUT_TRUNCATED: '回答达到模型输出上限，未采用不完整回答。请缩小范围或提高模型输出额度后重试。',
+    OUTBOUND_BUDGET: '已达到设置的模型用量上限。请在隐私设置中查看额度。',
+    OUTBOUND_DENIED: '当前隐私设置限制了外发。请检查严格本地模式、站点规则和外发开关。',
+    WEB_SEARCH_DECISION_INVALID: '未能判断本轮是否需要检索。可直接选择深度检索或关闭联网。',
+    WEB_SEARCH_DECISION_UNSUPPORTED: '当前模型无法自动判断检索需求，请直接选择深度检索或关闭联网。',
+    TOKEN_LIMIT_REJECTED: '模型拒绝了本轮输出额度，请检查模型的输出上限设置。',
+    VISION_UNSUPPORTED: '所选模型无法处理图片，请切换支持图片输入的模型。',
+    WEB_SEARCH_SCOPE_RESTRICTED: '当前选定的章节不包含论文身份信息。请取消章节限定后核验外部来源。',
+    WEB_SEARCH_NO_RESULTS: '未取得可核验的外部记录。请核对论文题名、DOI 或检索词，或稍后重试。',
     WEB_SEARCH_FORMAT_INVALID: '回答或检索来源的格式未通过校验。请展开过程查看失败阶段后重试。',
     RATE_LIMITED: '检索或模型服务限流。请稍后重试，已返回的检索信息可在过程中查看。',
     REQUEST_TIMEOUT: '检索或模型服务响应超时。请展开过程查看已完成的步骤，再重试。',
@@ -22035,6 +19578,7 @@ function articleChatStatusText(turn = {}) {
         return `检索已完成，但原文高亮定位失败：${turn.highlightError}`;
     }
     if (turn.intent === 'highlight' && turn.status === 'completed') {
+        if (!turn.matchCount) return turn.waitingForSemantic ? '等待 PDF 正文定位完成。' : '未找到可核验的匹配原句，未新增高亮。';
         return `智能检索完成，已在原文高亮 ${Number(turn.matchCount) || 0} 处匹配。`;
     }
     if (turn.intent === 'highlight' && turn.status === 'generating') {
@@ -22050,7 +19594,13 @@ function articleChatStatusText(turn = {}) {
         return '正在检索全文并组织回答…';
     }
     if (turn.status === 'truncated') return '已保留已完成的回答片段；模型续写后仍达到实际输出上限';
-    if (turn.status === 'incomplete') return '已保留通过校验的回答片段；模型续写后仍未形成完整回答';
+    if (turn.status === 'incomplete') {
+        const warning = globalThis.SciLLM?.pdfPrinterMarkWarning?.(turn.answerBlocks);
+        if (warning) return warning;
+    }
+    if (turn.status === 'incomplete') return turn.answerBlocks?.length
+        ? '回答尚未完成，已保留收到的片段。请核对原文和引用，必要时重新生成。'
+        : '回答尚未完成，请重新生成。';
     if (turn.status === 'cancelled') return turn.answerBlocks?.length ? '已停止，已保留完成的内容' : '已停止回答';
     if (turn.status === 'interrupted') return '已中断；已完成的回答块已保留，可手动重新生成';
     if (turn.status === 'error') return articleChatFailureText(turn);
@@ -22076,16 +19626,16 @@ function renderArticleChatBlock(
     );
     const evidence = isUnverifiedArticleChatTurn(turn) ? [] : block.evidence;
     element.dataset.figureMapRevision = r16ChatMapPreviewRevision(block, turn, snapshot);
-    const mapMatch = String(block.markdown || '').match(/```brevess-map\s*\n([\s\S]*?)```/u);
-    const mapPreview = mapMatch ? createR16ChatMapPreview(mapMatch[1], turn, snapshot) : null;
-    const markdown = renderArticleChatMarkdown(mapPreview ? String(block.markdown).replace(mapMatch[0], '') : block.markdown || '', {
+    const mapMatches = SciLLM.r16FigureMap?.mapFences(block.markdown, turn.inputContext?.figureMapEvidence) || [];
+    const mapPreviews = mapMatches.map(match => createR16ChatMapPreview(match.text, turn, snapshot));
+    const markdown = renderArticleChatMarkdown(mapMatches.reduce((text, match) => text.replace(match.fence, ''), block.markdown || ''), {
         evidence,
         snapshot,
         citationNumberOffset,
         orderedListStart
     });
     element.appendChild(markdown);
-    if (mapPreview) element.appendChild(mapPreview);
+    for (const preview of mapPreviews) element.appendChild(preview);
     appendArticleChatEvidence(
         element,
         { evidence },
@@ -22099,68 +19649,49 @@ function renderArticleChatBlock(
 
 function r16ChatMapPreviewRevision(block, turn, snapshot) {
     const markdown = String(block?.markdown || '');
-    if (!/\x60\x60\x60brevess-map\s*\n/u.test(markdown)) return '';
+    if (!SciLLM.r16FigureMap?.mapFences(markdown, turn.inputContext?.figureMapEvidence).length) return '';
     const draft = mechanismWorkspaceDraft(snapshot);
     const context = SciLLM.r16FigureMap.evidence(draft);
     return JSON.stringify([markdown, turn.status, turn.answerProvenance || null,
         SciLLM.normalizeR16FigureMapProof(turn.inputContext?.figureMapEvidence),
-        draft?.binding || null, context?.sourceDigest || '']);
-}
-function createR16ChatMapGraph(chain) {
-    const layout = SciLLM.createMechanismNetworkLayout(chain, { viewportWidth: 700 });
-    const ns = 'http://www.w3.org/2000/svg';
-    const node = (tag, attributes, text) => { const el = document.createElementNS(ns, tag); for (const [key, value] of Object.entries(attributes || {})) el.setAttribute(key, String(value)); if (text !== undefined) el.textContent = text; return el; };
-    const svg = node('svg', { viewBox: `0 0 ${layout.width} ${layout.height}`, role: 'img', 'aria-label': '机制草图：箭头表示促进，T 端表示抑制，无向虚线表示关联' });
-    const defs = node('defs'); const prefix = 'chat-map-' + crypto.randomUUID();
-    for (const [kind, path] of [['positive', 'M1 1L9 5L1 9'], ['negative', 'M8 0V10']]) {
-        const marker = node('marker', { id: prefix + kind, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto' });
-        marker.append(node('path', { d: path, fill: 'none', stroke: '#555', 'stroke-width': 1.6 })); defs.append(marker);
-    }
-    svg.append(defs);
-    const edges = new Map(chain.edges.map(edge => [edge.id, edge]));
-    for (const placed of layout.edges) {
-        const edge = edges.get(placed.id); if (!edge) continue;
-        const attrs = { d: placed.path, fill: 'none', stroke: '#75757e', 'stroke-width': 1.6, 'data-polarity': edge.polarity };
-        if (edge.polarity === 'neutral') attrs['stroke-dasharray'] = '5 4'; else attrs['marker-end'] = `url(#${prefix + edge.polarity})`;
-        const line = node('path', attrs); line.append(node('title', {}, edge.label)); svg.append(line);
-        svg.append(node('text', { x: placed.labelX, y: placed.labelY - 5, 'text-anchor': 'middle', 'font-size': 11, fill: '#73737c' }, { positive: '促进', negative: '抑制', neutral: '关联' }[edge.polarity]));
-    }
-    const labels = new Map(chain.nodes.map(item => [item.id, item.label]));
-    for (const placed of layout.nodes) {
-        const label = String(labels.get(placed.id) || '');
-        const group = node('g'); group.append(node('title', {}, label), node('rect', { x: placed.x, y: placed.y, width: placed.width, height: placed.height, rx: 10, fill: '#f5f5f7', stroke: '#dddde3' }));
-        const chars = Array.from(label), size = Math.max(8, Math.floor(placed.width / 13)), lines = [];
-        for (let i = 0; i < chars.length; i += size) lines.push(chars.slice(i, i + size).join(''));
-        const visible = lines.slice(0, 3); if (lines.length > 3) visible[2] += '…';
-        visible.forEach((text, index) => group.append(node('text', { x: placed.x + placed.width / 2, y: placed.y + placed.height / 2 + (index - (visible.length - 1) / 2) * 18 + 4, 'text-anchor': 'middle', 'font-size': 12, fill: '#33343a' }, text)));
-        svg.append(group);
-    }
-    const wrap = createWorkspaceElement('div', 'article-chat-map-graph'); wrap.append(svg); return wrap;
+        draft?.binding || null, context?.sourceDigest || '', draft?.revision]);
 }
 function createR16ChatMapPreview(jsonText, turn, snapshot) {
     const host = createWorkspaceElement('section', 'article-chat-map-preview');
-    let parsed;
-    try { parsed = SciLLM.r16FigureMap.parse(jsonText, SciLLM.r16FigureMapContextForProof(
-        SciLLM.r16FigureMap.evidence(mechanismWorkspaceDraft(snapshot)), turn.inputContext?.figureMapEvidence)); }
+    let parsed, full, allowed;
+    try {
+        full = SciLLM.r16FigureMap.evidence(mechanismWorkspaceDraft(snapshot));
+        allowed = SciLLM.r16FigureMapContextForProof(full, turn.inputContext?.figureMapEvidence);
+        parsed = SciLLM.r16FigureMap.parse(jsonText, allowed);
+    }
     catch (error) {
-        const reason = { CHAT_MAP_EVIDENCE_MISSING: '本轮没有可核对的图表证据记录。请先解读相关图表，再生成草图。', CHAT_MAP_SOURCE_CHANGED: '图表证据已更新。这份草图保留在下方，暂不写入画板；请用当前证据重新核对。', CHAT_MAP_EVIDENCE_INVALID: '部分联系引用了无法核对的证据。请让模型修正这些引用后再添加。', CHAT_MAP_FORMAT_INVALID: '草图结构格式有误。结构数据已保留，可在问答中要求修正格式，无需重做解图。' }[error.code] || '草图暂不能添加，结构数据已保留。';
-        host.append(createWorkspaceElement('p', '', reason));
+        const reason = {
+            CHAT_MAP_EVIDENCE_MISSING: '本轮没有可核对的图表证据记录。请先解读相关图表，再生成草图。',
+            CHAT_MAP_SOURCE_CHANGED: '图表证据已更新。请用当前证据重新核对草图。',
+            CHAT_MAP_EVIDENCE_INVALID: '部分联系引用了无法核对的证据。请让模型修正这些引用后再添加。',
+            CHAT_MAP_FORMAT_INVALID: '草图结构格式有误。结构数据已保留，可在问答中要求修正格式，无需重做解图。',
+            CHAT_MAP_CAPACITY: '草图超出画布容量。节点和连线各最多 {limit} 个。请按分支拆分草图，原始数据已保留。'
+        }[error.code] || '草图暂不能添加，结构数据已保留。';
+        host.append(createWorkspaceElement('p', '', t(reason).replace('{limit}', SciLLM.r16FigureMap.MAX_GRAPH_ITEMS)));
         const oldSource = createWorkspaceElement('details', '');
         oldSource.append(createWorkspaceElement('summary', '', '结构数据'), createWorkspaceElement('pre', '', jsonText));
         host.append(oldSource); return host;
     }
     const details = createWorkspaceElement('details', ''); details.open = true;
     details.append(createWorkspaceElement('summary', '', '图表草图 · ' + parsed.chain.nodes.length + ' 节点 · ' + parsed.chain.edges.length + ' 联系'));
-    try { details.append(createR16ChatMapGraph(parsed.chain)); } catch { /* Text relations remain available if layout fails. */ }
-    const labels = new Map(parsed.data.nodes.map(node => [node.id, node.label]));
-    const list = createWorkspaceElement('ul', ''); list.style.paddingInlineStart = '20px';
-    for (const edge of parsed.data.edges) list.append(createWorkspaceElement('li', '', labels.get(edge.from) + ({positive:' →（促进） ',negative:' ⊣（抑制） ',neutral:' ┄（关联） '}[edge.polarity]) + labels.get(edge.to) + (edge.label ? '：' + edge.label : '') + ' [' + edge.evidenceKeys.join('、') + ']'));
-    const relations = createWorkspaceElement('details', 'article-chat-map-evidence'); relations.append(createWorkspaceElement('summary', '', '联系与证据'), list); details.append(relations); host.append(details);
-    const source = createWorkspaceElement('details', ''); source.append(createWorkspaceElement('summary', '', '结构数据'), createWorkspaceElement('pre', '', jsonText)); host.append(source);
-    const add = createWorkspaceElement('button', 'article-chat-turn-action', '添加到图表梳理'); add.type = 'button';
+    details.append(SciLLM.figureMapChatUI.createReview(parsed, full, allowed));
+    const source = createWorkspaceElement('details', ''); source.append(createWorkspaceElement('summary', '', '结构数据'), createWorkspaceElement('pre', '', jsonText));
+    const add = createWorkspaceElement('button', 'article-chat-turn-action', t('添加到图表梳理')); add.type = 'button';
     add.dataset.chatMapAdd = 'true';
     add.disabled = turn.status !== 'completed' || isUnverifiedArticleChatTurn(turn);
     add.title = '保留现有节点和联系，添加这份待审核草图';
+    const open = createWorkspaceElement('button', 'article-chat-turn-action', t('打开图表梳理'));
+    open.type = 'button'; open.hidden = true;
+    open.addEventListener('click', () => { if (isCurrentFigureBadgeContext(context)) void openMechanismChainWorkspace(); });
+    const markAdded = () => {
+        add.dataset.added = 'true'; add.disabled = true; add.textContent = t('已添加'); open.hidden = false;
+    };
+    if (SciLLM.figureMapChatUI?.alreadyAdded(parsed.chain, mechanismWorkspaceDraft(snapshot)?.mechanismChain)) markAdded();
     const context = captureFigureWorkspaceEditContext();
     add.addEventListener('click', async () => {
         if (add.disabled) return; add.disabled = true; add.dataset.busy = 'true';
@@ -22169,7 +19700,7 @@ function createR16ChatMapPreview(jsonText, turn, snapshot) {
                 SciLLM.r16FigureMap.evidence(mechanismWorkspaceDraft()), turn.inputContext?.figureMapEvidence));
             const result = await persistFigureWorkspaceMetaMutation({ type: 'append_chat_mechanism', jsonText, chatTurnId: turn.turnId }, context);
             if (!result?.success || result.stale) throw new Error(result?.code || 'CHAT_MAP_SAVE_FAILED');
-            add.dataset.added = 'true'; add.textContent = '已添加';
+            markAdded();
             await refreshArticleWorkspace().catch(() => {});
             showStatus('草图已添加，请在图表梳理中核对联系与证据。', 'success');
         } catch (error) {
@@ -22182,7 +19713,8 @@ function createR16ChatMapPreview(jsonText, turn, snapshot) {
         }
         finally { delete add.dataset.busy; }
     });
-    host.append(add); return host;
+    // Keep the action in reach even with dozens of expanded evidence rows.
+    host.append(add, open, details, source); return host;
 }
 function createArticleChatTurnAction(action, label, turnId) {
     const icons = {
@@ -22262,8 +19794,8 @@ function articleChatInputReceiptText(turn) {
     if (turn.attachmentAvailability?.status === 'unavailable') labels.push('附件无法恢复，请重新添加后再生成');
     const names = (turn.attachments || context.attachments || []).map(item => String(item.name || '')).filter(Boolean);
     if (names.length) labels.push(`附件：${names.join('、')}`);
-    if (turn.webSearch?.mode === 'auto') labels.push(turn.webSearch.searched === true ? '按需联网 · 已检索' :
-        ['queued', 'generating'].includes(turn.status) ? '按需联网 · 待判断' : '按需联网 · 未检索');
+    const searchLabel = SciLLM.articleSearchReceiptLabel(turn);
+    if (searchLabel) labels.push(searchLabel);
     if (context.imageStatus === 'vision_unsupported') labels.push('当前模型不支持视觉，未读取图片，仅参考文字');
     else if (context.imageStatus === 'requested_image_unavailable') labels.push('未读取所询问的图片，仅参考可用文字');
     else if (context.imageStatus === 'partially_sent') labels.push('仅部分图片已传入模型');
@@ -22293,8 +19825,14 @@ function updateArticleChatProcess(event, turn) {
         state = null;
     }
     if (event.process && ['queued', 'generating'].includes(turn.status)) {
-        const next = SciLLM.reduceArticleChatProcess(state, event.process, turn.operationId);
+        const next = BrevessChatProgress.reduce(state, event.process, turn.operationId, event);
         if (next && next !== state) { state = next; articleChatProcessStates.set(key, state); changed = true; }
+    }
+    if ((event.phase === 'chat_answer_block' || event.kind === 'answer_preview') &&
+        !state?.sealed && ['queued', 'generating'].includes(turn.status)) {
+        state ||= {operationId:turn.operationId, items:[], sequence:0};
+        state.writing = event.phase === 'chat_answer_block' || Boolean(event.text && !event.review);
+        articleChatProcessStates.set(key, state);
     }
     if (state && !state.sealed && (['chat_completed', 'chat_cancelled', 'chat_error'].includes(event.phase) ||
         !['queued', 'generating'].includes(turn.status))) {
@@ -22309,42 +19847,12 @@ function renderArticleChatProcess(element, turn, snapshot, waitingForReader) {
     const state=articleChatProcessStates.get(articleChatProcessKey(turn,snapshot));
     const active=!waitingForReader && ['queued','generating'].includes(turn.status);
     const matching=state&&(state.operationId===turn.operationId||(!active&&!turn.operationId&&state.sealed))?state:null;
-    if(!panel&&(active||matching?.items.length)){
-        panel=createWorkspaceElement('section','article-chat-process');
-        const details=createWorkspaceElement('details','article-chat-process-details');
-        const log=createWorkspaceElement('div','article-chat-process-log');
-        details.append(createWorkspaceElement('summary'),log);
-        details.addEventListener('toggle',()=>{
-            if(details.open && panel.dataset.wasActive==='true') log.scrollTop=log.scrollHeight;
-        });
-        panel.append(details);element.querySelector('.article-chat-answer-blocks').before(panel);
+    if (!panel && (active || matching?.items.length)) {
+        panel = BrevessChatProgress.create();
+        element.querySelector('.article-chat-answer-blocks').before(panel);
     }
-    if(!panel)return false;panel.hidden=!active&&!matching?.items.length;
-    const details=panel.querySelector('details'),operation=String(matching?.operationId||turn.operationId||'');
-    if(panel.dataset.operationId!==operation){details.open=active;panel.dataset.operationId=operation;panel.dataset.wasActive=String(active);}
-    if(!active&&panel.dataset.wasActive==='true'){details.open=false;panel.dataset.wasActive='false';}
-    const items=matching?.items.length?matching.items:[{kind:'stage',text:turn.status==='queued'?'等待上一轮完成':'等待模型响应'}];
-    const hasReasoning=items.some(item=>item.kind==='public_reasoning');
-    const summary=details.querySelector('summary');
-    const latest=items.at(-1);
-    if(active) summary.textContent=latest.kind==='stage' ? latest.text : latest.kind==='search' ? latest.text.split(/[·\n]/u)[0].trim()
-        : latest.kind==='public_reasoning' ? '思考中' : '正在处理';
-    else summary.textContent=hasReasoning?'已思考':'处理过程';
-    summary.title=matching?.truncated?'较早的过程已省略，显示最近的步骤':'仅显示本轮实际步骤和服务返回的公开思考';
-    const log=panel.querySelector('.article-chat-process-log');
-    const follow = active && details.open && log.scrollHeight-log.scrollTop-log.clientHeight<=48;
-    items.forEach((item,index)=>{
-        let row=log.children[index];if(!row){row=createWorkspaceElement('div','article-chat-process-entry');log.append(row);}
-        row.dataset.kind=item.kind;if(row.dataset.text===item.text)return;row.dataset.text=item.text;row.replaceChildren();
-        for(const line of String(item.text).split('\n')){
-            const child=createWorkspaceElement('div');
-            if(item.kind==='search'&&/^https:\/\/[^\s]+$/.test(line)){
-                try{const url=new URL(line);if(url.username||url.password)throw Error();const a=createWorkspaceElement('a','',url.hostname);a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';a.title=url.href;child.append(a);}catch{child.textContent=line;}
-            }else child.textContent=line;
-            row.append(child);
-        }
-    });while(log.children.length>items.length)log.lastChild.remove();
-    if(follow)log.scrollTop=log.scrollHeight;
+    if (!panel) return false;
+    BrevessChatProgress.render(panel, turn, matching, active);
     return !panel.hidden;
 }
 function updateConnectedChatElapsed(turnId,operationId,startedAt){
@@ -22363,18 +19871,25 @@ function updateConnectedChatElapsed(turnId,operationId,startedAt){
 function renderArticleChatDraft(element,turn,text,review=false){
     let node=element.querySelector('.article-chat-draft');
     if(!text||!['queued','generating'].includes(turn.status)){node?.remove();return;}
-    if(!node){node=createWorkspaceElement('div','article-chat-draft');node.append(createWorkspaceElement('small','','正在生成 · 待核验'),createWorkspaceElement('div','article-chat-draft-text'));element.querySelector('.article-chat-answer-blocks').after(node);}
+    if(!node){node=createWorkspaceElement('div','article-chat-draft');node.append(createWorkspaceElement('div','article-chat-draft-text'));element.querySelector('.article-chat-answer-blocks').after(node);}
     node.dataset.operationId=String(turn.operationId||'');
     const body=node.querySelector('.article-chat-draft-text');
     if(review){
-        node.querySelector('small').textContent='分批核对中 · 停止后保留已完成的内容';
+        if(!node.querySelector('small'))node.prepend(createWorkspaceElement('small','','分批核对中 · 停止后保留已完成的内容'));
         body.replaceChildren(renderArticleChatMarkdown(text,{evidence:[],snapshot:currentWorkspaceSnapshot}));
-    }else body.textContent=text;
+    }else {
+        node.querySelector('small')?.remove();
+        if (body.firstChild?.nodeType === 3 && text.startsWith(body.firstChild.data))
+            body.firstChild.appendData(text.slice(body.firstChild.length));
+        else body.textContent=text;
+    }
 }
 
 function articleChatResponseModelLabel(turn = {}) {
     const route = turn.route || turn;
-    const model = String(turn.model || route.model || turn.profileName || route.effectiveProfileName || '模型未记录').slice(0,200);
+    const pending = turn.status === 'queued' || turn.status === 'generating';
+    const model = String(turn.model || route.model || turn.profileName || route.effectiveProfileName ||
+        (pending ? '正在连接模型' : '模型未记录')).slice(0,200);
     const levels = {auto:'自动',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',ultra:'Ultra',enabled:'开启',disabled:'关闭',none:'关闭',off:'关闭'};
     const effort = route.reasoningEnabled === false ? '关闭' : levels[route.reasoningEffort] || (route.reasoningEffort ? String(route.reasoningEffort).slice(0,64) : '未记录');
     return (model === 'auto' ? '默认模型' : model) + ' · 推理：' + effort;
@@ -22449,7 +19964,7 @@ function r17ChatTurnMetadata(turn = {}) {
     }
     const meta = element.querySelector('.article-chat-message-meta');
     const heading = element.querySelector('.article-chat-answer-heading');
-    if (heading) { heading.textContent = articleChatResponseModelLabel(turn); heading.title = '本轮请求记录；自动强度由模型决定，旧记录缺失的档位不会猜测。'; }
+    if (heading) { BrevessChatProgress.heading(heading, turn, articleChatResponseModelLabel(turn)); heading.title = '本轮请求记录；自动强度由模型决定，旧记录缺失的档位不会猜测。'; }
     const receipt = element.querySelector('.article-chat-input-receipt');
     if (receipt) {
         receipt.textContent = articleChatInputReceiptText(turn);
@@ -22530,6 +20045,7 @@ function r17ChatTurnMetadata(turn = {}) {
 
     element.querySelectorAll('[data-chat-map-add]').forEach(button => { button.disabled = button.dataset.added === 'true' || button.dataset.busy === 'true' || turn.status !== 'completed' || isUnverifiedArticleChatTurn(turn); });
     const status = element.querySelector('.article-chat-turn-status');
+    if (status) SciLLM.renderChatUsage?.(status.parentElement, turn, status);
     const waitingForReader = globalThis.BrevessPresentationUI?.renderQuestion(element, turn);
     const processVisible = renderArticleChatProcess(element, turn, snapshot, waitingForReader);
     const statusText = turn.status === 'error' ? '' : articleChatStatusText(turn);
@@ -22721,7 +20237,7 @@ function syncArticleChatWebSearchToggle(
     const profile = settings?.profiles?.[profileId];
     const config = { ...profile?.config };
     config.model = SciLLM.taskModelForProfile?.(settings?.taskPolicies?.article_chat, profile, profileId) || config.model;
-    const supported = SciLLM.supportsTaskWebSearch?.(profile?.providerId, config, 'article_chat') === true;
+    const supported = SciLLM.getTaskWebSearchCapabilities?.(profile?.providerId || profileId, config, 'article_chat')?.supported === true;
     if (supported && !articleChatWebSearchCustomized) {
         articleChatWebSearchEnabled = settings?.taskPolicies?.article_chat?.webSearchEnabled === true;
         articleChatWebSearchMode = articleChatWebSearchEnabled ? 'on' : 'off';
@@ -22736,7 +20252,7 @@ function syncArticleChatWebSearchToggle(
         'aria-label',
         `本轮${label}；点击切换联网模式`
     );
-    webSearchToggle.title = `${label}；依次切换关闭、开启、按需。按需模式由模型判断是否需要外部检索。`;
+    webSearchToggle.title = `${label}；可选择关闭、开启、深度检索或按需联网。学术检索可查询 Crossref 和 Europe PMC。`;
     webSearchToggle.dataset.searchMode = articleChatWebSearchMode;
     const text = webSearchToggle.querySelector('span');
     if (text) text.textContent = label;
@@ -22754,9 +20270,11 @@ function renderArticleChatSnapshot(snapshot = currentWorkspaceSnapshot) {
     if (!container || !coverage) return;
     const documentKey = `${snapshot?.url || ''}|${snapshot?.revision || ''}`;
     if (articleChatRenderedDocumentKey && articleChatRenderedDocumentKey !== documentKey) {
-        articleChatAttachments = [];
-        articleChatAttachmentReadSequence += 1;
-        renderArticleChatAttachmentChips();
+        if (articleChatRenderedDocumentKey !== '|') {
+            articleChatAttachments = [];
+            articleChatAttachmentReadSequence += 1;
+            renderArticleChatAttachmentChips();
+        }
         container.querySelectorAll('[data-turn-id]').forEach(node => node.remove());
         articleChatTurnElements.clear();
         articleChatProcessStates.clear();
@@ -22796,6 +20314,7 @@ function renderArticleChatSnapshot(snapshot = currentWorkspaceSnapshot) {
             if (element && current !== element) container.insertBefore(element, current || null);
         });
         globalThis.WFGChatTimeline?.reconcile(container);
+        globalThis.BrevessChatIndex?.sync(container);
         container.querySelectorAll(':scope > .article-chat-load-status').forEach(node => node.remove());
         if (!turns.length && !container.querySelector('[data-wfg-turn]') && (chat.loading || chat.error)) {
             const notice = createWorkspaceElement('div', 'workspace-status article-chat-load-status',
@@ -22826,14 +20345,7 @@ function renderArticleChatSnapshot(snapshot = currentWorkspaceSnapshot) {
     if (send) {
         send.disabled = loading ? false : !articleChatSelectedProfileId && !globalThis.BrevessPresentationUI?.isRequest(document.getElementById('articleChatQuestion'));
         send.dataset.mode = loading ? 'cancel' : 'send';
-        send.classList.toggle('is-llm-pending', loading);
-        send.setAttribute('aria-busy', String(loading));
-        const label = send.querySelector('span');
-        const icon = send.querySelector('i');
-        if (label) label.textContent = t(loading ? '取消回答' : '发送');
-        if (icon) icon.className = loading
-            ? 'ph ph-x' : 'send-plane';
-        send.setAttribute('aria-label', t(loading ? '取消回答' : '发送'));
+        BrevessChatProgress.renderSend(send, t(loading ? '取消回答' : '发送'));
     }
     syncArticleChatWebSearchToggle(loading);
     if (clear) clear.disabled = loading || turns.length === 0;
@@ -22902,11 +20414,16 @@ async function admitArticleChatStateEvent(event, sender) {
 function applyArticleChatStateEvent(event = {}) {
     if (!currentWorkspaceSnapshot) return;
     const currentChat = currentWorkspaceSnapshot.chat || { turns: [] };
+    if (event.documentIdentity && currentChat.liveDocument === event.documentIdentity && currentChat.stateRevision > event.stateRevision) return;
     let turns = Array.isArray(currentChat.turns) ? [...currentChat.turns] : [];
+    if (['answer_preview','process_updated'].includes(event.kind) && globalThis.WFGChatTimeline?.acceptNativeContext &&
+        !globalThis.WFGChatTimeline.acceptNativeContext(activePanelTabContext, currentWorkspaceSnapshot)) return;
     if(event.kind==='answer_preview'){
         const turn=turns.find(item=>item.turnId===event.turnId);
         if(!turn||!['queued','generating'].includes(turn.status)||event.operationId!==turn.operationId)return;
-        const element=renderArticleChatTurn(turn,currentWorkspaceSnapshot);
+        updateArticleChatProcess(event,turn);
+        const element=articleChatTurnElements.get(turn.turnId) || renderArticleChatTurn(turn,currentWorkspaceSnapshot);
+        if(element)renderArticleChatProcess(element,turn,currentWorkspaceSnapshot,false);
         if(element)renderArticleChatDraft(element,turn,String(event.text||'').slice(0,event.review?262144:32768),event.review);
         if(typeof articleChatFollowLatest!=='undefined'&&articleChatFollowLatest)requestAnimationFrame(()=>scrollArticleChatToLatest());
         return;
@@ -22914,7 +20431,11 @@ function applyArticleChatStateEvent(event = {}) {
     if (event.kind === 'process_updated') {
         const turn = turns.find(item => item.turnId === event.turnId);
         if (!turn || !['queued', 'generating'].includes(turn.status) || event.operationId !== turn.operationId) return;
-        if (updateArticleChatProcess(event, turn)) renderArticleChatTurn(turn, currentWorkspaceSnapshot);
+        if (updateArticleChatProcess(event, turn)) {
+            const element = articleChatTurnElements.get(turn.turnId);
+            if (element) renderArticleChatProcess(element, turn, currentWorkspaceSnapshot, false);
+            else renderArticleChatTurn(turn, currentWorkspaceSnapshot);
+        }
         if(typeof articleChatFollowLatest!=='undefined'&&articleChatFollowLatest)requestAnimationFrame(()=>scrollArticleChatToLatest());
         return; // Temporary UI only: no snapshot mutation or panel-cache persistence.
     }
@@ -22943,6 +20464,7 @@ function applyArticleChatStateEvent(event = {}) {
         ...currentWorkspaceSnapshot,
         chat: {
             ...currentChat,
+            ...(event.documentIdentity && Number.isSafeInteger(event.stateRevision) ? {liveDocument:event.documentIdentity,stateRevision:event.stateRevision} : {}),
             turns,
             totalTurns,
             returnedTurns: turns.length,
@@ -23041,7 +20563,7 @@ async function refreshPanelReadingQuote(includeHistory = false) {
     }
 }
 
-function publishConnectedArticleChatProgress(context, turnId, operationId, text) {
+function publishConnectedArticleChatProgress(context, turnId, operationId, text, activity) {
     if (!turnId || !text || !isCurrentPanelContext(context)) return;
     const snapshot = currentWorkspaceSnapshot;
     const turn = snapshot?.chat?.turns?.find(value => value.turnId === turnId);
@@ -23050,12 +20572,13 @@ function publishConnectedArticleChatProgress(context, turnId, operationId, text)
     const prior = articleChatProcessStates.get(key);
     if (prior?.operationId === operationId && prior.items.at(-1)?.text === text) return;
     const process = {kind:'stage', text, sequence:prior?.operationId === operationId ? prior.sequence + 1 : 1};
-    if (updateArticleChatProcess({operationId, phase:'chat_started', process}, turn || {turnId, operationId, status:'generating'}) && turn)
+    if (updateArticleChatProcess({operationId, phase:'chat_started', activity:activity || 'waiting', process}, turn || {turnId, operationId, status:'generating'}) && turn)
         renderArticleChatTurn(turn, snapshot);
 }
 
 async function submitArticleChat(event, shortcut = null) {
     event?.preventDefault();
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return;
     if (articleChatSubmitPending && isCurrentPanelContext(articleChatSubmitPending)) return;
     if (document.getElementById('addArticleChatAttachment')?.getAttribute('aria-busy') === 'true') {
         showStatus('附件仍在读取，请稍候再发送。', 'warning'); return;
@@ -23066,17 +20589,24 @@ async function submitArticleChat(event, shortcut = null) {
     if (shortcut && shortcut.quoteId!==quote?.id) return;
     if (quote?.tooLong) { showStatus('选区超过 16000 字，请缩短后重新划选','warning'); return; }
     const question = shortcut ? shortcut.action.prompt.replace(/\{\{\s*text\s*\}\}/gi,'').trim() : String(input?.value || '').trim();
+    const request = !shortcut && SciLLM.articleChatHighlight?.parse(question);
+    if (request) return submitArticleSemanticHighlight(input, question, request, panelContext);
     const external=globalThis.BrevessPresentationUI?.externalId(document.getElementById('articleChatProfile')?.value);
     let agentChoice;
-    try { agentChoice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.publisherSkillIntent?.(question)||SciLLM.mechanismPlan?.intent(question))}); }
+    try { agentChoice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.articleChatModuleAccess?.(question).read || SciLLM.publisherSkillIntent?.(question)||SciLLM.mechanismPlan?.intent(question))}); }
     catch(error) { showStatus(error.message,'error'); return; }
     if (!isCurrentPanelContext(panelContext) || activeReadingQuote()?.id!==quote?.id) return;
     const mentioned=SciLLM.articleChatMentionedModules(question);
     if (mentioned.length && !agentChoice) {
-        const reason='请选择已接入的 Agent 来处理 @@@ 模块指令。';
+        const reason='请为问答选择已接入的 API 或 Agent 来处理模块指令。';
         showStatus(reason,'error'); return;
     }
-    if (question && !quote && globalThis.BrevessPresentationUI?.isRequest(input)) return BrevessPresentationUI.submit(input,external);
+    if (question && !shortcut && !quote && globalThis.BrevessPresentationUI?.isRequest(input)) return BrevessPresentationUI.submit(input,external);
+    const searchMode = SciLLM.articleTurnSearchMode(question, articleChatWebSearchMode,
+        !mentioned.length && !document.getElementById('articleChatWebSearch')?.disabled,
+        message => window.confirm(message), document.documentElement.lang);
+    if (searchMode === null || !isCurrentPanelContext(panelContext)) return;
+    const webSearch = Object.freeze({mode:searchMode, enabled:['on','deep'].includes(searchMode)});
     if (question && agentChoice) {
         const moduleMode = globalThis.BrevessArticleReadingTools?.modeFor(question,mentioned,
             Boolean(quote || articleChatContextScopes.size || articleChatAttachments.length || ['on','deep'].includes(articleChatWebSearchMode))) || '';
@@ -23084,14 +20614,10 @@ async function submitArticleChat(event, shortcut = null) {
             showStatus('模块指令作用于整篇论文。请清除局部选区、附件、章节限定和联网检索，再发送。','error');return;
         }
         if (!agentChoice.profileId || moduleMode) return BrevessChatAgentControls.submitConnected(input,agentChoice,
-            {question,moduleMode,readingQuoteId:quote?.id,preserveInput:Boolean(shortcut),trustedFigureRequest:event?.isTrusted===true});
+            {question,moduleMode,webSearch,readingQuoteId:quote?.id,preserveInput:Boolean(shortcut),trustedFigureRequest:event?.isTrusted===true});
     }
     const profileId = agentChoice?.profileId || document.getElementById('articleChatProfile')?.value || '';
-    const agentOptions = agentChoice ? {model:agentChoice.model,reasoningEffort:agentChoice.reasoningEffort} : undefined;
-    const webSearch = Object.freeze({
-        mode: articleChatWebSearchMode,
-        enabled: ['on', 'deep'].includes(articleChatWebSearchMode)
-    });
+    const agentOptions = agentChoice && !agentChoice.source?.startsWith('api:') ? {model:agentChoice.model,reasoningEffort:agentChoice.reasoningEffort} : undefined;
     if (!question) {
         input?.focus();
         return;
@@ -23120,6 +20646,7 @@ async function submitArticleChat(event, shortcut = null) {
     closeArticleChatCommandMenu();
     articleChatSubmitPending = panelContext;
     syncArticleChatWebSearchToggle();
+    const finishPreparing = globalThis.BrevessChatProgress?.beginSend?.('preparing');
     try {
         const response = await sendTabMessage(panelContext.tabId, {
             action: 'askArticleWithLLM', question, profileId,
@@ -23168,6 +20695,7 @@ async function submitArticleChat(event, shortcut = null) {
         }
         showStatus(`全文问答发送失败：${articleChatFailureText(error)}`, 'error');
     } finally {
+        finishPreparing?.();
         if (articleChatSubmitPending === panelContext) {
             articleChatSubmitPending = false;
             if (isCurrentPanelContext(panelContext)) syncArticleChatWebSearchToggle();
@@ -23175,75 +20703,76 @@ async function submitArticleChat(event, shortcut = null) {
     }
 }
 
-async function submitArticleSemanticHighlight(event) {
-    event?.preventDefault();
-    const input = document.getElementById('articleSemanticHighlightQuery');
-    const question = String(input?.value || '').trim();
-    const profileId = document.getElementById('articleSemanticHighlightProfile')?.value || '';
-    const categoryId = document.getElementById('articleChatHighlightCategory')?.value || '';
-    const categoryOption = document.getElementById('articleChatHighlightCategory')
-        ?.selectedOptions?.[0];
-    const categoryName = String(
-        categoryOption?.dataset.categoryName || categoryOption?.textContent || ''
-    );
-    const highlightColor = document.getElementById('articleChatHighlightColor')
-        ?.value || '#2F80ED';
-    if (!question) {
-        input?.focus();
+async function submitArticleSemanticHighlight(input, question, request, panelContext) {
+    if (request.empty) {
+        showStatus('请描述想在正文中高亮的内容，例如作者为验证假设而设计实验的句子。', 'info');
+        input.focus();
         return;
     }
-    if (!profileId || !categoryId ||
-        llmSettingsState?.settings?.consentGranted !== true) {
-        showStatus('请先配置可用模型，并选择智能检索的高亮类别。', 'error');
+    if (articleChatAttachments.length || activeReadingQuote()) {
+        showStatus('正文高亮不使用附件或划句引用，请先移除后再发送。', 'warning');
         return;
     }
-    const panelContext = capturePanelContext();
-    // This independent highlights form searches the document, never a hidden
-    // chat draft or the chat composer's selected chapter scope.
-    const scopePreflight = preflightArticleChatContextScope({
-        sectionIds: [], sectionTitles: [], scopes: []
-    });
-    if (!scopePreflight.success) {
-        showStatus(articleChatFailureText(scopePreflight.code), 'error');
+    const highlight = SciLLM.articleChatHighlight.options(request,
+        document.getElementById('articleChatHighlightCategory'), document.getElementById('articleChatHighlightColor'));
+    if (!highlight) {
+        showStatus('请在下拉框中选择可用的高亮类别，或修改指令中的类别。', 'error');
         return;
     }
-    const contextScope = scopePreflight.contextScope;
-    if (input) input.value = '';
+    const scope = preflightArticleChatContextScope(articleChatContextScopePayload());
+    if (!scope.success) {
+        showStatus(articleChatFailureText(scope.code), 'error');
+        return;
+    }
+    const profile = document.getElementById('articleChatProfile')?.value || '';
+    const original = input.value;
+    articleChatSubmitPending = panelContext;
+    let finish;
     try {
+        const choice = await globalThis.BrevessChatAgentControls?.choice();
+        if (!isCurrentPanelContext(panelContext) || input.value !== original || activeReadingQuote() ||
+            articleChatAttachments.length || profile !== document.getElementById('articleChatProfile')?.value) return;
+        if (choice && !choice.profileId) {
+            return await BrevessChatAgentControls.submitConnected(input, choice, { question, highlight });
+        }
+        const profileId = choice?.profileId || profile;
+        if (!profileId || llmSettingsState?.settings?.consentGranted !== true) {
+            showStatus('请先在设置中配置可用模型并同意发送正文', 'error');
+            return;
+        }
+        closeArticleChatCommandMenu();
+        finish = globalThis.BrevessChatProgress?.beginSend?.('preparing');
         const response = await sendTabMessage(panelContext.tabId, {
-            action: 'highlightArticleMatchesWithLLM',
-            question,
-            profileId,
-            categoryId,
-            categoryName,
-            highlightColor,
-            contextScope
+            action: 'highlightArticleMatchesWithLLM', question, profileId, ...highlight,
+            agentOptions: choice ? { model: choice.model, reasoningEffort: choice.reasoningEffort } : undefined,
+            contextScope: scope.contextScope
         });
         if (!isCurrentPanelContext(panelContext)) return;
         if (!response?.success) {
-            const error = new Error(response?.error || 'ARTICLE_SEMANTIC_HIGHLIGHT_FAILED');
-            error.code = response?.code;
-            throw error;
+            showStatus('智能检索发送失败：' + articleChatFailureText(response), 'error');
+            return;
+        }
+        if (input.value === original) {
+            input.value = '';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            articleChatContextScopes.clear();
+            renderArticleChatContextScopes();
         }
         if (response.turn) {
-            const existingTurns = currentWorkspaceSnapshot?.chat?.turns || [];
-            const totalTurns = Math.max(
-                existingTurns.length,
-                Number(currentWorkspaceSnapshot?.chat?.totalTurns) || 0
-            );
-            const exists = existingTurns.some(turn => turn.turnId === response.turn.turnId);
-            applyArticleChatStateEvent({
-                kind: 'turn_added',
-                turn: response.turn,
-                totalTurns: totalTurns + (exists ? 0 : 1),
-                loading: currentWorkspaceSnapshot?.chat?.loading === true
-            });
+            const chat = currentWorkspaceSnapshot?.chat || {};
+            const turns = chat.turns || [];
+            if (!turns.some(turn => turn.turnId === response.turn.turnId)) {
+                applyArticleChatStateEvent({ kind: 'turn_added', turn: response.turn,
+                    totalTurns: Math.max(turns.length, Number(chat.totalTurns) || 0) + 1,
+                    loading: chat.loading === true });
+            }
         }
         showStatus('智能检索已加入队列；匹配完成后会直接在原文中高亮。', 'success');
     } catch (error) {
-        if (!isCurrentPanelContext(panelContext)) return;
-        if (input && !input.value) input.value = question;
-        showStatus(`智能检索发送失败：${articleChatFailureText(error)}`, 'error');
+        if (isCurrentPanelContext(panelContext)) showStatus(error.message || articleChatFailureText(error), 'error');
+    } finally {
+        finish?.();
+        if (articleChatSubmitPending === panelContext) articleChatSubmitPending = false;
     }
 }
 
@@ -23270,15 +20799,18 @@ async function mutateArticleChatTurn(action, turnId, trustedUserGesture = false)
     const panelContext = capturePanelContext();
     const message = { action, turnId };
     if (action === 'regenerateArticleChatTurn') {
+        if (activePanelTabContext.pageAccess === 'ai') return;
         const old=currentWorkspaceSnapshot?.chat?.turns?.find(t=>t.turnId===turnId);
-        const choice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.publisherSkillIntent?.(old?.question)||SciLLM.mechanismPlan?.intent(old?.question))});
+        const choice = await globalThis.BrevessChatAgentControls?.choice({allowApi:Boolean(SciLLM.articleChatModuleAccess?.(old?.question).read || SciLLM.publisherSkillIntent?.(old?.question)||SciLLM.mechanismPlan?.intent(old?.question))});
         if (choice && old?.selectedProfileId==='profile_connected_agent' && !old.summary &&
             !old.answerBlocks?.length && ['interrupted','error','cancelled'].includes(old.status) &&
             !old.attachments?.length && !old.readingQuote && !old.contextScope?.scopes?.length) {
             const modules=SciLLM.articleChatMentionedModules(old.question);
             return BrevessChatAgentControls.submitConnected(document.getElementById('articleChatQuestion'),choice,{
                 question:old.question,resumeTurnId:turnId,preserveInput:true,trustedFigureRequest:trustedUserGesture,
-                moduleMode:BrevessArticleReadingTools.modeFor(old.question,modules,false)});
+                ...(old.intent === 'highlight' ? { highlight: { categoryId:old.highlightCategoryId,
+                    categoryName:old.highlightCategoryName,highlightColor:old.highlightColor } }
+                    : {moduleMode:BrevessArticleReadingTools.modeFor(old.question,modules,false)})});
         }
         if (choice && old?.question && SciLLM.mechanismPlan?.intent(old.question) &&
             !old.attachments?.length && !old.readingQuote && !old.contextScope?.scopes?.length) {
@@ -23289,7 +20821,7 @@ async function mutateArticleChatTurn(action, turnId, trustedUserGesture = false)
         }
         if (choice && !choice.profileId) throw Error('此客户端请在输入框重新发送问题。');
         message.profileId = choice?.profileId || document.getElementById('articleChatProfile')?.value || '';
-        message.agentOptions = choice ? {model:choice.model,reasoningEffort:choice.reasoningEffort} : null;
+        message.agentOptions = choice && !choice.source?.startsWith('api:') ? {model:choice.model,reasoningEffort:choice.reasoningEffort} : null;
         message.webSearch = {
             mode: articleChatWebSearchMode, enabled: ['on', 'deep'].includes(articleChatWebSearchMode)
         };
@@ -25535,32 +23067,42 @@ async function clearCurrentArticleWorkspace() {
         showStatus('当前网页尚未建立本地工作区', 'error');
         return;
     }
-    const choice = await globalThis.BrevessWorkspaceChoices.choose('delete');
+    const reader = panelContext.offlineMode && SciLLM.parseOfflineArticleReaderUrl(panelContext.url, chrome.runtime.getURL(''));
+    const documentHash = currentWorkspaceSnapshot?.documentHash;
+    if (panelContext.offlineMode && (reader?.workspaceId !== workspace.workspaceId ||
+        (reader.workspaceGeneration !== null && reader.workspaceGeneration !== (workspace.workspaceGeneration || 1)))) {
+        return showStatus(SciLLM.workspaceDeletionMessage('WEB_CONTEXT_CHANGED'), 'error');
+    }
+    const web = !panelContext.pdfMode && /^https?:/.test(reader ? workspace.canonicalUrl : panelContext.url);
+    const choice = await globalThis.BrevessWorkspaceChoices.choose('delete', {web});
     if (!choice || (!choice.page && !choice.modules.length) || !isCurrentPanelContext(panelContext)) return;
     const permissionTicket = beginArticleWorkspaceDirectoryPermissionRequest();
     const button = document.getElementById('clearArticleWorkspace');
     if (button) button.disabled = true;
     try {
         const permission = await resolveArticleWorkspaceDirectoryPermission(permissionTicket);
-        if (permission !== 'granted') throw Error(folderAccessMessage(permission) + ' 尚未删除任何资料。');
+        if (permission !== 'granted' && !(web && permission === 'unconfigured')) throw Error(folderAccessMessage(permission) + ' 尚未删除任何资料。');
         if (!isCurrentPanelContext(panelContext)) return;
         if (literatureNoteDirtyRevisions.size || literatureNoteTemplateSelection) {
             clearTimeout(literatureNoteSaveTimer);
             await persistLiteratureNoteDocumentState();
         }
-        if (hasArticleWorkspaceRestorePanelDrafts() || literatureNoteAutofillPromise ||
-            literatureNotePendingSaveConfirmation || (choice.modules.includes('reading') && outlineTitleTranslationRun) ||
+        if (hasArticleWorkspaceRestorePanelDrafts() || literatureNotePendingSaveConfirmation) {
+            throw Error('WORKSPACE_OPEN_TAB_DRAFT');
+        }
+        if (literatureNoteAutofillPromise || (choice.modules.includes('reading') && outlineTitleTranslationRun) ||
             ['navigation','highlights','figures','note'].some(key => sidebarBatchIntents.get(sidebarBatchKey(key, panelContext))?.busy)) {
-            throw Error('当前仍在编辑、生成或保存内容，请完成后再删除。');
+            throw Error('WORKSPACE_OPEN_TAB_TASK');
         }
         const windowId = (await chrome.windows.getCurrent()).id;
         if (!isCurrentPanelContext(panelContext)) return;
         const result = await chrome.runtime.sendMessage({
             type: 'BREVESS_WEB_READING', command: 'PAPER_DELETE', windowId, tabId: panelContext.tabId,
+            ...(reader ? {readerUrl:reader.readerUrl, documentHash} : {}),
             workspaceId: workspace.workspaceId, workspaceGeneration: Number(workspace.workspaceGeneration) || 1,
-            deletePage: choice.page, deleteModules: choice.modules
+            deletePage: choice.page, deleteModules: choice.modules, deleteWholePage: choice.wholePage
         });
-        if (!result?.success) throw Error(result?.error || '删除未完成');
+        if (!result?.success) throw Error(result?.error?.code || result?.error?.message || result?.error || '删除未完成');
         if (!isCurrentPanelContext(panelContext)) return;
         if (choice.modules.includes('reading')) {
             clearTimeout(workspaceUiSaveTimer);
@@ -25577,13 +23119,16 @@ async function clearCurrentArticleWorkspace() {
             literatureNoteTemplateSelectionConflict = false;
             document.getElementById('literatureNoteFields')?.replaceChildren();
         }
-        await refreshArticleWorkspace({ panelContext });
-        if (choice.modules.includes('notes') && activeWorkspaceView === 'notes' &&
+        if (result.data?.wholePage) globalThis.BrevessUnifiedReading?.forgetCurrent?.();
+        if (reader && choice.page) resetPanelArticleState();
+        else await refreshArticleWorkspace({ panelContext });
+        if (!(reader && choice.page) && !result.data?.wholePage && choice.modules.includes('notes') && activeWorkspaceView === 'notes' &&
             isCurrentPanelContext(panelContext)) await openLiteratureNoteDrawer({ activate: false });
+        if (result.data?.warning) return showStatus(result.data.warning,'warning');
         showStatus(result.data?.needsReload ? '已删除所选内容，部分标签页需刷新以清除旧显示' :
-            '已删除所选内容，未勾选部分已保留', result.data?.needsReload ? 'warning' : 'success');
+            result.data?.wholePage ? '已删除本页的本地记录' : '已删除所选内容，未勾选部分已保留', result.data?.needsReload ? 'warning' : 'success');
     } catch (error) {
-        showStatus('删除未完成：' + error.message, 'error');
+        if (isCurrentPanelContext(panelContext)) showStatus('删除未完成：' + SciLLM.workspaceDeletionMessage(error), 'error');
     } finally {
         if (button) button.disabled = false;
     }
@@ -25894,6 +23439,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         panelUiReady = true;
         await synchronizeActiveTabContext();
     } catch (error) {
+        revealBoundPanel(pendingPanelTabId);
         renderArticleConnectionFailure(error);
         showStatus('侧栏初始化失败：可重新提取或导出适配诊断包', 'error');
     }
@@ -25958,6 +23504,10 @@ function reconcileRegexSelection() {
 async function sendLlmMessage(message) {
     const owner = activePanelTabContext;
     const sequence = tabContextSequence;
+    if (message.type === 'LLM_TRANSLATE_ABBREVIATIONS') {
+        await globalThis.BrevessPageAccess?.assertAI(owner.url);
+        message = { ...message, documentUrl: owner.url };
+    }
     const response = await SciLLM.sendAiWithReceipt(payload => chrome.runtime.sendMessage(payload), message);
     const task = response?.data?.notificationTask || response?.error?.notificationTask;
     if (task && owner === activePanelTabContext && sequence === tabContextSequence) recordSidePanelNotification(SciLLM.formatTaskTelemetry(task),
@@ -28535,17 +26085,15 @@ function analysisShortcutAction(module, batchActive = false, task = null) {
 function renderAnalysisShortcut(button, action) {
     const figure = button.dataset.batchShortcut === 'figures';
     const label = action ? (action === 'pause' ? '暂停' : '继续') + (figure ? '图解' : '全文高亮')
-        : figure ? (figureSelectedIds.size ? '解读所选图表' : '一键全解') +
-            ' · 点击选择使用 Figure 图像或仅用图注与正文' : 'AI 全文高亮';
+        : figure ? 'AI 解图 · 选择图表和解图依据' : 'AI 全文高亮';
     if (!figure) button.disabled = !action && (regexApplyPending || preferenceMutationCoordinator.isPending());
     button.dataset.analysisAction = action;
     button.setAttribute('aria-busy', String(Boolean(action)));
     button.setAttribute('aria-label', t(label));
-    button.title = action ? t(label) + ' · ' + t('右键可取消任务') : t(label);
+    button.title = action ? t(label) + ' · ' + t('右键可取消任务') : t(label) + SciLLM.sidebarModelHint();
     if (action) button.setAttribute('aria-haspopup','menu');
     else {
-        if (figure) button.setAttribute('aria-haspopup', 'dialog');
-        else button.removeAttribute('aria-haspopup');
+        button.setAttribute('aria-haspopup', 'dialog');
         if (analysisMenuOwner === button) closeAnalysisMenu();
     }
     globalThis.BrevessAnalysisIcon?.(button, action);
@@ -30064,574 +27612,7 @@ async function applyRegexOnTab(tabId, operationId = '') {
     });
 }
 
-function createSupplementalFigureImportTools(dependencies = {}) {
-    const shared = dependencies.shared || {};
-    const chromeApi = dependencies.chromeApi || globalThis.chrome;
-    const cryptoApi = dependencies.cryptoApi || globalThis.crypto;
-    const createImageBitmapImpl = dependencies.createImageBitmapImpl ||
-        globalThis.createImageBitmap;
-    const ImageImpl = dependencies.ImageImpl || globalThis.Image;
-    const urlApi = dependencies.urlApi || globalThis.URL;
-    const createCanvas = dependencies.createCanvas ||
-        (() => globalThis.document?.createElement('canvas'));
-    const btoaImpl = dependencies.btoaImpl || globalThis.btoa;
-    const now = dependencies.now || (() => new Date().toISOString());
-    const sendTabMessageWithRecovery = dependencies.sendTabMessageWithRecovery ||
-        shared.sendTabMessageWithRecovery;
-    const imageMaxSourceBytes = 20 * 1024 * 1024;
-    const imageMaxBytes = Number(shared.SUPPLEMENTAL_TRANSIENT_IMAGE_MAX_BYTES) ||
-        1572864;
-    const imageMaxEdge = Number(shared.SUPPLEMENTAL_TRANSIENT_IMAGE_MAX_EDGE) || 1600;
-    const imageMimeTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
-    const extensionMimeTypes = Object.freeze({
-        png: 'image/png',
-        jpg: 'image/jpeg',
-        jpeg: 'image/jpeg',
-        webp: 'image/webp'
-    });
-
-    function importError(code, message, fieldId = '') {
-        const error = new Error(message || code);
-        error.code = code;
-        error.fieldId = fieldId;
-        return error;
-    }
-
-    function syncSourceMode(root, requestedMode) {
-        const modes = ['pdf', 'manual'];
-        const mode = modes.includes(String(requestedMode)) ? String(requestedMode) : 'pdf';
-        const radios = [...(root?.querySelectorAll?.(
-            'input[name="supplementalFigureSourceMode"]'
-        ) || [])];
-        const panes = [...(root?.querySelectorAll?.(
-            '[data-supplemental-source-pane]'
-        ) || [])];
-        radios.forEach(radio => {
-            radio.checked = radio.value === mode;
-        });
-        panes.forEach(pane => {
-            pane.hidden = pane.dataset?.supplementalSourcePane !== mode;
-        });
-        return mode;
-    }
-
-    function validateTarget(input = {}) {
-        const workspaceId = String(input.workspaceId || '').trim().toLowerCase();
-        const workspaceGeneration = Number(input.workspaceGeneration);
-        const targetArticleTabId = Number(input.targetArticleTabId);
-        const rawCanonicalUrl = String(input.canonicalUrl || '').trim();
-        // This identifies the parent workspace, not a supplemental fetch URL.
-        // Match the content/background authority, including origin-only URLs.
-        const canonicalUrl = typeof shared.normalizeWorkspaceCanonicalUrl === 'function'
-            ? shared.normalizeWorkspaceCanonicalUrl(rawCanonicalUrl)
-            : typeof shared.normalizeSupplementalUrl === 'function'
-                ? shared.normalizeSupplementalUrl(rawCanonicalUrl) : rawCanonicalUrl;
-        const rawDocumentHash = String(input.documentHash || '').trim().toLowerCase();
-        const documentHashHex = rawDocumentHash.replace(/^sha256:/, '');
-        const documentHash = /^[a-f0-9]{64}$/.test(documentHashHex)
-            ? `sha256:${documentHashHex}` : '';
-        if (!/^workspace:[a-f0-9]{64}$/.test(workspaceId) ||
-            !Number.isSafeInteger(workspaceGeneration) || workspaceGeneration < 1 ||
-            !Number.isSafeInteger(targetArticleTabId) || targetArticleTabId < 0 ||
-            !canonicalUrl ||
-            (rawDocumentHash && !documentHash)) {
-            throw importError(
-                'SUPPLEMENTAL_TARGET_INVALID',
-                '当前论文工作区尚未准备完成，请刷新后重试'
-            );
-        }
-        const target = {
-            workspaceId,
-            workspaceGeneration,
-            targetArticleTabId,
-            canonicalUrl
-        };
-        if (documentHash) target.documentHash = documentHash;
-        return Object.freeze(target);
-    }
-
-    function buildTarget(snapshot, targetArticleTabId, documentHash = '') {
-        const workspace = snapshot?.localWorkspace || {};
-        return validateTarget({
-            workspaceId: workspace.workspaceId,
-            workspaceGeneration: workspace.workspaceGeneration,
-            targetArticleTabId,
-            // The article tab validates against its persisted workspace
-            // identity. Prepared-document hashes and the visible page URL may
-            // legitimately differ from that identity, so they are fallbacks
-            // only when the workspace has not published the field yet.
-            canonicalUrl: workspace.canonicalUrl || snapshot?.url,
-            documentHash: workspace.contentHash || workspace.revision ||
-                workspace.documentHash || snapshot?.documentHash || documentHash
-        });
-    }
-
-    function validateImageFile(file) {
-        const name = String(file?.name || '').trim();
-        const mediaType = String(file?.type || '').trim().toLowerCase();
-        const size = Number(file?.size);
-        const extension = name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() || '';
-        if (!file || !imageMimeTypes.has(mediaType) ||
-            extensionMimeTypes[extension] !== mediaType ||
-            !Number.isSafeInteger(size) || size <= 0 || size > imageMaxSourceBytes ||
-            typeof file.arrayBuffer !== 'function') {
-            throw importError(
-                'SUPPLEMENTAL_IMAGE_INVALID',
-                '请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片，且扩展名与文件类型一致',
-                'supplementalFigureImageFile'
-            );
-        }
-        return file;
-    }
-
-    function normalizeCaption(value) {
-        const caption = String(value || '').trim();
-        if (!caption) {
-            throw importError(
-                'SUPPLEMENTAL_CAPTION_EMPTY', '请粘贴完整图注',
-                'supplementalFigureImageCaption'
-            );
-        }
-        if (caption.length > 8000) {
-            throw importError(
-                'SUPPLEMENTAL_CAPTION_TOO_LONG', '图注不能超过 8000 个字符',
-                'supplementalFigureImageCaption'
-            );
-        }
-        return caption;
-    }
-
-    function normalizeOptionalCaption(value) {
-        const caption = String(value || '').trim();
-        if (caption.length > 8000) {
-            throw importError(
-                'SUPPLEMENTAL_CAPTION_TOO_LONG', '图注不能超过 8000 个字符',
-                'supplementalFigureImageCaption'
-            );
-        }
-        return caption;
-    }
-
-    async function sha256Fingerprint(value) {
-        if (!cryptoApi?.subtle?.digest) {
-            throw importError('SUPPLEMENTAL_CRYPTO_UNAVAILABLE', '当前环境无法计算文件指纹');
-        }
-        const bytes = typeof value === 'string'
-            ? new TextEncoder().encode(value)
-            : value instanceof ArrayBuffer
-                ? new Uint8Array(value)
-                : new Uint8Array(value?.buffer || value || []);
-        const digest = new Uint8Array(await cryptoApi.subtle.digest('SHA-256', bytes));
-        return `sha256:${[...digest]
-            .map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
-    }
-
-    async function decodeImageFile(file) {
-        let bitmapError = null;
-        if (typeof createImageBitmapImpl === 'function') {
-            try {
-                const bitmap = await createImageBitmapImpl(file);
-                return {
-                    source: bitmap,
-                    width: Number(bitmap?.width),
-                    height: Number(bitmap?.height),
-                    dispose: () => bitmap?.close?.()
-                };
-            } catch (error) {
-                bitmapError = error;
-            }
-        }
-        if (typeof ImageImpl === 'function' && urlApi?.createObjectURL) {
-            const objectUrl = urlApi.createObjectURL(file);
-            try {
-                const image = new ImageImpl();
-                await new Promise((resolve, reject) => {
-                    image.onload = resolve;
-                    image.onerror = () => reject(bitmapError ||
-                        importError('SUPPLEMENTAL_IMAGE_DECODE', '图片无法解码'));
-                    image.src = objectUrl;
-                });
-                return {
-                    source: image,
-                    width: Number(image.naturalWidth || image.width),
-                    height: Number(image.naturalHeight || image.height),
-                    dispose: () => urlApi.revokeObjectURL?.(objectUrl)
-                };
-            } catch (error) {
-                urlApi.revokeObjectURL?.(objectUrl);
-                throw error;
-            }
-        }
-        if (bitmapError) throw bitmapError;
-        throw importError('SUPPLEMENTAL_IMAGE_DECODE', '图片无法解码');
-    }
-
-    function canvasToBlob(canvas, mediaType, quality) {
-        return new Promise((resolve, reject) => {
-            try {
-                canvas.toBlob(blob => {
-                    if (blob) resolve(blob);
-                    else reject(importError('SUPPLEMENTAL_IMAGE_ENCODE', '图片压缩失败'));
-                }, mediaType, quality);
-            } catch (error) {
-                reject(error);
-            }
-        });
-    }
-
-    async function blobToDataUrl(blob, mediaType) {
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        let binary = '';
-        for (let index = 0; index < bytes.length; index += 32768) {
-            binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
-        }
-        return `data:${mediaType};base64,${btoaImpl(binary)}`;
-    }
-
-    async function prepareTransientImage(file) {
-        validateImageFile(file);
-        const sourceBytes = await file.arrayBuffer();
-        const sourceFingerprint = await sha256Fingerprint(sourceBytes);
-        let decoded;
-        try {
-            decoded = await decodeImageFile(file);
-        } catch (_) {
-            throw importError(
-                'SUPPLEMENTAL_IMAGE_DECODE', '无法解码这张图片，请重新导出后再试',
-                'supplementalFigureImageFile'
-            );
-        }
-        const sourceWidth = Number(decoded?.width);
-        const sourceHeight = Number(decoded?.height);
-        if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) ||
-            sourceWidth <= 0 || sourceHeight <= 0) {
-            decoded?.dispose?.();
-            throw importError(
-                'SUPPLEMENTAL_IMAGE_DECODE', '图片宽高无效，请重新选择',
-                'supplementalFigureImageFile'
-            );
-        }
-        const canvas = createCanvas();
-        const context = canvas?.getContext?.('2d', { alpha: true });
-        if (!canvas || !context || typeof canvas.toBlob !== 'function') {
-            decoded?.dispose?.();
-            throw importError('SUPPLEMENTAL_IMAGE_ENCODE', '当前环境无法处理图片');
-        }
-        let longestEdge = Math.min(imageMaxEdge, Math.max(sourceWidth, sourceHeight));
-        let encoded = null;
-        let outputWidth = 0;
-        let outputHeight = 0;
-        const qualities = file.type === 'image/png'
-            ? [undefined]
-            : [0.92, 0.84, 0.76, 0.68, 0.58];
-        try {
-            while (longestEdge >= 1 && !encoded) {
-                const scale = Math.min(1, longestEdge / Math.max(sourceWidth, sourceHeight));
-                outputWidth = Math.max(1, Math.round(sourceWidth * scale));
-                outputHeight = Math.max(1, Math.round(sourceHeight * scale));
-                canvas.width = outputWidth;
-                canvas.height = outputHeight;
-                context.drawImage(decoded.source, 0, 0, outputWidth, outputHeight);
-                for (const quality of qualities) {
-                    const candidate = await canvasToBlob(canvas, file.type, quality);
-                    if (candidate.size > 0 && candidate.size <= imageMaxBytes) {
-                        encoded = candidate;
-                        break;
-                    }
-                }
-                if (!encoded) {
-                    if (longestEdge === 1) break;
-                    longestEdge = Math.max(1, Math.floor(longestEdge * 0.82));
-                }
-            }
-        } finally {
-            decoded.dispose?.();
-        }
-        if (!encoded) {
-            throw importError(
-                'SUPPLEMENTAL_TRANSIENT_IMAGE_TOO_LARGE',
-                '图片压缩后仍超过 1.5 MiB，请裁剪后重试',
-                'supplementalFigureImageFile'
-            );
-        }
-        const mediaType = imageMimeTypes.has(String(encoded.type).toLowerCase())
-            ? String(encoded.type).toLowerCase() : file.type;
-        const transient = {
-            mediaType,
-            dataUrl: await blobToDataUrl(encoded, mediaType),
-            width: outputWidth,
-            height: outputHeight,
-            sourceFingerprint
-        };
-        return typeof shared.normalizeSupplementalTransientImage === 'function'
-            ? shared.normalizeSupplementalTransientImage(transient, sourceFingerprint)
-            : transient;
-    }
-
-    function sourceMaterialId(mode, sourceFingerprint) {
-        return `manual-${mode}-${String(sourceFingerprint || '')
-            .replace(/^sha256:/, '').slice(0, 16)}`;
-    }
-
-    function normalizeManualMetadata(input = {}) {
-        const figureKind = String(input.figureKind || '').toLowerCase() === 'main'
-            ? 'main' : 'supplemental';
-        const figureLabel = typeof shared.canonicalManualFigureLabel === 'function'
-            ? shared.canonicalManualFigureLabel(input.figureLabel, figureKind, '')
-            : String(input.figureLabel || '').trim();
-        if (figureKind === 'main' && !figureLabel) {
-            throw importError(
-                'MANUAL_FIGURE_LABEL',
-                '主图需要填写 Figure 编号，例如 Figure 3',
-                'supplementalFigureLabel'
-            );
-        }
-        const rawPage = String(input.sourcePage ?? '').trim();
-        const sourcePage = rawPage ? Number(rawPage) : 0;
-        if (!Number.isSafeInteger(sourcePage) || sourcePage < 0 || sourcePage > 100000) {
-            throw importError(
-                'MANUAL_FIGURE_PAGE',
-                'PDF 页码必须是正整数',
-                'supplementalFigureSourcePage'
-            );
-        }
-        return { figureKind, figureLabel, sourcePage };
-    }
-
-    function createImageImport(file, transientImage, caption = '', metadata = {}) {
-        validateImageFile(file);
-        const manualMetadata = normalizeManualMetadata(metadata);
-        const sourceFingerprint = String(transientImage?.sourceFingerprint || '');
-        const draftInput = {
-            sourceMode: 'image',
-            sourceMaterialId: sourceMaterialId('image', sourceFingerprint),
-            sourceFileName: file.name,
-            sourceMimeType: file.type,
-            sourceFileSize: file.size,
-            sourceImportedAt: now(),
-            sourceFingerprint,
-            caption: normalizeOptionalCaption(caption),
-            ...manualMetadata
-        };
-        const draft = shared.createSupplementalFigureImportDraft(draftInput);
-        return { draft, transientImage };
-    }
-
-    async function createCaptionImport(value, metadata = {}) {
-        const caption = normalizeCaption(value);
-        const manualMetadata = normalizeManualMetadata(metadata);
-        const sourceFingerprint = await sha256Fingerprint(caption);
-        const draft = shared.createSupplementalFigureImportDraft({
-            sourceMode: 'caption',
-            sourceMaterialId: sourceMaterialId('caption', sourceFingerprint),
-            sourceImportedAt: now(),
-            sourceFingerprint,
-            caption,
-            ...manualMetadata
-        });
-        return { draft };
-    }
-
-    function validateManualInput(file, caption, { hasExistingImage = false } = {}) {
-        const normalizedCaption = normalizeOptionalCaption(caption);
-        if (file) validateImageFile(file);
-        if (!file && !normalizedCaption && !hasExistingImage) {
-            throw importError(
-                'SUPPLEMENTAL_MANUAL_INPUT_REQUIRED',
-                '请上传或粘贴一张图片，或者填写图注',
-                'supplementalFigureImageFile'
-            );
-        }
-        return { file: file || null, caption: normalizedCaption };
-    }
-
-    function clipboardImageFile(clipboardData, FileImpl = globalThis.File) {
-        const items = [...(clipboardData?.items || [])];
-        const item = items.find(candidate =>
-            candidate?.kind === 'file' && /^image\/(?:png|jpeg|webp)$/i.test(
-                String(candidate?.type || '')
-            )
-        );
-        const blob = item?.getAsFile?.();
-        if (!blob) return null;
-        const mediaType = String(blob.type || item.type || '').toLowerCase();
-        const extension = mediaType === 'image/jpeg' ? 'jpg'
-            : mediaType === 'image/webp' ? 'webp' : 'png';
-        const currentName = String(blob.name || '');
-        if (/\.(?:png|jpe?g|webp)$/i.test(currentName)) return blob;
-        if (typeof FileImpl === 'function') {
-            return new FileImpl([blob], `clipboard-${Date.now()}.${extension}`, {
-                type: mediaType,
-                lastModified: Date.now()
-            });
-        }
-        try {
-            Object.defineProperty(blob, 'name', {
-                configurable: true,
-                value: `clipboard-${Date.now()}.${extension}`
-            });
-        } catch (_) {}
-        return blob;
-    }
-
-    function isClosedTabError(error) {
-        const code = String(error?.code || '').trim().toUpperCase();
-        if ([
-            'TAB_NOT_FOUND',
-            'NO_TAB',
-            'INVALID_TAB_ID',
-            'TAB_CLOSED',
-            'TARGET_TAB_CLOSED'
-        ].includes(code)) return true;
-        return /No tab with id|Invalid tab ID|tab (?:was )?closed|tab not found/i
-            .test(String(error?.message || error || ''));
-    }
-
-    function responseError(response, fallbackCode, fallbackMessage) {
-        const structured = response?.error && typeof response.error === 'object'
-            ? response.error : null;
-        return importError(
-            response?.code || structured?.code || fallbackCode,
-            structured?.message || response?.error || fallbackMessage
-        );
-    }
-
-    async function deliverImport(targetInput, request = {}) {
-        const target = validateTarget(targetInput);
-        const draft = request?.draft;
-        if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
-            throw importError('SUPPLEMENTAL_DRAFT_INVALID', '补充 Figure 草稿无效');
-        }
-        const message = {
-            action: 'importSupplementalFigureDraft',
-            target,
-            draft
-        };
-        if (request.transientImage) {
-            const transientImage = shared.normalizeSupplementalTransientImage(
-                request.transientImage,
-                request.transientImage.sourceFingerprint
-            );
-            message.transientImage = {
-                mediaType: transientImage.mediaType,
-                dataUrl: transientImage.dataUrl,
-                width: transientImage.width,
-                height: transientImage.height,
-                sourceFingerprint: transientImage.sourceFingerprint
-            };
-        }
-        try {
-            const response = await sendTabMessageWithRecovery(
-                chromeApi, target.targetArticleTabId, message
-            );
-            if (response?.success === false) {
-                throw responseError(
-                    response,
-                    'SUPPLEMENTAL_IMPORT_FAILED',
-                    '无法导入补充 Figure 草稿'
-                );
-            }
-            return response;
-        } catch (error) {
-            if (!isClosedTabError(error)) throw error;
-            const fallback = await chromeApi.runtime.sendMessage({
-                type: 'ARTICLE_WORKSPACE_SAVE_SUPPLEMENTAL_DRAFT',
-                target,
-                draft,
-                ...(message.transientImage
-                    ? { transientImage: message.transientImage }
-                    : {})
-            });
-            if (fallback?.success === false) {
-                throw responseError(
-                    fallback,
-                    'SUPPLEMENTAL_DRAFT_SAVE_FAILED',
-                    '无法保存补充 Figure 草稿'
-                );
-            }
-            return { ...(fallback?.data || fallback || {}), savedAsDraft: true };
-        }
-    }
-
-    async function deliverUpdate(targetInput, request = {}) {
-        const target = validateTarget(targetInput);
-        const figureId = String(request.figureId || '').trim();
-        if (!figureId) {
-            throw importError('SUPPLEMENTAL_FIGURE_NOT_FOUND', '没有找到要编辑的补充图');
-        }
-        const message = {
-            action: 'updateSupplementalFigureDraft',
-            target,
-            figureId,
-            caption: normalizeOptionalCaption(request.caption),
-            figureLabel: String(request.figureLabel || '').trim(),
-            sourcePage: String(request.sourcePage ?? '').trim()
-        };
-        if (request.transientImage) {
-            const transientImage = shared.normalizeSupplementalTransientImage(
-                request.transientImage,
-                request.transientImage.sourceFingerprint
-            );
-            Object.assign(message, {
-                transientImage: {
-                    mediaType: transientImage.mediaType,
-                    dataUrl: transientImage.dataUrl,
-                    width: transientImage.width,
-                    height: transientImage.height,
-                    sourceFingerprint: transientImage.sourceFingerprint
-                },
-                sourceFingerprint: transientImage.sourceFingerprint,
-                sourceFileName: String(request.sourceFileName || '').slice(0, 500),
-                sourceMimeType: String(request.sourceMimeType || '').slice(0, 100),
-                sourceFileSize: Math.max(0, Number(request.sourceFileSize) || 0)
-            });
-        }
-        const response = await sendTabMessageWithRecovery(
-            chromeApi, target.targetArticleTabId, message
-        );
-        if (response?.success === false) {
-            throw responseError(response, 'SUPPLEMENTAL_UPDATE_FAILED', '补充图修改失败');
-        }
-        return response;
-    }
-
-    async function deliverDelete(targetInput, figureId) {
-        const target = validateTarget(targetInput);
-        const normalizedFigureId = String(figureId || '').trim();
-        if (!normalizedFigureId) {
-            throw importError('SUPPLEMENTAL_FIGURE_NOT_FOUND', '没有找到要删除的补充图');
-        }
-        const response = await sendTabMessageWithRecovery(
-            chromeApi,
-            target.targetArticleTabId,
-            { action: 'deleteSupplementalFigure', target, figureId: normalizedFigureId }
-        );
-        if (response?.success === false) {
-            throw responseError(response, 'SUPPLEMENTAL_DELETE_FAILED', '补充图删除失败');
-        }
-        return response;
-    }
-
-    return {
-        syncSourceMode,
-        validateTarget,
-        buildTarget,
-        validateImageFile,
-        normalizeCaption,
-        normalizeOptionalCaption,
-        normalizeManualMetadata,
-        validateManualInput,
-        clipboardImageFile,
-        prepareTransientImage,
-        createImageImport,
-        createCaptionImport,
-        deliverImport,
-        deliverUpdate,
-        deliverDelete
-    };
-}
-
-const supplementalFigureImportTools = createSupplementalFigureImportTools({
+const supplementalFigureImportTools = SciLLM.createSupplementalFigureImportTools({
     shared: SciLLM,
     chromeApi: chrome
 });
@@ -31200,6 +28181,11 @@ function setupSupplementalFigureImport() {
 }
 
 async function sendTabMessage(tabId, message, options = {}) {
+    if (activePanelTabContext.pageAccess === 'ai' &&
+        (/^(?!cancel).*WithLLM$/.test(message.action) ||
+            ['regenerateArticleChatTurn', 'openSemanticFind', 'createArticlePresentation', 'agentPptMaterials'].includes(message.action))) {
+        throw Object.assign(new Error(t('此页已停用 AI')), {code:'PAGE_AI_DISABLED'});
+    }
     if (!activePanelTabContext.activated ||
         Number(tabId) !== Number(activePanelTabContext.tabId)) {
         const error = new Error('当前标签页尚未激活，请点击侧栏任意位置激活');
@@ -31389,472 +28375,9 @@ async function runPaperMetaExtraction(taskKind) {
     }
 }
 
-// Inserted unchanged into popup/content worlds; uses existing workspace routes and hash helper.
-function createFigureSourceJournalBridge({ target: sourceTarget, sendMessage, assertCurrent }) {
-    const target = structuredClone(sourceTarget);
-    const stable = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-        ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
-    const unknown = cause => Object.assign(new Error('来源保存结果待核验；请双击“核验/恢复来源”，确认前不会重复保存。'), {
-        code: 'WRITE_OUTCOME_UNKNOWN', reasonCode: 'SOURCE_WRITE_RECEIPT_UNCONFIRMED', retryable: false, cause });
-    const query = async (entry, type = 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_STATUS', acknowledge = false) => {
-        assertCurrent();
-        const response = await figureBulkAwaitRead(sendMessage({ type, workspaceId: target.workspaceId,
-            workspaceGeneration: target.workspaceGeneration, target, relativePath: entry.message.relativePath,
-            contentHash: entry.message.contentHash, ...(entry.writeId ? { figureSourceWriteId: entry.writeId } : {}),
-            ...(acknowledge ? { acknowledge: true } : {}) }), null, { timeoutMs: 30000 });
-        assertCurrent();
-        return response;
-    };
-    const matches = (entry, response) => {
-        const data = response?.data, receipt = data?.figureSourceWriteReceipt;
-        return response?.success === true && receipt?.relativePath === entry.message.relativePath &&
-            receipt.workspaceGeneration === target.workspaceGeneration &&
-            (!entry.writeId || data.figureSourceWriteId === entry.writeId) &&
-            receipt.writeId === data.figureSourceWriteId && /^figure-source-write-[A-Za-z0-9-]{8,100}$/.test(receipt.writeId);
-    };
-    const confirmed = (entry, response) => matches(entry, response) && response.data.confirmed === true &&
-        response.data.saved === true && response.data.directoryPersisted === true &&
-        ['committed', 'acknowledged'].includes(response.data.figureSourceWriteReceipt.status) &&
-        response.data.asset?.relativePath === entry.message.relativePath &&
-        Number.isSafeInteger(response.data.asset.revision) && response.data.asset.revision >= 1 &&
-        response.data.asset.contentHash === entry.message.contentHash &&
-        response.data.asset.revision === response.data.figureSourceWriteReceipt.committedRevision &&
-        response.data.asset.contentHash === response.data.figureSourceWriteReceipt.committedContentHash;
-    const confirmAndAck = async (entry, response) => {
-        if (!confirmed(entry, response)) return null;
-        entry.writeId = response.data.figureSourceWriteId;
-        const read = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET', target,
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration,
-            relativePath: entry.message.relativePath }), null, { timeoutMs: 15000 });
-        assertCurrent();
-        const asset = read?.data?.asset;
-        if (read?.success !== true || read.data.workspaceGeneration !== target.workspaceGeneration || !asset || asset.revision !== response.data.asset.revision ||
-            asset.contentHash !== entry.message.contentHash || stable(asset.content) !== entry.content) return null;
-        const acknowledged = await query(entry, 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_STATUS', true);
-        if (!confirmed(entry, acknowledged) || acknowledged.data.asset.revision !== asset.revision ||
-            acknowledged.data.figureSourceWriteReceipt.status !== 'acknowledged') return null;
-        return acknowledged;
-    };
-    return {
-        async save(message, entry) {
-            entry.journalSourceWrite = true;
-            entry.message = structuredClone(message);
-            entry.content = stable(message.content);
-            try {
-                const existing = await query(entry);
-                if (existing?.success === true) {
-                    if (!matches(entry, existing)) throw unknown();
-                    entry.writeId = existing.data.figureSourceWriteId;
-                    entry.journalObserved = true;
-                    const recovered = await confirmAndAck(entry, existing);
-                    if (recovered) return recovered;
-                    if (existing.data.figureSourceWriteReceipt.status !== 'fenced') throw unknown();
-                    // Only an already persisted local fence permits a new write on this path.
-                    entry.writeId = null;
-                } else if (existing?.error?.code !== 'FIGURE_SOURCE_WRITE_NOT_FOUND') throw unknown();
-                assertCurrent();
-                entry.writeId = 'figure-source-write-' + crypto.randomUUID();
-                entry.message.figureSourceWriteId = entry.writeId;
-                entry.dispatched = true;
-                let response;
-                try { response = await figureBulkAwaitRead(sendMessage(entry.message), null, { timeoutMs: 30000, mutation: true }); }
-                catch (_) { /* A lost callback is resolved only by independent journal evidence below. */ }
-                if (response?.success === false && response.data == null &&
-                    !response.error?.writeOutcomeUnknown && !response.error?.cleanupPending &&
-                    ['ASSET_REVISION_CONFLICT', 'ASSET_HASH_CONFLICT', 'FIGURE_SOURCE_BASE_CONFLICT'].includes(response.error?.code)) {
-                    throw Object.assign(new Error(response.error.message || response.error.code), {
-                        code: response.error.code, sourceConflict: true, retryable: false });
-                }
-                const status = await query(entry);
-                const verified = await confirmAndAck(entry, status);
-                if (!verified) throw unknown();
-                return verified;
-            } catch (error) {
-                if (error?.sourceConflict === true) throw error;
-                throw unknown(error);
-            }
-        },
-        async reconcile(entry, { explicitRecovery = false } = {}) {
-            let response = await query(entry);
-            if (!matches(entry, response)) return false; // Absence never proves a dispatched write was unwritten.
-            entry.writeId ||= response.data.figureSourceWriteId;
-            if (response.data.figureSourceWriteReceipt.status === 'fenced') return true;
-            if (explicitRecovery && response.data.figureSourceWriteReceipt.status === 'intent') {
-                response = await query(entry, 'ARTICLE_WORKSPACE_FIGURE_SOURCE_WRITE_FENCE');
-                if (matches(entry, response) && response.data.status === 'fenced' && response.data.unwritten === true) return true;
-            }
-            return Boolean(await confirmAndAck(entry, response));
-        }
-    };
-}
-
-function figureBulkSourceError(detail = '') {
-    return Object.assign(new Error('补充来源尚未准备完整，已保存结果保留。' + detail),
-        { code: 'FIGURE_SOURCE_PREPARATION_REQUIRED' });
-}
-
-function figureBulkDeclaredPdfMaterials(materials = [], options = {}) {
-    const byId = new Map();
-    for (const material of materials) {
-        // Known Word sources cannot be certified by the native PDF-only proof.
-        // Query values do not identify the attachment format.
-        if (/^(?:docx?|word)$/i.test(String(material?.sourceFormat || '')) ||
-            /\.docx?$/i.test(String(material?.url || '').split(/[?#]/u)[0])) {
-            if (!options.allowDocx) throw figureBulkSourceError('已声明的 Word 补充附件尚未具备逐图来源证明，请先准备该附件。');
-        }
-        // Opaque discovered attachments include publisher PDF wrapper pages.
-        if (!['pdf', 'attachment'].includes(material?.kind) && material?.sourceMode !== 'pdf' &&
-            !material?.sourceWrapper && !(options.allowDocx && (/^(?:docx?|word)$/i.test(String(material?.sourceFormat || '')) ||
-            /\.docx?$/i.test(String(material?.url || '').split(/[?#]/u)[0])))) continue;
-        if (!material.materialId || !material.url) throw figureBulkSourceError('补充材料缺少来源标识。');
-        const prior = byId.get(material.materialId);
-        if (prior && prior.url !== material.url) throw figureBulkSourceError('补充材料来源发生冲突。');
-        byId.set(material.materialId, Object.freeze({ ...material }));
-    }
-    return [...byId.values()];
-}
-
-function figureBulkAwaitRead(promise, signal, { timeoutMs = 30000, mutation = false } = {}) {
-    return new Promise((resolve, reject) => {
-        let timer = null;
-        const cleanup = () => { if (timer !== null) clearTimeout(timer); signal?.removeEventListener('abort', abort); };
-        const finish = (handler, value) => { cleanup(); handler(value); };
-        const abort = () => finish(reject, Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }));
-        if (timeoutMs > 0) timer = setTimeout(() => finish(reject, Object.assign(new Error('来源读取超过等待上限'), {
-            code: 'FIGURE_SOURCE_TIMEOUT', reasonCode: mutation ? 'SOURCE_WRITE_RECEIPT_TIMEOUT' : 'SOURCE_READ_TIMEOUT', retryable: true })), timeoutMs);
-        if (signal?.aborted) abort();
-        else signal?.addEventListener('abort', abort, { once: true });
-        // Retain both handlers so a late rejected reply is drained after timeout.
-        Promise.resolve(promise).then(value => finish(resolve, value), error => finish(reject, error));
-    });
-}
-
-async function figureBulkReadAuxiliarySource(material, target, dependencies) {
-    const { assertCurrent, signal, sendMessage } = dependencies;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    const relativePath = SciLLM.supplementalFigureAssetPath(material.materialId);
-    const read = async () => {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target }), signal);
-        check();
-        if (!response?.success) throw figureBulkSourceError('补充附件检查记录无法读取。');
-        return response.data?.asset;
-    };
-    const stored = await read(), asset = stored?.content;
-    if (!asset?.sourceInspection && !asset?.sourceWrapper) return null;
-    if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || !stored.contentHash ||
-        asset.materialId !== material.materialId || asset.sourceUrl !== material.url ||
-        asset.parentWorkspaceId !== target.workspaceId || asset.parentWorkspaceGeneration !== target.workspaceGeneration ||
-        asset.parentCanonicalUrl !== target.canonicalUrl || asset.parentDocumentHash !== target.documentHash)
-        throw figureBulkSourceError('附件检查记录不属于当前论文。');
-    let projected = SciLLM.projectSupplementalDocxNoFigureMaterial(material, asset, target);
-    if (!projected && asset.sourceWrapper) {
-        const wrapper = asset.sourceWrapper;
-        if (wrapper.parentWorkspaceId !== target.workspaceId || wrapper.parentWorkspaceGeneration !== target.workspaceGeneration ||
-            wrapper.parentCanonicalUrl !== target.canonicalUrl || wrapper.parentDocumentHash !== target.documentHash)
-            throw figureBulkSourceError('附件下载页归属已变化。');
-        try { projected = SciLLM.projectSupplementalJciWrapperMaterial(material, wrapper, target); }
-        catch (_) { throw figureBulkSourceError('附件下载页检查记录未通过核验。'); }
-        if (!['xlsx','csv'].includes(projected.sourceFormat) || !Array.isArray(asset.figures) || asset.figures.length) return null;
-    }
-    if (!projected) return null;
-    // GET_ASSET reads the database. Force the existing mirror/readback path so a
-    // previous directory failure cannot turn into a cache success on retry.
-    check();
-    const flushed = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_SAVE_ASSET',
-        workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target,
-        content: asset, expectedRevision: stored.revision, expectedContentHash: stored.contentHash,
-        contentHash: stored.contentHash, requireDirectoryPersistence: true }), signal, { mutation: true });
-    check();
-    if (flushed?.success !== true || flushed.data?.saved !== true || flushed.data.directoryPersisted !== true ||
-        flushed.data.asset?.relativePath !== relativePath) throw figureBulkSourceError('附件检查记录尚未保存到本地目录。');
-    const after = await read();
-    if (after?.revision !== flushed.data.asset.revision || after?.contentHash !== flushed.data.asset.contentHash ||
-        JSON.stringify(after?.content) !== JSON.stringify(asset))
-        throw figureBulkSourceError('附件检查记录在核验时发生变化。');
-    return { materialId: material.materialId, sourceUrl: material.url, figureIds: [],
-        projectedMaterial: projected, relativePath, revision: after.revision, contentHash: after.contentHash,
-        sourceFormat: projected.sourceFormat, complete: true };
-}
-
-async function figureBulkReadNativeSource(material, target, dependencies) {
-    const { assertCurrent, signal, sendMessage } = dependencies;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    check();
-    const relativePath = SciLLM.supplementalFigureAssetPath(material.materialId);
-    const getAsset = async () => {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration, relativePath, target }), signal);
-        check();
-        if (!response?.success) throw figureBulkSourceError(response?.error?.message || '无法读取补充目录。');
-        return response.data?.asset || null;
-    };
-    const stored = await getAsset();
-    const asset = stored?.content;
-    if (asset?.sourceFormat === 'docx' && asset.docxFigureManifest) {
-        if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || !stored.contentHash)
-            throw figureBulkSourceError('DOCX 保存身份未确认。');
-        SciLLM.validateSupplementalDocxFigureAsset(asset,material,target);check();
-        const flushed=await figureBulkAwaitRead(sendMessage({type:'ARTICLE_WORKSPACE_SAVE_ASSET',
-            workspaceId:target.workspaceId,workspaceGeneration:target.workspaceGeneration,relativePath,target,
-            content:asset,expectedRevision:stored.revision,expectedContentHash:stored.contentHash,
-            contentHash:stored.contentHash,requireDirectoryPersistence:true}),signal,{mutation:true});check();
-        if(flushed?.success!==true || flushed.data?.saved!==true || flushed.data.directoryPersisted!==true ||
-            flushed.data.asset?.relativePath!==relativePath)throw figureBulkSourceError('DOCX 目录尚未完成本地保存。');
-        const directoryStored=await getAsset();
-        if(directoryStored?.revision!==flushed.data.asset.revision || directoryStored?.contentHash!==flushed.data.asset.contentHash ||
-            JSON.stringify(directoryStored?.content)!==JSON.stringify(asset))throw figureBulkSourceError('DOCX 目录在保存核验时发生变化。');
-        const proof=await SciLLM.verifySupplementalDocxFigureAsset(directoryStored.content,material,target,async image=>{
-            check();const response=await figureBulkAwaitRead(sendMessage({type:'ARTICLE_WORKSPACE_GET_BINARY_ASSET',
-                workspaceId:target.workspaceId,workspaceGeneration:target.workspaceGeneration,target,
-                relativePath:image.relativePath,mimeType:image.mimeType}),signal);check();
-            if(response?.success!==true)throw figureBulkSourceError('DOCX 原图读取失败。');return response.data;
-        },check);
-        const after=await getAsset();
-        if(after?.revision!==directoryStored.revision || after?.contentHash!==directoryStored.contentHash ||
-            JSON.stringify(after?.content)!==JSON.stringify(directoryStored.content))
-            throw figureBulkSourceError('DOCX 目录在核验期间发生变化。');
-        return {...proof,figureIds:asset.figures.map(f=>SciLLM.normalizeSupplementalFigure(f,asset).figureId)};
-    }
-    const manifest = asset?.parsedDocument?.pdfFigureManifest;
-    if (!manifest || manifest.source !== 'pdffigures2') return null;
-    if (!Number.isSafeInteger(stored.revision) || stored.revision < 1 || typeof stored.contentHash !== 'string' || !stored.contentHash) {
-        throw figureBulkSourceError('补充目录保存身份未确认。');
-    }
-    if (asset.materialId !== material.materialId || asset.sourceUrl !== material.url ||
-        asset.parentWorkspaceId !== target.workspaceId || asset.parentWorkspaceGeneration !== target.workspaceGeneration ||
-        asset.parentCanonicalUrl !== target.canonicalUrl || (asset.parentDocumentHash || '') !== (target.documentHash || '')) {
-        throw Object.assign(figureBulkSourceError('补充目录不属于当前论文。'), { sourceConflict: true });
-    }
-    // Existing source fingerprints must agree even for an incomplete manifest.
-    const knownFingerprint = String(manifest.documentFingerprint || '').replace(/^sha256:/, '');
-    if (knownFingerprint && (!/^[a-f0-9]{64}$/.test(knownFingerprint) || asset.parsedDocument.originalDocumentHash &&
-        String(asset.parsedDocument.originalDocumentHash).replace(/^sha256:/, '') !== knownFingerprint))
-        throw Object.assign(figureBulkSourceError('补充 PDF 原始文件指纹未确认。'), { sourceConflict: true });
-    // The native manifest completion state is ready; the parent image count is conservative.
-    // Verified cached bytes do not override pending/partial/cancelled/error parsing state.
-    if (manifest.status !== 'ready' || manifest.error != null) {
-        throw Object.assign(figureBulkSourceError('补充 PDF 解析尚未完成或存在解析错误。'), { retryableSource: true, sourceReason: 'incomplete-manifest', sourceState: manifest.status });
-    }
-    if (!Array.isArray(manifest.figures) || !manifest.figures.length || manifest.figures.length > 300) {
-        throw Object.assign(figureBulkSourceError('补充图目录仍不完整。'), { retryableSource: true, sourceReason: Array.isArray(manifest.figures) && !manifest.figures.length ? 'zero-figures' : 'incomplete-manifest' });
-    }
-    const sourceSha256 = String(manifest.documentFingerprint || '').replace(/^sha256:/, '');
-    if (!/^[a-f0-9]{64}$/.test(sourceSha256) || asset.parsedDocument.originalDocumentHash &&
-        String(asset.parsedDocument.originalDocumentHash).replace(/^sha256:/, '') !== sourceSha256)
-        throw Object.assign(figureBulkSourceError('补充 PDF 原始文件指纹未确认。'), { sourceConflict: true });
-    const expected = new Map(), keys = new Set(), figureIds = [];
-    for (const entry of SciLLM.supplementalPdfSourceImageEntries(manifest)) {
-        const path = String(entry?.image?.workspacePath || ''), hash = String(entry?.image?.sha256 || '').toLowerCase();
-        if (!/^pdf\/figures\/supplemental\/[^/]+\.(?:png|jpe?g|webp)$/i.test(path) || path.includes('\\') ||
-            path.includes('..') || !/^[a-f0-9]{64}$/.test(hash) || expected.has(path) && expected.get(path) !== hash) {
-            throw Object.assign(figureBulkSourceError('补充图片清单发生冲突。'), { sourceConflict: true });
-        }
-        expected.set(path, hash);
-    }
-    for (const entry of SciLLM.supplementalPdfLogicalEntries(manifest)) {
-        const key = SciLLM.supplementalFigureKey(entry.figureLabel || entry.label || entry.name || entry.figureId);
-        const source = SciLLM.matchSupplementalPdfInventoryEntry(asset, entry);
-        if (!key || keys.has(key) || typeof source?.caption !== 'string' || !source.caption.trim()) {
-            throw figureBulkSourceError('补充图注与图像未能逐项对应。');
-        }
-        keys.add(key);
-        const normalized = SciLLM.normalizeSupplementalFigure(source, asset);
-        if (!normalized?.figureId) throw figureBulkSourceError('补充 Figure 身份未确认。');
-        figureIds.push(normalized.figureId);
-    }
-    const verifiedAssets = [];
-    for (const [path, hash] of expected) {
-        check();
-        const response = await figureBulkAwaitRead(sendMessage({ type: 'ARTICLE_WORKSPACE_GET_BINARY_ASSET',
-            workspaceId: target.workspaceId, workspaceGeneration: target.workspaceGeneration,
-            relativePath: path, mimeType: 'image/png', target }), signal);
-        check();
-        const data = response?.data;
-        const match = /^data:image\/(?:png|jpeg|webp);base64,([a-z0-9+/=]+)$/i.exec(String(data?.dataUrl || ''));
-        if (!response?.success || !data?.found || data.relativePath !== path || String(data.sha256 || '').toLowerCase() !== hash || !match) {
-            throw Object.assign(figureBulkSourceError('补充图片尚未在当前论文目录中核实。'), { retryableSource: !data?.found, sourceConflict: data?.found === true });
-        }
-        const bytes = Uint8Array.from(atob(match[1]), character => character.charCodeAt(0));
-        const digest = typeof SciLLM.sha256FigureBytes === 'function'
-            ? await SciLLM.sha256FigureBytes(bytes)
-            : Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map(value=>value.toString(16).padStart(2,'0')).join('');
-        if (!bytes.byteLength || digest !== hash) throw Object.assign(figureBulkSourceError('补充图片字节校验未通过。'), { sourceConflict: true });
-        check();
-        verifiedAssets.push({ relativePath: path, sha256: hash, byteLength: bytes.byteLength, verified: true });
-    }
-    const after = await getAsset();
-    if (after?.revision !== stored.revision || after?.contentHash !== stored.contentHash) throw Object.assign(figureBulkSourceError('补充目录在核验期间发生变化。'), { sourceConflict: true });
-    const proof = { materialId: material.materialId, sourceUrl: material.url, sourceSha256, figureIds,
-        sourceImagePersistence: { complete: true, workspaceId: target.workspaceId,
-            workspaceGeneration: target.workspaceGeneration, canonicalUrl: target.canonicalUrl,
-            documentHash: target.documentHash || '', verifiedAssets } };
-    // Derive PDF completeness from this read of every image, never an old inspection flag.
-    const inspection = SciLLM.supplementalMaterialInspectionFromAsset(material, { ...asset, sourceInspection: undefined }, target, proof);
-    if (!inspection) throw figureBulkSourceError('补充 PDF 图目录与当前来源证明不一致。');
-    return { ...proof, inspection };
-}
-
-function figureBulkRequireImportReceipt(result, target, expected) {
-    const proof = result?.sourceImagePersistence;
-    // needsAttention covers the entire parent, including materials not yet imported.
-    // This receipt certifies only this material; final coverage is checked after the loop.
-    if (result?.stage !== 'complete' || result.cancelled || proof?.complete !== true ||
-        proof.workspaceId !== target.workspaceId || proof.workspaceGeneration !== target.workspaceGeneration ||
-        proof.canonicalUrl !== target.canonicalUrl || (proof.documentHash || '') !== (target.documentHash || '') ||
-        !Array.isArray(proof.verifiedAssets) || expected.sourceImagePersistence.verifiedAssets.some(required =>
-            !proof.verifiedAssets.some(actual => actual?.relativePath === required.relativePath &&
-                String(actual.sha256 || '').toLowerCase() === required.sha256 && actual.verified === true &&
-                Number.isSafeInteger(actual.byteLength) && actual.byteLength === required.byteLength))) {
-        throw figureBulkSourceError('补充导入尚未取得完整保存回执。');
-    }
-}
-
-async function prepareFigureBulkSourcePreflight(context, options = {}) {
-    const { target, assertCurrent, signal, sendMessage, readSnapshot, importMaterial } = context;
-    const check = () => { if (signal?.aborted) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' }); assertCurrent(); };
-    const wait = promise => figureBulkAwaitRead(promise, signal, { timeoutMs: 120000 });
-    check();
-    let snapshot = context.initialSnapshot || await wait(readSnapshot()); check();
-    const initialMaterials = figureBulkDeclaredPdfMaterials(snapshot?.figures?.supplemental?.materials || [], { allowDocx: true });
-    const materialsKey = values => JSON.stringify(values.map(m => [m.materialId, m.url]));
-    if (options.expectedDeclaredSources && materialsKey(initialMaterials) !== materialsKey(options.expectedDeclaredSources))
-        throw figureBulkSourceError('已声明补充来源发生变化。');
-    const deferredSource = id => options.deferSourceWork === true ||
-        Array.isArray(options.recoveryMaterialIds) && !options.recoveryMaterialIds.includes(id);
-    const initialInventory = snapshot?.figures?.figures || [];
-    const independentUnfinished = initialInventory.some(figure =>
-        !SciLLM.figureBulkSourceDependencyIds(figure, initialMaterials).length &&
-        !figure.standard && !figure.modelStandard && !figure.deep && !figure.modelDeep);
-    // Scheduling only: saved results do not certify reusable inputs. The
-    // existing per-Figure cache/input checks still decide that in the queue.
-    const deferUnrelated = options.deferUnrelatedSources === true && independentUnfinished &&
-        options.forceSourceRecovery !== true;
-    const deferredReadDeadline = Date.now() + 30000;
-    const proofs = [], auxiliarySources = [], tiffSources = [], materialInspections = [], sourceIssues = [];
-    const recordIssue = (material, error, deferred = false) => {
-        check();
-        if (['CANCELLED', 'WRITE_OUTCOME_UNKNOWN'].includes(error?.code) || error?.code === 'FIGURE_SOURCE_TIMEOUT' &&
-            (error.reasonCode !== 'SOURCE_READ_TIMEOUT' || context.hasPendingSourceWork?.())) throw error;
-        const unresolved = deferred || error?.sourceReason === 'zero-figures' ||
-            /PDF_FIGURE_NONE_FOUND/.test(String(error?.code || '') + ' ' + String(error?.message || ''));
-        sourceIssues.push({ materialId: material.materialId, title: material.title || material.materialId,
-            url: material.url || '', status: unresolved ? 'pending' : 'failed',
-            code: String(error?.code || 'SOURCE_PREPARATION_FAILED'),
-            message: unresolved && !deferred ? 'PDF 尚未确认有无图，需补提取或完成格式分类。' : String(error?.message || '附件准备失败'),
-            retryable: error?.sourceConflict !== true, deferred,
-            retryAction: error?.sourceConflict ? 'resolve-source-conflict' : 'retry-source-preparation' });
-    };
-    for (const figure of initialInventory.filter(item => item.nativeTiffSource)) {
-        check();
-        if (deferUnrelated || deferredSource(figure.nativeTiffSource.materialId || figure.figureId)) {
-            recordIssue({ materialId: figure.nativeTiffSource.materialId || figure.figureId,
-                title: figure.figureLabel, url: figure.nativeTiffSource.sourceUrl },
-                figureBulkSourceError('先解读可用网页图；TIFF 来源待核验，有明确依赖的目标将在本次操作内补来源，已有结果保留。'), true);
-            continue;
-        }
-        try {
-            if (typeof context.prepareTiffSource !== 'function') throw figureBulkSourceError('TIFF 来源尚未核验。');
-            const result = await wait(context.prepareTiffSource(figure)); check();
-            if (result?.success !== true || result.figureId !== figure.figureId ||
-                result.sourceUrl !== figure.nativeTiffSource.sourceUrl || result.materialId !== figure.nativeTiffSource.materialId ||
-                ['workspaceId', 'workspaceGeneration', 'canonicalUrl', 'documentHash', 'targetArticleTabId'].some(key => result.target?.[key] !== target[key]) ||
-                result.persistence?.verified !== true || !/^[a-f0-9]{64}$/.test(result.persistence?.sha256 || '') ||
-                !Number.isSafeInteger(result.persistence?.byteLength) || result.persistence.byteLength < 1 ||
-                !/^[a-f0-9]{64}$/.test(result.sourceSha256 || '') || !Number.isSafeInteger(result.sourceByteLength) || result.sourceByteLength < 5)
-                throw figureBulkSourceError(result?.message || 'TIFF 来源未取得完整保存回执。');
-            const matches = (snapshot?.figures?.supplemental?.materials || []).filter(m => m.url === result.sourceUrl);
-            if (matches.length !== 1) throw figureBulkSourceError('TIFF 与附件目录未能唯一对应。');
-            const material = matches[0], sourceSha256 = result.sourceSha256;
-            const record = SciLLM.createSupplementalMaterialInspection({ material, target, sourceSha256,
-                sourceFormat: 'tiff', byteLength: result.sourceByteLength });
-            const inspection = { sourceSha256, record: SciLLM.completeSupplementalMaterialInspection(record, {
-                material, target, sourceSha256, inventoryComplete: true, classification: 'figure-material',
-                figureKeys: [SciLLM.supplementalFigureKey(figure.figureLabel || figure.figureId)] }) };
-            tiffSources.push(result); materialInspections.push(inspection);
-        } catch (error) {
-            recordIssue({ materialId: figure.nativeTiffSource.materialId || figure.figureId,
-                title: figure.figureLabel, url: figure.nativeTiffSource.sourceUrl }, error);
-        }
-    }
-    for (const material of initialMaterials) {
-        check();
-        if (independentUnfinished && (deferUnrelated || deferredSource(material.materialId)) && Date.now() >= deferredReadDeadline) {
-            recordIssue(material, figureBulkSourceError('本轮附件读取预算已用完；先解读可用图，依赖此来源的图保留待补源。'), true);
-            continue;
-        }
-        try {
-            let auxiliary, proof, priorError;
-            const cachedController = new AbortController();
-            const cancelCached = () => cachedController.abort();
-            if (signal?.aborted) cancelCached();
-            else signal?.addEventListener('abort', cancelCached, { once: true });
-            try {
-                const cached = (async () => {
-                    const dependencies = { assertCurrent, signal: cachedController.signal, sendMessage };
-                    const auxiliary = await figureBulkReadAuxiliarySource(material, target, dependencies);
-                    return { auxiliary, proof: auxiliary ? null : await figureBulkReadNativeSource(material, target, dependencies) };
-                })();
-                ({ auxiliary, proof } = await figureBulkAwaitRead(cached, signal, { timeoutMs:
-                    independentUnfinished && (deferUnrelated || deferredSource(material.materialId))
-                        ? Math.max(1, deferredReadDeadline - Date.now()) : 120000 }));
-            } catch (error) {
-                cachedController.abort();
-                check();
-                if (error?.code === 'CANCELLED' || error?.sourceConflict || error?.retryableSource !== true) throw error;
-                priorError = error;
-            } finally {
-                signal?.removeEventListener('abort', cancelCached);
-            }
-            check();
-            if (auxiliary) { auxiliarySources.push(auxiliary); continue; }
-            if (!proof) {
-                if (deferUnrelated || deferredSource(material.materialId)) {
-                    recordIssue(material, figureBulkSourceError('先解读可用网页图；附件来源待补齐，有明确依赖的目标将在本次操作内补来源，已有结果保留。'), true);
-                    continue;
-                }
-                if (!options.allowImport || typeof importMaterial !== 'function') throw priorError || figureBulkSourceError(material.title || '缺少已声明的补充来源。');
-                const result = await wait(importMaterial(material, target, null, { signal, assertCurrent: check })); check();
-                if (result?.cancelled === true) throw Object.assign(new Error('来源准备已停止'), { code: 'CANCELLED' });
-                auxiliary = await wait(figureBulkReadAuxiliarySource(material, target, { assertCurrent, signal, sendMessage })); check();
-                if (auxiliary) {
-                    if (result?.success !== true || result.directoryPersisted !== true || result.relativePath !== auxiliary.relativePath)
-                        throw figureBulkSourceError('附件检查尚未取得完整保存回执。');
-                    auxiliarySources.push(auxiliary); continue;
-                }
-                proof = await wait(figureBulkReadNativeSource(material, target, { assertCurrent, signal, sendMessage })); check();
-                if (!proof) {
-                    const error = figureBulkSourceError(`补充来源尚未生成可核验目录。import stage=${String(result?.stage || '')}; cancelled=${result?.cancelled === true}; notStarted=${result?.notStarted === true}; path=${String(result?.relativePath || '')}`);
-                    if ([result?.code, result?.error?.code].includes('PDF_FIGURE_NONE_FOUND')) error.sourceReason = 'zero-figures';
-                    throw error;
-                }
-                figureBulkRequireImportReceipt(result, target, proof);
-            }
-            proofs.push(proof); materialInspections.push(proof.inspection);
-        } catch (error) { recordIssue(material, error); }
-    }
-    snapshot = await wait(readSnapshot()); check();
-    const materials = snapshot?.figures?.supplemental?.materials || [];
-    if (materialsKey(figureBulkDeclaredPdfMaterials(materials, { allowDocx: true })) !== materialsKey(initialMaterials))
-        throw figureBulkSourceError('已声明补充来源发生变化。');
-    const inventory = snapshot?.figures?.figures || [];
-    if (proofs.some(proof => proof.figureIds.some(id => !inventory.some(figure => figure.figureId === id))) ||
-        tiffSources.some(proof => !inventory.some(figure => figure.figureId === proof.figureId && figure.nativeTiffSource?.sourceUrl === proof.sourceUrl)))
-        throw figureBulkSourceError('来源准备期间 Figure 目录发生变化。');
-    const projectedMaterials = materials.map(material => auxiliarySources.find(proof => proof.materialId === material.materialId)?.projectedMaterial || material);
-    const coverage = SciLLM.buildSupplementalCoverage({ materials: projectedMaterials,
-        references: snapshot?.figures?.supplemental?.references || [], figures: inventory, parentTarget: target, materialInspections });
-    const plan = SciLLM.buildFigureBulkSourcePlan({ inventory, materials: initialMaterials, proofs, auxiliarySources,
-        tiffSources, sourceIssues, coverage, priorCoverage: snapshot?.figures?.supplemental?.coverage || {} });
-    if (!plan.readyFigureIds.length && options.allowEmpty !== true) {
-        const error = figureBulkSourceError(SciLLM.formatFigureBulkSourceSummary(plan) || '没有已取得来源证明的可解读 Figure。');
-        error.sourcePlan = plan; throw error;
-    }
-    return { target, declaredSources: initialMaterials, materials: proofs, auxiliarySources, tiffSources, coverage,
-        ...plan, figureIds: plan.readyFigureIds, inventoryFigureIds: inventory.map(figure => figure.figureId) };
-}
+const { createFigureSourceJournalBridge, figureBulkSourceError, figureBulkDeclaredPdfMaterials,
+        figureBulkAwaitRead, prepareFigureBulkSourcePreflight } =
+    SciLLM.createFigureSourcePreflight({ SciLLM, createWriteId: () => crypto.randomUUID(), useInitialSnapshot: true });
 
 async function prepareFigureAnalysisDeclaredSources({ operationId, submittedContext, taskToken, tab, recoveryMaterialIds, expectedTarget, expectedDeclaredSources }) {
     const intent = sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext));
@@ -32244,7 +28767,7 @@ async function captureFigureUiOwnerBinding() {
 let figureInputModeDialogPromise = null;
 // Keep local PDF page images inside the reader tab. The sidebar only receives
 // the user's choice after the reader has saved the confirmed page selections.
-function requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigureId) {
+function requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigureId, confirmOnly = false) {
     const panel = capturePanelContext();
     const owner = captureFigureWorkspaceEditContext();
     const expected = figures[0];
@@ -32253,12 +28776,21 @@ function requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigure
         let port;
         try { port = chrome.tabs.connect(panel.tabId, { name: 'brevess-pdf-figure-overview', frameId: 0 }); }
         catch (_) { showStatus('无法打开 PDF 原页预览，请重新打开论文后重试。', 'error'); resolve(null); return; }
+        const anchor = globalThis.document?.getElementById('figureHeaderTaskStatus');
+        const hint = anchor?.ownerDocument?.createElement('p');
+        if (hint) {
+            hint.className = 'module-task-status';
+            hint.setAttribute('role', 'status');
+            hint.textContent = t('等待核对原图。请在 PDF 的「解图概览」中确认页码，再点「开始解图」。');
+            anchor.after(hint);
+        }
         let settled = false;
         const current = () => !signal?.aborted && isCurrentPanelContext(panel) &&
             captureFigureWorkspaceEditContext().documentKey === owner.documentKey;
         const finish = mode => {
             if (settled) return;
             settled = true;
+            hint?.remove();
             signal?.removeEventListener('abort', cancel);
             window.removeEventListener('pagehide', cancel);
             chrome.tabs.onActivated.removeListener(onTabChange);
@@ -32304,17 +28836,246 @@ function requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigure
             const additionalFigures = (currentWorkspaceSnapshot?.figures?.figures || [])
                 .filter(figure => figure.sourceKind !== 'pdf-page-caption')
                 .map(({figureId, figureLabel, figureTitle}) => ({figureId, figureLabel, figureTitle}));
-            port.postMessage({ targetIds, singleFigureId, additionalFigures, documentHash: expected?.documentHash,
+            port.postMessage({ targetIds, singleFigureId, confirmOnly, additionalFigures, documentHash: expected?.documentHash,
                 documentGeneration: expected?.pdfDocumentGeneration });
         } catch (_) { cancel(); }
     });
 }
 
-function requestFigureInputModeChoice({ allFigures = false, figureLabel = '', targetIds = [], signal, singleFigureId = '' } = {}) {
-    if (figureInputModeDialogPromise) return figureInputModeDialogPromise;
+// One local pass over the live inventory. Never fetch pixels, approve PDF
+// pages or invoke a model to make a recommendation.
+function figureSourceRecommendation(figure) {
+    const pdf = figure.sourceKind === 'pdf-page-caption';
+    const pendingPages = pdf && figure.artworkCoverage !== 'complete';
+    const caption = String(figure.userCaption?.text || figure.caption || '').trim();
+    const panels = Array.isArray(figure.panelHints) ? figure.panelHints.length : 0;
+    const hasContext = Boolean(figure.contextParagraphIds?.length || figure.contextParagraphs?.length);
+    if (!pdf && figure.hasImage === false && !figure.previewImageUrl && !figure.nativeTiffSource) {
+        return { useImage: false, reason: '仅文字 · 未找到原图' };
+    }
+    // A long legend can still only be a color key or a list of labels.
+    const visual = /(?:micrograph|microscop|immuno(?:stain|fluorescen)|representative (?:image|section|trace)|(?:western|immuno)[ -]?blot|heat[ -]?map|scatter[ -]?plot|scale bars?|arrowheads?|dashed lines?|fluorescen|spatial distribution|color[ -]?coded|colour[ -]?coded|显微|染色|荧光|条带|散点|热图|比例尺|箭头|虚线|空间分布|颜色)/iu.test(caption);
+    const incomplete = figure.needsReview || !hasContext || /(?:\.{3}|…|continued|接下页)\s*$/iu.test(caption) ||
+        caption.replace(/\s/gu,'').length < Math.max(90, panels * 44);
+    if (!visual && !incomplete) {
+        if (pendingPages) return { useImage: false, reason: '建议文字 · 图页待核对' };
+        if (panels <= 2 && /(?:study design|experimental design|flow[ -]?chart|workflow|study protocol|timeline|研究设计|实验设计|流程图|时间线)/iu.test(caption)) {
+            return { useImage: false, reason: '建议文字 · 设计说明充分' };
+        }
+    }
+    if (pendingPages) return { useImage: true, reason: '建议用图 · 需确认图页' };
+    if (visual) return { useImage: true, reason: '建议用图 · 含视觉信息' };
+    if (incomplete) return { useImage: true, reason: '建议用图 · 文字证据少' };
+    return { useImage: true, reason: pdf ? '建议用图 · 图页已定位' : '建议用图 · 核对图中细节' };
+}
+
+function figureBatchChoiceRows(snapshot, targetIds) {
+    const draft = snapshot?.figures?.draft || snapshot?.figureWorkspaceDraft;
+    const figures = SciLLM.orderFigureWorkspaceItems(snapshot?.figures?.figures || [],
+        draft?.supplementalPlacements, draft?.figureDisplayOrder);
+    const requested = new Set(targetIds);
+    // The draft contains seeded, empty Panel records too. An explicitly cleared
+    // field belongs to the reader, while an untouched empty field does not.
+    const reviewed = value => Boolean(value && typeof value === 'object' && (
+        value.humanReviewed === true || value.editedAt > 0 || value.provenance === 'manual' ||
+        value.sourceType === 'manual' || Object.values(value).some(reviewed)));
+    return figures.map(figure => {
+        const id = figure.figureId;
+        const manual = Boolean(figure.userCaption || Object.values(figure.manualEdits || {}).some(Boolean) ||
+            reviewed(draft?.figures?.[id]));
+        const saved = hasDeletableFigureResult(figure, snapshot);
+        return { figure, manual, saved, ...figureSourceRecommendation(figure),
+            selected: !manual && !saved && (!requested.size || requested.has(id)) };
+    });
+}
+
+function chooseFigureBatch(rows, signal) {
+    const owner = captureFigureWorkspaceEditContext();
+    return new Promise(resolve => {
+        const dialog = createWorkspaceElement('dialog', 'workspace-figure-input-dialog figure-batch-dialog');
+        dialog.setAttribute('aria-labelledby', 'figureBatchTitle');
+        const title = createWorkspaceElement('h3', '', t('选择要解读的图'));
+        title.id = 'figureBatchTitle';
+        title.tabIndex = -1;
+        title.autofocus = true;
+        const isPdf = activePanelTabContext.pdfMode || rows.some(({figure}) => figure.sourceKind === 'pdf-page-caption');
+        const heading = createWorkspaceElement('div', 'figure-batch-title');
+        const source = createWorkspaceElement('small', '', t(isPdf ? 'PDF 推荐' : '网页推荐'));
+        const help = createWorkspaceElement('button', 'figure-batch-info');
+        help.type = 'button';
+        help.setAttribute('aria-label', t('解图说明'));
+        help.setAttribute('aria-expanded', 'false');
+        help.setAttribute('aria-controls', 'figureBatchHelp');
+        help.append(createWorkspaceElement('span', '', 'i'));
+        heading.append(title, source, help);
+        const description = createWorkspaceElement('p', 'figure-batch-help', t('不选原图时，只用正文和图注。已有解读和人工录入默认跳过。'));
+        description.id = 'figureBatchHelp';
+        description.hidden = true;
+        if (/^https:\/\/journals\.plos\.org\//i.test(activePanelTabContext.url || '')) {
+            description.append(' ', t('如含 EPS 补图，图像模式将用公开 DOI 查询 Figshare，并从其存储服务读取对应预览。'));
+        }
+        help.onclick = () => {
+            description.hidden = !description.hidden;
+            help.setAttribute('aria-expanded', String(!description.hidden));
+        };
+        const fallbackLabel = createWorkspaceElement('label', 'figure-batch-fallback');
+        const fallback = document.createElement('input');
+        fallback.type = 'checkbox';
+        fallback.setAttribute('role', 'switch');
+        fallbackLabel.append(t('原图不可用时改用文字'), fallback);
+        const table = createWorkspaceElement('div', 'figure-batch-table');
+        const header = createWorkspaceElement('div', 'figure-batch-row figure-batch-head');
+        const count = createWorkspaceElement('output');
+        count.setAttribute('aria-live', 'polite');
+        const tally = createWorkspaceElement('div', 'figure-batch-count');
+        tally.append(count, createWorkspaceElement('span', '', t('按列全选')));
+        header.append(tally);
+        const checkbox = (parent, name, heading = '') => {
+            const label = createWorkspaceElement('label');
+            if (heading) label.append(createWorkspaceElement('strong', '', heading));
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.setAttribute('aria-label', name);
+            label.append(input);
+            if (heading) label.title = name;
+            parent.append(label);
+            return input;
+        };
+        const selectAll = checkbox(header, t('全选解图'), t('解图'));
+        const useAll = checkbox(header, t('全选使用 Figure'), t('用原图'));
+        selectAll.dataset.selectAllFigures = '';
+        useAll.dataset.selectAllImages = '';
+        table.append(header);
+        const entries = rows.map(({figure, manual, saved, selected, useImage: recommended, reason}) => {
+            const row = createWorkspaceElement('div', 'figure-batch-row');
+            const id = figure.figureId;
+            const name = figure.figureLabel || id;
+            const label = createWorkspaceElement('label', 'figure-batch-name');
+            label.append(createWorkspaceElement('strong', '', name));
+            if (manual || saved) label.append(createWorkspaceElement('small', '', t(manual ? '人工录入' : '已解读')));
+            const summary = figureSummaryPresentation(figure.standard || figure.deep, figure, figureWorkspaceViewState.get(id));
+            const caption = createWorkspaceElement('span', '', summary.text);
+            caption.title = summary.fullText;
+            if (summary.text && summary.text !== name) label.append(caption);
+            row.append(label);
+            const include = checkbox(row, name + ' · ' + t('解图'));
+            include.id = 'figure-batch-' + table.childElementCount;
+            label.htmlFor = include.id;
+            include.dataset.figureId = id;
+            const useImage = checkbox(row, name + ' · ' + t('用原图'));
+            useImage.dataset.figureImageId = id;
+            useImage.parentElement.title = t(reason);
+            useImage.setAttribute('aria-description', t(reason));
+            include.checked = selected;
+            table.append(row);
+            return { id, include, useImage, selected, recommended, wantsImage: recommended, saved };
+        });
+        const actions = createWorkspaceElement('div', 'workspace-figure-input-actions');
+        const reset = createWorkspaceElement('button', 'btn btn-secondary figure-batch-reset', t('恢复推荐'));
+        reset.type = 'button';
+        const start = createWorkspaceElement('button', 'btn btn-primary', t('开始解图'));
+        const cancel = createWorkspaceElement('button', '', '×');
+        cancel.setAttribute('aria-label', t('关闭'));
+        start.type = cancel.type = 'button';
+        actions.append(reset, start);
+        dialog.append(heading, description, table, fallbackLabel, actions, cancel);
+        const update = () => {
+            const chosen = entries.filter(entry => entry.include.checked);
+            for (const entry of entries) {
+                entry.useImage.disabled = !entry.include.checked;
+                entry.useImage.checked = entry.include.checked && entry.wantsImage;
+            }
+            const images = chosen.filter(entry => entry.wantsImage);
+            count.textContent = t('已选') + ' ' + chosen.length + ' / ' + entries.length;
+            reset.disabled = entries.every(entry => entry.include.checked === entry.selected &&
+                entry.wantsImage === entry.recommended);
+            selectAll.checked = chosen.length === entries.length;
+            selectAll.indeterminate = chosen.length > 0 && !selectAll.checked;
+            fallback.disabled = !images.length;
+            useAll.disabled = start.disabled = !chosen.length;
+            useAll.checked = chosen.length > 0 && images.length === chosen.length;
+            useAll.indeterminate = images.length > 0 && !useAll.checked;
+        };
+        reset.onclick = () => {
+            for (const entry of entries) {
+                entry.include.checked = entry.selected;
+                entry.wantsImage = entry.recommended;
+            }
+            update();
+        };
+        table.onchange = event => {
+            for (const entry of entries) {
+                if (event.target === selectAll) entry.include.checked = selectAll.checked;
+                if (event.target === useAll && entry.include.checked) entry.wantsImage = useAll.checked;
+                if (event.target === entry.useImage) entry.wantsImage = entry.useImage.checked;
+            }
+            update();
+        };
+        const finish = choice => {
+            signal?.removeEventListener('abort', dismiss);
+            window.removeEventListener('pagehide', dismiss);
+            dialog.onclose = null;
+            if (dialog.open) dialog.close();
+            dialog.remove();
+            resolve(choice);
+        };
+        const dismiss = () => finish(null);
+        dialog.onclose = cancel.onclick = dismiss;
+        start.onclick = () => {
+            if (signal?.aborted || !isCurrentFigureBadgeContext(owner) ||
+                !Object.is(owner.draftRevision, captureFigureWorkspaceEditContext().draftRevision)) {
+                showStatus('图像目录已变化，请重新打开预览。', 'warning');
+                dismiss();
+                return;
+            }
+            const chosen = entries.filter(entry => entry.include.checked);
+            if (!chosen.length) return;
+            const imageIds = chosen.filter(entry => entry.wantsImage).map(entry => entry.id);
+            finish({ mode: imageIds.length ? 'vision' : 'text', figureIds: chosen.map(entry => entry.id),
+                allowTextFallback: imageIds.length > 0 && fallback.checked,
+                imageIds, refreshIds: chosen.filter(entry => entry.saved).map(entry => entry.id),
+                documentHash: currentWorkspaceSnapshot.documentHash });
+        };
+        if (signal?.aborted) return dismiss();
+        signal?.addEventListener('abort', dismiss, {once:true});
+        window.addEventListener('pagehide', dismiss, {once:true});
+        update();
+        document.body.append(dialog);
+        try { dialog.showModal(); } catch (_) { dismiss(); }
+    });
+}
+
+async function requestFigureBatchChoice(targetIds, signal) {
+    const rows = figureBatchChoiceRows(currentWorkspaceSnapshot, targetIds);
+    if (!rows.length || rows.some(({figure}) => !figure.figureId) ||
+        new Set(rows.map(({figure}) => figure.figureId)).size !== rows.length) {
+        throw Error(t('图像目录尚未就绪。请在目录更新后重新打开。'));
+    }
+    const choice = await chooseFigureBatch(rows, signal);
+    if (!choice || !activePanelTabContext.pdfMode) return choice;
+    // The reader still owns the local PDF page selector. Only preview pages
+    // for image-enabled rows and never let that second step widen the scope.
+    const images = rows.map(row => row.figure).filter(figure =>
+        figure.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete' &&
+        choice.imageIds.includes(figure.figureId));
+    if (!images.length) return choice;
+    const ids = images.map(figure => figure.figureId);
+    const confirmed = await requestPdfReaderFigureOverview(images, ids, signal, '', true);
+    if (!confirmed || confirmed.mode !== 'vision' || confirmed.figureIds.length !== ids.length ||
+        ids.some(id => !confirmed.figureIds.includes(id))) return null;
+    return { ...choice, documentHash: confirmed.documentHash };
+}
+
+function requestFigureInputModeChoice({ figureLabel = '', targetIds = [], signal, singleFigureId = '' } = {}) {
+    if (figureInputModeDialogPromise) return Promise.resolve(null);
+    if (!singleFigureId) {
+        figureInputModeDialogPromise = requestFigureBatchChoice(targetIds, signal)
+            .finally(() => { figureInputModeDialogPromise = null; });
+        return figureInputModeDialogPromise;
+    }
     if (activePanelTabContext.pdfMode) {
         const figures = (currentWorkspaceSnapshot?.figures?.figures || []).filter(f => f.sourceKind === 'pdf-page-caption');
-        if (!singleFigureId || !figures.length || figures.some(f => f.figureId === singleFigureId)) {
+        if (!figures.length || figures.some(f => f.figureId === singleFigureId)) {
             figureInputModeDialogPromise = requestPdfReaderFigureOverview(figures, targetIds, signal, singleFigureId)
                 .finally(() => { figureInputModeDialogPromise = null; });
             return figureInputModeDialogPromise;
@@ -32327,8 +29088,10 @@ function requestFigureInputModeChoice({ allFigures = false, figureLabel = '', ta
         const title = createWorkspaceElement('h3', '', '选择本次解图依据');
         title.id = 'figureInputModeTitle';
         const description = createWorkspaceElement('p', '',
-            `${allFigures ? '本次批量解图' : (figureLabel || '该 Figure')}将使用哪种证据？` +
-            '使用 Figure 图像可以读取图像细节；仅文本模式只使用图注与正文。');
+            `${figureLabel || '该 Figure'}将使用哪种证据？` +
+            '使用 Figure 图像可以读取图像细节；仅文本模式只使用图注与正文。' +
+            (/^https:\/\/journals\.plos\.org\//i.test(activePanelTabContext.url || '')
+                ? '如含 EPS 补图，图像模式将用公开 DOI 查询 Figshare，并从其存储服务读取对应预览。' : ''));
         const actions = createWorkspaceElement('div', 'workspace-figure-input-actions');
         const imageButton = createWorkspaceElement('button', 'btn btn-primary', '使用 Figure 图像');
         const textButton = createWorkspaceElement('button', 'btn btn-secondary', '仅用图注与正文');
@@ -32361,11 +29124,13 @@ function requestFigureInputModeChoice({ allFigures = false, figureLabel = '', ta
 
 async function runFigureAnalysis({ allFigures = false, operationId = '', trustedUserGesture = false,
     figureExecutionWindow, figureInputMode = '' } = {}) {
+    if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return { notStarted: true };
     // The actual Figure route validates local reuse; physical dispatch admits consent.
     const startedAt = Date.now();
     let selectedFigureIds = allFigures ? [] : [...figureSelectedIds];
     let selectedDocumentHash = String(currentWorkspaceSnapshot?.documentHash || '');
-    const clickedSnapshot = currentWorkspaceSnapshot;
+    let clickedSnapshot = currentWorkspaceSnapshot;
+    let selectionConfirmed = false;
     const submittedContext = capturePanelContext();
     const outerIntent = sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext));
     let figureUiOwnerBinding = null;
@@ -32437,8 +29202,13 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             throw Object.assign(new Error('图解界面归属已变化'), { code: 'CANCELLED' });
         if (outerIntent) outerIntent.figureUiOwnerBinding = figureUiOwnerBinding;
         if (isSidebarOperationStopping(operationId)) return { cancelled: true, notStarted: true };
-        if (!figureInputMode && activePanelTabContext.pdfMode && !currentWorkspaceSnapshot?.figures?.figures?.length)
+        if (!figureInputMode && !currentWorkspaceSnapshot?.figures?.figures?.length) {
+            await recoverInitializationWorkspace();
             await refreshArticleWorkspace({panelContext:submittedContext,forceRefresh:true,throwOnError:true});
+            if (!isCurrentPanelContext(submittedContext) || !isCurrentFigureTask(taskToken, tab.id))
+                return { cancelled: true, notStarted: true };
+            clickedSnapshot = currentWorkspaceSnapshot;
+        }
         const choice = figureInputMode ||
             await requestFigureInputModeChoice({ allFigures, targetIds:selectedFigureIds, signal:outerIntent?.sourceController?.signal,
                 figureLabel: selectedFigureIds.length ? `所选 ${selectedFigureIds.length} 张 Figure` : '' });
@@ -32447,9 +29217,14 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             // The confirmed IDs are the entire scope of this run, including retries.
             selectedFigureIds = choice.figureIds;
             selectedDocumentHash = choice.documentHash;
-            allFigures = false;
+            // Retain bulk source recovery for a complete web-image run, but
+            // never include a new figure discovered after confirmation.
+            allFigures = allFigures && !submittedContext.pdfMode &&
+                choice.imageIds?.length === selectedFigureIds.length &&
+                clickedSnapshot?.figures?.figures?.length === selectedFigureIds.length;
         }
         if (!selectedFigureInputMode) return { cancelled: true, notStarted: true };
+        selectionConfirmed = true;
         if (!submittedContext.pdfMode && !submittedContext.offlineMode && /^https?:\/\//i.test(clickedSnapshot?.url || '')) {
             const initial = SciLLM.selectedWebFigureIdentity(clickedSnapshot, selectedFigureIds);
             const live = await prepareWebAnalysisWorkspace(submittedContext,clickedSnapshot,outerIntent?.sourceController?.signal);
@@ -32518,7 +29293,8 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
                 outerIntent && sidebarBatchIntents.get(sidebarBatchKey('figures', submittedContext)) !== outerIntent)
                 throw Object.assign(new Error('图解已取消，已完成结果会保留'), { code: 'CANCELLED' });
             const inventory = currentWorkspaceSnapshot?.figures?.figures || [];
-            let figureIds = allFigures ? figureSourcePreflight.figureIds.filter(id => !attemptedIds.has(id))
+            let figureIds = allFigures ? figureSourcePreflight.figureIds.filter(id => !attemptedIds.has(id) &&
+                (!selectedFigureIds.length || selectedFigureIds.includes(id)))
                 : selectedFigureIds.length ? selectedFigureIds : inventory.map(figure => figure.figureId);
             if (sourcePhase === 1) figureIds = figureIds.filter(id => {
                 const figure = inventory.find(row => row.figureId === id);
@@ -32527,6 +29303,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
             });
             if (selectedFigureInputMode === 'vision' && activePanelTabContext.pdfMode) {
                 const unconfirmed = inventory.filter(figure => figureIds.includes(figure.figureId) &&
+                    (!choice.imageIds || choice.imageIds.includes(figure.figureId)) &&
                     figure.sourceKind === 'pdf-page-caption' && figure.artworkCoverage !== 'complete');
                 if (unconfirmed.length) throw Error('图像目录已更新，请重新打开解图概览确认新增图像页。');
             }
@@ -32580,9 +29357,15 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
                 ...(figureUserResumeIntent ? { figureUserResumeIntent, figureUserResumeBinding } : {}),
                 ...(figureExecutionWindow !== undefined ? { figureExecutionWindow } : {}),
                 operationId,
-                ...(selectedFigureIds.length ? { figureIds: selectedFigureIds, documentHash: selectedDocumentHash } : {}),
+                ...(!allFigures && selectedFigureIds.length ? { figureIds, documentHash: selectedDocumentHash } : {}),
                 analysisDepth: 'standard',
-                figureInputMode: selectedFigureInputMode
+                // Old page scripts must not send images for text-only rows.
+                figureInputMode: choice.imageIds && choice.imageIds.length < selectedFigureIds.length
+                    ? 'text' : selectedFigureInputMode,
+                ...(choice.allowTextFallback === true ? { allowTextFallback: true } : {}),
+                ...(choice.imageIds ? { figureChoices: figureIds.map(id => ({
+                    id, useImage: choice.imageIds.includes(id), refresh: choice.refreshIds.includes(id)
+                })) } : {})
             });
             if (!isCurrentFigureTask(taskToken, tab.id)) return;
             acceptSidebarRuntimeTask(response?.runtimeTask, submittedContext, 'figures');
@@ -32617,7 +29400,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
         response = { ...response, success:sum('analyzedCount') > 0 || response?.success === true,
             analyzedCount: sum('analyzedCount'), failedCount: sum('failedCount'),
             totalCount: figureExecutionWindow !== undefined ? response.totalCount
-                : allFigures ? Math.max(attemptedIds.size, figureSourcePreflight.inventoryFigureIds.length) : response.totalCount,
+                : allFigures ? selectedFigureIds.length || Math.max(attemptedIds.size, figureSourcePreflight.inventoryFigureIds.length) : response.totalCount,
             cacheHits: sum('cacheHits'), skippedCount: sum('skippedCount'), visionFallbacks: sum('visionFallbacks'),
             sourcePlan: figureSourcePreflight,
             sourceIncomplete: (figureSourcePreflight?.figureScopeComplete ?? figureSourcePreflight?.complete) === false,
@@ -32760,7 +29543,7 @@ async function runFigureAnalysis({ allFigures = false, operationId = '', trusted
         // Catalog refresh may carry the previous task's progress; keep this failure.
         const bindingFailureState = ['figure_runtime_binding', 'figure_source_preparation'].includes(figureAnalysisState.errorStage)
             ? { ...figureAnalysisState } : null;
-        if (!outerIntent?.sourceCleanupPending && !initializationRecoveryFailed) {
+        if (selectionConfirmed && !outerIntent?.sourceCleanupPending && !initializationRecoveryFailed) {
             let expired = false;
             let archiveStarted = false;
             let recovered = false;
@@ -34331,17 +31114,32 @@ function setupEventListeners() {
         paragraphNoteEditorTarget = null;
     });
     const chatModelSelect = document.getElementById('articleChatProfile');
-    const refreshChatModels = () => { void globalThis.BrevessPresentationUI?.discoverClients(true); };
+    const refreshChatModels = () => { void globalThis.BrevessPresentationUI?.discoverClients(); };
     chatModelSelect?.addEventListener('focus', refreshChatModels);
     chatModelSelect?.closest('label')?.addEventListener('pointerdown', refreshChatModels, true);
     chatModelSelect?.addEventListener('change', event => {
         articleChatSelectedProfileId = event.target.value;
+        if(!event.detail?.discovery) {
+            const profile=llmSettingsState?.settings?.profiles?.[articleChatSelectedProfileId];
+            const agent=['codex-local','deepseek-harness'].includes(profile?.providerId) ||
+                globalThis.BrevessPresentationUI?.externalId(articleChatSelectedProfileId);
+            savedChatAgent=agent?articleChatSelectedProfileId:'';
+            try {
+                if(agent)localStorage.setItem(chatAgentKey,savedChatAgent);
+                else localStorage.removeItem(chatAgentKey);
+            } catch {}
+            // Switching services doesn't change history. Rebuilding long
+            // conversations here used to delay opening the next model menu.
+            renderArticleChatModelStatus();
+            syncArticleChatWebSearchToggle();
+            return;
+        }
         renderArticleChatSnapshot(currentWorkspaceSnapshot);
     });
     document.getElementById('articleChatWebSearch')?.addEventListener('click', () => {
         articleChatWebSearchCustomized = true;
-        articleChatWebSearchMode = { off: 'on', on: 'auto', auto: 'off' }[articleChatWebSearchMode] || 'off';
-        articleChatWebSearchEnabled = articleChatWebSearchMode === 'on';
+        articleChatWebSearchMode = { off: 'on', on: 'deep', deep: 'auto', auto: 'off' }[articleChatWebSearchMode] || 'off';
+        articleChatWebSearchEnabled = ['on','deep'].includes(articleChatWebSearchMode);
         syncArticleChatWebSearchToggle();
     });
     document.getElementById('addArticleChatAttachment')?.addEventListener('click', () => document.getElementById('articleChatAttachmentFiles')?.click());
@@ -34375,15 +31173,17 @@ function setupEventListeners() {
         }
         void submitArticleChat(event);
     });
-    document.getElementById('highlightArticleChatMatches')?.addEventListener('click', event => {
-        void submitArticleSemanticHighlight(event);
+    document.getElementById('highlightArticleChatMatches')?.addEventListener('click', () => {
+        if (globalThis.BrevessPageAccess && activePanelTabContext.pageAccess !== 'normal') return;
+        const input = document.getElementById('articleChatQuestion');
+        if (!SciLLM.articleChatHighlight.insert(input, document.documentElement.lang.startsWith('en'))) {
+            showStatus('请缩短草稿后再插入高亮指令。', 'warning');
+        }
     });
-    document.getElementById('articleSemanticHighlightProfile')?.addEventListener(
-        'change', renderArticleSemanticHighlightControls
-    );
     document.getElementById('articleChatHighlightCategory')?.addEventListener(
         'change', syncArticleChatHighlightColor
     );
+    globalThis.BrevessChatIndex = globalThis.BrevessChatOutline?.mount();
     document.getElementById('articleChatMessages')?.addEventListener('scroll', event => {
         if (articleChatScrollToLatestActive) return;
         articleChatFollowLatest = isArticleChatNearBottom(event.currentTarget);
@@ -34408,6 +31208,7 @@ function setupEventListeners() {
             delete input.dataset.readingFilterPreset;
     });
     document.getElementById('articleChatQuestion')?.addEventListener('input', event => {
+        renderArticleSemanticHighlightControls();
         if (!event.target.value.trim()) delete event.target.dataset.readingFilterPreset;
         const send = document.getElementById('sendArticleChat');
         if (send?.dataset.mode === 'send') {
@@ -34641,6 +31442,58 @@ function formatEffectiveRoute(status, route) {
 }
 
 var webMediaNoteDrafts = new Map();
+// A CDN can display an image in the page without granting pixel access.
+// Only consider images already decoded there, as their cards enter the sidebar.
+const webMediaPreviewJobs = new WeakMap();
+function visibleWebMediaPreviews(owner, request) {
+    if (!owner || typeof IntersectionObserver !== 'function') return;
+    let jobs = webMediaPreviewJobs.get(owner);
+    if (!jobs) webMediaPreviewJobs.set(owner, jobs = new Map());
+    const cards = new WeakMap(), visible = new Set();
+    const observer = new IntersectionObserver(entries => {
+        for (const {target, isIntersecting} of entries) {
+            if (!target.isConnected) observer.unobserve(target);
+            if (isIntersecting && target.isConnected) visible.add(target);
+            else visible.delete(target);
+        }
+        pump();
+    });
+    let busy = 0;
+    function pump() {
+        for (const button of visible) {
+            if (busy >= 2) return;
+            visible.delete(button);
+            observer.unobserve(button);
+            if (button.disabled || !button.isConnected || !button.getClientRects().length) continue;
+            const {figure, display} = cards.get(button);
+            const key = figure.webMedia.identity;
+            if (!jobs.has(key)) {
+                const pending = request(figure, 'previewOriginal', {autoPreview:true})
+                    .catch(() => null).then(result => {
+                        // A failed CDN must not be polled on every lazy-image refresh.
+                        if (result?.dataUrl) jobs.delete(key);
+                        else setTimeout(() => jobs.delete(key), 30000);
+                        return result;
+                    });
+                jobs.set(key, pending);
+            }
+            busy++;
+            const label = button.textContent;
+            button.disabled = true;
+            button.textContent = t('正在加载缩略图…');
+            jobs.get(key).then(result => {
+                button.disabled = false;
+                button.textContent = label;
+                if (result?.dataUrl && button.isConnected) display(result.thumbnail || result.dataUrl);
+            }).finally(() => { busy--; pump(); });
+        }
+    }
+    return (figure, button, display) => {
+        if (!figure.webMedia.loaded || !/^https:\/\//i.test(figure.webMedia.source)) return;
+        cards.set(button, {figure, display});
+        observer.observe(button);
+    };
+}
 function renderWebMediaWorkspace(container,snapshot) {
     const figures=(snapshot?.figures?.figures||[]).filter(f=>f.webMedia);
     const summary=document.getElementById('figureWorkspaceSummary');if(summary)summary.textContent=`${figures.filter(f=>f.webMedia.kind==='image').length} 张图片 · ${figures.filter(f=>f.webMedia.kind==='video').length} 个视频`;
@@ -34657,6 +31510,7 @@ function renderWebMediaWorkspace(container,snapshot) {
         getNote:figure=>snapshot.figures.draft?.figures?.[figure.figureId]?.overview?.note?.value||'',
         drafts,
         onLocate:figure=>request(figure,'locate'),onAnnotate:figure=>request(figure,'annotate'),
+        onUnavailableThumbnail: visibleWebMediaPreviews(activePanelTabContext, request),
         onOriginalPreview: figure => request(figure, 'previewOriginal'),
         onDownload: figure => {
             if (!isCurrentPanelContext(panelContext)) throw Error('页面已切换');

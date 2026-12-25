@@ -14,7 +14,7 @@
     if (!globalThis.confirm('BREVESS 请求将资料发送给模型。\n来源：'+source+'\n接收者：'+privacy.recipient+'\n资料：'+detail+'\n允许在当前页面十分钟内进行此类操作？')) return false;
     pageGrants.clear(); pageGrants.set(key,Date.now()+600000); return true;
   };
-  api.privateTextField = field => {
+  api.privateTextField = (field, {onFigureNoteCommand} = {}) => {
     const doc = field.ownerDocument;
     if (!/^(https?|file):/.test(doc.location?.protocol || '')) return field;
     const wrapper = doc.createElement('div'), frame = doc.createElement('iframe');
@@ -33,6 +33,7 @@
       if (ready && loaded && frame.contentWindow) frame.contentWindow.postMessage({type:'BREVESS_PRIVATE_FIELD',key}, origin);
     };
     const present = () => post({type:'present',value:field.value,placeholder:field.placeholder,
+      figureNote:typeof onFigureNoteCommand === 'function',
       label:field.getAttribute('aria-label'),maxLength:field.maxLength > 0 ? field.maxLength : 4000});
     const value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value');
     // A click in the article can arrive before the last keystroke's port message.
@@ -69,6 +70,7 @@
           if (value?.set) value.set.call(field,m.value); else field.value = m.value;
           field.dispatchEvent(new Event('input'));
         }
+        if (m.type === 'figureNoteCommand' && wrapper.isConnected) onFigureNoteCommand?.(m.command);
         if (m.type === 'value' && pendingRead?.id === m.id) pendingRead.finish(m);
         if (m.type === 'viewClosed') { hasView = false; if (!wrapper.isConnected) connection.disconnect(); }
       });

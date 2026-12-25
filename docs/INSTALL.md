@@ -1,36 +1,25 @@
-# BREVESS 1.0.3 RC91 · 安装与首次配置
+# BREVESS 1.0.4 RC145 · 安装与首次配置
 
-## 安装扩展
+## 在电脑上安装浏览器扩展
 
-GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子目录；如果下载的是 Release 浏览器 ZIP，按下面步骤直接加载解压目录。现有已安装扩展不需要因为源码整理而重新安装。
+手动阅读和使用模型 API 都只需扩展。商店版请通过商店更新。以下步骤适用于 GitHub 预览版。
 
-1. [下载 Chrome / Edge 公开预览包](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.3-rc91/Brevess-v1.0.3.91-rc91-Chrome-Edge.zip)，解压到长期保留的文件夹。
-2. 在 Edge 打开 `edge://extensions/`，或在 Chrome 打开 `chrome://extensions/`。
-3. 开启右上角“开发人员模式”。
-4. 点击“加载解压缩的扩展程序”。
-5. 选择解压后、直接包含 `manifest.json` 的文件夹。
-6. 在论文页点击 BREVESS 图标并打开侧栏。首次进入设置可以选择本地保存目录、确认隐私提示并接入默认模型。
-7. 更新前请先保存编辑，按需备份。将新版文件覆盖到原安装目录，在扩展管理页重新加载 BREVESS，确认版本为 **1.0.3 RC91**（`1.0.3.91`），再刷新论文页。
+1. [下载 Chrome / Edge 扩展（ZIP）](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/Brevess-v1.0.4.145-rc145-Chrome-Edge.zip)，解压到长期保留的文件夹。
+2. 在 Chrome 地址栏输入 `chrome://extensions/`，或在 Edge 输入 `edge://extensions/`。
+3. 开启「开发者模式」，点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。若下载的是仓库源码，请选其中的 `extension/` 文件夹。
+4. 打开一篇论文，点击工具栏中的 BREVESS。可以跳过配置手动阅读，也可以填写模型 API 密钥。保存目录可稍后在「数据与备份」中选择。
 
-在「设置概览」切换中英文，在「图表与 PDF」中配置图解提取。要更换保存位置，请打开「数据与备份 → 保存目录与加密备份」，选择新目录并完成浏览器授权。更换目录后请检查同步状态。
+如果浏览器报告清单错误，请检查是否选成了 ZIP 文件或外层文件夹。
 
-## 本机 Codex（2.4.15）
+## 可选 · 在插件中连接本机 Agent
 
-浏览器 ZIP 仅含扩展。接入本机 Agent 请先参阅[快速接入指南](AGENT_QUICK_CONNECT.md)。以下步骤适用于单独安装的 Windows 本机组件。
+1. 准备要使用的 Agent 应用。若电脑尚未安装 Node.js 22 或更高版本，请先从 [Node.js 官网](https://nodejs.org/en/download) 下载安装。
+2. [下载同版 Agent 配套（ZIP）](https://github.com/coolcoldplay/Brevess/releases/download/v1.0.4-rc145/Brevess-Agent-1.0.4-RC145.zip)。完整解压到单独的文件夹。这个包在电脑上运行，无需在浏览器里加载。
+3. 打开解压后的文件夹。Mac 双击 `Install-Mac.command`，Windows 双击 `Install-Windows.cmd`。安装器会自动查找 Node.js。如果找不到，可按提示选择已安装的 `node`（Windows 为 `node.exe`）。等待安装完成。
+4. 回到插件「本机 Agent → 重新检测」，在要使用的应用旁点「一键连接」。按提示完成登录，收到测试回复才算连接成功。测试可能消耗少量额度。
+5. 若未发现应用、系统阻止安装或登录未完成，请查看 [Agent 接入指南](AGENT_QUICK_CONNECT.md)。请勿关闭系统安全保护。
 
-如需在全文问答中使用本机 Codex，先在扩展管理页复制 Brevess 当前显示的扩展 ID，再
-进入构建目录的 `native-host` 文件夹，以 PowerShell 运行
-`install.ps1 -ExtensionId 实际扩展ID`，然后重新加载扩展。设置页中新建 Profile，Provider
-选择“本机 Codex”，在该 Profile 内点击“登录 / 重新登录”完成插件专用授权，再点击
-“测试连接”。插件登录与普通的 `codex login` 相互隔离；连接测试会执行一次真实短
-模型回合，不再只检查账户对象。完整步骤和权限边界见
-[CODEX_LOCAL_SETUP.md](CODEX_LOCAL_SETUP.md)。
-
-2.4.15 起，本机 Codex 同时支持 Figure 图片像素输入；解图进度与结果会写入
-`%LOCALAPPDATA%\BrevessCodexBridge\reader-events`。升级时必须重新运行新版
-`native-host\install.ps1` 并重新加载扩展，否则旧的 1.1 桥接程序只能处理文本。
-
-如果浏览器提示清单错误，请确认选择的不是 ZIP 文件，也不是多套了一层的父文件夹。
+普通问答无需配置 MCP，配套安装会保留现有 MCP 配置。只有需要让客户端调用文献库工具时，才在「高级选项」中另行配置 MCP。连接成功不会自动授予论文正文发送或课题写入权限。
 
 ## 不使用 API
 
@@ -59,7 +48,7 @@ GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子
 
 ## 更新
 
-替换扩展文件后，在扩展管理页点击“重新加载”。API Key 和设置保存在扩展本地存储中；卸载或更换电脑前，请在设置页导出“整机迁移”文件，并按需导出单篇文献档案。整机迁移文件包含 API Key，需妥善保管；导入后要重新选择本地保存目录。
+保存所有编辑，备份原程序和数据。解压版使用原安装目录替换程序文件，在扩展管理页重新加载 BREVESS，确认版本为 `1.0.4.145`，再刷新已打开的论文页。使用本机 Agent 时也请安装同版配套并重新检测。保留原扩展，避免卸载导致本地数据丢失。请妥善保管可能含有密钥的备份。
 
 ## 常见问题
 
@@ -67,5 +56,4 @@ GitHub 源码位于 `extension/`：如果下载的是仓库源码，加载该子
 - PDF 请在 Brevess 原页阅读器打开。含文字层的 PDF 可直接划选、标注和建立正文索引；扫描件需要配置增强文本识别，显示始终使用原 PDF。外站自定义 Canvas 阅读器需取得 PDF 原文件。
 - LLM 失败时插件会自动重试临时错误，并尝试回退到已保存的正则规则。
 - 只勾选当前关心的 LLM 类别可以减少 Token 消耗；其他类别不会进入提示词。
-- 如果顶部超过 15 秒仍未连接，侧栏会显示“提取超时”和“重新提取”。也可以立即点击顶部“导出适配诊断包”，把生成的 `.json.gz`、截图和缺失内容说明发给开发者。该导出不要求 `documentHash` 已完成。
-- 如果显示“Extension manifest must request permission to access the respective host”，说明仍在使用 2.1.1 或更早的清单。请加载 2.1.3 的完整目录，而不是只覆盖部分脚本，并在扩展管理页重新加载。
+- 遇到连接或提取问题，请先记录版本和报错。诊断文件及截图可能包含论文、密钥或个人信息，请勿直接公开上传。

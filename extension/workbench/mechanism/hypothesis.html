@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-brevess-ui>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
-<title>机制图绘制 · BREVESS 课题工作台</title>
+<title>假说梳理 · BREVESS 课题工作台</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="../styles.css">
 <link rel="stylesheet" href="../focus.css">
@@ -14,37 +14,59 @@
 <link rel="stylesheet" href="surface.css">
 <link rel="stylesheet" href="../pane-controls.css">
 <link rel="stylesheet" href="../format-painter.css">
+<link rel="stylesheet" href="board-evidence.css">
+<link rel="stylesheet" href="board-search.css">
+<link rel="stylesheet" href="watch.css">
+<link rel="stylesheet" href="../../vendor/phosphor/icons.css">
+<link rel="stylesheet" href="property-inspector.css">
 </head>
 <body class="mechanism-demo">
 <div id="host-warning" hidden role="alert"></div><main id="workbench">
   <aside id="directory"><div class="pane-title"><strong>课题目录</strong><button data-cmd="toggle-directory" aria-expanded="true" aria-label="收起课题目录" title="收起课题目录">«</button></div><div id="tree"></div></aside>
   <div id="left-split" class="split" role="separator" aria-label="调整目录宽度" aria-orientation="vertical" tabindex="0"></div>
   <section id="center">
-    <div id="contextbar"><strong id="view-title"></strong><span class="relation-legend" id="stance-key" aria-label="证据判断图例"><span class="support">+ 支持</span><span class="oppose">− 相反</span><span class="pending">? 待判断</span></span><span class="spacer"></span><label id="alignment-control" title="拖动时显示参考线并吸附，按住 Option / Alt 可暂时自由拖动"><input id="alignment-toggle" type="checkbox" checked>辅助对齐</label><div id="context-actions">
-      <div id="layout-actions" role="group" aria-label="排布操作">
-        <button type="button" data-cmd="route" title="保留所有节点的位置，重新布线">自动布线</button>
-        <button type="button" data-cmd="arrange" title="根据当前布局微调或重排，保留固定节点的位置">自动排布</button>
-      </div><button type="button" id="all-sources" data-cmd="library" hidden>显示全部来源</button><button class="return-to-graph" data-cmd="board" hidden>返回机制图</button>
-      <button id="present" type="button" data-cmd="present">全屏演示</button><details class="menu file-menu graph-menu"><summary>图选项</summary><div>
-        <button data-cmd="undo">撤销</button><button data-cmd="redo">重做</button>
-        <button data-cmd="fit-default-nodes">默认尺寸节点适应名称</button>
-        <small id="study-count"></small><small id="export-scope"></small><button data-cmd="svg-export">导出机制图 SVG</button><button data-cmd="json-export">导出图与证据 JSON</button>
-        <button id="host-tools" type="button">课题工具</button><button data-cmd="help">操作说明</button>
-      </div></details><span id="save-status" class="studio-save" role="status">正在读取</span></div></div>
+    <div id="contextbar">
+      <strong id="view-title"></strong>
+      <div id="context-actions">
+        <div class="canvas-actions">
+        <div id="board-search"></div>
+        <span id="board-actions" role="group" aria-label="画布操作">
+          <button type="button" data-cmd="present" data-icon="present" title="全屏演示" aria-label="全屏演示"></button>
+          <button type="button" popovertarget="image-export" data-icon="download" title="导出图片" aria-label="导出图片"></button>
+          <button type="button" data-cmd="help" data-icon="help" title="操作说明" aria-label="操作说明" aria-haspopup="dialog"></button>
+        </span></div>
+      <button id="watch-replay" hidden>历史回放</button><button type="button" id="review-open" hidden>筛选记录</button><button id="watch-open">研究动态</button>
+      <div class="canvas-actions">
+      <button type="button" id="board-tools" class="canvas-icon" data-icon="panelRight" aria-controls="right" aria-label="材料与属性" title="材料与属性"></button>
+      <button type="button" id="board-agent" class="canvas-icon" data-icon="figureChat" aria-label="Agent 辅助" title="Agent 辅助" hidden></button>
+      </div>
+      <button type="button" id="all-sources" data-cmd="library" hidden>显示全部来源</button><button class="return-to-graph" data-cmd="board" hidden>返回假说图</button>
+      <span id="save-status" class="studio-save" role="status">正在读取</span></div></div>
+    <div id="image-export" popover="auto" role="group" aria-label="导出整张假说图">
+      <button type="button" data-cmd="png-export">PNG <span>高清图片</span></button>
+      <button type="button" data-cmd="svg-export">SVG <span>矢量图</span></button>
+    </div>
     <section id="canvas-shell" aria-label="机制图编辑区">
       <button data-cmd="exit-show" id="exit-show">退出演示 · Esc</button>
       <nav id="tool-rail" aria-label="画布工具">
-        <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V)"></button>
-        <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，点选或按 Ctrl / ⌘ 拖动框选"></button>
-        <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H)"></button><hr>
+        <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V) · 空白处按住拖动框选，双指滑动平移，捏合缩放"></button>
+        <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，逐个点选或拖动框选"></button>
+        <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H) · 中键拖动或双指滑动平移，捏合缩放"></button><hr>
         <button data-cmd="new-node" data-icon="node" aria-label="添加节点" title="添加节点"></button>
         <button data-cmd="connect" data-icon="connect" aria-label="创建关系" title="创建关系，依次选择起点和终点"></button>
+        <hr>
+        <div id="layout-actions" role="group" aria-label="排布操作">
+          <button type="button" data-cmd="arrange" data-icon="arrange" aria-label="自动布局" title="自动布局 · 保留固定节点，再点切换其他清晰布局"></button>
+          <button type="button" data-cmd="route" data-icon="route" aria-label="自动布线" title="自动布线 · 保留所有节点位置，再点切换同分走线"></button>
+        </div>
       </nav>
       <div id="stage"><svg id="board-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" aria-label="机制图画布，按 Tab 选择节点或关系" role="group"></svg></div>
+      <aside id="watch-panel" hidden aria-label="研究动态"></aside>
+      <aside id="wire-card" hidden aria-label="图中材料"></aside>
       <div id="group-tools" role="toolbar" aria-label="节点对齐与分布" hidden></div>
       <div id="node-description" role="tooltip" hidden></div>
       <div id="canvas-hint" hidden></div>
-      <div id="viewport-controls">
+      <div id="viewport-controls"><button id="expand-all-entities" data-cmd="entity-expand" hidden>展开全部</button>
         <button data-cmd="zoom-out" data-icon="minus" aria-label="缩小" title="缩小"></button><span id="zoom-label">100%</span><button data-cmd="zoom-in" data-icon="plus" aria-label="放大" title="放大"></button><button data-cmd="fit" data-icon="fit" aria-label="适应画布" title="适应画布"></button>
       </div>
     </section>
@@ -52,6 +74,11 @@
       <div class="catalog-toolbar"><input type="search" id="catalog-query" placeholder="搜索论文、图号或观察" aria-label="搜索解图证据"><select id="catalog-type" aria-label="证据类型"></select><a hidden id="figure-demo-link" class="source-link" href="#" target="_blank" rel="noopener">图表梳理</a><button class="primary" data-cmd="new-source">录入证据</button></div>
       <div id="catalog-rows"></div>
     </section>
+    <nav id="color-legend" aria-label="画布定位与节点颜色标签" hidden>
+      <select id="paper-locate" aria-label="按来源论文定位" title="定位到从单篇图加入的节点，不改变布局" hidden></select>
+      <div id="color-swatches"></div>
+      <button type="button" data-cmd="color-labels" aria-haspopup="dialog">编辑标签</button>
+    </nav>
   </section>
   <div id="right-split" class="split" role="separator" aria-label="调整属性栏宽度" aria-orientation="vertical" tabindex="0"></div>
   <aside id="right">
@@ -64,14 +91,21 @@
           <svg class="pane-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><strong id="inspector-heading">属性</strong>
         </button>
         <span id="selection-count"></span>
+        <button type="button" class="pane-link" id="paper-origin" hidden>来源单篇</button>
+        <button type="button" class="pane-link" id="trace-evidence" hidden>图上查看</button>
       </div>
       <div id="properties"></div><div id="inspector-actions" hidden></div>
     </section>
   </aside>
 </main>
-<footer><span id="context-status"></span><button data-cmd="help">操作说明</button></footer>
+<footer><span id="context-status"></span></footer>
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+<script src="../../core/user-data-database.js"></script>
+<script src="../../core/knowledge-projection.js"></script>
+<script src="../../core/library-catalog-model.js"></script>
+<script src="../../core/library-catalog-store.js"></script>
+<script src="../../core/research-knowledge.js"></script>
 <script src="../../ui-focus.js"></script>
 <script src="../../core/research-workbench-canvas-interaction.js"></script>
 <script src="../../core/mechanism-drawing-layout.js"></script>
@@ -79,5 +113,12 @@
 <script src="../model.js"></script>
 <script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="paper-library.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="../pane-controls.js"></script>
 <script src="../format-painter.js"></script>
-<script src="app.js"></script>
+<link rel="stylesheet" href="cross-lens.css">
+<script src="cross-evidence.js"></script><script src="cross-lens.js"></script><script src="knowledge-merge.js"></script><script src="board-evidence.js"></script>
+<script src="node-color-labels.js"></script>
+<script src="paper-citation.js"></script>
+<script src="board-search.js"></script>
+<script src="watch.js"></script>
+<script src="property-inspector.js"></script>
+<script src="entity-editor.js"></script><script src="app.js"></script>
 </body></html>

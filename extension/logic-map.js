@@ -1736,6 +1736,7 @@
       if (previewData) {
         const previewUrl = new URL(previewData, location.origin);
         if (previewUrl.origin !== location.origin) throw new Error('PREVIEW_DATA_MUST_BE_SAME_ORIGIN');
+        await globalThis.SciLLM.assertReadingResource(previewUrl);
         const response = await fetch(previewUrl);
         if (!response.ok) throw new Error(`PREVIEW_DATA_LOAD_FAILED_${response.status}`);
         logicMap = normalize(await response.json());

@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="figure.css">
 <link rel="stylesheet" href="host.css">
 <link rel="stylesheet" href="surface.css">
+<link rel="stylesheet" href="board-search.css">
 </head>
 <body class="mechanism-demo figure-demo">
 <div id="host-warning" hidden role="alert"></div>
@@ -19,15 +20,20 @@
   <section id="center" aria-label="图表梳理">
     <header id="figure-toolbar">
       <strong>图表梳理</strong>
-      <span id="view-title"></span>
-      <label id="alignment-control" title="按住 Option / Alt 可暂时自由拖动"><input id="alignment-toggle" type="checkbox" checked>辅助对齐</label>
-      <div id="layout-actions" role="group" aria-label="排布操作">
-        <button type="button" data-cmd="route" title="保留所有节点的位置，重新布线">自动布线</button>
-        <button type="button" data-cmd="arrange" title="根据当前布局微调或重排，保留固定节点的位置">自动排布</button>
+      <button id="ask-figure-map" type="button" data-icon="figureChat"
+        aria-label="在问答中生成图表梳理草图" title="发送图表梳理提示词到问答"></button>
+      <button data-cmd="undo" aria-label="撤销" title="撤销">↶</button>
+      <button data-cmd="redo" aria-label="重做" title="重做">↷</button>
+      <div class="canvas-actions">
+        <div id="board-search"></div>
+        <button type="button" class="canvas-icon" data-cmd="present" data-icon="present" title="全屏演示" aria-label="全屏演示"></button>
       </div>
-      <button type="button" id="inspect-toggle" aria-controls="right" aria-expanded="false">属性</button>
+      <span id="view-title"></span>
+      <button id="merge-paper" type="button" title="预览选中的节点或连线，未选择时预览整图">加入假说</button>
+      <label id="alignment-control" title="按住 Option / Alt 可暂时自由拖动"><input id="alignment-toggle" type="checkbox" checked>辅助对齐</label>
+      <button type="button" id="inspect-toggle" class="canvas-icon" data-icon="panelRight" aria-label="属性" title="属性" aria-controls="right" aria-expanded="false"></button>
       <details class="menu file-menu graph-menu"><summary>文件</summary><div>
-        <button data-cmd="undo">撤销</button><button data-cmd="redo">重做</button>
+        <button data-cmd="png-export">导出机制图 PNG</button>
         <button data-cmd="fit-default-nodes">默认尺寸节点适应名称</button>
         <button data-cmd="svg-export">导出机制图 SVG</button><button data-cmd="json-export">导出图与证据 JSON</button>
         <button data-cmd="json-restore">从图与证据 JSON 恢复…</button><input id="restore-file" type="file" accept=".json,application/json" hidden>
@@ -38,18 +44,24 @@
     </header>
     <div id="figure-edit-area">
     <section id="canvas-shell" aria-label="机制图编辑区">
+      <button data-cmd="exit-show" id="exit-show">退出演示 · Esc</button>
       <nav id="tool-rail" aria-label="画布工具">
-        <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V)"></button>
+        <button data-cmd="select" data-icon="pointer" aria-label="选择" title="选择 (V) · 空白处按住拖动框选，双指滑动平移，捏合缩放"></button>
         <button data-cmd="multi" data-icon="multi" aria-label="多选节点" title="多选节点 (M)，点选或拖动框选"></button>
-        <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H)"></button><hr>
+        <button data-cmd="pan" data-icon="move" aria-label="平移" title="平移 (H) · 中键拖动或双指滑动平移，捏合缩放"></button><hr>
         <button data-cmd="new-node" data-icon="node" aria-label="添加节点" title="添加节点"></button>
         <button data-cmd="connect" data-icon="connect" aria-label="创建关系" title="创建关系，依次选择起点和终点"></button>
+        <hr>
+        <div id="layout-actions" role="group" aria-label="排布操作">
+          <button type="button" data-cmd="arrange" data-icon="arrange" aria-label="自动布局" title="自动布局 · 保留固定节点，再点切换其他清晰布局"></button>
+          <button type="button" data-cmd="route" data-icon="route" aria-label="自动布线" title="自动布线 · 保留所有节点位置，再点切换同分走线"></button>
+        </div>
       </nav>
       <div id="stage"><svg id="board-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" aria-label="机制图画布，按 Tab 选择节点或关系" role="group"></svg></div>
       <div id="group-tools" role="toolbar" aria-label="节点对齐与分布" hidden></div>
       <div id="node-description" role="tooltip" hidden></div>
       <div id="canvas-hint" hidden></div>
-      <div id="viewport-controls">
+      <div id="viewport-controls"><button id="expand-all-entities" data-cmd="entity-expand" hidden>展开全部</button>
         <button data-cmd="zoom-out" data-icon="minus" aria-label="缩小" title="缩小"></button><span id="zoom-label">100%</span><button data-cmd="zoom-in" data-icon="plus" aria-label="放大" title="放大"></button><button data-cmd="fit" data-icon="fit" aria-label="适应画布" title="适应画布"></button>
       </div>
     </section>
@@ -64,10 +76,17 @@
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+<script src="../../core/user-data-database.js"></script>
+<script src="../../core/knowledge-projection.js"></script>
+<script src="../../core/library-catalog-model.js"></script>
+<script src="../../core/library-catalog-store.js"></script>
+<script src="../../core/research-knowledge.js"></script>
 <script src="../../ui-focus.js"></script>
 <script src="../../core/research-workbench-canvas-interaction.js"></script>
 <script src="../../core/mechanism-drawing-layout.js"></script>
+<script src="../../core/figure-map-evidence.js"></script>
 <script src="../controls.js"></script>
+<script src="board-search.js"></script>
 <script src="../model.js"></script>
-<script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="../../core/mechanism-canvas-model.js"></script><script src="figure-labels.js"></script><script src="figure-workspace.js"></script><script src="figure-view.js"></script><script src="figure-drag.js"></script><script src="figure-arrangement.js"></script><script src="../../core/mechanism-drawing-bridge.js"></script><script src="figure-adapter.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="app.js"></script>
+<script src="model.js"></script><script src="routing.js"></script><script src="graph.js"></script><script src="selection.js"></script><script src="evidence.js"></script><script src="layout.js"></script><script src="materials.js"></script><script src="../../core/mechanism-canvas-model.js"></script><script src="figure-labels.js"></script><script src="figure-workspace.js"></script><script src="figure-view.js"></script><script src="figure-drag.js"></script><script src="figure-arrangement.js"></script><script src="../../core/mechanism-drawing-bridge.js"></script><script src="figure-adapter.js"></script><script src="host.js"></script><script src="save-deadline.js"></script><script src="node-color-labels.js"></script><script src="entity-editor.js"></script><script src="app.js"></script>
 </body></html>

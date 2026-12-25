@@ -23,8 +23,14 @@
   else if (host === 'copilot.microsoft.com') { family = 'copilot'; saved = /^\/(?:chats|shares)\/[\w-]+\/?$/.test(path); }
   else if (['yiyan.baidu.com','yiyanapp.baidu.com','chat.baidu.com'].includes(host)) { family = 'ernie'; saved = /^\/(?:chat|conversation)\/[\w-]+\/?$/.test(path); }
   else if (['chatglm.cn','chat.z.ai'].includes(host)) { family = 'zhipu'; saved = /^\/(?:main\/detail|c|chat)\/[\w-]+\/?$/.test(path); }
-  const feed = host === 't.bilibili.com' || (host === 'space.bilibili.com' && /^\/\d+\/dynamic\/?$/.test(path));
-  return { family: family || (feed ? 'bilibili' : ''), conversation: Boolean(family), saved, feed };
+  const localPath = path.replace(/^\/[a-z]{2}(?:-[a-z]{2,4})?(?=\/|$)/i,'') || '/';
+  const youtube = /^(?:(?:www|m)\.)?youtube\.com$/.test(host) &&
+    /^\/(?:feed(?:\/.*)?|results|(?:@[^/]+|(?:user|c|channel)\/[^/]+)(?:\/(?:videos|streams|shorts|featured|posts|community))?)?\/?$/.test(path);
+  const bili = host === 't.bilibili.com' ||
+    (host === 'space.bilibili.com' && /^\/\d+\/(?:dynamic|video|upload\/video)\/?$/.test(localPath)) ||
+    (/^(?:(?:www|m)\.)?bilibili\.com$/.test(host) && /^\/(?:index\.html|v\/popular(?:\/.*)?|dynamic)?\/?$/.test(localPath)) ||
+    (host === 'search.bilibili.com' && /^\/(?:all|video)\/?$/.test(localPath));
+  return { family: family || (youtube ? 'youtube' : bili ? 'bilibili' : ''), conversation: Boolean(family), saved, feed: youtube || bili };
 }
   const categories = [
     ['abstract', /^(abstract|summary|摘要|概要)\b|^(摘要|概要)$/i],

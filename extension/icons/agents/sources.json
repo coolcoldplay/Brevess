@@ -1,0 +1,90 @@
+{
+  "package": "@lobehub/icons-static-svg",
+  "version": "1.107.0",
+  "source": "https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9/packages/static-svg",
+  "license": "MIT",
+  "icons": [
+    {
+      "file": "codex.svg",
+      "original": "icons/codex-color.svg",
+      "sha256": "4a2f43ce46b5b6e3722c95088f88d26ef91e6a8c2e598e70642a1c54367386e4"
+    },
+    {
+      "file": "dsh.svg",
+      "original": "icons/deepseek-color.svg",
+      "sha256": "deba5f98a5c1796e20fcac3149bcd7eb8a32f0bdd04d048819400b1f28bd1439"
+    },
+    {
+      "file": "antigravity.svg",
+      "original": "icons/antigravity-color.svg",
+      "sha256": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca"
+    },
+    {
+      "file": "qwen.svg",
+      "original": "icons/qwen-color.svg",
+      "sha256": "a158a0e3ed5b541e4f91384ece02c3acf0a0d81b7b11a46d77bafb248b09e32c"
+    },
+    {
+      "file": "kimi.svg",
+      "original": "icons/kimi-color.svg",
+      "sha256": "0bdb95375d7c6e90a1850e91cd36770da2bc98fa33ec2d783f4a8fed027da85f"
+    },
+    {
+      "file": "qoder.svg",
+      "original": "icons/qoder-color.svg",
+      "sha256": "396596d247477e2a036c141a16ec266df7b14c0130b777a68fd04bc89af50bc8"
+    },
+    {
+      "file": "workbuddy.svg",
+      "original": "icons/workbuddy-color.svg",
+      "sha256": "dd8aa855627024a5217836cdaebecb8adf220e84cb6b50fec2dbac115abb326c"
+    },
+    {
+      "file": "codebuddy.svg",
+      "original": "icons/codebuddy-color.svg",
+      "sha256": "033d5da624460e686046f22b4e242b6b86484ad84ec4877e4efa15a9fb642b97"
+    },
+    {
+      "file": "trae.svg",
+      "original": "icons/trae-color.svg",
+      "sha256": "e7aca314ce71b8fa0a7aece005d585772bac24266fc6688cf398e622d4acaf02"
+    },
+    {
+      "file": "claude.svg",
+      "original": "icons/claudecode-color.svg",
+      "sha256": "670b3d8d749d0815ad8f7e62a59d51cb5e2053cb19403f3541a8aed7036a877f"
+    },
+    {
+      "file": "gemini.svg",
+      "original": "icons/geminicli-color.svg",
+      "sha256": "c2f54ebaa4c3b9191c6a07f7b0c66bc78e4abe486003dc564469cf650672663e"
+    },
+    {
+      "file": "cursor.svg",
+      "original": "icons/cursor.svg",
+      "sha256": "0cb51bddf264ae108926fd554c063ef40fc1aac3c5c921ddb39ad184e4e5d0ef"
+    },
+    {
+      "file": "copilot.svg",
+      "original": "icons/githubcopilot.svg",
+      "sha256": "bbc7fddc13448236e5edea8c399d2072dc40aa5da5bca07f7a2f412405c500a3"
+    },
+    {
+      "file": "opencode.svg",
+      "original": "icons/opencode.svg",
+      "sha256": "7cfa6e9d6726f7c9fa26c7d9aef0dfec52d20a137380454340f30f12ccbfd302"
+    },
+    {
+      "file": "generic.svg",
+      "original": "icons/mcp.svg",
+      "sha256": "8670df38c9558de3cdd98d8b39ee6cbaf1c929377cffc5952e9b02f9bf9429b3"
+    },
+    {
+      "file": "zcode.svg",
+      "original": "packages/ui/src/assets/provider-icons/logo-zai.svg",
+      "source": "https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b",
+      "license": "Apache-2.0",
+      "sha256": "90c8bff54f1ecae58aeb2e48ec6cbf6115c6200f34e64e9b78aed93e0bc4555b"
+    }
+  ]
+}

@@ -466,21 +466,90 @@
         // offsets and keep the extra labels out of the caption evidence.
         if (!matches.length && captionSegments && Array.isArray(figure.captionLineEvidence)) {
           const lines = figure.captionLineEvidence.filter(line => line.pageNumber === part.pageNumber);
+          // In some PDFs the vertical heading separator is emitted after
+          // the first printed row. Require its exact displacement, all other
+          // characters in place and a unique whole record. Never rewrite
+          // the source quote, whose offsets follow semantic reading order.
+          if (parts.length === 1 && lines.length >= 2 && lines.length === figure.captionLineEvidence.length) {
+            const head = normalizedText(lines[0].text).match(/^(fig(?:ure)?\.?\s*S?\d+)\s*\|\s*([^|]+)$/iu);
+            const a = lines[0].geometry, b = lines[1].geometry;
+            if (head && mainFigureReferenceMatches(head[1], figure) && a?.height > 0 &&
+                a.orientation === 0 && b?.orientation === 0 && a.y - b.y >= a.height * .8 &&
+                a.y - b.y < 2 * a.height && Math.abs(a.xMin - b.xMin) < a.height &&
+                lines.every((line, i) => !i || line.lineIndex > lines[i - 1].lineIndex)) {
+              const [label, first] = head.slice(1).map(text => text.replace(/\s/gu, ''));
+              const rest = normalizedText(lines.slice(1).map(line => line.text).join(' ')).replace(/\s/gu, '');
+              if (first.length >= 12 && rest.length >= 12 && !rest.includes('|') &&
+                  label + '|' + first + rest === needle) {
+                const displaced = exactMatches(label + first + '|' + rest, part.pageNumber);
+                const candidate = displaced[0], owner = candidate?.touched[0];
+                if (displaced.length === 1 && candidate.touched.length === 1 &&
+                    owner.record.pageNumbers.length === 1 &&
+                    owner.start === candidate.start && owner.end === candidate.end) {
+                  matchedParts.push({ ...candidate, pageNumber: part.pageNumber });
+                  matchedPartCount++;
+                  continue;
+                }
+              }
+            }
+          }
+          // A paragraph break can preserve a printed end-of-line hyphen
+          // which the continuous legend normalizes away. Require the exact
+          // source lines AND their canonical caption, on this page only.
+          if (lines.some(line => /-$/u.test(line.text)) && shared.normalizePdfTextWithOffsets) {
+            const raw = lines.map(line => line.text).join('\n').normalize('NFKC');
+            const wrapped = shared.normalizePdfTextWithOffsets(raw).normalizedText.replace(/\s/gu,'');
+            const printed = raw.replace(/\s/gu,'');
+            if (wrapped === needle && printed !== needle) {
+              const retained = exactMatches(printed, part.pageNumber);
+              if (retained.length === 1) {
+                matchedParts.push({ ...retained[0], pageNumber: part.pageNumber });
+                matchedPartCount++;
+                continue;
+              }
+            }
+          }
           const first = lines[0]?.geometry;
+          const title = normalizedText(lines[0]?.text);
+          const numbered = /^fig(?:ure)?\.?\s*S?\d+$/iu.test(title) &&
+            mainFigureReferenceMatches(title,figure);
           const splits = lines.flatMap((line,i) => {
             const g = line.geometry, last = lines[i-1]?.geometry;
             return i >= 2 && i <= lines.length - 2 && first?.height > 0 && last && g &&
               g.orientation === 0 && first.orientation === 0 && g.y - last.y > 2 * first.height &&
-              Math.abs(g.y - first.y) <= 2 * first.height && g.xMin > first.xMin + 8 * first.height &&
+              (Math.abs(g.y - first.y) <= 2 * first.height ||
+                numbered && g.y - first.y > 8 * first.height) && g.xMin > first.xMin + 8 * first.height &&
               lines.slice(0,i).every(left => left.geometry?.xMax <= g.xMin + 1) ? [i] : [];
           });
           if (splits.length === 1 && shared.normalizePdfTextWithOffsets) {
             const cols = [lines.slice(0,splits[0]),lines.slice(splits[0])].map(col =>
               shared.normalizePdfTextWithOffsets(col.map(line => line.text).join('\n'))
                 .normalizedText.normalize('NFKC').replace(/\s/gu,''));
-            if (cols.join('') === needle && cols.every(col => col.length >= 24)) {
+            const joined = cols.join('');
+            const wrapped = cols[0].endsWith('-') && cols[0].slice(0,-1)+cols[1]===needle &&
+              shared.normalizePdfTextWithOffsets(lines.map(l=>l.text).join('\n')).normalizedText
+                .normalize('NFKC').replace(/\s/gu,'')===needle;
+            if ((joined === needle || wrapped) && cols.every(col => col.length >= 24)) {
               const currents = cols.map(col => exactMatches(col, part.pageNumber));
               if (currents.every(found => found.length === 1) && currents[0][0].end <= currents[1][0].start) {
+                // A continued legend may resume at the top of the right
+                // column. Require both printed markers, the exact same
+                // figure number, and no skipped content except a running
+                // header/footer independently observed on another page.
+                if (lines[splits[0]].geometry.y - first.y > 8 * first.height) {
+                  const left = currents[0][0], right = currents[1][0];
+                  const gap = searchable.slice(left.end,right.start).replace(/\s/gu,'');
+                  const opening = '(Continued)', closing = title.replace(/\s/gu,'') + opening;
+                  const furniture = gap.slice(opening.length,-closing.length);
+                  const ownPage = placements.filter(p => p.start < right.start && p.end > left.end)
+                    .every(p => p.record.pageNumbers.length === 1 && p.record.pageNumbers[0] === part.pageNumber);
+                  if (!ownPage || !gap.startsWith(opening) || !gap.endsWith(closing) ||
+                      (furniture && (furniture.length > 80 || !records.some(record =>
+                        !record.pageNumbers.includes(part.pageNumber) &&
+                        record.normalizedText.replace(/\s/gu,'') === furniture)))) {
+                    fail('PDF_FIGURE_CAPTION_BINDING_UNAVAILABLE');
+                  }
+                }
                 matchedParts.push(...currents.map(([match]) => ({...match,pageNumber:part.pageNumber})));
                 matchedPartCount++;
                 continue;
@@ -782,6 +851,15 @@
         documentGeneration: snapshot.documentGeneration,
         semanticRevision: snapshot.semanticRevision
       };
+      // A dense legend may contain dozens of very short labelled sentences.
+      // Keep space for its tail and the directly cited body, without widening
+      // the character budget or overriding caller-specified sentence limits.
+      const options = { ...request.options };
+      const captionCount = caption.record.semanticSentences.length;
+      const defaultCount = shared.PDF_FIGURE_CONTEXT_DEFAULTS.maxSentences;
+      if (!userCaption && options.maxSentences == null && captionCount + 4 > defaultCount) {
+        options.maxSentences = Math.min(96, captionCount + 4);
+      }
       const selectedContext = shared.selectPdfFigureContext({
         ...binding,
         expectedBinding: binding,
@@ -807,7 +885,7 @@
           missingPageNumbers: [],
           failedPageNumbers: []
         }
-      }, request.options || {});
+      }, options);
       const context = bindSelectedEvidence(selectedContext,
         [caption.record, ...bodyRecords], snapshot);
       if (userCaption) {

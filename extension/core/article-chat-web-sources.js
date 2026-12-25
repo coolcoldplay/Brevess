@@ -938,8 +938,22 @@
     if (!isPlainRecord(message) || ownData(message, 'role') !== 'assistant') {
       throw invalidResponse();
     }
-    let content = ownData(message, 'content');
-    if (typeof content !== 'string' || !content.trim() ||
+    return {
+      ...normalizeArticleResearchAnswer(ownData(message, 'content'), {
+        providerId, model, providerResponseId: ownData(raw, 'id')
+      }, rawSources),
+      usage: isPlainRecord(ownData(raw, 'usage')) ? ownData(raw, 'usage') : {}
+    };
+  }
+
+  // BREVESS supplies the source table for local research. The route and
+  // receipt ID come from the dispatcher, never from untrusted model text.
+  function normalizeArticleResearchAnswer(content, identity = {}, rawSources = []) {
+    const providerId = normalizeIdentifier(identity.providerId, 80);
+    const model = normalizeIdentifier(identity.model, 200);
+    const providerResponseId = normalizeIdentifier(identity.providerResponseId, 200);
+    if (!providerId || !model || !providerResponseId ||
+        typeof content !== 'string' || !content.trim() ||
         content.includes('\0') || content.length > MAX_ANSWER_MARKDOWN_CHARS) {
       throw invalidResponse();
     }
@@ -963,6 +977,7 @@
     const cited = new Map();
     let transformed = '';
     let previousEnd = 0;
+    const displayNumbers = new Map();
     const token = /\[S(\d{1,2})\](?:\([^()\s]*\))?/gu;
     let match;
     while ((match = token.exec(visible))) {
@@ -972,8 +987,10 @@
       }
       const source = rawSources[index - 1];
       if (!sourcesByUrl.has(source.url)) throw invalidResponse();
+      if (!displayNumbers.has(index)) displayNumbers.set(index, displayNumbers.size + 1);
+      const label = identity.renumberCitations ? displayNumbers.get(index) : index;
       transformed += content.slice(previousEnd, match.index) +
-        `[S${index}](${source.url})`;
+        `[S${label}](${source.url})`;
       previousEnd = match.index + match[0].length;
       cited.set(source.url, source);
     }
@@ -998,7 +1015,7 @@
       schemaVersion: RECEIPT_VERSION,
       providerId,
       model,
-      providerResponseId: normalizeIdentifier(ownData(raw, 'id'), 200),
+      providerResponseId,
       searched: true,
       sources
     }, { providerId, model });
@@ -1010,8 +1027,7 @@
     return {
       text,
       answerBlocks: parseAnswerBlockLines(text),
-      grounding,
-      usage: isPlainRecord(ownData(raw, 'usage')) ? ownData(raw, 'usage') : {}
+      grounding
     };
   }
 
@@ -1214,6 +1230,7 @@
     normalizeArticleChatWebResponse,
     normalizeDeepSeekAnthropicWebResponse,
     normalizeDeepSeekSearchResults,
+    normalizeArticleResearchAnswer,
     normalizeDeepSeekSearchAnswer,
     normalizeHarnessWebResponse,
     createArticleChatWebGroundingReceipt,

@@ -8,7 +8,15 @@
     if (!value || typeof value !== 'object') return found;
     for (const [key,item] of Object.entries(value)) {
       if (typeof item === 'string' && /^(?:url|sourceUrl|canonicalUrl|documentUrl|pageUrl)$/i.test(key)) {
-        try { const url = new URL(item); if (/^(?:https?|file):$/.test(url.protocol)) found.add(url.protocol === 'file:' ? 'file:' : url.origin); } catch {}
+        // The extension worker needs the exact page for a local rule check.
+        // An origin alone would confuse a blocked homepage with every article.
+        try {
+          const url = new URL(item);
+          if (/^(?:https?|file):$/.test(url.protocol)) {
+            url.username = url.password = url.hash = '';
+            found.add(url.href);
+          }
+        } catch {}
       } else if (item && typeof item === 'object') materialSources(item,found);
     }
     return found;
@@ -16,7 +24,43 @@
   function highImpact(call) {
     if (['edit_project','remove_entity','import_project','undo','redo','restore'].includes(call.name)) return true;
     const op = call.args.operation || call.args.action || '';
+    if (call.name === 'model_operation' && ['create_edge','set_edge_relation','attach_material','update_material_stance','bind_resource'].includes(op)) return true;
+    if (op === 'duplicate' && call.args.scope?.kind === 'hypothesis' || call.name === 'clipboard' && op === 'paste') return true;
     return /^(?:remove|delete|clear|replace|patch|overwrite|set_tags)(?:_|$)/.test(op);
+  }
+  // Large reviews keep their complete records in local storage. Only the model
+  // view is projected. Conflict checks, receipts and source authorization keep
+  // the original objects, including materials outside the displayed sample.
+  function reviewContext(context, task) {
+    const p=context?.project, rows=p?.literatureReview?.entries;
+    if(!Array.isArray(rows)||!rows.length||JSON.stringify(p).length<=160000)return context;
+    const list=x=>Array.isArray(x)?x:[];
+    const text=(x,n=180)=>typeof x==='string'?x.slice(0,n):'';
+    const ids=new Set([...task.matchAll(/(?:[#＃]|第\s*|\bR)0*(\d{1,6})(?!\d)/gi)].map(m=>Number(m[1])));
+    const query=task.toLowerCase();
+    const selected=rows.filter(r=>r&&(ids.has(r.n)||[r.pmid,r.doi,r.title].some(k=>typeof k==='string'&&k.length>=6&&query.includes(k.toLowerCase()))));
+    const matches=selected.slice(0,10).map(r=>({
+      n:r.n,title:text(r.title),status:r.status,pmid:r.pmid,doi:r.doi,url:r.source,
+      claim:text(r.claim,320),limit:text(r.limit),comment:text(r.comment),reason:text(r.reason),
+      panelCount:list(r.panels).length,panels:list(r.panels).slice(0,8).map(v=>({
+        fig:v?.fig,panel:v?.panel,url:v?.url,level:v?.level,observation:text(v?.observation,320),limit:text(v?.limit)
+      }))
+    }));
+    const hypotheses=list(p.hypotheses).slice(0,6).map(h=>({
+      id:h.id,revision:h.revision,name:text(h.name),question:text(h.question,450),
+      nodeCount:list(h.nodes).length,edgeCount:list(h.edges).length,
+      nodes:list(h.nodes).slice(0,120).map(n=>({id:n.id,label:text(n.label,80)})),
+      edges:list(h.edges).slice(0,160).map(e=>({id:e.id,source:e.source,target:e.target,claim:text(e.claim,90),
+        status:e.status,note:text(e.watch?.decision?.note),blocker:text(e.watch?.decision?.blocker)}))
+    }));
+    const plans=list(p.plans).slice(0,4).map(plan=>({id:plan.id,name:text(plan.name),
+      figures:list(plan.figures).slice(0,12).map(f=>({id:f.id,title:text(f.title),question:text(f.question),
+        panels:list(f.panels).slice(0,8).map(q=>({id:q.id,title:text(q.title),status:q.status,
+          experiment:text(q.experiment,160),readout:text(q.readout),expectedResult:text(q.expectedResult),result:text(q.result)}))}))
+    }));
+    return {...context,project:{id:p.id,name:p.name,question:p.question,mainHypothesisId:p.mainHypothesisId,
+      partial:true,scope:'课题摘要，字段与条目可能省略。仅含任务中指定的 #编号、PMID、DOI 或完整标题对应的筛选摘录。不得将未列出的记录视作缺失，不能依据截断值覆盖原文。需要完整证据时使用文献读取工具。',
+      hypotheses,plans,literatureReview:{total:rows.length,matched:selected.length,entries:matches}}};
   }
   function operationKey(call){return call.name+':'+(call.args.operation||call.args.action||'');}
   function canonical(value){if(Array.isArray(value))return value.map(canonical);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])]));return value;}
@@ -94,7 +138,9 @@
       controller=new AbortController();const receipts=[],pending=[];let count=0,idleRounds=0;const repeated=new Map();
       const recovery=()=>pending.length?{action:recoveryAction(pending.at(-1).error),remainingCorrections:Math.max(0,maxCorrections+1-pending.at(-1).attempts),failedCall:{name:pending.at(-1).name,args:pending.at(-1).args,error:pending.at(-1).error}}:null;
       try{emit({type:'started',providerId:options.providerId});for(let round=0;maxRounds===null||round<maxRounds;round++){
-        check();const context=await tools.context(),before=JSON.stringify(canonical(context)),images=[],modelReceipts=(tools.redactReceipts?tools.redactReceipts(receipts):receipts).map(receipt=>{const result=receipt.result;if(result?.dataUrl&&/^data:image\/(?:png|jpeg|webp);base64,/i.test(result.dataUrl)){if(images.length>=8||result.dataUrl.length>5592408)throw fault('WORKBENCH_AGENT_IMAGE_LIMIT','图片过多或过大，请分批读取');images.push({mediaType:result.mimeType,dataUrl:result.dataUrl,detail:'high'});return {...receipt,result:{...result,dataUrl:'[图片已作为视觉输入附加]'}};}return receipt;});const userPrompt=JSON.stringify({task,context,...(options.previous?.length&&(!context.permissions||context.permissions.read===true)&&!context.readDenied?{conversation:options.previous}:{}),receipts:modelReceipts,...(pending.length?{recovery:recovery()}:{})});if(userPrompt.length>1048576)throw fault('WORKBENCH_AGENT_CONTEXT_LIMIT','数据过多，请缩小任务范围');
+        check();const context=await tools.context(),before=JSON.stringify(canonical(context)),images=[],modelReceipts=(tools.redactReceipts?tools.redactReceipts(receipts):receipts).map(receipt=>{const result=receipt.result;if(result?.dataUrl&&/^data:image\/(?:png|jpeg|webp);base64,/i.test(result.dataUrl)){if(images.length>=8||result.dataUrl.length>5592408)throw fault('WORKBENCH_AGENT_IMAGE_LIMIT','图片过多或过大，请分批读取');images.push({mediaType:result.mimeType,dataUrl:result.dataUrl,detail:'high'});return {...receipt,result:{...result,dataUrl:'[图片已作为视觉输入附加]'}};}return receipt;});const modelView=reviewContext(context,task);
+        const shownReceipts=modelReceipts.map(r=>r.name==='read_context'&&r.result?.project?{...r,result:reviewContext(r.result,task)}:r);
+        const userPrompt=JSON.stringify({task,context:modelView,...(options.previous?.length&&(!context.permissions||context.permissions.read===true)&&!context.readDenied?{conversation:options.previous}:{}),receipts:shownReceipts,...(pending.length?{recovery:recovery()}:{})});if(userPrompt.length>1048576)throw fault('WORKBENCH_AGENT_CONTEXT_LIMIT','数据过多，请缩小任务范围');
         emit({type:'round',round:round+1});
         const answerOnly=idleRounds>=maxIdleRounds;
         const definitions=answerOnly?[]:tools.definitionsFor?.(task,context)||tools.definitions;
@@ -106,9 +152,11 @@
         const modelInstructions = [systemPrompt(definitions), guidance, researcherInstruction,
           globalThis.SciLLM?.outputLanguageContract?.(globalThis.SciLLM?.getInterfaceLanguage?.())].filter(Boolean).join('\n');
         if (globalThis.chrome?.runtime?.id) {
-          const origins = materialSources(context); materialSources(modelReceipts,origins);
+          const sources = materialSources(context); materialSources(modelReceipts,sources);
+          if(modelView!==context)materialSources(modelView,sources);
+          materialSources(shownReceipts,sources);
           const units = new TextEncoder().encode(userPrompt + modelInstructions).length + images.reduce((n,image)=>n+image.dataUrl.length,8192);
-          const permit = authorizeDispatch ? await authorizeDispatch(units) : await chrome.runtime.sendMessage({type:'BREVESS_WORKBENCH_AGENT_DISPATCH',sources:[...origins],units});
+          const permit = authorizeDispatch ? await authorizeDispatch(units) : await chrome.runtime.sendMessage({type:'BREVESS_WORKBENCH_AGENT_DISPATCH',sources:[...sources],units});
           if (!permit?.allowed) throw fault(permit?.code || 'OUTBOUND_DENIED','隐私设置或使用额度已阻止这轮 Agent 请求');
         }
         check();

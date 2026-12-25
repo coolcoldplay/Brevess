@@ -413,9 +413,14 @@
     }
     const refreshSettings = () => chrome.runtime.sendMessage({ type: 'LLM_GET_SETTINGS' })
         .then(response => { if (response?.success) configure(response.data); }).catch(() => {});
-    void refreshSettings();
+    if (globalThis.BrevessPageAccess?.observePage) {
+        globalThis.BrevessPageAccess.observePage(mode => {
+            if (mode === 'normal') void refreshSettings();
+            else controller.close();
+        });
+    } else void refreshSettings();
     chrome.storage?.onChanged?.addListener((changes, area) => {
-        if (area === 'local' && changes.sciLlmSettingsV2) void refreshSettings();
+        if (area === 'local' && changes.sciLlmSettingsV2 && (!globalThis.BrevessPageAccess || globalThis.BrevessPageAccess.mode === 'normal')) void refreshSettings();
     });
     globalThis.__brevessSemanticFind = {
         ...controller, configure,

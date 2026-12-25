@@ -126,8 +126,15 @@
   }
 
   function getTaskWebSearchCapabilities(providerId, config = {}, taskId = 'article_chat') {
-    const supported = supportsTaskWebSearch(providerId, config, taskId);
-    return { supported, modes: !supported ? [] : providerId === 'deepseek'
+    const native = supportsTaskWebSearch(providerId, config, taskId);
+    // Retrieval uses BREVESS public indexes independently of the model's
+    // own tools. Selection-only turns retain their native restrictions.
+    const research = taskId === 'article_chat' && [
+      'deepseek','deepseek-harness','openai','openai-compatible','anthropic','gemini','codex-local',
+      'local_agent:codex','local_agent:dsh'
+    ].includes(providerId);
+    const supported = native || research;
+    return { supported, native, modes: !supported ? [] : research || providerId === 'deepseek'
       ? ['off', 'on', 'deep', 'auto'] : ['off', 'on', 'auto'] };
   }
 

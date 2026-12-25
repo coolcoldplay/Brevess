@@ -473,6 +473,12 @@
     };
     cleanAttributes(source.documentElement, output.documentElement);
     cleanAttributes(source.body, output.body);
+    // Keep the publisher's canvas preference even though active page metadata
+    // and the surrounding browser/extension theme are not part of the archive.
+    const scheme = attr(source.querySelector?.('meta[name="color-scheme" i]'), 'content').trim().toLowerCase().replace(/\s+/g,' ');
+    if (/^(?:light(?: dark)?|dark(?: light)?|only (?:light|dark))$/.test(scheme)) {
+      output.documentElement.setAttribute('data-brevess-color-scheme', scheme);
+    }
     const ancestors = [];
     if (selected) {
       const roots = [...selected].filter(node => {

@@ -1,3 +1,4 @@
+import { compactArchiveEntries, compactDemoBundles } from './compact-archive.mjs';
 import { projectFile } from './project-paths.cjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +16,7 @@ const sourceManifest = JSON.parse(fs.readFileSync(projectFile('manifest.json')))
 if (!sourceManifest.key) throw new Error('Public unpacked builds require the existing public extension key');
 const manifest = { ...storeManifest(sourceManifest), version_name: sourceManifest.version_name, key: sourceManifest.key };
 const files = new Map(chromeFiles(root).map(f => [f.path, fs.readFileSync(projectFile(f.source))]));
+const demoWhitespaceBytes = compactDemoBundles(files);
 stageUnpackedWorker(manifest, files);
 files.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
 // Reuse the strict browser/dependency/credential audit. Only the public identity
@@ -25,7 +27,11 @@ delete auditManifest.key;
 auditFiles.set('manifest.json', Buffer.from(JSON.stringify(auditManifest)));
 const audit = auditPackage(auditFiles);
 if (audit.errors.length) throw new Error(audit.errors.join('\n'));
-const zip = createZip([...files].map(([name, bytes]) => ({ name, bytes })));
+const entries = [...files].map(([name, bytes]) => ({ name, bytes }));
+const encoder = process.env.BREVESS_ZOPFLI_PYTHON;
+const standardBytes = encoder ? createZip(entries).length : null;
+if (encoder) compactArchiveEntries(entries, encoder);
+const zip = createZip(entries);
 const decoded = readZip(zip);
 if (decoded.size !== files.size || [...files].some(([name, bytes]) => !decoded.get(name)?.equals(bytes))) {
   throw new Error('Archive round-trip failed');
@@ -45,7 +51,7 @@ for (const [name, bytes] of files) {
   fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, bytes);
 }
 fs.writeFileSync(path.join(release, name), zip);
-const metadata = { kind: 'public-unpacked-preview', version: manifest.version,
+const metadata = { demoWhitespaceBytes, ...(encoder ? { compression: { encoder: 'zopfli', standardBytes, savedBytes: standardBytes - zip.length } } : {}), kind: 'public-unpacked-preview', version: manifest.version,
   versionName: manifest.version_name, extensionId, ...revision,
   sourceRepository: 'https://github.com/coolcoldplay/Brevess',
   artifact: { file: name, bytes: zip.length, sha256: sha256(zip) },

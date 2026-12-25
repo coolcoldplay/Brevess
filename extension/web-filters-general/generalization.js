@@ -177,7 +177,7 @@ Coverage may omit some repetitive records; the host independently checks every m
       for (const sample of d.samples) await live(sample);
       return checks;
     }
-    async function generate(windowId, profileId) {
+    async function generate(windowId, profileId, filterTask) {
       const d = draftFor(windowId); if (!d) throw Error('GENERALIZE_TWO_PAGES_REQUIRED');
       if (runs.has(windowId)) throw Error('GENERALIZE_BUSY');
       distinct(d.samples); d.candidate = null; d.error = '';
@@ -185,7 +185,11 @@ Coverage may omit some repetitive records; the host independently checks every m
       try {
         for (const sample of d.samples) await live(sample);
         const shared=sharedLayout(d.samples);
-        const task=shared?null:await createTask({profileId,sources:d.samples.map(sample=>sample.url)}),userPrompt=shared?'':JSON.stringify({samples:d.samples.map(modelSample)});
+        const task=shared?null:await (filterTask||createTask)({
+          profileId,sources:d.samples.map(sample=>sample.url),
+          ...(filterTask?{assertCurrent:async()=>{for(const sample of d.samples)await live(sample);}}:{})
+        });
+        const userPrompt=shared?'':JSON.stringify({samples:d.samples.map(modelSample)});
         if (!shared && protocol.length + userPrompt.length > Math.min(task.maxCharacters || 24000, 90000)) throw Error('MULTI_CONTEXT_BUDGET_EXCEEDED');
         let module, checks, correction='';
         for(let attempt=0;attempt<2;attempt++){

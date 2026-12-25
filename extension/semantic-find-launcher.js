@@ -7,7 +7,10 @@
     let loading = false;
     let settingsSequence = 0;
     let failureNotice = null;
+    const access = globalThis.BrevessPageAccess;
+    let mode = access?.observePage ? null : 'normal';
     async function refreshShortcut() {
+        if (mode !== 'normal') return;
         const sequence = ++settingsSequence;
         try {
             const response = await chrome.runtime.sendMessage({ type: 'SEMANTIC_FIND_GET_SHORTCUT' });
@@ -16,25 +19,38 @@
             }
         } catch (_) { /* An extension reload requires the article to be refreshed. */ }
     }
-    void refreshShortcut();
     let pageToolsReady = false, pendingBootstrap = null, retryAfter = 0;
     function refreshPageTools() {
+        if (!mode || mode === 'all') return;
         if (pendingBootstrap) return pendingBootstrap;
         pendingBootstrap = (async () => {
             try {
                 const stored = await SciLLM.publicPageStorage.get('sciPageToolsV1');
+                if (mode === 'all') return;
                 globalThis.__brevessPageToolsPreferences = SciLLM.normalizePageToolsSettings(stored.sciPageToolsV1);
                 const result = await chrome.runtime.sendMessage({ type: 'PAGE_TOOLS_BOOTSTRAP' });
-                pageToolsReady = result?.success === true;
+                pageToolsReady = mode !== 'all' && result?.success === true;
             } catch { pageToolsReady = false; }
             finally { pendingBootstrap = null; retryAfter = Date.now() + 750; }
         })();
         return pendingBootstrap;
     }
-    void refreshPageTools();
+    function applyMode(next) {
+        mode = next;
+        settingsSequence++;
+        shortcutKey = '';
+        if (mode !== 'normal') {
+            failureNotice?.remove();
+            globalThis.__brevessSemanticFind?.close();
+        } else void refreshShortcut();
+        if (mode === 'all') pageToolsReady = false;
+        else void refreshPageTools();
+    }
+    if (access?.observePage) access.observePage(applyMode);
+    else applyMode('normal');
     // A first selection can arrive while the worker is waking or during prerender.
     document.addEventListener('selectionchange', () => {
-        if (!pageToolsReady && Date.now() >= retryAfter && globalThis.__brevessPageToolsPreferences?.selection !== false &&
+        if (mode && mode !== 'all' && !pageToolsReady && Date.now() >= retryAfter && globalThis.__brevessPageToolsPreferences?.selection !== false &&
             !document.getSelection()?.isCollapsed) void refreshPageTools();
     });
     window.addEventListener('pageshow', e => { if (e.persisted || !pageToolsReady) void refreshPageTools(); });
@@ -43,6 +59,7 @@
         if (area === 'local' && changes.sciPageToolsV1) void refreshPageTools();
     });
     function showFailure() {
+        if (mode !== 'normal') return;
         failureNotice?.remove();
         const notice = document.createElement('div');
         notice.dataset.sciPluginUi = 'true';
@@ -57,7 +74,7 @@
         document.documentElement.append(notice);
         failureNotice = notice;
     }
-    document.addEventListener('keydown', event => {if (!event.isTrusted || globalThis.BrevessInputTools?.isEditingEvent(event)) return;
+    document.addEventListener('keydown', event => {if (mode !== 'normal' || !event.isTrusted || globalThis.BrevessInputTools?.isEditingEvent(event)) return;
         if (event.target?.closest?.('#brevess-mechanism-drawing-host')) return;
         if (event.key === 'Escape') failureNotice?.remove();
         // Once loaded, the reader owns key handling, including Enter and Escape.

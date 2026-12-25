@@ -1,0 +1,193 @@
+{
+  "package": "@lobehub/icons-static-svg",
+  "version": "1.107.0",
+  "source": "https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9/packages/static-svg",
+  "license": "MIT",
+  "icons": [
+    {
+      "file": "ai21.svg",
+      "original": "icons/ai21.svg",
+      "sha256": "6c80f2c0d8b11d1bee179666049b00e0ab7f58f5ee8c307ca0dd3327bb49f282"
+    },
+    {
+      "file": "ai2.svg",
+      "original": "icons/ai2-color.svg",
+      "sha256": "78a7258e6b0b182f312d84c3b48a60539857fc001302ab4583ba9690624aa258"
+    },
+    {
+      "file": "arcee.svg",
+      "original": "icons/arcee-color.svg",
+      "sha256": "41a8ed8278ec89d6a12ba5c96172ee30d6fadc93474792a8c95732ad7466233e"
+    },
+    {
+      "file": "aya.svg",
+      "original": "icons/aya-color.svg",
+      "sha256": "b6b5e362acbac104433a32f85a5662a712eb98c7ff13143b27cc834f8ffa054e"
+    },
+    {
+      "file": "baichuan.svg",
+      "original": "icons/baichuan-color.svg",
+      "sha256": "7d49311206402734850ed9dc112759780429bb363dcee31eccb5a92f428532a6"
+    },
+    {
+      "file": "bedrock.svg",
+      "original": "icons/bedrock-color.svg",
+      "sha256": "a149a5678ce2b5d821759aabca7b815867027a8231a76723b3673580e8177a60"
+    },
+    {
+      "file": "cerebras.svg",
+      "original": "icons/cerebras-color.svg",
+      "sha256": "355c2225284cd06c9cf4246110b60cb21bc86039872981e1be6bb82deec2ffa7"
+    },
+    {
+      "file": "cohere.svg",
+      "original": "icons/cohere-color.svg",
+      "sha256": "84d0ee3cbe66f030e5a18cb2c86da9166ab2137c7a98781693bb1fbf31e392b9"
+    },
+    {
+      "file": "deepinfra.svg",
+      "original": "icons/deepinfra-color.svg",
+      "sha256": "bfc78853fe658f6446651d03218f3e809215fd7cb3bce841a6526de383286544"
+    },
+    {
+      "file": "fireworks.svg",
+      "original": "icons/fireworks-color.svg",
+      "sha256": "f1c4782b86bc03a36323fd68ad6cc376c6b2ebe57b701cc958ebd6b8d37effd6"
+    },
+    {
+      "file": "gemma.svg",
+      "original": "icons/gemma-color.svg",
+      "sha256": "8cdc48e35113d2f76f602fc93977ce8b8eebe41bc66a65f532ed9c89f6a68e2d"
+    },
+    {
+      "file": "groq.svg",
+      "original": "icons/groq.svg",
+      "sha256": "078d5cf6e7a54905040c15ddacf5ea33c13042fe7739e820cedc2096e4406651"
+    },
+    {
+      "file": "huggingface.svg",
+      "original": "icons/huggingface-color.svg",
+      "sha256": "5d39d66bb6c9b026d3cb5de7bd9978dad3906570df2aca8f00078a6f8a3d0f5e"
+    },
+    {
+      "file": "ibm.svg",
+      "original": "icons/ibm.svg",
+      "sha256": "62c37af8c3f191572921197a29c90687079e62d3033f503faae59cdc96af0fb2"
+    },
+    {
+      "file": "internlm.svg",
+      "original": "icons/internlm-color.svg",
+      "sha256": "0e84741d3fb76e65fd86a57d18b6e31f31fa2e6156166c4bfa2487db894221a6"
+    },
+    {
+      "file": "ling.svg",
+      "original": "icons/ling-color.svg",
+      "sha256": "312e3603256b1fe1199aff23c34cd3f57eca0305e8df60150cfda22db5059390"
+    },
+    {
+      "file": "lmstudio.svg",
+      "original": "icons/lmstudio.svg",
+      "sha256": "4a575e8382b52ce742ac5d21d361a7d2a08cea7c12390ee1bbb755ef7d3cc25b"
+    },
+    {
+      "file": "longcat.svg",
+      "original": "icons/longcat-color.svg",
+      "sha256": "227f808520d700bc4dc762d8978a737ab149fb53cecb581d71548bacfd26722a"
+    },
+    {
+      "file": "meta.svg",
+      "original": "icons/meta-color.svg",
+      "sha256": "adf9f2c1a646ccd3a37ca8c2e7e5985d64630cd633f4b95fba393d1d44e0578c"
+    },
+    {
+      "file": "microsoft.svg",
+      "original": "icons/microsoft-color.svg",
+      "sha256": "5cfb0ffa3231313c2968b5e3fedfcce8e2e96c61bde4572384c3889a77a80350"
+    },
+    {
+      "file": "mistral.svg",
+      "original": "icons/mistral-color.svg",
+      "sha256": "722f74b289d95486b43662fe24fa883b333701296f618406cd0ed502299170b6"
+    },
+    {
+      "file": "modelscope.svg",
+      "original": "icons/modelscope-color.svg",
+      "sha256": "21841ddba0c560ad44c4def00a66f2a9b31703438ba390ea0b8e01cfbf39b5e4"
+    },
+    {
+      "file": "nousresearch.svg",
+      "original": "icons/nousresearch.svg",
+      "sha256": "4dc3c7cdf13d2f0bdf16b872d76293f048010a00f580df68a85e1f9c4e500e5d"
+    },
+    {
+      "file": "nova.svg",
+      "original": "icons/nova-color.svg",
+      "sha256": "be29ee23bbfb36cba87d8dee84d563f81f15290bfef8cef8c96a5996d2e7526c"
+    },
+    {
+      "file": "nvidia.svg",
+      "original": "icons/nvidia-color.svg",
+      "sha256": "8c941e4eb8b782eccaaea1240c059d20be33ab8eda28d7c9ed9b53ac802fe683"
+    },
+    {
+      "file": "ollama.svg",
+      "original": "icons/ollama.svg",
+      "sha256": "3a268218fb2e6e81fa31df70f70b51331625047794db81db21d35359428fae7a"
+    },
+    {
+      "file": "openrouter.svg",
+      "original": "icons/openrouter-color.svg",
+      "sha256": "17bede1b89166f824ee06753dc526a3f5e18b769706deaab09d04a3a98de1a78"
+    },
+    {
+      "file": "perplexity.svg",
+      "original": "icons/perplexity-color.svg",
+      "sha256": "8353f3ab20822f1a933224b0ea32cc39f0c32d5740f4af8c254b0f418e0a3a70"
+    },
+    {
+      "file": "rwkv.svg",
+      "original": "icons/rwkv-color.svg",
+      "sha256": "8b30f80caa9b57e5ff9e471aa7068f0b93d785bf47c0427ba48d8de32d841d0f"
+    },
+    {
+      "file": "sensenova.svg",
+      "original": "icons/sensenova-color.svg",
+      "sha256": "bd2e0f8e310ff6a5edcc56a85560221923262767ba76b660a193f45c40c123fa"
+    },
+    {
+      "file": "siliconcloud.svg",
+      "original": "icons/siliconcloud-color.svg",
+      "sha256": "a02d8d7ccb81739fbc720e2e5daaf149013dd5088605dc2dce1b71df0784d424"
+    },
+    {
+      "file": "spark.svg",
+      "original": "icons/spark-color.svg",
+      "sha256": "4068581452b808e4d9f8c5b43b42d324512d6801de26e57cf848125c28db85bc"
+    },
+    {
+      "file": "stepfun.svg",
+      "original": "icons/stepfun-color.svg",
+      "sha256": "f55afc0e6004c8854f76bd5bbcc0fce9fc0ed9316691d54fb02d088c24fab40d"
+    },
+    {
+      "file": "together.svg",
+      "original": "icons/together-color.svg",
+      "sha256": "27ccaf118a431c386b88418a34a4346afd9638dde10e3f2295db2eec1fa5898a"
+    },
+    {
+      "file": "vllm.svg",
+      "original": "icons/vllm-color.svg",
+      "sha256": "3f837bad8d7f85d19e860a089639289ddd7492e67dc1ac7bd0f129f8f19b8ae6"
+    },
+    {
+      "file": "xiaomimimo.svg",
+      "original": "icons/xiaomimimo.svg",
+      "sha256": "b04ad7dad52af2212c4567daf0ee6856f2c4625c92c680a27f9880295d558b71"
+    },
+    {
+      "file": "yi.svg",
+      "original": "icons/yi-color.svg",
+      "sha256": "d78b1ce0eeb7a7d1a6132785dfa0218be48d6d1ccd3751ca3f9240a2e3b38756"
+    }
+  ]
+}

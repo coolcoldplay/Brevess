@@ -33,7 +33,8 @@
   }
   const identity = value => { const url = new URL(value); url.hash = ''; return url.href; };
   function createPageToolsService({ chromeApi, getSnapshot, ensureContent, getShortcutKey }) {
-    const types = new Set(['PAGE_TOOLS_BOOTSTRAP', 'PAGE_TOOLS_APPLY', 'PAGE_TOOLS_SET', 'PAGE_TOOLS_OPEN_SEARCH', 'PAGE_TOOLS_TRANSLATE']);
+    const types = new Set(['PAGE_TOOLS_BOOTSTRAP', 'PAGE_TOOLS_APPLY', 'PAGE_TOOLS_SET', 'PAGE_TOOLS_OPEN_SEARCH', 'PAGE_TOOLS_TRANSLATE', 'PAGE_TOOLS_ACCESS']);
+    const access = globalThis.BrevessPageAccess;
     let settingsQueue = Promise.resolve();
     const read = async () => normalizePageToolsSettings((await chromeApi.storage.local.get(PAGE_TOOLS_STORAGE_KEY))[PAGE_TOOLS_STORAGE_KEY]);
     const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -85,26 +86,48 @@
       if ((await translationState(target))?.success) return;
       await chromeApi.scripting.insertCSS({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] }, files: ['bilingual-translation.css'] });
       await chromeApi.scripting.executeScript({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] }, files: [
-        'core/translation-source.js', 'core/translation-checkpoint.js', 'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
+        'core/page-access.js', 'core/translation-source.js', 'core/translation-checkpoint.js', 'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
         'core/bilingual-translation-controller.js', 'bilingual-translation-content.js'
       ] });
       await frameFor(target.tabId, target.frame.documentId, target.frame.url);
     }
     async function publicState(tab, {nativePdf = false} = {}) {
       const supported = !nativePdf && pageToolsSupportedUrl(tab?.url);
+      const mode = supported && access ? await access.read(tab.url) : 'normal';
       const preferences = read(), shortcut = getShortcutKey();
       let timer, translation;
       try {
-        if (supported) translation = await Promise.race([
+        if (supported && mode === 'normal') translation = await Promise.race([
           chromeApi.tabs.sendMessage(tab.id, { action: 'BREVESS_TRANSLATION_GET_STATE' }).catch(() => null),
           new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); })
         ]);
       } finally { clearTimeout(timer); }
-      return { supported, preferences: await preferences, shortcut: await shortcut, translation: translation?.state || null };
+      return { supported, mode, preferences: await preferences, shortcut: await shortcut, translation: translation?.state || null };
     }
     async function handle(message, sender) {
       try {
         const target = await owner(message, sender);
+        if (message.type === 'PAGE_TOOLS_ACCESS') {
+          const url = identity(target.frame.url);
+          const tab = await chromeApi.tabs.get(target.tabId);
+          if (!tab.active || identity(tab.url) !== url) fail('PAGE_TOOLS_PAGE_CHANGED', '页面已经变化，请重新打开扩展菜单。');
+          await frameFor(tab.id, target.frame.documentId, url);
+          await access.write(url, message.mode);
+          // Also notify duplicates and nested frames. Never reload a document
+          // with a potentially unsaved form or reader draft.
+          const tabs = await chromeApi.tabs.query({}).catch(() => [tab]);
+          for (const item of tabs) {
+            if (access.identity(item.url) === url) {
+              void chromeApi.tabs.sendMessage(item.id, {action:'brevessPageAccessChanged'}).catch(() => {});
+            }
+          }
+          return { success:true, data:{ mode:message.mode } };
+        }
+        const mode = await access?.read(target.frame.url) || 'normal';
+        if (mode === 'all') fail('PAGE_DISABLED', '当前网页已禁用 BREVESS');
+        if (mode === 'ai' && (message.type === 'PAGE_TOOLS_OPEN_SEARCH' ||
+          message.type === 'PAGE_TOOLS_TRANSLATE' || (message.type === 'PAGE_TOOLS_SET' && message.tool !== 'selection')))
+          fail('PAGE_AI_DISABLED', '当前网页已禁用 AI 功能');
         let preferences = await read();
         if (message.type === 'PAGE_TOOLS_SET') {
           if (!Object.hasOwn(defaults, message.tool) || typeof message.enabled !== 'boolean')
@@ -128,10 +151,10 @@
           // activeTab also admits ordinary HTTP pages when the user opens the
           // toolbar popup. Restore saved tools without adding broad HTTP hosts.
           await chromeApi.scripting.executeScript({ target: { tabId: target.tabId, documentIds: [target.frame.documentId] },
-            files: ['core/credential-boundary.js', 'core/page-tools.js', 'semantic-find-launcher.js'] });
+            files: ['core/page-access.js', 'core/credential-boundary.js', 'core/page-tools.js', 'semantic-find-launcher.js'] });
           // A newly attached launcher bootstraps the reader from this document.
           if (message.type === 'PAGE_TOOLS_APPLY') {
-            if (preferences.pageTranslation) await ensureTranslation(target);
+            if (mode === 'normal' && preferences.pageTranslation) await ensureTranslation(target);
             await ensureReader(target, preferences);
           }
         } else if (message.type === 'PAGE_TOOLS_BOOTSTRAP') {

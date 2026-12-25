@@ -72,6 +72,13 @@
       job.state=r.state;
       const agent=api.agents[job.agent];
       if(r.state==='ready'){
+        // The companion stamps completion on disk. A reopened reader may poll
+        // much later. This duration includes the handoff and any reader waits.
+        if(job.kind==='chat'){
+          const elapsed=Number.isSafeInteger(r.updated)&&Number.isSafeInteger(turn.createdAt)&&turn.createdAt>0
+            ? r.updated-turn.createdAt : null;
+          turn.usage=SciLLM.normalizeChatUsage(r.usage,elapsed);
+        }
         turn.status='completed';message(turn,job.kind==='chat'?r.answer:agent+' 已完成 '+r.slides+' 页可编辑 PPT。');
       }else if(r.state==='pending')message(turn,'已准备好论文材料，等待 '+agent+' 接单。');
       else if(r.state==='working'){

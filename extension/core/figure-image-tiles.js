@@ -126,6 +126,21 @@
     return tiles;
   }
 
+  function planBands(width, height, options, aspectRatio) {
+    const axis = height > width ? 'horizontal' : 'vertical';
+    // Keep every source pixel, including the shared margins. Use fewer
+    // attachments only if each resulting crop fits the native detail budget
+    // in both dimensions. Area alone would admit a very long, thin plot.
+    const limit = Math.min(800, Math.sqrt(options.singleImageMaxPixels));
+    if (aspectRatio > options.nearSquareRatio && Math.min(width, height) <= limit) {
+      for (let count = 2; count < options.maxTiles; count += 1) {
+        const bands = bandTiles(width, height, axis, count, options.overlapRatio);
+        if (bands.every(tile => tile.width <= limit && tile.height <= limit)) return bands;
+      }
+    }
+    return bandTiles(width, height, axis, options.maxTiles, options.overlapRatio);
+  }
+
   function planFigureImageTiles(sourceWidth, sourceHeight, options = {}) {
     const width = positiveInteger(sourceWidth, 'sourceWidth', 100000);
     const height = positiveInteger(sourceHeight, 'sourceHeight', 100000);
@@ -138,14 +153,7 @@
       if (normalized.maxTiles === 4 && aspectRatio <= normalized.nearSquareRatio) {
         tiles = gridTiles(width, height, normalized.overlapRatio);
       } else {
-        const axis = height > width ? 'horizontal' : 'vertical';
-        tiles = bandTiles(
-          width,
-          height,
-          axis,
-          normalized.maxTiles,
-          normalized.overlapRatio
-        );
+        tiles = planBands(width, height, normalized, aspectRatio);
       }
     }
 

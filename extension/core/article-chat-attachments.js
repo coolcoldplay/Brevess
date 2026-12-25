@@ -167,6 +167,18 @@
     return [...numbers];
   }
 
+  // Native PDF pages often contain legends in the same source record as
+  // body text. Share the header recognizer with retrieval, without marking
+  // an incidental reference such as "(Fig. 2)" as a supplied caption.
+  function articleChatLegendHeaders(value) {
+    const headers = [];
+    for (const match of String(value || '').matchAll(/(?:\b(?:Extended\s+Data\s+|Supplement(?:al|ary)?\s+)?(?:Fig(?:ure)?|FIG(?:URE)?)\.?\s*|图\s*)(?:ED|S)?\d{1,3}(?=\s*[|:：.。–—]|\s+[A-Z])/gu)) {
+      const number = articleChatFigureNumbers(match[0])[0];
+      if (number) headers.push(number);
+    }
+    return headers;
+  }
+
   function selectArticleChatImages(input, plan, options = {}) {
     const attachments = (input.attachments || []).filter(item => item.kind === 'image');
     if (attachments.length && options.supportsVision !== true) {
@@ -201,8 +213,11 @@
       documentHash: item.documentHash || input.document.documentHash,
       captionSourceKey: item.captionSourceKey, contentHash: item.contentHash }))]
       .map((item, index) => ({ imageNumber: index + 1, ...item }));
+    const pageLegends = new Set(requestedFigures.size ? (plan.chunks || [])
+      .filter(chunk => chunk.recordType === 'body' && chunk.paragraphIds?.some(id => /^pdf-page-\d+$/u.test(id)))
+      .flatMap(chunk => articleChatLegendHeaders(chunk.text)) : []);
     const coverage = [...requestedFigures].map(figure => {
-      const caption = (plan.chunks || []).some(chunk => chunk.recordType === 'figure-caption' &&
+      const caption = pageLegends.has(figure) || (plan.chunks || []).some(chunk => chunk.recordType === 'figure-caption' &&
         articleChatFigureNumbers(chunk.text || chunk.sectionTitle)[0] === figure);
       const body = (plan.chunks || []).some(chunk => chunk.recordType !== 'figure-caption' && chunk.recordType !== 'reference' &&
         articleChatFigureNumbers(chunk.text).includes(figure));
@@ -217,6 +232,6 @@
     };
   }
 
-  return { ARTICLE_CHAT_ATTACHMENT_LIMITS, articleChatFigureNumbers, normalizeArticleChatAttachments,
+  return { ARTICLE_CHAT_ATTACHMENT_LIMITS, articleChatFigureNumbers, articleChatLegendHeaders, normalizeArticleChatAttachments,
     articleChatAttachmentMetadata, normalizeArticleChatDocumentImages, selectArticleChatImages };
 });

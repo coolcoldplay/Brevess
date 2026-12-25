@@ -71,6 +71,7 @@
     return signature(true) === signature(false);
   }
   async function publish() {
+    if (globalThis.BrevessPageAccess?.mode === 'all') return;
     const currentSequence = ++sequence;
     try {
       const response = await chrome.runtime.sendMessage({ type: 'PAGE_LOAD_INDICATOR_STATE', sequence: currentSequence, busy: busy || document.readyState !== 'complete' });
@@ -90,6 +91,7 @@
     settle();
   });
   function setEnabled(next) {
+    if (globalThis.BrevessPageAccess?.mode === 'all') next = false;
     if (enabled === next) return;
     enabled = next;
     observer.disconnect(); clearTimeout(settleTimer);
@@ -105,5 +107,10 @@
   window.addEventListener('load', () => { if (enabled) publish(); });
   window.addEventListener('pagehide', () => { observer.disconnect(); clearTimeout(settleTimer); });
   window.addEventListener('pageshow', () => { setEnabled(false); publish(); });
-  publish();
+  if (globalThis.BrevessPageAccess?.observePage) {
+    globalThis.BrevessPageAccess.observePage(mode => {
+      if (mode === 'all') { sequence++; setEnabled(false); }
+      else void publish();
+    });
+  } else void publish();
 })();

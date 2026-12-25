@@ -510,6 +510,29 @@ body:not(.bv-deck-ready) #beyond-papers {
   flex-direction:column;
   gap:10px;
 }
+.install-card a, .install-trust a, .guide-steps p a {
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
+.install-card a, .install-trust a {
+  color:#e8eaef;
+}
+.install-card, #install-guide {
+  overflow-wrap:anywhere;
+}
+#install-guide .guide-steps li {
+  min-width:0;
+}
+#install-guide .guide-steps p {
+  margin:8px 0;
+}
+.install-card code, #install-guide code {
+  display:inline-block;
+  font-size:13px;
+}
+#install-guide .button {
+  text-align:center;
+}
 .install-card-num {
   font-size:12px;
   font-weight:700;
@@ -879,6 +902,25 @@ body:has(dialog[open]) {
   }
 }
 @media(max-width:480px) {
+  #install-guide {
+    width:calc(100% - 24px);
+    padding-inline:16px;
+  }
+  #install-guide h2 {
+    font-size:21px;
+  }
+  #install-guide .guide-steps {
+    padding-left:18px;
+  }
+  #install-guide .guide-steps li {
+    padding-left:3px;
+  }
+  #install-guide .button {
+    padding-inline:12px;
+  }
+  #install-guide .copy-code {
+    padding-inline:8px;
+  }
   .nav nav>a[href="#features"] {
     display:none;
   }

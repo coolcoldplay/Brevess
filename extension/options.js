@@ -148,6 +148,8 @@ let profileMutationInFlight = false;
 let profileMutationDisabledStates = null;
 let profileMutationOwnerId = '';
 const taskPolicyDrafts = new Map();
+let verifiedTaskAgentIds = new Set();
+let taskAgentRead = 0;
 let routingBase = null;
 let activeTaskTokenRuleId = '';
 let pdfMineruSettingsState = SciLLM.normalizeMineruPdfSettings();
@@ -215,7 +217,7 @@ let activeSettingsPage = 'overview';
 const USER_DATA_ACTION_IDS = [
   'chooseUserDataDirectory', 'reauthorizeUserDataDirectory',
   'syncUserDataNow', 'rebuildUserDataIndex', 'exportUserDataBundle',
-  'exportMigrationBundle', 'unlockPortableConfig',
+  'exportMigrationBundle', 'exportEncryptedMigration', 'unlockPortableConfig',
   'rotatePortableConfigPassphrase', 'forgetPortableConfigKey',
   'backupPortableConfigNow'
 ];
@@ -244,7 +246,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   globalThis.BrevessSettingsUI.openRequestedSection();
   const requestedHighlight = new URLSearchParams(location.hash.slice(1)).get('highlight');
   if (requestedHighlight) openResearcherHighlightEditor(requestedHighlight);
-  if (new URLSearchParams(location.hash.slice(1)).get('connect') === 'apps') document.getElementById('externalAgentManage')?.click();
+  const agentQuery = new URLSearchParams(location.hash.slice(1));
+  if (agentQuery.get('connect') === 'apps') {
+    const client = agentQuery.get('agent');
+    if (client && globalThis.BrevessAgentLogin?.guide(client)) {
+      BrevessAgentSetup.open(client, false, agentQuery.get('login') === '1');
+    } else document.getElementById('externalAgentManage')?.click();
+  }
   await loadPdfMineruSettings();
   await loadCategoryFromHash();
   await refreshCorpusStatus();
@@ -637,6 +645,11 @@ function bindEvents() {
       editTemplate: openResearcherTemplateEditor
     });
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && Object.keys(changes).some(key => key.startsWith('brevessAgentActive.'))) {
+      void refreshTaskAgentConnections().then(changed => {
+        if (changed) renderTaskPolicyTable();
+      });
+    }
     const saved = changes.sciLlmSettingsV2?.newValue;
     if (area === 'local' && saved?.literatureNoteTemplates) {
       researcherIdentityEditor.setTemplates(saved.literatureNoteTemplates);
@@ -698,6 +711,21 @@ function bindEvents() {
   document.getElementById('unlockPortableConfig').addEventListener('click', unlockPortableConfig);
   document.getElementById('rotatePortableConfigPassphrase').addEventListener('click', rotatePortableConfigPassphrase);
   document.getElementById('forgetPortableConfigKey').addEventListener('click', forgetPortableConfigKey);
+  document.getElementById('clearLocalModelKeys').addEventListener('click',async event => {
+    if (!event.isTrusted || userDataUi.pendingAction) return;
+    if (!confirm(migrationText(
+      '清除本机模型密钥、自定义请求头、MinerU 令牌和便携备份解锁密钥，并暂停外发？保留论文、笔记和模板。目录备份、已导出文件和其他服务的凭据不受影响。恢复密文需要原口令。',
+      'Clear local model keys, custom headers, MinerU tokens and cached backup keys, and pause outbound requests? Papers, notes, templates, backup files and other services are kept. You will need the original passphrase to unlock encrypted files.'))) return;
+    setUserDataActionPending(true);
+    try {
+      await callBackground({type:'PORTABLE_CONFIG_CLEAR_MODEL_KEYS',confirm:true});
+      await refreshSettings({replaceTaskPolicyDrafts:true});
+      await refreshUserDataStatus();
+      showMigrationStatus(migrationText('本机模型凭据已清除。外部备份需另行管理。','Local model credentials cleared. Manage external backups separately.'),'success');
+    } catch (_) {
+      showMigrationStatus(migrationText('未能确认清除结果，请刷新设置后核对。','Unable to confirm. Reload settings to verify.'),'error');
+    } finally {setUserDataActionPending(false);}
+  });
   document.getElementById('backupPortableConfigNow').addEventListener('click', backupPortableConfigNow);
   document.getElementById('portableConfigForm').addEventListener('submit', submitPortableConfigDialog);
   document.getElementById('cancelPortableConfigDialog').addEventListener('click', cancelPortableConfigDialog);
@@ -705,7 +733,9 @@ function bindEvents() {
   document.getElementById('portableConfigDialog').addEventListener('close', settlePortableConfigDialog);
   document.getElementById('rebuildUserDataIndex').addEventListener('click', openRebuildUserDataDialog);
   document.getElementById('exportUserDataBundle').addEventListener('click', exportUserDataBundle);
-  document.getElementById('exportMigrationBundle').addEventListener('click', exportMigrationBundle);
+  document.getElementById('exportMigrationBundle').addEventListener('click', () => exportMigrationBundle());
+  document.getElementById('exportEncryptedMigration').addEventListener('click', () => exportMigrationBundle(true));
+  document.getElementById('migrationImportDialog').addEventListener('close', () => { pendingMigrationBundle = null; });
   document.getElementById('importMigrationBundle').addEventListener('change', importMigrationBundle);
   document.getElementById('confirmMigrationImport').addEventListener('click', confirmMigrationImport);
   document.getElementById('confirmRebuildUserDataIndex').addEventListener('click', confirmRebuildUserDataIndex);
@@ -3274,65 +3304,148 @@ function showMigrationStatus(message, type = 'info') {
     : 'status local-data-status';
 }
 
-async function exportMigrationBundle() {
+const migrationText = (zh,en) => builtinEditorLanguage()==='en' ? en : zh;
+function migrationPassword(importing) {
+  const el=id=>document.getElementById(id);
+  const dialog=el('migrationPasswordDialog'),form=dialog.querySelector('form');
+  const first=el('migrationSecret'),again=el('migrationRepeat');
+  form.reset();
+  dialog.returnValue='';
+  el('migrationSecretError').textContent='';
+  el('migrationSecretTitle').textContent=importing?migrationText('解密迁移文件','Unlock migration file'):migrationText('加密迁移文件','Encrypt migration file');
+  el('migrationSecretHint').textContent=importing?migrationText('请输入导出时设置的口令。','Enter the passphrase used for this export.'):
+    migrationText('请设置至少 10 个字符的口令。文件包含 API Key，口令丢失后无法找回。','Choose at least 10 characters. This file includes API keys. Lost passphrases cannot be recovered.');
+  el('migrationRepeatBox').hidden=importing;
+  again.disabled=importing;
+  again.required=!importing;
+  el('migrationAbort').onclick=()=>dialog.close('cancel');
+  form.onsubmit=event=>{
+    if (!importing && (first.value!==again.value || first.value.trim().length<10)) {
+      event.preventDefault();
+      el('migrationSecretError').textContent=migrationText('请填写两次相同的口令，至少 10 个字符。','Enter the same passphrase twice, at least 10 characters.');
+    }
+  };
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>{
+      const text=dialog.returnValue==='confirm'?first.value:null;
+      form.reset();
+      resolve(text);
+    },{once:true});
+    dialog.showModal();
+  });
+}
+
+async function exportMigrationBundle(encrypted=false) {
   if (userDataUi.pendingAction) return;
-  if (!confirm('迁移文件将包含 API Key、自定义鉴权头等敏感凭据，且未加密。请勿公开分享或上传至不可信位置；同步目录也可能将文件上传。是否继续导出？')) return;
+  if (!encrypted && !confirm(migrationText('普通迁移文件不含模型密钥，但标注、反馈记录和禁发域名未加密。请勿公开分享。继续导出？',
+      'This export excludes model keys. Annotations, feedback and blocked domains remain readable. Keep the file private. Continue?'))) return;
+  const passphrase=encrypted?await migrationPassword(false):null;
+  if (encrypted && !passphrase) return;
   setUserDataActionPending(true);
   showMigrationStatus('正在整理完整迁移文件…', 'info');
   try {
     const bundle = await callBackground({
-      type: 'MIGRATION_EXPORT',
+      type: 'MIGRATION_EXPORT',encrypted,passphrase,
       extensionVersion: chrome.runtime.getManifest().version
     });
+    if (encrypted ? bundle.kind!==SciLLM.ENCRYPTED_MIGRATION_KIND : bundle.containsSecrets!==false) throw Error('MIGRATION_FORMAT_MISMATCH');
     const date = new Date().toISOString().slice(0, 10);
-    downloadTextFile(
-      `${JSON.stringify(bundle, null, 2)}\n`,
-      'application/json;charset=utf-8',
-      `sci-highlighter-complete-migration-${date}.json`
-    );
-    showMigrationStatus('完整迁移文件已导出。文件含 API Key，请妥善保管。', 'success');
+    downloadTextFile(JSON.stringify(bundle)+'\n','application/json;charset=utf-8',
+      'BREVESS-migration-'+date+(encrypted?'.enc.json':'.json'));
+    showMigrationStatus(encrypted ? migrationText('加密文件已导出，请单独保管口令。','Encrypted file exported. Store the passphrase separately.') :
+      migrationText('已导出，未包含模型密钥。','Exported without model keys.'),'success');
   } catch (error) {
-    showMigrationStatus(`导出迁移文件失败：${friendlyError(error)}`, 'error');
-  } finally {
-    setUserDataActionPending(false);
-  }
+    showMigrationStatus('导出迁移文件失败，'+friendlyError(error),'error');
+  } finally { setUserDataActionPending(false); }
+}
+
+function migrationImportError(error, committing = false) {
+  const messages = {
+    MIGRATION_UNLOCK_FAILED: ['口令错误或文件损坏，原配置未更改。', 'Incorrect passphrase or damaged file. Existing settings are unchanged.'],
+    MIGRATION_BUNDLE_TOO_LARGE: ['迁移文件超过允许大小。', 'This migration file is too large.'],
+    INVALID_MIGRATION_SETTINGS: ['配置或隐私限制无效，请检查迁移文件的版本和来源。', 'Check the version, settings and privacy restrictions in this file.'],
+    INVALID_MIGRATION_DOCUMENTS: ['文档或批注无效，或文件中有重复文档 ID。未导入任何内容。', 'Invalid documents, annotations or duplicate document IDs. Nothing was imported.'],
+    INVALID_MIGRATION_FEEDBACK: ['反馈无效，或文件中有重复反馈 ID。未导入任何内容。', 'Invalid feedback or duplicate feedback IDs. Nothing was imported.'],
+    MIGRATION_DOCUMENT_CONFLICT: ['同 ID 文档与本机内容不同，整包未导入。已保留本机批注和配置。如需查看旧记录，请用空白浏览器配置导入。', 'A document with this ID differs locally. Nothing was imported. Use an empty browser profile to inspect the older copy.'],
+    MIGRATION_FEEDBACK_CONFLICT: ['同 ID 反馈与本机内容不同，整包未导入。已保留本机记录和配置。如需查看旧记录，请用空白浏览器配置导入。', 'Feedback with this ID differs locally. Nothing was imported. Use an empty browser profile to inspect the older copy.'],
+    MIGRATION_PREVIEW_STALE: ['本机数据已变化或预览已过期。未导入，请重新选择文件核对。', 'Local data changed or the preview expired. Nothing was imported. Select the file again.'],
+    MIGRATION_PREFLIGHT_FAILED: ['无法核对本机记录，未导入。请重新加载扩展后再试。', 'Could not check local records. Nothing was imported. Reload the extension and retry.'],
+    MIGRATION_PREVIEW_UNAVAILABLE: ['后台无法预检此文件，未导入。请先保存工作，重新加载扩展，再打开设置核对版本和文件。', 'The background service could not preview this file. Nothing was imported. Save your work, reload the extension and reopen Settings to check the version and file.'],
+    MIGRATION_PRIVACY_FAILED: ['无法确认已暂停外发，未导入记录或配置。请检查隐私与权限。', 'Could not verify the outbound block. Records and settings were not imported. Check Privacy and permissions.'],
+    MIGRATION_PRIVACY_UNCONFIRMED: ['导入中断，部分内容可能已写入。无法确认已暂停外发，请先在隐私与权限中禁止外发，再核对本机记录和配置。', 'Import interrupted. Some data may have been saved. The outbound block could not be verified. Block outbound requests in Privacy and permissions before reviewing local records and settings.'],
+    MIGRATION_DOCUMENT_WRITE_FAILED: ['文档写入中断，未导入反馈或配置。已暂停外发，请核对本机记录后重新选择原文件。', 'Document import stopped before feedback or settings. Outbound requests are paused. Review local records and select the same file again.'],
+    MIGRATION_FEEDBACK_WRITE_FAILED: ['文档已处理，反馈写入中断，未替换配置。已暂停外发。重新选择原文件会跳过相同记录。', 'Documents were processed. Feedback import stopped before settings. Outbound requests are paused. Retry with the same file to skip identical records.'],
+    MIGRATION_SETTINGS_WRITE_FAILED: ['文档和反馈已处理，配置写入未确认。请核对配置和外发限制后重新选择原文件，相同记录会跳过。', 'Documents and feedback were processed. Settings could not be confirmed. Check settings and privacy, then retry with the same file to skip identical records.']
+  };
+  // A JSON parser error can quote private file contents. Never display it.
+  if (messages[error?.code]) return migrationText(...messages[error.code]);
+  return committing
+    ? migrationText('无法确认导入结果。请重新打开设置，核对本机记录、配置和外发限制后再试。', 'Import could not be confirmed. Reopen Settings and check local records and privacy before retrying.')
+    : migrationText('无法读取迁移文件。请检查文件格式和扩展版本。', 'Unable to read the migration file. Check the file format and extension version.');
 }
 
 async function importMigrationBundle(event) {
   const input = event.currentTarget;
   const file = input.files?.[0];
   input.value = '';
-  if (!file) return;
+  if (!file || userDataUi.pendingAction) return;
+  pendingMigrationBundle=null;
+  setUserDataActionPending(true);
+  showMigrationStatus('');
   try {
-    if (file.size > SciLLM.MAX_MIGRATION_BUNDLE_BYTES) {
-      throw new Error('迁移文件超过允许大小');
+    if (file.size > SciLLM.MAX_MIGRATION_FILE_BYTES) throw Object.assign(new Error(), { code: 'MIGRATION_BUNDLE_TOO_LARGE' });
+    let data=JSON.parse(await file.text());
+    if (data.kind===SciLLM.ENCRYPTED_MIGRATION_KIND) {
+      const passphrase=await migrationPassword(true);
+      if (!passphrase) return;
+      try { data=await SciLLM.openMigration(data,passphrase,SciLLM); }
+      catch { throw Object.assign(new Error(), { code: 'MIGRATION_UNLOCK_FAILED' }); }
     }
-    pendingMigrationBundle = SciLLM.validateMigrationBundle(
-      JSON.parse(await file.text())
-    );
-    const documentCount = pendingMigrationBundle.documents.documents.length;
-    const feedbackCount = pendingMigrationBundle.feedbackSamples.length;
-    document.getElementById('migrationImportDialogDescription').textContent =
-      `将恢复完整模型与分类配置、${documentCount} 篇文献记录和 ${feedbackCount} 条反馈语料。` +
-      '迁移文件中的 API Key 会写入本机扩展存储；迁移文件不包含目录授权，' +
-      '当前浏览器已有的目录授权不会改变。';
+    const bundle = SciLLM.validateMigrationBundle(data);
+    showMigrationStatus(migrationText('正在核对迁移文件与本机记录…', 'Checking the file against local records…'));
+    // A previous worker can outlive an unpacked update. A valid local file
+    // then fails its schema check because that worker only accepts "bundle".
+    // Never retry with the old request shape: it would bypass confirmation.
+    const preview = await callBackground({ type: 'MIGRATION_IMPORT', previewBundle: bundle }).catch(error => {
+      if (error?.code === 'INVALID_MIGRATION_SCHEMA') {
+        throw Object.assign(new Error(), { code: 'MIGRATION_PREVIEW_UNAVAILABLE' });
+      }
+      throw error;
+    });
+    if (!preview?.previewId) throw Object.assign(new Error(), { code: 'MIGRATION_PREFLIGHT_FAILED' });
+    pendingMigrationBundle = { bundle, previewId: preview.previewId };
+    const { importedDocuments: documents, importedFeedback: feedback, skippedDocuments, skippedFeedback } = preview;
+    const keys = bundle.containsSecrets;
+    showMigrationStatus('');
+    document.getElementById('migrationImportDialogDescription').textContent = migrationText(
+      '将覆盖当前配置，新增 '+documents+' 篇记录和 '+feedback+' 条反馈。'+
+      (skippedDocuments || skippedFeedback ? '跳过相同的 '+skippedDocuments+' 篇记录和 '+skippedFeedback+' 条反馈。' : '')+
+      '不会覆盖已有文档或反馈。请先备份当前配置。'+
+      (keys?'可能包含 API Key 和自定义服务地址，请先核实来源。':'此文件不含密钥，覆盖后需重新填写。')+
+      '仅导入本机，不会同步到目录。当前浏览器已有的目录授权不会改变。导入将暂停外发和自动分析。请在隐私与权限中核对限制，重新授权后再启用模型。',
+      'Replace settings and add '+documents+' articles and '+feedback+' feedback records. '+
+      (skippedDocuments || skippedFeedback ? 'Skip '+skippedDocuments+' identical articles and '+skippedFeedback+' identical feedback records. ' : '')+
+      'Existing documents and feedback will be kept. Back up your settings first. '+
+      (keys?'May include API keys and custom endpoints. Verify the source. ':'No keys included. Re-enter them after import. ')+
+      'Local import only. The folder will not be synced by this import. Existing folder access stays unchanged. Outbound requests and automatic analysis will pause. Review Privacy and permissions before enabling AI again.');
     document.getElementById('migrationImportDialog').showModal();
   } catch (error) {
     pendingMigrationBundle = null;
-    showMigrationStatus(`无法读取迁移文件：${friendlyError(error)}`, 'error');
-  }
+    showMigrationStatus(migrationImportError(error), 'error');
+  } finally { setUserDataActionPending(false); }
 }
 
 async function confirmMigrationImport(event) {
   event.preventDefault();
   if (!pendingMigrationBundle || userDataUi.pendingAction) return;
-  const bundle = pendingMigrationBundle;
+  const { bundle, previewId } = pendingMigrationBundle;
   pendingMigrationBundle = null;
   document.getElementById('migrationImportDialog').close('confirm');
   setUserDataActionPending(true);
-  showMigrationStatus('正在恢复完整配置与本地记录…', 'info');
+  showMigrationStatus(migrationText('正在导入记录与配置…', 'Importing records and settings…'), 'info');
+  let result;
   try {
-    const result = await callBackground({ type: 'MIGRATION_IMPORT', bundle });
+    result = await callBackground({ type: 'MIGRATION_IMPORT', confirmedBundle: bundle, previewId });
     await refreshSettings({ replaceTaskPolicyDrafts: true });
     await refreshCorpusStatus();
     await refreshUserDataStatus();
@@ -3345,13 +3458,13 @@ async function confirmMigrationImport(event) {
         ? '当前本地目录授权保持不变。'
         : '当前本地目录记录已保留；如浏览器要求，请重新授权。')
       : '迁移文件不包含目录授权，请选择本地保存目录。';
-    showMigrationStatus(
-      `迁移完成：恢复 ${result.importedDocuments || 0} 篇文献记录和 ` +
-      `${result.importedFeedback || 0} 条反馈。${directoryNotice}`,
-      'success'
-    );
+    showMigrationStatus(migrationText('已更新配置，新增 '+result.importedDocuments+' 篇记录和 '+result.importedFeedback+' 条反馈。本次导入未同步到目录。'+directoryNotice+
+      ' 已暂停外发。请核对隐私与权限中的外发范围与用量上限，再按需开启模型。',
+      'Settings updated. Added '+result.importedDocuments+' articles and '+result.importedFeedback+' feedback records. This import did not sync to the folder. Outbound requests paused. Review Privacy and permissions before enabling AI again.'), 'success');
   } catch (error) {
-    showMigrationStatus(`导入迁移文件失败：${friendlyError(error)}`, 'error');
+    showMigrationStatus(result?.imported
+      ? migrationText('已完成导入并暂停外发。本次导入未同步到目录。设置页未能刷新，请重新打开设置核对。', 'Imported with outbound requests paused. This import did not sync to the folder. Reopen Settings to check the result.')
+      : migrationImportError(error, true), 'error');
   } finally {
     setUserDataActionPending(false);
   }
@@ -3910,7 +4023,10 @@ function renderRegexMatches(matches, truncated) {
 
 async function refreshSettings({ replaceTaskPolicyDrafts = false } = {}) {
   try {
-    applyState(await callBackground({ type: 'LLM_GET_SETTINGS' }), {
+    const [snapshot] = await Promise.all([
+      callBackground({ type: 'LLM_GET_SETTINGS' }), refreshTaskAgentConnections()
+    ]);
+    applyState(snapshot, {
       replaceTaskPolicyDrafts, replaceDrafts: replaceTaskPolicyDrafts
     });
   } catch (error) {
@@ -6461,6 +6577,9 @@ function profileEntries() {
 }
 
 function profileOptionLabel(profile) {
+  if (profile?.providerId === 'external-client') {
+    return [profile.name, 'Agent', profile.config.mode === 'desktop' ? 'Desktop' : 'CLI'].join(' · ');
+  }
   const providerLabel = profile?.providerId === 'openai-compatible'
     ? (compatiblePresetFor(profile?.config?.presetId)?.label ||
       state?.providers?.[profile?.providerId]?.label)
@@ -6675,7 +6794,22 @@ function taskPolicyUiText(definition) {
   };
 }
 
-function profileForTaskPolicy(profileId) {
+// External clients are bound to a specific verification, not API profiles.
+// Only resolve existing task bindings. Do not populate the global selector
+// or rewrite the draft if a client disconnects or is verified again.
+async function refreshTaskAgentConnections() {
+  const read = ++taskAgentRead;
+  const connections = await BrevessAgentConnections.savedConnections().catch(() => []);
+  if (read !== taskAgentRead) return false;
+  const ids = new Set(connections.map(c => `agent.${c.id}.${c.mode}.${c.checkedAt}`));
+  const changed = [...taskPolicyDrafts.values()].some(({profileId}) =>
+    ids.has(profileId) !== verifiedTaskAgentIds.has(profileId));
+  verifiedTaskAgentIds = ids;
+  return changed;
+}
+
+function profileForTaskPolicy(profileId, taskId) {
+  if (taskId && verifiedTaskAgentIds.has(profileId)) return SciLLM.moduleClientProfile(profileId, taskId);
   return profileById(profileId);
 }
 
@@ -6692,7 +6826,7 @@ function effectiveTaskProfile(policy, definition) {
     state?.settings?.globalProfileId || '';
   const compatible=policy.mode==='global'?compatibleSemanticProfile(definition,profileForTaskPolicy(globalId)):null;
   const profileId = policy.mode === 'profile' ? policy.profileId : compatible?.id || globalId;
-  const original = profileForTaskPolicy(profileId);
+  const original = profileForTaskPolicy(profileId, definition?.id);
   const taskModel = SciLLM.taskModelForProfile?.(policy, original, profileId);
   const profile = taskModel ? { ...original, config: { ...original.config, model: taskModel } } : original;
   return { profileId, profile };
@@ -6700,6 +6834,9 @@ function effectiveTaskProfile(policy, definition) {
 
 function profileSupportsTaskDefinition(profile, definition) {
   if (!profile || !definition) return false;
+  if (profile.providerId === 'external-client') {
+    return Boolean(profileForTaskPolicy(profile.id, definition.id));
+  }
   if (typeof globalThis.SciLLM?.providerSupportsTask === 'function' &&
       !globalThis.SciLLM.providerSupportsTask(profile.providerId, definition.id)) {
     return false;
@@ -6841,7 +6978,12 @@ function buildRouteGroup(group, members, profiles, globalId) {
     select.add(option);
   }
   if (!different && ![...select.options].some(o => o.value === sources[0])) {
-    const unavailable = new Option(interfaceText('原连接已不可用'), sources[0]); unavailable.disabled = true; select.add(unavailable);
+    const client = profileForTaskPolicy(sources[0], members[0].id);
+    const verified = client?.providerId === 'external-client' &&
+      members.every(member => profileSupportsTaskDefinition(client, member));
+    const saved = new Option(verified ? profileOptionLabel(client) : interfaceText('原连接已不可用'), sources[0]);
+    saved.disabled = !verified;
+    select.add(saved);
   }
   select.value = different ? mixed : sources[0];
 
@@ -6852,7 +6994,7 @@ function buildRouteGroup(group, members, profiles, globalId) {
   input.placeholder = binding.profile ? interfaceText('连接默认') + ' · ' + (binding.profile.config?.model || '—') : interfaceText('模型 ID');
   const models = document.createElement('datalist'); models.id = 'group-models-' + group.id; input.setAttribute('list', models.id);
   for (const model of taskModelCandidates(binding.profileId, binding.profile)) models.append(new Option(model));
-  const modelEditable = select.value !== local && (!different || new Set(sources).size === 1 && sources[0] !== local)
+  const modelEditable = !sources[0]?.startsWith('agent.') && select.value !== local && (!different || new Set(sources).size === 1 && sources[0] !== local)
     && (select.value !== '' || group.id !== 'semantic' || compatibleDefault);
   input.hidden = !modelEditable; input.disabled = !modelEditable;
   select.addEventListener('change', () => {
@@ -6964,21 +7106,24 @@ function renderTaskPolicyTable() {
       profileSelect, definition, profileId,
       profileForTaskPolicy(profileId) || profile
     ));
-    if (policy.mode === 'profile' && !profileById(policy.profileId)) {
+    const { profileId, profile } = effectiveTaskProfile(policy,definition);
+    if (profile?.providerId === 'external-client') {
+      appendTaskProfileOption(profileSelect, definition, profileId, profile);
+    } else if (policy.mode === 'profile' && !profileById(policy.profileId)) {
       const missing = document.createElement('option'); missing.value = policy.profileId || '__missing_translation_profile__';
       missing.textContent = interfaceText('专用配置已失效；请选择配置'); profileSelect.appendChild(missing);
     }
     profileSelect.value = policy.mode === 'local' ? '__local_translation__' : policy.mode === 'profile' ? policy.profileId || '__missing_translation_profile__' : '';
     modelCell.appendChild(profileSelect);
 
-    const { profileId, profile } = effectiveTaskProfile(policy,definition);
     const modelInput = document.createElement('input');
     modelInput.type = 'text'; modelInput.autocomplete = 'off'; modelInput.maxLength = 256;
     modelInput.dataset.taskPolicyModel = definition.id;
     modelInput.setAttribute('aria-label', `${copy.label} · ${interfaceText('模型 ID（可手动输入）')}`);
     modelInput.value = SciLLM.taskModelForProfile?.(policy, profile, profileId) || '';
-    modelInput.placeholder = `${interfaceText('默认模型')}：${profileForTaskPolicy(profileId)?.config?.model || '—'}`;
-    modelInput.disabled = policy.mode === 'local';
+    modelInput.placeholder = profile?.providerId === 'external-client' ? interfaceText('连接默认') :
+      `${interfaceText('默认模型')}：${profileForTaskPolicy(profileId)?.config?.model || '—'}`;
+    modelInput.disabled = policy.mode === 'local' || Boolean(profileId?.startsWith('agent.'));
     const models = document.createElement('datalist'); models.id = `task-models-${definition.id}`;
     modelInput.setAttribute('list', models.id);
     taskModelCandidates(profileId, profile).forEach(model => {
@@ -7002,7 +7147,7 @@ function renderTaskPolicyTable() {
     const web = document.createElement('input'); web.type = 'checkbox';
     web.dataset.taskPolicyWeb = definition.id;
     web.setAttribute('aria-label', `${copy.label} · ${interfaceText('联网')}`);
-    web.disabled = !profile || SciLLM.supportsTaskWebSearch?.(profile.providerId, profile.config, definition.id) !== true;
+    web.disabled = !profile || SciLLM.getTaskWebSearchCapabilities?.(profile.providerId, profile.config, definition.id)?.supported !== true;
     web.checked = !web.disabled && policy.webSearchEnabled === true;
     const webLabel = document.createElement('label'); webLabel.className = 'task-policy-toggle';
     const webText = document.createElement('span');

@@ -71,14 +71,55 @@
   function pdfBibliographyFromAsset(workspace, byPath) {
     const asset = byPath.get('pdf/bibliography.json');
     const generation = workspace?.workspaceGeneration ?? 1;
-    const documentHash = byPath.get('article/structure.json')?.content?.documentHash ||
-      byPath.get('pdf/document.json')?.content?.originalDocumentHash;
-    if (!asset || asset.workspaceId !== workspace?.workspaceId || asset.workspaceGeneration !== generation ||
-        !/^[a-f0-9]{64}$/u.test(documentHash || '')) return {};
-    const value = pdfMetadataApi.normalizePdfBibliographyAsset?.(asset.content, {
+    const structureAsset = byPath.get('article/structure.json'), pdfAsset = byPath.get('pdf/document.json');
+    const localHash = /^file:\/\/\/brevess-local-pdf\/([a-f0-9]{64})\//u.exec(workspace.canonicalUrl)?.[1];
+    for (const row of [structureAsset, pdfAsset]) {
+      if (row && ((row.workspaceId !== undefined && row.workspaceId !== workspace.workspaceId) ||
+          (row.workspaceGeneration ?? 1) !== generation ||
+          (row.content?.workspaceId ?? workspace.workspaceId) !== workspace.workspaceId ||
+          (row.content?.workspaceGeneration ?? generation) !== generation ||
+          (row.content?.canonicalUrl ?? workspace.canonicalUrl) !== workspace.canonicalUrl)) return {};
+    }
+    const structure = structureAsset?.content?.documentHash ? structureAsset.content : {};
+    const pdf = pdfAsset?.content?.originalDocumentHash ? pdfAsset.content : {};
+    const hashes = new Set([structure.documentHash, pdf.originalDocumentHash, localHash].filter(Boolean));
+    const [documentHash] = hashes;
+    if (hashes.size !== 1 || !/^[a-f0-9]{64}$/u.test(documentHash)) return {};
+    if (asset && (asset.workspaceId !== workspace.workspaceId || asset.workspaceGeneration !== generation)) return {};
+    const value = asset && pdfMetadataApi.normalizePdfBibliographyAsset?.(asset.content, {
       workspaceId: workspace.workspaceId, workspaceGeneration: generation, canonicalUrl: workspace.canonicalUrl, documentHash
     });
-    return value ? pdfMetadataApi.projectPdfBibliography(value) : {};
+    if (asset && !value) return {};
+    // Metadata can veto an inconsistent projection, never establish a paper identity.
+    const note = structure.noteMetadata;
+    const aliases = Array.isArray(workspace.aliases) ? workspace.aliases : [];
+    const dois = [workspace.doi, structure.doi, structure.metadata?.doi, note?.doi, value?.doi.value];
+    const pmids = new Set([workspace.pmid, structure.pmid, structure.metadata?.pmid, note?.pmid,
+      ...aliases.filter(alias => alias?.type === 'pmid').map(alias => alias.value)]
+      .filter(id => /^\d{1,12}$/u.test(id)).map(String));
+    if (pmids.size > 1 || ['invalid', 'conflict'].includes(articleDoi(workspace, dois).doiState) ||
+        value?.doi.reason === 'conflict' || value?.enrichment.status === 'conflict') return {bibliographyStatus: 'conflict'};
+    const fields = value ? pdfMetadataApi.projectPdfBibliography(value) : {};
+    if (!value || value.journal.reason === 'missing') {
+      if (typeof note?.journal === 'string' && note.journal.trim()) fields.journal = text(note.journal, 500);
+      else delete fields.journal;
+    }
+    // Native imports initially use the decoded file leaf, often without ".pdf".
+    const stem = name => text(name, 1000).replace(/\.pdf$/iu, '').toLowerCase();
+    let filename = '';
+    try { filename = stem(decodeURIComponent(new URL(workspace.canonicalUrl).pathname.split('/').pop())); } catch (_) {}
+    const placeholder = title => {
+      const name = stem(title);
+      return !name || name === filename || /^(?:untitled(?: document)?|parsed pdf|pdf(?: 文献)?|未命名文献)$/iu.test(name) ||
+        /^(?:file:|[a-z]:[\\/]|\/Users\/|\/home\/)/iu.test(name);
+    };
+    if (value?.title.manual && value.title.status === 'known') fields.title = value.title.value;
+    else if (placeholder(workspace.title) && (!value || value.title.status === 'known' || value.title.reason === 'missing')) {
+      const title = [fields.bibliographyTitle, structure.title, note?.title, pdf.title]
+        .find(candidate => typeof candidate === 'string' && !placeholder(candidate));
+      if (title) fields.title = title;
+    }
+    return fields;
   }
 
   function tagsFromAsset(workspace, asset) {
@@ -220,7 +261,7 @@
       collectFigures(value[key], sources, seen, depth + 1));
   }
 
-  function articleDoi(workspace) {
+  function articleDoi(workspace, verifyAgainst = []) {
     const candidates = [];
     const normalize = value => {
       let raw = typeof value === 'string' ? value.trim() : '';
@@ -239,6 +280,7 @@
     for (const alias of Array.isArray(workspace?.aliases) ? workspace.aliases : []) {
       if (alias?.type === 'doi') candidates.push(normalize(alias.value));
     }
+    for (const doi of verifyAgainst) if (doi) candidates.push(normalize(doi));
     try {
       const url = new URL(workspace?.canonicalUrl);
       if (/^(?:dx\.)?doi\.org$/iu.test(url.hostname)) candidates.push(normalize(url.href));
@@ -252,10 +294,7 @@
       : { doi: '', doiState: 'conflict' };
   }
 
-  function isKnownVideoWebWorkspace(workspace, structure, byPath, sourceUrl) {
-    // An archived/native PDF remains a literature source even without a DOI.
-    if (byPath.has('pdf/document.json') || /\.pdf(?:$|[?#])/iu.test(sourceUrl) ||
-        /^(?:pdf-native|pdf-workspace)$/u.test(String(structure.publisherFamily || structure.adapterId || ''))) return false;
+  function isKnownVideoWebWorkspace(workspace, byPath, sourceUrl) {
     // These are validated source-bound facts, not a DOI mentioned in body text
     // or a later user-entered reference field in the catalog.
     if (articleDoi(workspace).doiState === 'known' ||
@@ -284,7 +323,11 @@
     const sources = [];
     const structure = byPath.get('article/structure.json')?.content || {};
     const pdf = byPath.get('pdf/document.json')?.content || {};
-    const title = text(workspace?.title || structure?.title || pdf?.title || '未命名文献', 1000);
+    const url = text(workspace?.canonicalUrl || structure?.url || pdf?.sourceUrl, 4000);
+    const isPdf = byPath.has('pdf/document.json') || /\.pdf(?:$|[?#])/iu.test(url) ||
+      /^file:\/\/\/brevess-local-pdf\//u.test(url) || /^(?:pdf-native|pdf-workspace)$/u.test(structure.publisherFamily || structure.adapterId);
+    const {title: pdfTitle, ...pdfFields} = isPdf ? pdfBibliographyFromAsset(workspace, byPath) : {};
+    const title = text(pdfTitle || workspace?.title || (!isPdf && structure?.title) || '未命名文献', 1000);
     pushSource(sources, 'title', title, '标题');
 
     const paragraphsAsset = byPath.get('article/paragraphs.json');
@@ -310,19 +353,18 @@
     }
 
     const scopes = new Set(sources.map(item => item.scope));
-    const url = text(workspace?.canonicalUrl || structure?.url || pdf?.sourceUrl, 4000);
     return {
       workspaceId: text(workspace?.workspaceId, 100),
       title,
       url,
-      ...(structure.readingContentType==='web'||isKnownVideoWebWorkspace(workspace,structure,byPath,url)?{contentType:'web',webKind:'article'}:{}),
-      sourceKind: byPath.has('pdf/document.json') || /\.pdf(?:$|[?#])/iu.test(url) ? 'pdf' : 'html',
+      ...(structure.readingContentType==='web'||(!isPdf&&isKnownVideoWebWorkspace(workspace,byPath,url))?{contentType:'web',webKind:'article'}:{}),
+      sourceKind: isPdf ? 'pdf' : 'html',
       ...(/^[a-f0-9]{64}$/.test(structure.documentHash || pdf.originalDocumentHash || '') ? {documentHash:structure.documentHash || pdf.originalDocumentHash} : {}),
       ...articleDoi(workspace),
       createdAt: text(workspace?.createdAt, 100),
       updatedAt: text(workspace?.updatedAt, 100),
       ...bibliographyFromAsset(workspace, byPath.get('article/bibliography.json')),
-      ...pdfBibliographyFromAsset(workspace, byPath),
+      ...pdfFields,
       ...saveTimeFromAsset(workspace, byPath.get('annotations/library-save-events.json')),
       ...offlineSnapshotFromAsset(workspace, byPath.get('article/offline-snapshot.html')),
       ...tagsFromAsset(workspace, byPath.get(TAGS_PATH)),

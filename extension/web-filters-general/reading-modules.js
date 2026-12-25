@@ -55,5 +55,15 @@ import(raw,generation){const module=imported(raw);return mutate(generation,s=>ad
 restoreBuiltins(generation){return mutate(generation,s=>{for(const e of builtins())add(s,{...e.module,id:'reading-'+uuid(),revision:0});});}
 };}
 function fromPlan(plan,url,pageType='article',extraction=null){plan=S.validate(plan);const u=new URL(url),pubmed=u.hostname==='pubmed.ncbi.nlm.nih.gov'&&u.pathname==='/'&&(u.searchParams.has('term')||u.searchParams.has('page'));return validate({schemaVersion:1,id:'reading-'+uuid(),revision:0,name:plan.name,description:'由预览保存的显示和大纲规则，不包含原网页内容。',priority:100,match:{hosts:[u.hostname],excludeHosts:[],pathPrefixes:plan.operations.some(op=>op.type==='outline'&&op.extraction)?[u.pathname]:[],excludePrefixes:[],pathMode:pubmed?'pubmed-results':'any'},rules:baseRules({...(extraction||{}),kind:extraction?'extract':'display',pageType,roots:extraction?.roots||[],outline:plan.operations.some(o=>o.type==='outline')?[]:(extraction?.outline||[]),operations:plan.operations})});}
-return {KEY,FORMAT,STYLE_PROPS,validate,styles,matches,matchKey,requiresPageIdentity,pageQuery,pageKey,builtins,store,exported,imported,repository,fromPlan,baseRules};
+// A site-wide rule may only recolor visible text. Do not copy the source
+// article's reading template, headings, styles, or hidden element selectors.
+function siteColorModule(plan, url) {
+ const u=new URL(url);
+ if(!S.permitted(url)||!/^https?:$/.test(u.protocol)||!S.bodyColors(plan?.operations))throw Error('SITE_COLOR_ONLY');
+ const binding=baseRules({pageType:'document',roots:['body'],required:['body'],outline:[]});
+ const module=fromPlan(plan,url,'document',binding);
+ module.match.pathPrefixes=['/'];module.match.pathMode='any';
+ return validate(module);
+}
+return {KEY,FORMAT,STYLE_PROPS,siteColorModule,validate,styles,matches,matchKey,requiresPageIdentity,pageQuery,pageKey,builtins,store,exported,imported,repository,fromPlan,baseRules};
 });

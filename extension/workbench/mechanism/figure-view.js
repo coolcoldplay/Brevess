@@ -4,6 +4,52 @@
     F = S.figureWorkspace,
     E = S.esc,
     B = S.button;
+  const {kinds,stances,dimensions} = root.SciLLM.figureMapEvidence.r16FigureMap;
+  const options = (values,value,empty='未标注') => '<option value="">'+empty+'</option>'+
+    Object.entries(values).map(([k,label])=>`<option value="${k}" ${k===value?'selected':''}>${E(label)}</option>`).join('');
+  function contextFields(context={}) {
+    return `<div class="field-pair"><label class="field"><span>证据类型</span><select name="kind">${options(kinds,context.kind)}</select></label>
+      <label class="field"><span>默认立场</span><select name="defaultStance">${options(stances,context.stance)}</select></label></div>
+      <details class="observation-detail"><summary>实验条件、方向和局限</summary>
+      <div class="field-pair">${Object.entries(dimensions).map(([k,label])=>
+        `<label class="field"><span>${E(label)}</span><input name="ctx-${k}" value="${E(context[k]||'')}" maxlength="400"></label>`).join('')}</div></details>`;
+  }
+  function applyContext(str,saved,appearance,polarity) {
+    const context = {...saved};
+    for (const [k,value] of [['kind',str('kind')],['stance',str('defaultStance')],
+      ...Object.keys(dimensions).map(k=>[k,str('ctx-'+k)])]) {
+      if (value) context[k]=value;
+      else delete context[k];
+    }
+    if (context.kind && context.kind!=='intervention') {
+      if (polarity!=='neutral') throw Error('只有干预关系可使用促进或抑制。请选关联，在实验条件中记录响应方向。');
+      const tentative=context.kind==='hypothesis'||context.kind==='estimate';
+      appearance.lineStyle=tentative?'dashed':'solid';
+      appearance.endMarker=tentative?'open':'none';
+    }
+    if (saved || Object.keys(context).length) appearance.context=context;
+  }
+  function contextSummary(c={}) {
+    const title = [kinds[c.kind],stances[c.stance]].filter(Boolean).join(' · ');
+    const rows = Object.entries(dimensions).filter(([k])=>c[k]);
+    if (!title && !rows.length) return '';
+    return `<details class="property-section" open><summary>${E(title||'实验条件')}</summary><dl class="comparison-fields">${rows.map(([k,label])=>
+      `<dt>${E(label)}</dt><dd>${E(c[k])}</dd>`).join('')}</dl></details>`;
+  }
+  function hierarchy(state,node) {
+    const children=state.nodes.filter(n=>n.parentId===node.id), parent=state.nodes.find(n=>n.id===node.parentId);
+    if(!parent&&!children.length)return '';
+    const button=(n,label)=>B('matrix-node',label+' · '+n.label,`data-node-id="${E(n.id)}"`,'target-row');
+    return `<section class="property-section"><h3>节点层级</h3>${parent?button(parent,'上级'):''}${children.map(n=>button(n,'下级')).join('')}</section>`;
+  }
+  function audit(state) {
+    const used=new Set([...state.bindings,...state.nodeMaterials].map(r=>r.sourceId));
+    const reasons=new Map((state.unlinked || []).map(r=>[r.sourceId,r.reason]));
+    const items=state.sources.filter(s=>!used.has(s.id)&&(s.kind==='block'||reasons.has(s.id)));
+    if (!items.length) return '';
+    return `<details class="property-section"><summary>未挂接 · ${items.length}</summary>${items.map(src=>
+      `<p>${chip(src)} ${E(src.title)}<br><span class="meta">${E(reasons.get(src.id)||'原因待核对')}</span></p>`).join('')}</details>`;
+  }
   function gradeAttrs(grade) {
     return F.grades[grade] ? ` data-grade="${grade}"` : '';
   }
@@ -28,7 +74,7 @@
     )
       .map(([k, g]) => `<option value="${k}" ${active === k ? 'selected' : ''}>${g.label}</option>`)
       .join('')}</select>`;
-    return `<section class="property-section"><div class="section-header"><h3>关联材料 <small>${all.length}</small></h3>${B('pick', '＋ 添加材料', '', 'primary')}</div>${all.length ? `<div class="evidence-display-tools">${select}${B('arrange-evidence', '证据陈列', `data-edge-id="${E(edge.id)}"`, 'arrange-link')}</div>` : ''}${items.map(({ src, ref, grade }) => `<article class="ref-row evidence-record" data-ref="${E(ref.id)}"><div class="record-top">${chip(src, 'matrix-ref', `data-ref-id="${E(ref.id)}"`, '', grade)}${B('edit-ref', F.grades[grade].label, `data-ref-id="${E(ref.id)}" data-grade="${grade}" title="修改证据等级" aria-label="修改 ${E(src.locator)} 的证据等级"`, 'grade-key grade-edit')}</div><div class="record-source">${E(src.title)}${ref.needsReview||src.missing?' · 来源待复核':''}</div><details class="observation-detail"><summary>${E(ref.note || src.observations[0].condition || '查看材料记录')}</summary><p>${E(src.summary || '尚未记录' + F.summaryFields[src.kind] + '。')}</p>${B('unlink', '解除关联', `data-ref-id="${E(ref.id)}"`, 'quiet-edit')}</details></article>`).join('') || `<p class="panel-empty">${active ? '没有这个等级的材料。' : '还没有关联材料。'}</p>`}</section>`;
+    return contextSummary(edge.context)+`<section class="property-section"><div class="section-header"><h3>关联材料 <small>${all.length}</small></h3>${B('pick', '＋ 添加材料', '', 'primary')}</div>${all.length ? `<div class="evidence-display-tools">${select}${B('arrange-evidence', '证据陈列', `data-edge-id="${E(edge.id)}"`, 'arrange-link')}</div>` : ''}${items.map(({ src, ref, grade }) => `<article class="ref-row evidence-record" data-ref="${E(ref.id)}"><div class="record-top">${chip(src, 'matrix-ref', `data-ref-id="${E(ref.id)}"`, '', grade)}${B('edit-ref', F.grades[grade].label, `data-ref-id="${E(ref.id)}" data-grade="${grade}" title="修改证据等级" aria-label="修改 ${E(src.locator)} 的证据等级"`, 'grade-key grade-edit')}</div><div class="record-source">${E(stances[ref.evidenceStance||edge.context?.stance]||'未判断')} · ${E(src.title)}${ref.needsReview||src.missing?' · 来源待复核':''}</div><details class="observation-detail"><summary>${E(ref.note || src.observations[0].condition || '查看材料记录')}</summary><p>${E(src.summary || '尚未记录' + F.summaryFields[src.kind] + '。')}</p>${B('unlink', '解除关联', `data-ref-id="${E(ref.id)}"`, 'quiet-edit')}</details></article>`).join('') || `<p class="panel-empty">${active ? '没有这个等级的材料。' : '还没有关联材料。'}</p>`}</section>`;
   }
   function evidenceForm(state, d) {
     const src = state.sources.find((s) => s.id === d.sourceId),
@@ -50,7 +96,7 @@
         )
         .join(
           ''
-        )}</fieldset><label class="field"><span>备注（选填）</span><textarea id="draft-note" maxlength="1600" rows="2">${E(d.note)}</textarea></label><div class="commit-row">${B('cancel-draft', '取消')}${B('save-ref', d.editId ? '保存等级' : '确认添加', '', 'primary')}</div>`
+        )}</fieldset><label class="field"><span>对本关系的立场</span><select name="evidenceStance">${options(stances,d.evidenceStance,'沿用关系判断')}</select></label><label class="field"><span>备注（选填）</span><textarea id="draft-note" maxlength="1600" rows="2">${E(d.note)}</textarea></label><div class="commit-row">${B('cancel-draft', '取消')}${B('save-ref', d.editId ? '保存等级' : '确认添加', '', 'primary')}</div>`
     );
   }
   function install() {
@@ -104,8 +150,9 @@
     observer.observe(scroll);
   }
   function nodeHeader(node, materials, index, selected, row) {
-    const attrs = `data-node-id="${E(node.id)}" aria-label="查看节点 ${E(node.label)}"`;
-    return `<th scope="${row ? 'row' : 'col'}" ${selected ? 'class="matrix-axis"' : ''}>${B('matrix-node', node.label, attrs, 'matrix-node')}${
+    const label=[...new Set([node.label,...Object.values(node.qualifiers||{}).filter(v=>!node.label.endsWith(' · '+v))])].filter(Boolean).join(' · ');
+    const attrs = `data-node-id="${E(node.id)}" aria-label="查看节点 ${E(label)}"`;
+    return `<th scope="${row ? 'row' : 'col'}" ${selected ? 'class="matrix-axis"' : ''}>${B('matrix-node', label, attrs, 'matrix-node')}${
       row
         ? materials
             .map((m) => {
@@ -151,10 +198,7 @@
                   )}${shown.length < refs.length ? B('arrange-evidence', '另 ' + (refs.length - shown.length) + ' 项', anchor, 'matrix-more') : ''}${refs.length ? '' : B('matrix-pick', '＋ 添加材料', anchor, 'matrix-add-evidence')}</div>`;
               })
               .join('');
-            const empty =
-              from.id === to.id
-                ? ''
-                : `<button data-cmd="matrix-connect" class="matrix-new" data-from="${E(from.id)}" data-to="${E(to.id)}" aria-label="${E('新建关系 ' + from.label + ' → ' + to.label)}" title="在此创建关系">＋</button>`;
+            const empty = `<button data-cmd="matrix-connect" class="matrix-new" data-from="${E(from.id)}" data-to="${E(to.id)}" aria-label="${E('新建关系 ' + from.label + ' → ' + to.label)}" title="在此创建关系">＋</button>`;
             return `<td data-from="${E(from.id)}" data-to="${E(to.id)}" ${from.id === to.id ? 'class="matrix-diagonal"' : ''}>${cell || empty}</td>`;
           })
           .join('');
@@ -431,6 +475,7 @@
     };
   }
   Object.assign(F, {
+    contextFields,applyContext,hierarchy,audit,
     edgeEvidence,
     evidenceForm,
     chip,

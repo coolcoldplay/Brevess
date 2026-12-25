@@ -208,7 +208,8 @@
     );
     const budget = { initial, ceiling, mode: normalized.mode };
     if (!['figure', 'articleChat', 'panelChat'].includes(normalized.budgetKind) ||
-        String(options.reasoningProviderId || '') !== 'deepseek' ||
+        (options.reasoningProviderId !== 'deepseek' &&
+          !(normalized.budgetKind === 'articleChat' && options.reasoningProviderId === 'deepseek-harness')) ||
         options.reasoningEnabled !== true ||
         !['high', 'max'].includes(String(options.reasoningEffort || ''))) {
       return budget;
@@ -346,8 +347,15 @@
         effectiveCeiling = Math.min(effectiveCeiling, Math.floor(request.outputTokenCeiling));
         current = Math.min(current, effectiveCeiling);
       }
+      // The short routing classifier has its own output contract. Inherit
+      // smaller caps, but never expand it to a full high-reasoning answer.
+      if (request.schemaName === 'article_chat_search_decision') {
+        effectiveCeiling = Math.min(effectiveCeiling, 1024);
+        current = Math.min(current, effectiveCeiling);
+      }
       let limitedRetried = false;
       let truncationRetries = 0;
+      let priorShortOutput = null;
       while (true) {
         const timeoutMs = request.timeoutMs || requestTimeoutMs || undefined;
         const heartbeatMs = Math.max(0, Number(progressHeartbeatMs) || 0);
@@ -380,6 +388,7 @@
           if (error?.code === 'TOKEN_LIMIT_REJECTED' && !limitedRetried && current > 1 &&
               Math.max(0, Number(maxTokenLimitRetries) || 0) > 0) {
             limitedRetried = true;
+            priorShortOutput = null;
             const suggested = suggestedLimit(error);
             current = suggested && suggested < current
               ? lowerRetryLimit(suggested, current)
@@ -394,6 +403,12 @@
             truncationRetries < effectiveMaxTruncationRetries &&
             current < effectiveCeiling
           ) {
+            // Some compatible gateways cap completions below max_tokens.
+            // Allow an expansion, but do not keep raising it if two requests
+            // hit the same lower, explicitly reported limit. Never infer a
+            // global cap or carry the observation across requests.
+            if (priorShortOutput !== null && priorShortOutput === error.truncatedBelowLimit) throw error;
+            priorShortOutput = error.truncatedBelowLimit ?? null;
             const next = Math.min(effectiveCeiling, roundUp256(current * retryMultiplier));
             if (!Number.isFinite(next) || next <= current) throw error;
             truncationRetries += 1;
@@ -435,6 +450,9 @@
       const providerRequest = {
         ...request,
         maxOutputTokens,
+        ...(validCap(request.maxOutputTokensCeiling) ? {
+          maxOutputTokensCeiling: Math.min(request.maxOutputTokensCeiling, budget.ceiling)
+        } : {}),
         timeoutMs: request.timeoutMs || requestTimeoutMs || undefined,
         onProviderTelemetry: event => {
           try { upstreamTelemetry?.(event); } catch { /* Keep provider stream intact. */ }

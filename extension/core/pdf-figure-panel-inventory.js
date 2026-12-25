@@ -20,9 +20,10 @@
   const MARKER_KEYS = ['label', 'clarity'];
   const SET_MARKER_KEYS = ['label', 'clarity', 'page_number'];
 
-  function fail(code) {
+  function fail(code, { boundMarkerRejection = false } = {}) {
     const error = new Error(code);
     error.code = code;
+    if (boundMarkerRejection) error.boundMarkerRejection = true;
     throw error;
   }
 
@@ -233,11 +234,12 @@
     const systemPrompt = [
       multiPage
         ? 'Inspect Panel-marker glyphs only inside the target Figure across every supplied PDF page image. Each supplied image maps to exactly one artwork page in the ordered image-to-page manifest; inspect all images independently and never stitch, merge, or downscale them as one long image.'
-        : 'Inspect Panel-marker glyphs only inside the target Figure in the supplied whole PDF page image.',
+        : 'Inspect Panel-marker glyphs only inside the target Figure in the supplied PDF image (a page or a figure crop).',
       multiPage
         ? 'Use the supplied Figure identity, printed Figure label, distinct caption pages, artwork pages, caption anchor, and image-to-page manifest to locate the target Figure. Return the source page_number for every marker.'
         : 'Use the supplied Figure identity, printed Figure label, distinct caption and artwork page numbers, and caption anchor to locate the target Figure first. Then read the actual label glyphs from that Figure in the supplied image. A caption continuation page is not an artwork image. The page may also contain body text, another Figure reference, supplements, video links, headers, footers, or other scientific graphics; ignore everything outside the matched target Figure.',
       'Record a marker only when its label glyph is directly visible next to a distinct Panel region. Preserve visual reading order in the markers array: top to bottom, and within the same row left to right. Do not sort alphabetically. Do not infer missing labels from alphabetic sequence or gaps.',
+      'Write only the alphanumeric marker in label. For example, transcribe (a) as A and b: as B. Never include a prefix, punctuation or a range. Use an empty markers array for an unlettered figure.',
       'Axis labels, axis ticks, statistical or significance letters, treatment or genotype group labels, legend letters, scale-bar text, body citations, and caption references are not Panel markers.',
       'Use clarity clear only for a directly legible marker. Use uncertain when a possible marker cannot be read reliably. Never promote uncertain markers into the analyzed Panel scope.',
       'Return label and clarity only. Do not perform geometric measurement or return scientific interpretations, measurements, or conclusions in this inventory field.',
@@ -317,7 +319,7 @@
     const inventoryKeys = multiPage ? SET_INVENTORY_KEYS : INVENTORY_KEYS;
     const markerKeys = multiPage ? SET_MARKER_KEYS : MARKER_KEYS;
     if (!exactKeys(value, inventoryKeys) || typeof value.inventory_complete !== 'boolean' ||
-        !Array.isArray(value.markers) || value.markers.length > 30) {
+        !Array.isArray(value.markers)) {
       fail('PDF_FIGURE_PANEL_INVENTORY_INVALID');
     }
     if (value.figure_id !== context.provenance.figureId ||
@@ -327,15 +329,20 @@
         value.semantic_context_digest !== context.provenance.semanticContextDigest) {
       fail('PDF_FIGURE_PANEL_INVENTORY_BINDING_CONFLICT');
     }
+    // Only a complete envelope matching the requested figure, image(s) and
+    // semantic revision may be retired as a local marker rejection.
+    if (value.markers.length > 30) {
+      fail('PDF_FIGURE_PANEL_INVENTORY_INVALID', { boundMarkerRejection: true });
+    }
     const markers = [];
     const seen = new Set();
     for (const raw of value.markers) {
       if (!exactKeys(raw, markerKeys) ||
           !['clear', 'uncertain'].includes(raw.clarity)) {
-        fail('PDF_FIGURE_PANEL_INVENTORY_INVALID');
+        fail('PDF_FIGURE_PANEL_INVENTORY_INVALID', { boundMarkerRejection: true });
       }
       const label = canonicalPanelLabel(raw.label);
-      if (!label) fail('PDF_FIGURE_PANEL_INVENTORY_LABEL_INVALID');
+      if (!label) fail('PDF_FIGURE_PANEL_INVENTORY_LABEL_INVALID', { boundMarkerRejection: true });
       if (seen.has(label)) fail('PDF_FIGURE_PANEL_INVENTORY_DUPLICATED');
       seen.add(label);
       if (multiPage && !context.artworkPageNumbers.includes(raw.page_number)) {
@@ -344,6 +351,15 @@
       markers.push({ label, clarity: raw.clarity,
         ...(multiPage ? { pageNumber: raw.page_number } : {}) });
     }
+    // A model can enumerate the entire alphabet even on an unlettered plot.
+    // Quarantine only that set, before either batching or visual-page binding.
+    const unsupportedAlphabet = !context.captionKnownPanels.some(label => /^[A-Z]$/u.test(label)) &&
+      [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].every(label => seen.has(label));
+    if (unsupportedAlphabet) {
+      for (const marker of markers) {
+        if (/^[A-Z]$/u.test(marker.label)) marker.clarity = 'uncertain';
+      }
+    }
     const visualMarkerPanels = markers.filter(item => item.clarity === 'clear')
       .map(item => item.label);
     const uncertainPanels = markers.filter(item => item.clarity === 'uncertain')
@@ -351,6 +367,11 @@
     const effectivePanels = [...visualMarkerPanels];
     for (const panel of context.captionKnownPanels) {
       if (!effectivePanels.includes(panel)) effectivePanels.push(panel);
+    }
+    // An empty scope would allow unconstrained whole-Figure analysis. A
+    // rejected enumeration is not the same as a genuine empty inventory.
+    if (unsupportedAlphabet && !effectivePanels.length) {
+      fail('PDF_FIGURE_PANEL_INVENTORY_LABEL_INVALID', { boundMarkerRejection: true });
     }
     if (effectivePanels.length > 30) {
       fail('PDF_FIGURE_PANEL_INVENTORY_EFFECTIVE_LIMIT');

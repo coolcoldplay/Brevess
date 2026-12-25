@@ -186,9 +186,11 @@ body.mechanism-demo.figure-demo {
   z-index: 8; font-size: 12px;
 }
 #figure-toolbar strong { white-space: nowrap; font-size: 14px; }
+#figure-toolbar #ask-figure-map { display: inline-grid; place-items: center; min-width: 28px; padding: 4px; }
+#figure-toolbar #ask-figure-map[aria-busy=true] { opacity: .5; cursor: progress; }
 #figure-toolbar #view-title { flex: 1 1 32px; min-width: 0; color: var(--wb-muted); }
 #figure-toolbar button, #figure-toolbar summary { font: inherit; white-space: nowrap; }
-#figure-toolbar > button, #figure-toolbar #layout-actions button, #figure-toolbar summary {
+#figure-toolbar > button, #figure-toolbar summary {
   min-height: 28px; padding: 3px 6px; border: 0; background: transparent;
 }
 #figure-toolbar button:hover, #figure-toolbar button[aria-expanded=true], #figure-toolbar summary:hover {
@@ -231,3 +233,13 @@ body.mechanism-demo.figure-demo {
   content: ''; display:block; width:32px; height:2px; margin:2px auto;
   background:var(--bv-line-strong,#a7abad); border-radius:2px;
 }
+.figure-demo .comparison-fields {
+  display:grid;
+  grid-template-columns:max-content minmax(0,1fr);
+  margin:8px 0;
+  gap:4px 10px;
+  font-size:12px;
+  line-height:1.55;
+}
+.figure-demo .comparison-fields dt {color:var(--wb-muted)}
+.figure-demo .comparison-fields dd {margin:0;overflow-wrap:anywhere}

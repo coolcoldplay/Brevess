@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('reader-patterns', install);
+})(function installCatalog() {
 (function(root) {
   const api=root.SciLLM || (typeof module==='object'?require('./i18n.js'):{});
   // Captures are user/source values by default; only listed UI arguments are localized.
@@ -101,3 +106,4 @@
   api.registerInterfaceTranslations?.({},patterns);
   if(typeof module==='object'&&module.exports)module.exports={templates,patterns};
 })(globalThis);
+});

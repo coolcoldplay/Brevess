@@ -177,15 +177,16 @@
 
     const wantsProfile = policy.mode === 'profile';
     const requestedProfileId = wantsProfile ? String(policy.profileId || '') : null;
-    const requestedProfileExists = wantsProfile && Boolean(settings?.profiles) &&
-      Object.prototype.hasOwnProperty.call(settings.profiles, requestedProfileId);
+    const client = wantsProfile && shared.moduleClientProfile?.(requestedProfileId, taskId);
+    const requestedProfileExists = Boolean(client) || (wantsProfile && Boolean(settings?.profiles) &&
+      Object.prototype.hasOwnProperty.call(settings.profiles, requestedProfileId));
     let effectiveProfileId = requestedProfileId;
     let effectiveProfile = wantsProfile
-      ? profileAt(settings, requestedProfileId) : null;
+      ? client || profileAt(settings, requestedProfileId) : null;
     let fallbackReason = null;
 
     if (wantsProfile && !requestedProfileExists) fallbackReason = 'PROFILE_MISSING';
-    else if (wantsProfile && !profileUsable(effectiveProfile)) {
+    else if (wantsProfile && !client && !profileUsable(effectiveProfile)) {
       fallbackReason = 'PROFILE_UNAVAILABLE';
     }
 
@@ -198,7 +199,7 @@
       effectiveProfileId = String(settings?.globalProfileId || '');
       effectiveProfile = profileAt(settings, effectiveProfileId);
     }
-    if (!profileUsable(effectiveProfile)) {
+    if (!client && !profileUsable(effectiveProfile)) {
       throw routeError('NO_USABLE_PROFILE');
     }
 
@@ -215,7 +216,7 @@
     );
     const supportsVision = capabilities.supportsVision === true;
     const requiresVision = definition.requirements?.vision === true;
-    const supportsTask = typeof shared.providerSupportsTask !== 'function' ||
+    const supportsTask = Boolean(client) || typeof shared.providerSupportsTask !== 'function' ||
       shared.providerSupportsTask(effectiveProfile.providerId, taskId);
     if (!supportsTask || !satisfiesTypedDecisionRequirements(definition, capabilities) ||
         (definition.requirements?.textGeneration === true && capabilities.textGeneration === false)) {

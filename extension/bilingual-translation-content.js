@@ -5,10 +5,22 @@
     root.BrevessBilingualTranslationContent = api;
     if (root.document && root.chrome?.runtime?.id && root.top === root &&
         root.BrevessLocalTranslator?.createProvider && root.BrevessBilingualTranslation?.createController &&
-        !root.__brevessBilingualTranslation) {
-        root.__brevessBilingualTranslation = api.createPageTranslator({
-            document: root.document, window: root
-        });
+        !root.__brevessBilingualTranslation && !root.__brevessTranslationAccessBound) {
+        const applyMode = mode => {
+            if (mode === 'normal') {
+                root.__brevessBilingualTranslation ||= api.createPageTranslator({
+                    document: root.document, window: root
+                });
+            } else {
+                const previous = root.__brevessBilingualTranslation;
+                root.__brevessBilingualTranslation = null;
+                previous?.destroy();
+            }
+        };
+        if (root.BrevessPageAccess?.observePage) {
+            root.__brevessTranslationAccessBound = true;
+            root.BrevessPageAccess.observePage(applyMode);
+        } else applyMode('normal');
     }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
     const UI = '[data-sci-plugin-ui],[data-sci-translation],.bv-offline-translation';
@@ -473,17 +485,59 @@
                 .map(entry => [exportIdentity(entry.sourceKey, entry.sourceText, entry.scientificContext), entry]));
             if (!snapshot) observeRevision(binding, engineSignature(), saved.revision);
             if (!entries.size) return { restored: 0 };
+            const samePdf = isPdfReader && binding.documentHash && pdfDisplayHistory?.hash === binding.documentHash &&
+                pdfDisplayHistory.generation === binding.pdfGeneration && pdfDisplayHistory.identity === JSON.stringify(stable);
+            // The reader can restore a local checkpoint before the article
+            // snapshot. An older, partial article must not truncate that set.
+            if (samePdf && snapshot && !pdfDisplayHistory.explicit) {
+                for (const [key, entry] of pdfDisplayHistory.entries) {
+                    if (reusableCheckpoint(entry) && (!entries.has(key) || (entry.manuallyEdited && !entries.get(key).manuallyEdited)))
+                        entries.set(key, entry);
+                }
+            }
             const history = { entries, savedKeys: new Set([...entries.values()].map(entry => entry.sourceKey)), explicit: Boolean(snapshot) };
             let root = document;
             if (isPdfReader) {
                 const firstDisplay = pdfDisplayHistory?.hash !== binding.documentHash || pdfDisplayHistory?.generation !== binding.pdfGeneration;
-                pdfDisplayHistory = { ...history, hash: binding.documentHash, generation: binding.pdfGeneration };
+                pdfDisplayHistory = { ...history, hash: binding.documentHash, generation: binding.pdfGeneration, identity: JSON.stringify(stable) };
                 root = document.querySelector('[data-brevess-pdf-bilingual]') ||
                     (firstDisplay && !translationsHidden && view.__brevessPdfBilingualReading?.open());
             }
             const restored = root ? paintSavedTranslations(root, history) : 0;
             update({ restoredTranslations: restored, checkpointPersistence: 'saved', checkpointError: '' });
             return { restored };
+        }
+        // Reflow is a view of confirmed page-local history. Preserve source
+        // entries until the reader actually edits or retranslates a new row.
+        const joinedPdfHistory = new WeakMap();
+        function pdfReadingLayout(section, hash, generation, rows, legacy) {
+            const history = pdfDisplayHistory;
+            const key = checkpointApi.sourceKey(section);
+            const currentHistory = history?.hash === hash && history.generation === generation &&
+                view.__brevessNativePdfDocument?.structure?.documentHash === hash &&
+                view.__brevessNativePdfDocument?.documentGeneration === generation;
+            return checkpointApi.pdfReadingLayout(rows, legacy, (index, old) => {
+                if (!currentHistory || !key || !old) return null;
+                const context = checkpointApi.normalizeScientificContext(old.text, old.scientificContext);
+                const entry = history.entries.get(exportIdentity(key + '/p:' + index, old.text, context));
+                return entry && (history.explicit || reusableCheckpoint(entry)) ? entry : null;
+            });
+        }
+        function bindJoinedPdfHistory(element, entry) {
+            if (!pdfDisplayHistory || !entry) return;
+            const sourceKey = checkpointApi.sourceKey(element);
+            const normalized = checkpointApi.normalizeEntry({ ...entry, sourceKey });
+            if (normalized) joinedPdfHistory.set(element, {components:entry.components, entry:normalized});
+        }
+        // An identical article snapshot can arrive after the local checkpoint.
+        // Match every saved part by its contents, not by the snapshot object.
+        function matchesPdfParts(joined, entries) {
+            return joined?.components?.every(part => {
+                const old = entries.get(exportIdentity(part.sourceKey,part.sourceText,part.scientificContext));
+                return old && old.translatedText === part.translatedText && old.manuallyEdited === part.manuallyEdited &&
+                    old.engineSignature === part.engineSignature && old.termRevision === part.termRevision &&
+                    old.sourceEnd === part.sourceEnd && old.localEngine === part.localEngine;
+            });
         }
         function restorePdfSection(section, hash, generation) {
             const history = pdfDisplayHistory;
@@ -499,10 +553,16 @@
             if (!isPdfReader) clearOrphanDisplays(root);
             for (const element of root.querySelectorAll(isPdfReader ? CANDIDATE : PAGE_BLOCK + ',' + CANDIDATE)) {
                 const sourceKey = checkpointApi.sourceKey(element);
-                if (!savedKeys.has(sourceKey)) continue;
+                const joined = isPdfReader && joinedPdfHistory.get(element);
+                const fallback = joined && matchesPdfParts(joined, entries) && joined.entry;
+                if (!savedKeys.has(sourceKey) && !fallback) continue;
                 let pageBlock = false, anchor = sourceAnchor(element, false, false);
                 let source = anchor && readSourceProjection(element);
                 let entry = source && entries.get(exportIdentity(sourceKey, source.text, source.scientificContext));
+                if (!entry && source && fallback && fallback.sourceKey === sourceKey &&
+                    fallback.sourceText === source.text && sameScientificContext(fallback.scientificContext, source.scientificContext)) {
+                    entry = fallback;
+                }
                 if (!entry && !isPdfReader) {
                     pageBlock = true;
                     anchor = sourceAnchor(element, false, true);
@@ -953,16 +1013,16 @@
             try { Promise.resolve(localProvider.initialize({ signal: preparation.signal })).then(settled, settled); }
             catch (_) { releaseSelectionPreparation(); }
         }
-        async function translateSelection(text, { signal, onState, onProgress, scientificContext } = {}) {
+        async function translateSelection(text, { signal, onState, onProgress, scientificContext, selectionRevision, isCurrent } = {}) {
             const cancelled = () => Object.assign(new Error('Local selection translation cancelled.'), { code: 'ABORTED' });
             if (destroyed || signal?.aborted) throw cancelled();
             if (typeof text !== 'string' || !text.trim()) {
                 throw Object.assign(new Error('Select text to translate.'), { code: 'EMPTY_SELECTION' });
             }
             checkNavigation();
-            if (!localProvider) throw Object.assign(new Error('Official Translator unavailable.'), { code: 'API_UNAVAILABLE' });
+            if (!selectionRevision && !localProvider) throw Object.assign(new Error('Official Translator unavailable.'), { code: 'API_UNAVAILABLE' });
             const identity = documentIdentity(document.location.href);
-            const task = { controller: new AbortController(), onState };
+            const task = { controller: new AbortController(), onState:selectionRevision ? null : onState };
             const cancel = () => task.controller.abort();
             signal?.addEventListener('abort', cancel, { once: true });
             selectionTasks.add(task);
@@ -973,7 +1033,23 @@
             const aborted = new Promise((resolve, reject) => { rejectAbort = () => reject(cancelled()); });
             task.controller.signal.addEventListener('abort', rejectAbort, { once: true });
             const run = async () => {
-                // Text-only path: no scan, paragraph expansion, DOM paint, or cloud fallback.
+                if (selectionRevision) {
+                    // Give just this live selection its own binding. Reuse the verified
+                    // translation bridge, chunking, scientific spans and receipt ledger.
+                    releaseSelectionPreparation();
+                    if (!translationBridge || typeof isCurrent !== 'function' || !isCurrent()) throw cancelled();
+                    const original = captureBinding();
+                    const binding = {...original, kind:'selection', selectionRevision, selectionId:crypto.randomUUID()};
+                    const current = () => valid() && isCurrent() && matchesIdentity(original);
+                    const translator = view.BrevessLocalTranslator.createTaskProvider({taskId:'full_text_translation',
+                        bridge:translationBridge, captureIdentity:()=>binding, isCurrent:current});
+                    task.selection = {binding,current,text,scientificContext,translator};
+                    const options = {signal:task.controller.signal};
+                    await translator.initialize(options);
+                    if (!current() || translator.getState().mode !== 'profile') throw cancelled();
+                    return translator.translate(text,{...options, scientificContext, sourceKey:'selection',onProgress});
+                }
+                // Browser-only path for local selections and pinned hover previews.
                 onState?.(localProvider.getState?.() || {phase:'checking'});
                 const initialization = localProvider.initialize({ signal: task.controller.signal });
                 // Register this consumer before retiring the pointerdown waiter.
@@ -1113,6 +1189,7 @@
         function removeSentenceTip(pair) {
             if (!pair) return;
             clearTimeout(pair.leaveTimer);
+            clearTimeout(pair.revealTimer);
             pair.tip?.remove();
             pair.tip = null;
             for (const overlay of pair.sourceOverlays || []) overlay.remove();
@@ -1126,6 +1203,7 @@
         function leaveSentencePair(event) {
             const pair = readingPair;
             if (!pair || pair.tip?.contains(event.relatedTarget) || pair.record.translation.contains(event.relatedTarget)) return;
+            if (isPdfReader && !pair.record.selectionSource) { clearSentencePair(); return; }
             clearTimeout(pair.leaveTimer);
             pair.leaveTimer = setTimeout(() => { if (readingPair === pair) clearSentencePair(); }, 180);
         }
@@ -1228,6 +1306,10 @@
                 if (!point || document.hidden || destroyed) return;
                 const hit = document.elementFromPoint(point.x, point.y);
                 if (hit && readingPair?.tip?.contains(hit)) return;
+                if (isPdfReader && hit?.closest?.('.pdf-native-text-layer')) {
+                    if (!hoverOriginalPdfSentence(hit,point,event.type !== 'pointermove')) clearSentencePair();
+                    return;
+                }
                 const translation = hit?.closest('.sci-bilingual-translation');
                 const record = elements.get(displaySources.get(translation));
                 if (!record || record.translation !== translation) { clearSentencePair(); return; }
@@ -1242,6 +1324,19 @@
             view.CSS?.highlights?.delete(pairColor);
             readingPair.record.translation.ownerDocument.defaultView?.CSS?.highlights?.delete(pairColor);
             readingPair = null;
+        }
+        function resetPdfReadingHover() {
+            hoverPoint = null;
+            if (hoverFrame) view.cancelAnimationFrame?.(hoverFrame);
+            hoverFrame = 0;
+            clearSentencePair();
+        }
+        function refreshPdfReadingHover(event) {
+            const page = readingPair?.record.element.closest?.('[data-brevess-pdf-bilingual] > section');
+            if (page && event.detail?.pageNumber && Number(page.dataset.page) !== event.detail.pageNumber) return;
+            if (event.type === 'brevess:pdf-page-unmounted') {
+                if (page) clearSentencePair();
+            } else if (hoverPoint) dismissMovedPair(event);
         }
         function indexSentencePair(record, observe = true) {
             const element = record.translation;
@@ -1382,6 +1477,39 @@
             }
             return nearest;
         }
+        function hoverOriginalPdfSentence(hit,point,viewportChanged) {
+            if (point.buttons || point.modified || point.pointerType === 'touch' ||
+                !view.CSS?.highlights || !view.Highlight || document.getSelection()?.isCollapsed === false ||
+                hit.closest('[data-pdf-page-furniture],.brevess-pdf-dragging,[data-sci-plugin-ui],a,button')) return false;
+            const span = hit.closest('.pdf-native-text-layer span');
+            const passage = span && view.__brevessPdfBilingualReading?.mountedPassage?.(span);
+            if (!passage) return false;
+            const record = elements.get(passage.paragraph);
+            if (!record?.translation?.isConnected || record.translation.hidden || record.translation.isContentEditable) return false;
+            // Use the glyph under the pointer, not the nearest word returned by
+            // Chromium for whitespace beside a transformed PDF.js text run.
+            const sentence = passage.hit(document,point.x,point.y)?.key;
+            if (!sentence) return false;
+            let {start,end} = sentence;
+            if (passage.source.text !== record.text) {
+                const text = passage.source.text.slice(start,end);
+                start = record.text.indexOf(text);
+                if (!text || start < 0 || record.text.lastIndexOf(text) !== start) return false;
+                end = start + text.length;
+            }
+            if (readingPair?.record !== record) {
+                clearSentencePair();
+                readingPair = indexSentencePair(record);
+            }
+            const pair = readingPair;
+            if (!pair) return false;
+            // A single English sentence may be split into several translated
+            // clauses. Invert only the same unambiguous pairs used for Chinese hover.
+            const matches = pair.hoverMatches.filter(m => m.sourceStart === start && m.sourceEnd === end);
+            if (!matches.length) return false;
+            paintSentencePair(pair,matches[0],point,viewportChanged,matches);
+            return true;
+        }
         function hoverTranslationSentence(record, event, viewportChanged = false) {
             if (event.pointerType === 'touch' || !view.CSS?.highlights || !view.Highlight || !sentenceApi?.alignSentences) return;
             if (event.buttons || record.translation.isContentEditable || !record.element.isConnected || record.translation.hidden || record.isCurrent?.() === false) { clearSentencePair(); return; }
@@ -1393,7 +1521,7 @@
             if (!pair) return;
             clearTimeout(pair.leaveTimer);
             const x = event.clientX, y = event.clientY;
-            const targetDoc = record.translation.ownerDocument, targetView = targetDoc.defaultView;
+            const targetDoc = record.translation.ownerDocument;
             const caret = targetDoc.caretPositionFromPoint?.(x, y) || targetDoc.caretRangeFromPoint?.(x, y);
             const node = caret?.offsetNode || caret?.startContainer;
             const offset = caret?.offset ?? caret?.startOffset;
@@ -1411,22 +1539,49 @@
                 }
             }
             if (!match && !record.selectionSource) match = matchInLineSpacing(pair, x, y);
-            if (match === pair.active && !viewportChanged) return;
+            paintSentencePair(pair,match,event,viewportChanged);
+        }
+        function paintSentencePair(pair,match,event,viewportChanged,fromPdf = null) {
+            const record = pair.record;
+            const targetDoc = record.translation.ownerDocument, targetView = targetDoc.defaultView;
+            if (match === pair.active && pair.fromPdf === Boolean(fromPdf) && !viewportChanged) return;
             view.CSS.highlights.delete(pairColor);
             if (targetDoc !== document) targetView.CSS.highlights.delete(pairColor);
             removeSentenceTip(pair);
             pair.active = match;
+            pair.fromPdf = Boolean(fromPdf);
             if (!match) return;
             const sourceSpans = match.sourceSpans || [{start: match.sourceStart, end: match.sourceEnd}];
             const ranges = sourceSpans.flatMap(span => sentenceApi.sourceRanges(document, pair.segments, span.start, span.end));
             if (!ranges.length) return;
-            const visibleSource = record.selectionSource || sourceSentenceVisible(ranges);
+            const pdfColumn = isPdfReader && !record.selectionSource && record.element.closest?.('[data-brevess-pdf-bilingual]');
+            const visibleSource = record.selectionSource || (pdfColumn?.dataset?.mode !== 'zh' && sourceSentenceVisible(ranges));
             let nativeVisible = false;
+            const nativeSpans = new Map();
             if (!record.selectionSource && view.__brevessPdfBilingualReading) {
-                const nativeRanges = sourceSpans.flatMap(span => view.__brevessPdfBilingualReading.originalSentenceRanges?.(
-                    record.element, record.text, span.start, span.end) || []);
-                nativeVisible = !!nativeRanges?.length && sourceSentenceVisible(nativeRanges);
-                if (nativeVisible) ranges.push(...nativeRanges);
+                const nativeRanges = sourceSpans.flatMap(span => {
+                    const pieces = view.__brevessPdfBilingualReading.originalSentenceRanges?.(
+                        record.element, record.text, span.start, span.end) || [];
+                    for (const piece of pieces) nativeSpans.set(piece, span);
+                    return pieces;
+                });
+                // PDF.js paints the text beneath transparent selectable spans.
+                // Link and annotation overlays can legitimately own the hit
+                // test. Use the actual, verified text ranges in page space.
+                const bounds = pdfColumn && document.getElementById('pdfNativeViewer')?.getBoundingClientRect();
+                nativeVisible = bounds ? nativeRanges.some(range => [...range.getClientRects()].some(rect =>
+                    rect.height > 0 && rect.width > 0 && rect.right > bounds.left && rect.left < bounds.right &&
+                    rect.bottom > bounds.top && rect.top < bounds.bottom)) : !!nativeRanges?.length && sourceSentenceVisible(nativeRanges);
+                if (nativeVisible || pdfColumn) ranges.push(...nativeRanges);
+                if (pdfColumn && !fromPdf && !nativeVisible && !viewportChanged && ['pointermove','pointerover'].includes(event.type)) {
+                    // A long translation can be on screen before the matched
+                    // English line. Never chase the pointer during user scrolling.
+                    pair.revealTimer = setTimeout(() => {
+                        if (readingPair !== pair || pair.active !== match || !record.translation?.isConnected) return;
+                        const first = sourceSpans[0];
+                        view.__brevessPdfBilingualReading?.revealSentence?.(record.element,record.text,first.start,first.end,true);
+                    },160);
+                }
             }
             // PDF glyphs live on the canvas below the transparent text layer. Paint
             // the sentence once, in page coordinates, so scrolling preserves alignment.
@@ -1434,40 +1589,65 @@
             const overlays = new Map(), textRanges = [];
             for (const range of ranges) {
                 const element = range.startContainer.parentElement;
-                const page = element?.closest('.pdf-native-text-layer')?.closest('.pdf-native-page');
+                const layer = element?.closest('.pdf-native-text-layer');
+                const page = layer?.closest('.pdf-native-page');
                 const selected = nativeSelection && !nativeSelection.isCollapsed && nativeSelection.containsNode(range.startContainer, true);
                 if (!page && !selected) { if (visibleSource) textRanges.push(range); continue; }
                 const parent = page || document.documentElement;
-                let overlay = overlays.get(parent);
-                if (!overlay) {
-                    overlay = document.createElement('div');
+                if (!overlays.has(parent)) {
+                    const overlay = document.createElement('div');
                     overlay.className = 'sci-selection-source-overlay';
                     overlay.dataset.sciPluginUi = '';
                     if (page) overlay.dataset.pdfPage = '';
+                    if (page && pdfColumn) overlay.dataset.pdfSentenceHover = '';
                     overlay.setAttribute('aria-hidden', 'true');
                     parent.append(overlay);
-                    overlays.set(parent, overlay);
+                    overlays.set(parent, {overlay, layer, pieces:[]});
                 }
+                overlays.get(parent).pieces.push(range);
+            }
+            // Use the native selection's measured line boundaries for both
+            // hover directions. Only join verified pieces of one source span.
+            for (const {overlay, layer, pieces} of overlays.values()) {
                 const origin = overlay.getBoundingClientRect();
                 const scaleX = overlay.offsetWidth ? origin.width / overlay.offsetWidth : 1;
                 const scaleY = overlay.offsetHeight ? origin.height / overlay.offsetHeight : 1;
-                for (const rect of range.getClientRects()) {
-                    if (!rect.width || !rect.height || !scaleX || !scaleY) continue;
-                    const mark = document.createElement('i');
-                    Object.assign(mark.style, {left:(rect.left-origin.left)/scaleX+'px', top:(rect.top-origin.top)/scaleY+'px',
-                        width:rect.width/scaleX+'px', height:rect.height/scaleY+'px'});
-                    overlay.append(mark);
+                if (!scaleX || !scaleY) continue;
+                const rects = [];
+                for (const range of pieces) for (const rect of range.getClientRects()) {
+                    if (!rect.width || !rect.height) continue;
+                    rects.push({left:rect.left-origin.left, top:rect.top-origin.top,
+                        right:rect.right-origin.left, bottom:rect.bottom-origin.top,
+                        selection:nativeSpans.get(range) || range});
                 }
+                const api = globalThis.SciLLM;
+                const rows = layer && api?.pdfLayerVisualRows?.(layer);
+                const paint = rows?.length && api.pdfSelectionVisualRects(rects,rows);
+                const fragment = document.createDocumentFragment();
+                for (const rect of paint?.length ? paint : rects) {
+                    const mark = document.createElement('i');
+                    Object.assign(mark.style, {left:rect.left/scaleX+'px', top:rect.top/scaleY+'px',
+                        width:(rect.right-rect.left)/scaleX+'px', height:(rect.bottom-rect.top)/scaleY+'px'});
+                    fragment.append(mark);
+                }
+                overlay.append(fragment);
             }
-            pair.sourceOverlays = [...overlays.values()];
-            const chineseRanges = translationRanges(pair, match);
+            pair.sourceOverlays = [...overlays.values()].map(item => item.overlay);
+            const chineseRanges = (fromPdf || [match]).flatMap(m => translationRanges(pair,m));
             const highlight = new view.Highlight();
             highlight.priority = 2;
             for (const range of textRanges) highlight.add(range);
             if (targetDoc === document) for (const range of chineseRanges) highlight.add(range);
             else targetView.CSS.highlights.set(pairColor,new targetView.Highlight(...chineseRanges));
             view.CSS.highlights.set(pairColor, highlight);
-            if (visibleSource || nativeVisible) return;
+            if (fromPdf && !viewportChanged) {
+                pair.revealTimer = setTimeout(() => {
+                    if (readingPair !== pair || pair.active !== match || !pair.fromPdf || !record.translation?.isConnected ||
+                        document.getSelection()?.isCollapsed === false) return;
+                    view.__brevessPdfBilingualReading?.revealTranslation?.(record.element,chineseRanges);
+                },160);
+            }
+            if (pdfColumn || visibleSource || nativeVisible) return;
             showSentenceTip(pair, match, chineseRanges, event);
         }
         function linkSelectionTranslation(translation, source, isCurrent, sourceEnd, sentenceBreaks) {
@@ -1507,6 +1687,15 @@
                 record.translation.addEventListener('pointermove', event => hoverTranslationSentence(record, event), {passive: true});
                 record.translation.addEventListener('pointerover', event => hoverTranslationSentence(record, event), {passive: true});
                 record.translation.addEventListener('pointerleave', leaveSentencePair, {passive: true});
+                if (isPdfReader) record.translation.addEventListener('click', event => {
+                    if (event.defaultPrevented || event.detail !== 1 || event.altKey || event.metaKey ||
+                        event.ctrlKey || event.shiftKey || record.translation.isContentEditable ||
+                        !document.getSelection()?.isCollapsed) return;
+                    hoverTranslationSentence(record, event);
+                    const match = readingPair?.record === record && readingPair.active;
+                    const span = match?.sourceSpans?.[0] || (match && {start:match.sourceStart,end:match.sourceEnd});
+                    if (span) view.__brevessPdfBilingualReading?.revealSentence?.(record.element, record.text, span.start, span.end);
+                });
                 displaySources.set(record.translation, record.element);
             }
             const sourceEnd = partial ? confirmed?.sourceEnd : record.text.length;
@@ -2121,10 +2310,31 @@
         }
         function captureSavedTranslations() {
             const snapshot = captureExportSnapshot(captureBinding());
-            return { version: 1, documentBinding: checkpointApi.stableBinding(snapshot.documentBinding),
-                translations: snapshot.translations.map(entry => ({ ...entry, confirmed: true })) };
+            const documentBinding = checkpointApi.stableBinding(snapshot.documentBinding);
+            const translations = snapshot.translations.map(entry => ({ ...entry, confirmed: true }));
+            // Only part of a virtual PDF has a mounted text layer. Preserve the
+            // other pages in the workspace; displayed/exported text remains live.
+            if (isPdfReader && documentBinding?.documentHash && pdfDisplayHistory?.hash === documentBinding.documentHash &&
+                pdfDisplayHistory.generation === snapshot.documentBinding.pdfGeneration &&
+                pdfDisplayHistory.identity === JSON.stringify(documentBinding)) {
+                for (let i=translations.length-1;i>=0;i--) {
+                    const item = translations[i], source = knownSources.get(item.sourceKey);
+                    const joined = source && joinedPdfHistory.get(source.element);
+                    if (matchesPdfParts(joined, pdfDisplayHistory.entries) && joined.entry.sourceText === item.sourceText &&
+                        joined.entry.translatedText === item.translatedText && joined.entry.manuallyEdited === item.manuallyEdited)
+                        translations.splice(i,1);
+                }
+                const mounted = new Set(translations.map(entry => entry.sourceKey));
+                for (const entry of pdfDisplayHistory.entries.values()) {
+                    if (!mounted.has(entry.sourceKey) && (pdfDisplayHistory.explicit || reusableCheckpoint(entry)))
+                        translations.push({ ...entry });
+                }
+                if (translations.length > 2000 || JSON.stringify(translations).length > 2000000)
+                    throw Object.assign(Error('Translation history exceeds its bound.'), {code:'TRANSLATION_CHECKPOINT_LIMIT'});
+            }
+            return { version: 1, documentBinding, translations };
         }
-        function stop({ preserveTranslations = false } = {}) {
+        function stop({ preserveTranslations = false, keepPdfPane = false } = {}) {
             clearPendingPdfActivation();
             cancelReaderPreparation();
             clearSentencePair();
@@ -2143,7 +2353,7 @@
             // task entries so re-enable cannot restart stale pending work before scanning.
             controller?.setEntries([]);
             mutationObserver?.disconnect(); mutationObserver = null;
-            view.__brevessPdfBilingualReading?.close();
+            if (!keepPdfPane) view.__brevessPdfBilingualReading?.close();
             intersectionObserver?.disconnect(); intersectionObserver = null;
             for (const timer of [scanTimer, publishTimer, pruneTimer]) if (timer !== null) view.clearTimeout(timer);
             scanTimer = publishTimer = pruneTimer = null;
@@ -2185,8 +2395,16 @@
             return false;
         }
         async function setEnabled(enabled, options = {}) {
-            if (!enabled) { stop({ preserveTranslations: true }); return getState(); }
+            const toolbar = isPdfReader && options.pdfToolbar === true;
+            if (!enabled) {
+                stop({ preserveTranslations: true, keepPdfPane: toolbar });
+                return getState();
+            }
             if (destroyed) return getState();
+            if (toolbar) {
+                if (!liveContext() || state.stopPending || state.stopUnknown) return getState();
+                requestTranslationPersistence();
+            }
             const expandScope = options.wholePage === true && !wholePageScope;
             if (expandScope || (enabled && state.active && !state.enabled)) scope = null;
             if (!state.active || options.wholePage === true) wholePageScope = options.wholePage === true;
@@ -2400,9 +2618,17 @@
         }
         function cancelAltOnPdfDrag(event) {
             if (event.altKey && event.button === 0 && event.target?.closest?.('.pdf-native-text-layer')) resetShortcut();
+            if (isPdfReader && event.target?.closest?.('.pdf-native-text-layer')) resetPdfReadingHover();
         }
         function onPointer(event) { rememberPoint(event); hoveredSource = hoveredCandidate(event.target); }
-        function rememberPoint(event) { hoverPoint = {x:event.clientX,y:event.clientY,buttons:event.buttons,pointerType:event.pointerType}; }
+        function rememberPoint(event) {
+            hoverPoint = {x:event.clientX,y:event.clientY,buttons:event.buttons,pointerType:event.pointerType,
+                modified:event.altKey || event.shiftKey || event.ctrlKey || event.metaKey};
+            if (!isPdfReader || !records.size) return;
+            if (event.target?.closest?.('.pdf-native-text-layer')) {
+                if (event.type === 'pointermove') dismissMovedPair(event);
+            } else if (readingPair?.fromPdf) clearSentencePair();
+        }
         function refreshHoveredSource() {
             // The adapter may be injected while the pointer is already stationary.
             // Resolve the live hover chain instead of requiring a new pointerover.
@@ -2413,6 +2639,7 @@
         }
         function resetShortcut() { altSource = null; }
         function leaveDocument(event) {
+            if (readingPair?.fromPdf && !event.relatedTarget?.closest?.('.pdf-native-text-layer')) clearSentencePair();
             if (event.type === 'blur' || !event.relatedTarget) { clearSentencePair(); hoveredSource = null; hoverPoint = null; resetShortcut(); releaseSelectionPreparation(); }
         }
         function editingEvent(event) {
@@ -2504,6 +2731,25 @@
             const stale = () => Object.assign(new Error('Translation source context changed.'), { code: 'TRANSLATION_CONTEXT_STALE' });
             if (destroyed || documentIdentity(document.location.href) !== url || request?.taskId !== 'full_text_translation') throw stale();
             const binding = captureBinding(), expected = request.documentBinding;
+            if (expected?.kind === 'selection') {
+                const {selectionRevision,selectionId} = expected;
+                const candidate = {...binding, kind:'selection', selectionRevision, selectionId};
+                if (!selectionId || !selectionRevision || !matchesIdentity(expected,candidate)) throw stale();
+                // The toolbar may have closed by the time the cancellation arrives.
+                // Background additionally checks operation owner and exact binding.
+                if (request.type === 'LLM_CONTROL_OPERATION' && request.command === 'cancel') return candidate;
+                const item = [...selectionTasks].find(task => task.selection?.binding.selectionId === selectionId)?.selection;
+                if (!item?.current() || !matchesIdentity(item.binding,expected)) throw stale();
+                if (request.type === 'TRANSLATION_TASK_ROUTE_GET') return candidate;
+                const {sourceStart:start,sourceEnd:end} = request;
+                if (!['LLM_TRANSLATE_TEXT','TRANSLATION_RECEIPT_GET'].includes(request.type) ||
+                    request.sourceKey !== 'selection' || !Number.isInteger(start) || !Number.isInteger(end) ||
+                    start < 0 || end <= start || end > item.text.length || item.text.slice(start,end) !== request.sourceText ||
+                    request.expectedEngineSignature !== item.translator.getState().engineSignature) throw stale();
+                const context = checkpointApi.sliceScientificContext(item.text,item.scientificContext,start,end);
+                if (!sameScientificContext(request.scientificContext,context)) throw stale();
+                return candidate;
+            }
             const required = ['navigationIdentity', 'pageUrl', 'pageId'];
             if (binding.documentIdentity !== undefined) required.push('documentIdentity', 'workspaceLifecycle');
             if (!expected || required.some(key => !Object.hasOwn(expected, key) || !Object.hasOwn(binding, key) || expected[key] !== binding[key]) ||
@@ -2551,6 +2797,9 @@
         for (const type of ['pointerdown','pointerup','click','keydown'])
             document.addEventListener?.(type, continueReaderPreparation, true);
         if (isPdfReader) {
+            document.addEventListener('brevess:pdf-reading-display-change', resetPdfReadingHover);
+            document.addEventListener('brevess:pdf-page-rendered', refreshPdfReadingHover);
+            document.addEventListener('brevess:pdf-page-unmounted', refreshPdfReadingHover);
             document.addEventListener('brevess:pdf-semantic-ready', onPdfReady);
             document.addEventListener('brevess:native-pdf-ready', onPdfReady);
             document.addEventListener('brevess:pdf-source-changing', cancelPendingPdfActivation);
@@ -2628,6 +2877,9 @@
             stop(); cachedResults = new WeakMap(); destroyed = true; controller?.destroy(); provider?.destroy();
             view.clearInterval(navigationTimer);
             if (isPdfReader) {
+                document.removeEventListener('brevess:pdf-reading-display-change', resetPdfReadingHover);
+                document.removeEventListener('brevess:pdf-page-rendered', refreshPdfReadingHover);
+                document.removeEventListener('brevess:pdf-page-unmounted', refreshPdfReadingHover);
                 document.removeEventListener('brevess:pdf-semantic-ready', onPdfReady);
                 document.removeEventListener('brevess:native-pdf-ready', onPdfReady);
                 document.removeEventListener('brevess:pdf-source-changing', cancelPendingPdfActivation);
@@ -2659,7 +2911,7 @@
         }
         return { setEnabled, getState, pause, resume, confirmStopped, hideTranslations, dismissNotice, captureDisplayedTranslations, captureExportSnapshot, captureSavedTranslations, restoreSavedTranslations, editSavedTranslation,
             clearSavedTranslations: () => stop(),
-            validateTranslationContext, restorePdfSection,
+            validateTranslationContext, restorePdfSection, pdfReadingLayout, bindJoinedPdfHistory,
             captureDocumentBinding: captureBinding, sourceKeyForElement: checkpointApi?.sourceKey,
             captureTranslationSourceMap: () => new Map([...knownSources].filter(([sourceKey, source]) => source.element.isConnected &&
                 checkpointApi?.sourceKey(source.element) === sourceKey && sourceMatches(source))

@@ -1,0 +1,491 @@
+/* The single-selection inspector stays inside the existing resizable pane. */
+#inspector.tabbed {
+  color: var(--map-text);
+  container: inspector / inline-size;
+}
+#right #inspector.tabbed > .pane-title {
+  padding: 5px 9px 5px 12px;
+  min-height: 40px;
+  justify-content: flex-start;
+  gap: 4px;
+  border-bottom: 0;
+}
+#inspector.tabbed :is(#selection-count, #paper-origin) {
+  display: none;
+}
+#inspector.tabbed #inspector-heading,
+#inspector.tabbed #trace-evidence,
+.pi-header,
+.pi-line,
+.pi-neighbor,
+.pi-tools,
+.pi-counts,
+.pi-add,
+.pi-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#inspector.tabbed #inspector-heading {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--map-quiet);
+}
+#inspector.tabbed .ph {
+  font-size: 17px;
+  pointer-events: none;
+}
+#inspector.tabbed #trace-evidence {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--map-text);
+}
+#inspector.tabbed button:not(.pin-node, .style-choice, .stance, .role-tag) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 4px;
+  min-height: 28px;
+}
+#inspector.tabbed button:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--map-accent) 8%, transparent);
+}
+#inspector.tabbed button:focus-visible,
+#inspector.tabbed summary:focus-visible {
+  outline: 2px solid var(--map-accent);
+  outline-offset: -2px;
+}
+#inspector.tabbed .pi-header {
+  gap: 2px;
+}
+#inspector.tabbed .pi-header button,
+#inspector.tabbed .pi-icon {
+  width: 29px;
+  display: grid;
+  place-items: center;
+}
+#inspector.tabbed .pi-more {
+  font-size: 12.5px;
+  color: var(--map-quiet);
+  margin-top: 7px;
+}
+#inspector.tabbed .pi-more summary {
+  cursor: pointer;
+}
+#inspector.tabbed .pi-more .record-source {
+  display: none;
+}
+#inspector.tabbed .pi-more .ref-metadata {
+  color: var(--map-quiet);
+  font-size: 12px;
+  line-height: 1.55;
+}
+#inspector.tabbed .pi-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  min-width: 155px;
+  max-width: 90vw;
+  border: 1px solid var(--map-line);
+  border-radius: 9px;
+  background: var(--map-surface);
+  color: var(--map-text);
+  box-shadow: 0 4px 18px #1112;
+  font-size: 13px;
+}
+#inspector.tabbed .pi-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  color: inherit;
+}
+#inspector.tabbed .pi-menu [data-cmd^='remove-'] {
+  color: light-dark(#b03522, #ff9e8d);
+}
+#inspector.tabbed #properties {
+  padding: 0 14px 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scroll-padding-top: 48px;
+  overscroll-behavior: contain;
+}
+#inspector.tabbed #properties .pi-name {
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 700;
+  margin: 10px 0 6px;
+  text-wrap: pretty;
+}
+#inspector.tabbed #properties .pi-name[data-type='edge'] {
+  font-size: clamp(16px, 5.5cqi, 18px);
+  text-wrap: balance;
+}
+.pi-sub,
+.pi-muted {
+  color: var(--map-quiet);
+  line-height: 1.55;
+  font-size: 13px;
+}
+.pi-sub {
+  margin: 0 0 7px;
+}
+.pi-color {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  vertical-align: baseline;
+  margin: 0 7px 0 2px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #0001;
+}
+#inspector.tabbed .pi-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  background: light-dark(#eff1f2, #303236);
+  border-radius: 7px;
+  padding: 3px;
+  box-shadow:
+    0 -8px var(--map-surface),
+    0 5px var(--map-surface);
+  margin: 10px 0 4px;
+}
+#inspector.tabbed .pi-tabs button {
+  color: var(--map-quiet);
+  font-size: 14px;
+  line-height: 1.3;
+  border-radius: 5px;
+}
+#inspector.tabbed .pi-tabs [aria-selected='true'] {
+  background: var(--map-surface);
+  color: var(--map-text);
+  font-weight: 650;
+  box-shadow:
+    0 0 0 1px #0000000a,
+    0 1px 3px #0002;
+}
+#inspector.tabbed .pi-section {
+  padding: 14px 0;
+}
+#inspector.tabbed .pi-section + .pi-section {
+  border-top: 1px solid var(--map-line);
+}
+#inspector.tabbed .pi-section h3 {
+  font-size: 15px;
+  line-height: 1.45;
+  margin: 0;
+  font-weight: 650;
+}
+#inspector.tabbed .pi-line {
+  justify-content: space-between;
+  gap: 3px;
+  min-height: 28px;
+  margin: 0 0 6px;
+  flex-wrap: wrap;
+}
+#inspector.tabbed .pi-line > button:not(.pi-icon),
+#inspector.tabbed .pi-more-papers,
+#inspector.tabbed .watch-link,
+#inspector.tabbed .pi-links :is(button, a) {
+  color: var(--map-accent);
+  font-weight: 550;
+  font-size: 13px;
+}
+#inspector.tabbed .pi-section p {
+  margin: 6px 0;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+#inspector.tabbed #properties .pi-neighbor {
+  width: 100%;
+  min-height: 39px;
+  text-align: left;
+  gap: 10px;
+  border-top: 1px solid var(--map-line);
+  border-radius: 0;
+  font-size: 14px;
+  white-space: normal;
+}
+#inspector.tabbed .pi-neighbor .pi-right {
+  margin-inline-start: auto;
+}
+#inspector.tabbed .pi-counts {
+  justify-content: space-between;
+  gap: 1px;
+  flex-wrap: wrap;
+}
+#inspector.tabbed .pi-counts button {
+  color: var(--mark, var(--map-quiet));
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#inspector.tabbed #pi-body > .pi-counts {
+  padding-top: 8px;
+  border-bottom: 1px solid var(--map-line);
+}
+#inspector.tabbed #pi-body > .pi-counts button {
+  padding: 7px 2px 9px;
+  font-size: clamp(11.5px, 4cqi, 13px);
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+#inspector.tabbed #pi-body > .pi-counts button[aria-pressed='true'] {
+  border-color: currentColor;
+  color: var(--mark, var(--map-accent));
+}
+#inspector.tabbed [data-kind='support'] {
+  --mark: light-dark(#08744e, #87e8be);
+}
+#inspector.tabbed [data-kind='oppose'] {
+  --mark: light-dark(#bc392a, #ff9989);
+}
+#inspector.tabbed [data-kind='pending'] {
+  --mark: light-dark(#935100, #ffc875);
+}
+#inspector.tabbed .pi-tools {
+  flex-wrap: wrap;
+}
+#inspector.tabbed .pi-tools button,
+#inspector.tabbed .pi-line [data-cmd='fit-node'] {
+  border: 1px solid var(--map-line);
+  padding: 6px 9px;
+  font-weight: 500;
+}
+#inspector.tabbed .pi-tools button[aria-pressed='true'] {
+  background: var(--map-accent);
+  color: var(--map-surface);
+}
+#inspector.tabbed .node-palette {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px 12px;
+  margin: 10px 0 4px;
+}
+#inspector.tabbed .node-palette label {
+  justify-content: space-between;
+}
+#inspector.tabbed .node-palette input {
+  width: 52px;
+  height: 30px;
+}
+#inspector.tabbed .node-palette select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px;
+}
+#inspector.tabbed .style-switch {
+  display: flex;
+}
+#inspector.tabbed .style-choice {
+  flex: 1;
+  min-height: 34px;
+}
+#inspector.tabbed .citation-item + .citation-item {
+  border-top: 1px solid var(--map-line);
+}
+#inspector.tabbed .citation-item {
+  padding: 13px 0;
+}
+#inspector.tabbed .pi-section .citation-item {
+  padding: 10px 0 4px;
+}
+#inspector.tabbed .citation-paper > summary {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto 16px;
+  gap: 5px 8px;
+  align-items: start;
+  list-style: none;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1.4;
+}
+#inspector.tabbed .citation-paper > summary:hover .citation-byline {
+  color: var(--map-accent);
+}
+#inspector.tabbed .citation-paper > summary .ph {
+  margin-top: 2px;
+  color: var(--map-quiet);
+}
+#inspector.tabbed .ref-paper {
+  display: contents;
+}
+#inspector.tabbed .citation-byline {
+  grid-column: 2;
+  grid-row: 1;
+  font-weight: 680;
+}
+#inspector.tabbed .citation-year {
+  white-space: nowrap;
+}
+#inspector.tabbed .citation-journal {
+  grid-column: 2/-1;
+  grid-row: 2;
+  color: var(--map-quiet);
+  font-size: 13px;
+  font-weight: 400;
+}
+#inspector.tabbed .pi-judge {
+  color: var(--mark, var(--map-quiet));
+  font-size: 13px;
+  line-height: 21px;
+  font-weight: 600;
+}
+#inspector.tabbed .citation-metrics {
+  grid-row: 3;
+  grid-column: 2/-1;
+  display: flex;
+  gap: 6px 15px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#inspector.tabbed .metric {
+  color: var(--metric, var(--map-quiet));
+  font-weight: 550;
+}
+#inspector.tabbed .citation-paper[open] > summary .pi-down,
+#inspector.tabbed [aria-expanded='true'] .pi-down {
+  transform: rotate(180deg);
+}
+#inspector.tabbed .pi-reason {
+  margin-top: 12px;
+  padding: 7px 10px;
+  line-height: 1.55;
+  border-radius: 3px;
+  border-left: 3px solid var(--map-accent);
+  background: color-mix(in srgb, var(--map-accent) 6%, transparent);
+}
+#inspector.tabbed .pi-title {
+  margin: 8px 0 3px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+#inspector.tabbed .pi-links {
+  flex-wrap: wrap;
+  gap: 3px 11px;
+}
+#inspector.tabbed .pi-links :is(button, a) {
+  padding: 3px 0;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+#inspector.tabbed .pi-links a:hover {
+  text-decoration: underline;
+}
+#inspector.tabbed .citation-abstract:not([open]) {
+  display: none;
+}
+#inspector.tabbed .citation-abstract {
+  background: var(--bv-raised, #f6f7f7);
+  padding: 8px 10px;
+  border-radius: 5px;
+  font-size: 13px;
+}
+#inspector.tabbed .citation-abstract summary {
+  cursor: pointer;
+  color: var(--map-accent);
+  font-size: 12px;
+}
+#inspector.tabbed .citation-abstract small {
+  display: block;
+  color: var(--map-quiet);
+  font-size: 12px;
+}
+#inspector.tabbed .citation-abstract p {
+  user-select: text;
+}
+#inspector.tabbed #inspector-actions {
+  padding: 9px 13px;
+}
+#inspector.tabbed .pi-add {
+  border-radius: 7px;
+  background: var(--map-text);
+  color: var(--map-surface);
+  gap: 0;
+}
+#inspector.tabbed .pi-add > button {
+  color: inherit;
+  min-height: 38px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  justify-content: center;
+}
+#inspector.tabbed .pi-add > button:hover {
+  background: #8883;
+}
+#inspector.tabbed .pi-add > button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  font-weight: 600;
+}
+#inspector.tabbed .pi-add > button + button {
+  box-shadow: inset 1px 0 #8889;
+  border-radius: 0 7px 7px 0;
+}
+@container inspector (max-width:280px) {
+  #inspector.tabbed #properties {
+    padding-inline: 9px;
+  }
+  #inspector.tabbed .pi-header {
+    gap: 0;
+  }
+  #inspector.tabbed .pi-line {
+    flex-wrap: wrap;
+  }
+  #inspector.tabbed .pi-counts {
+    gap: 0;
+  }
+  #inspector.tabbed .citation-paper > summary {
+    gap: 4px;
+  }
+  #inspector.tabbed .pi-header button {
+    width: 24px;
+  }
+}
+
+#inspector.tabbed .pi-header .pi-dots {
+  font-size: 21px;
+}
+#inspector.tabbed .pi-tabs button[aria-selected='true']:hover {
+  background: var(--map-surface);
+}
+#inspector.tabbed .pi-links button + button::before,
+#inspector.tabbed .pi-links a::before {
+  content: '';
+  display: inline-block;
+  border-inline-start: 1px solid var(--map-line);
+  height: 13px;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+#inspector.tabbed .pi-tools button[aria-pressed='true']:hover {
+  background: var(--map-accent);
+}
+#inspector.tabbed #properties summary {
+  background: transparent;
+}
+#inspector.tabbed #properties .citation-paper > summary:hover {
+  background: color-mix(in srgb, var(--map-accent) 5%, transparent);
+  border-radius: 5px;
+}
+#inspector.tabbed #properties .pi-counts {
+  font-variant-numeric: tabular-nums;
+}
+#inspector.tabbed #properties .pi-line .pi-counts button {
+  min-width: 29px;
+}

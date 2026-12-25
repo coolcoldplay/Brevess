@@ -51,9 +51,26 @@
     return locks.request('brevess-workbench-directory',{mode:'exclusive'},async()=>{
       const results=[], history=await store.listOutbox();
       const items=history.filter(q=>['pending','failed'].includes(q.state)&&(!projectId||q.projectId===projectId));
+      // Only batch consecutive revisions at the current queue position. A later
+      // project's write failure must not prevent an earlier publication.
+      let end = 0, obsolete;
       // The directory lock serializes publishers. Never hold the local editor's
       // project lock across file I/O; a slow drive must not stall IndexedDB.
-      for(const item of items) {
+      for(let index = 0; index < items.length; index++) {
+        const item = items[index];
+        if (index === end) {
+          end = index + 1;
+          while (end < items.length && items[end].projectId === item.projectId &&
+                 items[end].revision > items[end - 1].revision) end++;
+          // Propagate transaction aborts. A retry reads fresh pending rows and
+          // cannot count previously committed batches a second time.
+          obsolete = end - index > 2 && store.settleSupersededOutbox
+            ? await store.settleSupersededOutbox(items.slice(index, end)) : null;
+        }
+        if(obsolete?.has(item.id)){
+          results.push({projectId:item.projectId,revision:item.revision,state:'obsolete',error:null});
+          continue;
+        }
         const isCurrent=async()=>{
           const row=await store.getProject(item.projectId,{includeDeleted:true});
           return row?.revision===item.revision && row.deleted===item.deleted;

@@ -98,6 +98,7 @@
           finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
           signal?.throwIfAborted();
           if (networkError) {
+            if (['OUTBOUND_DENIED','RADAR_OUTBOUND_DENIED'].includes(networkError.code)) throw networkError;
             if (attempt < 2) { await sleep(1000 * 2 ** attempt, signal); continue; }
             throw m.radarError('RADAR_NETWORK', '无法连接 PubMed 或响应无效，请检查网络后重试。');
           }

@@ -1,4 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>BREVESS 私密编辑</title>
-<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;height:100%;color-scheme:light dark}textarea{display:block;width:100%;height:100%;padding:7px 9px;font:14px/1.5 system-ui,sans-serif;color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:5px;resize:none}</style></head>
+<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;height:100%;color-scheme:light dark}textarea{display:block;width:100%;height:100%;padding:7px 9px;font:14px/1.5 system-ui,sans-serif;color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:5px;resize:none}
+/* The figure-note window supplies its own border, focus ring and surface. */
+textarea.figure-note {
+  padding:11px 13px; border:0; border-radius:0; outline:none; background:#f6f8fb;
+  color:#192c3e; font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+}
+textarea.figure-note::placeholder { color:#6a7886; }
+@media (prefers-color-scheme:dark) {
+  textarea.figure-note { color:#edf2f7; background:#17202a; }
+  textarea.figure-note::placeholder { color:#9eacbc; }
+}
+</style></head>
 <body><textarea aria-label="私密编辑" disabled></textarea><script src="private-editor-view.js"></script></body></html>

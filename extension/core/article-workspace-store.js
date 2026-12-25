@@ -298,6 +298,10 @@
               Number(current?.workspaceGeneration || 0),
               Number(normalized.workspaceGeneration || 1)
             ),
+            // Eligibility is local provenance. Imports, pre-existing records and
+            // saved-reader snapshots never acquire it by being opened again.
+            ...(!current && conflict.newWebSession === true && /^https?:/.test(normalized.canonicalUrl)
+              ? { webRetention: 'visit-v1' } : {}),
             createdAt: current?.createdAt || timestamp,
             updatedAt: !current || contentChanged ? timestamp : current.updatedAt,
             lastAccessedAt: timestamp,
@@ -558,6 +562,7 @@
           savedTurns.push(saved);
         }
         if (!current || savedAssets.length || savedTurns.length) {
+          if (current?.webRetention === 'visit-v1') owner.webRetention = 'saved-v1';
           owner.assetSummaryByPath = contributions;
           owner.summary = summarizeWorkspaceContributions(contributions, summary);
           owner.updatedAt = timestamp;
@@ -588,6 +593,22 @@
       return run(WORKSPACE_STORE_NAME, 'readonly', async transaction => {
         const result = await request(transaction.objectStore(WORKSPACE_STORE_NAME).get(id));
         return result ? cloneValue(result) : null;
+      });
+    }
+
+    async function visitWebWorkspace(value) {
+      const id = workspaceId(value);
+      return run(WORKSPACE_STORE_NAME, 'readwrite', async transaction => {
+        const store = transaction.objectStore(WORKSPACE_STORE_NAME);
+        const owner = await request(store.get(id));
+        if (owner?.webRetention === 'visit-v1' && !owner.deletionPending) {
+          const time = now();
+          if (Date.parse(time) - (Date.parse(owner.lastAccessedAt) || 0) >= 60000) {
+            owner.lastAccessedAt = time;
+            await request(store.put(owner));
+          }
+        }
+        return owner || null;
       });
     }
 
@@ -765,6 +786,8 @@
             summary: summarizeWorkspaceContributions(assetSummaryByPath, owner.summary),
             assetSummaryByPath
           };
+          if (owner.webRetention === 'visit-v1' &&
+              globalThis.BrevessWebRetention?.durableAction(path, safeContent)) updatedOwner.webRetention = 'saved-v1';
           if(sourceRecord){
             updatedOwner.figureSourceWriteJournal=cloneValue(sourceJournal(owner));
             Object.assign(updatedOwner.figureSourceWriteJournal.records.find(r=>r.writeId===sourceId),{status:'committed',committedRevision:saved.revision,committedContentHash:saved.contentHash,directory:{status:'pending'}});
@@ -796,15 +819,23 @@
       });
     }
 
-    async function listAssets(value) {
+    async function listAssets(value, includePath) {
       const id = workspaceId(value);
       return run(WORKSPACE_ASSET_STORE_NAME, 'readonly', async transaction => {
         const store = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
+        const index = typeof store.index === 'function' && store.index('workspaceId');
+        const limited = typeof includePath === 'function';
+        if (limited && typeof index?.getAllKeys === 'function') {
+          const keys = await request(index.getAllKeys(id));
+          const selected = keys.filter(key => includePath(key.slice(id.length + 1)));
+          const assets = await Promise.all(selected.map(key => request(store.get(key))));
+          return assets.filter(row=>row?.workspaceId === id).sort((a,b)=>a.relativePath.localeCompare(b.relativePath));
+        }
         const records = typeof store.index === 'function'
           ? await request(store.index('workspaceId').getAll(id))
           : await request(store.getAll());
-        return records.filter(record => record.workspaceId === id).map(cloneValue)
-          .sort((first, second) => first.relativePath.localeCompare(second.relativePath));
+        return records.filter(record => record.workspaceId === id && (!limited || includePath(record.relativePath)))
+          .map(cloneValue).sort((first, second) => first.relativePath.localeCompare(second.relativePath));
       });
     }
 
@@ -881,7 +912,9 @@
       const replacements = options.replacements || [];
       if(!paths.size&&!deleteAnnotations&&!deleteTurns&&!options.sourceReplacement&&!replacements.length)fail('WORKSPACE_DELETE_SELECTION_REQUIRED');
       for(const path of paths)shared.normalizeWorkspaceRelativePath(path);
-      return run([WORKSPACE_STORE_NAME,WORKSPACE_ASSET_STORE_NAME,WORKSPACE_TURN_STORE_NAME,DOCUMENT_STORE_NAME],'readwrite',async tx=>{
+      const stores = [WORKSPACE_STORE_NAME,WORKSPACE_ASSET_STORE_NAME,WORKSPACE_TURN_STORE_NAME,DOCUMENT_STORE_NAME];
+      if (options.reconcileQueue) stores.push('syncQueue');
+      return run(stores,'readwrite',async tx=>{
         const owners=tx.objectStore(WORKSPACE_STORE_NAME),assets=tx.objectStore(WORKSPACE_ASSET_STORE_NAME),turns=tx.objectStore(WORKSPACE_TURN_STORE_NAME),documents=tx.objectStore(DOCUMENT_STORE_NAME);
         const owner=await request(owners.get(id));
         if(!owner||owner.deletionPending||owner.workspaceGeneration!==options.workspaceGeneration||Number(owner.storageRevision||0)!==options.expectedStorageRevision)fail('WORKSPACE_DELETION_CONFLICT');
@@ -911,7 +944,9 @@
           ...doc, annotations: [], revision: Number(doc.revision || 0) + 1, updatedAt: now()
         }));
         const summary=summarizeWorkspaceContributions(contributions,{...owner.summary,...(deleteTurns?{turnCount:0,turnBytes:0}:{})});
-        await request(owners.put({...owner,storageRevision:Number(owner.storageRevision||0)+1,updatedAt:now(),assetSummaryByPath:contributions,summary,memoryNeedsRebuild:deleteTurns||owner.memoryNeedsRebuild}));
+        const nextOwner = {...owner,storageRevision:Number(owner.storageRevision||0)+1,updatedAt:now(),assetSummaryByPath:contributions,summary,memoryNeedsRebuild:deleteTurns||owner.memoryNeedsRebuild};
+        if (options.reconcileQueue) await options.reconcileQueue(tx,nextOwner);
+        await request(owners.put(nextOwner));
         return{deletedAssets:deleted,deletedTurns:deleteTurns?allTurns.length:0};
       });
     }
@@ -1475,6 +1510,9 @@
                 String(current.contentHash || '') !== conflict.expectedContentHash)) {
             fail('WORKSPACE_DELETION_CONFLICT');
           }
+          if (conflict.webSnapshot && (current.deletionPending ||
+              ['lastAccessedAt','updatedAt','webRetention','createdAt'].some(field =>
+                conflict.webSnapshot[field] !== current[field]))) fail('WORKSPACE_DELETION_CONFLICT');
           if (hasSnapshot) {
             if (JSON.stringify(metadata(current)) !== JSON.stringify(metadata(conflict.expectedWorkspaceMetadata))) fail('WORKSPACE_DELETION_CONFLICT');
             const turnsStore = transaction.objectStore(WORKSPACE_TURN_STORE_NAME);
@@ -1530,26 +1568,66 @@
         transaction => preparedWorkspaceDeletion(transaction, id, deletionId, options));
     }
 
+    // A failed directory operation must not leave the live owner frozen.
+    // Only the operation that created this pending generation may undo it.
+    async function rollbackWebDeletion(original, tombstoneIdValue) {
+      const id = workspaceId(original.workspaceId);
+      return run([WORKSPACE_STORE_NAME, WORKSPACE_TOMBSTONE_STORE_NAME], 'readwrite', async transaction => {
+        const pending = await preparedWorkspaceDeletion(transaction, id, tombstoneIdValue, original);
+        if (!pending) return;
+        const {deletionTombstoneId, ...owner} = pending.workspace;
+        await request(transaction.objectStore(WORKSPACE_STORE_NAME).put({
+          ...owner, deletionPending: false, updatedAt: original.updatedAt
+        }));
+        await request(transaction.objectStore(WORKSPACE_TOMBSTONE_STORE_NAME)
+          .delete(tombstoneKey(id, tombstoneIdValue)));
+      });
+    }
+
     async function finalizeWorkspaceDeletion(value, tombstoneIdValue, options = {}) {
       const id = workspaceId(value);
       const deletionId = boundedId(tombstoneIdValue, 'INVALID_TOMBSTONE_ID');
       return run([
         WORKSPACE_STORE_NAME, WORKSPACE_ASSET_STORE_NAME,
-        WORKSPACE_TURN_STORE_NAME, WORKSPACE_TOMBSTONE_STORE_NAME
+        WORKSPACE_TURN_STORE_NAME, WORKSPACE_TOMBSTONE_STORE_NAME,
+        ...(options.webDocument ? [DOCUMENT_STORE_NAME, 'meta'] : [])
       ], 'readwrite', async transaction => {
         const workspaces = transaction.objectStore(WORKSPACE_STORE_NAME);
         if (!await preparedWorkspaceDeletion(transaction, id, deletionId, options)) return false;
+        if (options.webDocument) await deleteVisitDocument(transaction, options.webDocument);
         const assetsStore = transaction.objectStore(WORKSPACE_ASSET_STORE_NAME);
         const turnsStore = transaction.objectStore(WORKSPACE_TURN_STORE_NAME);
-        const [assets, turns] = await Promise.all([
-          request(assetsStore.getAll()), request(turnsStore.getAll())
-        ]);
+        const ownedRows = store => request(typeof store.index === 'function'
+          ? store.index('workspaceId').getAll(id) : store.getAll());
+        const [assets, turns] = await Promise.all([ownedRows(assetsStore), ownedRows(turnsStore)]);
         await Promise.all(assets.filter(item => item.workspaceId === id)
           .map(item => request(assetsStore.delete(item.assetKey))));
         await Promise.all(turns.filter(item => item.workspaceId === id)
           .map(item => request(turnsStore.delete(item.turnKey))));
         await request(workspaces.delete(id));
         return true;
+      });
+    }
+
+    async function deleteVisitDocument(transaction, expected) {
+      const documents = transaction.objectStore(DOCUMENT_STORE_NAME);
+      const meta = transaction.objectStore('meta');
+      const key = 'webVisit:' + expected.documentId;
+      const row = await request(documents.get(expected.documentId));
+      const visit = await request(meta.get(key));
+      if (!row || row.sourceFormat !== 'html' || row.revision !== expected.revision ||
+          (visit?.at || 0) !== expected.visited || row.updatedAt !== expected.updatedAt ||
+          row.canonicalUrl !== expected.canonicalUrl || row.crossFormatLinks?.length ||
+          row.sourceIdentity || row.sourceRoleEvidence === 'user-confirmed-v1') fail('WORKSPACE_DOCUMENT_IDENTITY_CONFLICT');
+      await request(documents.delete(row.documentId));
+      await request(meta.delete(key));
+    }
+
+    async function removeWebDocument(expected) {
+      return run([DOCUMENT_STORE_NAME, 'meta', WORKSPACE_STORE_NAME], 'readwrite', async transaction => {
+        const owners = transaction.objectStore(WORKSPACE_STORE_NAME);
+        if (await request(owners.index('canonicalUrl').count(expected.canonicalUrl))) fail('WORKSPACE_DELETION_CONFLICT');
+        await deleteVisitDocument(transaction, expected);
       });
     }
 
@@ -1579,7 +1657,8 @@
         async transaction => {
           const [current, tombstones] = await Promise.all([
             request(transaction.objectStore(WORKSPACE_STORE_NAME).get(id)),
-            request(transaction.objectStore(WORKSPACE_TOMBSTONE_STORE_NAME).getAll())
+            request((store => typeof store.index === 'function' ? store.index('workspaceId').getAll(id) : store.getAll())
+              (transaction.objectStore(WORKSPACE_TOMBSTONE_STORE_NAME)))
           ]);
           const deletionGeneration = tombstones
             .filter(item => item.workspaceId === id && item.entityType === 'workspace')
@@ -1594,22 +1673,35 @@
         });
     }
 
+    // Refresh only committed data. Missing or interrupted projections are
+    // detected on the next search from the durable workspace revision.
+    const indexed = operation => async (...args) => {
+      const result = await operation(...args);
+      const knowledge = globalThis.BrevessKnowledge;
+      if (knowledge && indexedDbRef && indexedDbRef===globalThis.indexedDB &&
+          (operation!==putAsset || knowledge.include(String(args[1])))) {
+        const id=operation===commitRestoreIfUnchanged ? args[0].identity.workspaceId : args[0];
+        await knowledge.refresh(id).then(knowledge.notify).catch(()=>undefined);
+      }
+      return result;
+    };
+
     return {
       ensureWorkspace,
       captureRestoreBaseline,
-      commitRestoreIfUnchanged,
-      getWorkspace,
+      commitRestoreIfUnchanged: indexed(commitRestoreIfUnchanged),
+      getWorkspace, visitWebWorkspace,
       listWorkspaces,
-      putAsset,
+      putAsset: indexed(putAsset),
       beginFigureSourceWrite, listFigureSourceWrites, markFigureSourceWriteDirectory, ackFigureSourceWrite, fenceFigureSourceWrite,
-      reconcileFigureRetryWrite,
+      reconcileFigureRetryWrite: indexed(reconcileFigureRetryWrite),
       sweepExpiredFigureRetryStaging,
       getAsset,
       listAssets,
       readNativePdfCheckpointAssets,
       readPublicAssetCandidates,
-      deleteAsset,
-      deleteSelectedData,
+      deleteAsset: indexed(deleteAsset),
+      deleteSelectedData: indexed(deleteSelectedData),
       appendTurn,
       getTurn,
       updateTurn,
@@ -1620,8 +1712,8 @@
       supportsWorkspaceDeletionApprovalCas: true,
       supportsWorkspaceDeletionApprovalSnapshotCas: true,
       beginWorkspaceDeletion,
-      validateWorkspaceDeletion,
-      finalizeWorkspaceDeletion,
+      validateWorkspaceDeletion, rollbackWebDeletion, removeWebDocument,
+      finalizeWorkspaceDeletion: indexed(finalizeWorkspaceDeletion),
       getStorageStatistics,
       getWorkspaceGenerationState
     };

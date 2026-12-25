@@ -1,8 +1,17 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('options', install);
+})(function installCatalog() {
 (function(root) {
   const api = root.SciLLM || (typeof module === 'object' ? require('./i18n.js') : {});
   // Interface-only literals. Dynamic captures remain verbatim, including names,
   // paper titles, paths and errors supplied by the user or an external service.
   const entries = Object.fromEntries(`
+选择供应商并填写 API Key 即可接入，自动使用默认模型。可在此设置连接的默认模型。	Choose a provider and enter an API key to connect. Set the default model for this connection here.
+配置与标注迁移	Settings and annotation migration
+迁移模型设置、模板、提示词、手动标注和反馈记录。工作台、附件及本地目录需要另行备份。	Transfer model settings, templates, prompts, manual annotations and feedback. Back up workbenches, attachments and local folders separately.
+导入迁移文件	Import migration file
 保存位置已更改，请核对当前文件夹。	The save location has changed. Check the selected folder.
 暂时无法检查文件夹，请重试。	Could not check the folder. Try again.
 文件夹已选择，尚未确认读写权限。	Folder selected. Read and write access has not yet been confirmed.
@@ -611,3 +620,4 @@ DOI 注册记录提供的出版社链接；网页可用性由出版社决定	Pub
   api.registerInterfaceTranslations?.(entries, patterns);
   if (typeof module === 'object' && module.exports) module.exports = { entries, patterns };
 })(globalThis);
+});

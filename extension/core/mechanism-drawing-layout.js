@@ -57,12 +57,9 @@
       finite(node.height) && node.height > 0 ? node.height : HEIGHT };
   }
 
-  /** Compute only missing coordinates. Existing finite coordinates are never rearranged. */
-  function computeMechanismDrawingLayout(input = {}) {
-    const { nodes, edges } = graphParts(input), saved = input.positions || {};
-    const positions = Object.create(null), adjacency = new Map(nodes.map(node => [node.id, []]));
+  function directedLayers(nodes, edges, order) {
+    const adjacency = new Map(nodes.map(node => [node.id, []]));
     edges.forEach(edge => { const [from, to] = endpoints(edge); if (from !== to) adjacency.get(from).push(to); });
-    const order = new Map(nodes.map((node, index) => [node.id, index]));
     const indices = new Map(), low = new Map(), stack = [], stacked = new Set(), components = [];
     let serial = 0;
     function visit(id) {
@@ -99,6 +96,14 @@
       if (!layers.has(rank)) layers.set(rank, []);
       layers.get(rank).push(id);
     }));
+    return layers;
+  }
+
+  /** Compute only missing coordinates. Existing finite coordinates are never rearranged. */
+  function computeMechanismDrawingLayout(input = {}) {
+    const { nodes, edges } = graphParts(input), saved = input.positions || {};
+    const positions = Object.create(null), order = new Map(nodes.map((node, index) => [node.id, index]));
+    const layers = directedLayers(nodes, edges, order);
     const occupancy = [];
     nodes.forEach(node => {
       const current = Object.prototype.hasOwnProperty.call(saved, node.id) ? saved[node.id] : null;
@@ -129,6 +134,197 @@
       bandY += bandRows * (HEIGHT + GAP_Y) + GAP_Y;
     }
     return positions;
+  }
+
+  // Preserve the main argument, but exchange branch slots before deciding
+  // column widths. This works only on newly imported coordinates. The editor
+  // remains free to reroute around labels and user-pinned nodes afterwards.
+  function refineBranches(slots,spine,links) {
+    const ids=[...slots.keys()].filter(id=>!spine.includes(id));
+    if (ids.length<3 || links.length<6) return;
+    const turn=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+    function cost() {
+      let total=0;
+      const lines=[];
+      for (const edge of links) {
+        const a=slots.get(edge.from),b=slots.get(edge.to);
+        const dx=Math.abs(b.x-a.x),dy=Math.abs(b.y-a.y);
+        total+=2*dx+dy+(dx&&dy?2:0)+(a.x>b.x?1:0);
+        // Long, apparently straight lines may conceal intervening nodes.
+        if (!dx || !dy) total+=6*(dx+dy-1);
+        for (const [c,d] of lines) {
+          if (a===c || a===d || b===c || b===d) continue;
+          if (turn(a,b,c)*turn(a,b,d)<0 && turn(c,d,a)*turn(c,d,b)<0) total+=16;
+        }
+        lines.push([a,b]);
+      }
+      return total;
+    }
+    const swap=(a,b)=>{ const p=slots.get(a); slots.set(a,slots.get(b)); slots.set(b,p); };
+    let best=cost();
+    // Bound the quadratic pair search even for adversarial 64-node maps.
+    let budget=1800;
+    for (let pass=0;pass<8;pass++) {
+      let pair;
+      for (let i=0;i<ids.length;i++) for (let j=i+1;j<ids.length;j++) {
+        if (--budget<0) return;
+        swap(ids[i],ids[j]);
+        const score=cost();
+        swap(ids[i],ids[j]);
+        if (score<best) { best=score; pair=[ids[i],ids[j]]; }
+      }
+      if (!pair) return;
+      swap(...pair);
+    }
+  }
+
+  // Give the validated argument its own horizontal track. Grow the rest of
+  // the graph from that track, keeping a supporting experiment on one side
+  // and a conflicting result on the other when free slots permit.
+  function placeArgument(spine, links, byId, points) {
+    const slots = new Map(spine.map((id,x) => [id, {x,y:0}]));
+    const occupied = (x,y) => [...slots.values()].some(p => p.x===x && p.y===y);
+    for (const [anchor,at] of slots) {
+      for (const edge of links) {
+        const incoming = edge.to === anchor;
+        if (!incoming && edge.from !== anchor) continue;
+        const next = incoming ? edge.from : edge.to;
+        if (slots.has(next)) continue;
+        const step = incoming ? -1 : 1;
+        const side = Math.sign(at.y) || (edge.role==='counter' ? 1 : -1);
+        // Use the nearest three columns on both sides before pushing a
+        // convergent branch farther away from the claim it supports.
+        for (let lane=1; !slots.has(next); lane++) {
+          for (const x of [at.x+step,at.x,at.x-step]) {
+            if (occupied(x,lane) && occupied(x,-lane)) continue;
+            const y = occupied(x,lane*side) ? -lane*side : lane*side;
+            slots.set(next,{x,y});
+            break;
+          }
+        }
+      }
+    }
+    refineBranches(slots,spine,links);
+    const centers = (axis,size,gap) => {
+      const maxima = new Map();
+      for (const [id,p] of slots) maxima.set(p[axis], Math.max(maxima.get(p[axis]) || 0, byId.get(id)[size]));
+      let end = 0;
+      const result = new Map();
+      for (const [slot,length] of [...maxima].sort(([a],[b]) => a-b)) {
+        result.set(slot,end+length/2);
+        end+=length+gap;
+      }
+      return result;
+    };
+    const columns=centers('x','width',228), rows=centers('y','height',128);
+    for (const [id,slot] of slots) {
+      const {width,height} = byId.get(id);
+      points[id] = {width,height,x:Math.round(columns.get(slot.x)-width/2),y:Math.round(rows.get(slot.y)-height/2)};
+    }
+  }
+
+  // A chat answer may describe several independent experiments. Keep each
+  // weakly connected component together, even when the answer lists all the
+  // interventions first and all the outcomes afterwards.
+  function computeChatFigureMapLayout(input = {}) {
+    const raw = graphParts(input);
+    const nodes = raw.nodes.map(node => {
+      const units = Array.from(String(node.label || '')).reduce((n,c) => n+(c.charCodeAt(0)<128 ? .56 : 1), 0);
+      const width = Math.max(156, Math.min(244, Math.ceil(units * 15) + 36));
+      const lines = Math.ceil(units * 15 / (width - 36));
+      return {id:node.id, width, height:Math.max(68, 28 + lines * 20)};
+    });
+    const edges = raw.edges.map(e => ({...e, from:e.from || e.source, to:e.to || e.target}));
+    const order = new Map(nodes.map((node, index) => [node.id, index]));
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const adjacent = new Map(nodes.map(node => [node.id, new Set()]));
+    for (const {from,to} of edges) {
+      adjacent.get(from).add(to);
+      adjacent.get(to).add(from);
+    }
+    const layers = directedLayers(nodes, edges, order);
+    const visited = new Set(), groups = [];
+    for (const node of nodes) {
+      if (visited.has(node.id)) continue;
+      const ids = new Set([node.id]);
+      for (const id of ids) {
+        visited.add(id);
+        for (const next of adjacent.get(id)) ids.add(next);
+      }
+      const columns = [...layers].sort(([a],[b]) => a-b).map(([,row]) => row.filter(id => ids.has(id))).filter(row => row.length);
+      const links = edges.filter(e => ids.has(e.from));
+      const points = Object.create(null);
+      const spine = input.spine;
+      if (Array.isArray(spine) && spine.length>=2 && spine.length<=12 &&
+          new Set(spine).size===spine.length && spine.every((id,i)=>ids.has(id) &&
+            (!i || links.some(e=>e.from===spine[i-1] && e.to===id)))) {
+        placeArgument(spine, links, byId, points);
+      } else if (columns.length > 4) {
+        // Preserve the canvas's alternating bands on long causal sequences.
+        Object.assign(points, computeMechanismDrawingLayout({nodes:[...ids].map(id => byId.get(id)), edges:links}));
+      } else {
+        const rowHeight = Math.max(...[...ids].map(id => byId.get(id).height)) + 46;
+        const count = Math.max(...columns.map(c => c.length));
+        const slot = new Map();
+        columns.forEach(c => c.forEach((id,i) => slot.set(id, i + (count-c.length)/2)));
+        // Stable barycentric sweeps: align a common origin to its children
+        // and a shared outcome to its parents, keeping room for every sibling.
+        for (const walk of [columns, [...columns].reverse()]) {
+          for (const column of walk) {
+            const target = new Map(column.map(id => {
+              const neighbours = [...adjacent.get(id)];
+              return [id, neighbours.length ? neighbours.reduce((s,n) => s+slot.get(n), 0)/neighbours.length : slot.get(id)];
+            }));
+            column.sort((a,b) => target.get(a)-target.get(b));
+            let previous = -1;
+            column.forEach((id,i) => {
+              previous = Math.min(count-column.length+i, Math.max(previous+1, target.get(id)));
+              slot.set(id, previous);
+            });
+          }
+        }
+        let x = 0;
+        const gap = Math.min(252, Math.max(174, ...links.map(e => 96+Array.from(e.label || '').length*12)));
+        for (const column of columns) {
+          const widest = Math.max(...column.map(id => byId.get(id).width));
+          for (const id of column) {
+            const {width,height} = byId.get(id);
+            points[id] = { x:Math.round(x+(widest-width)/2), y:Math.round(slot.get(id)*rowHeight+(rowHeight-46-height)/2), width, height };
+          }
+          x += widest+gap;
+        }
+      }
+      const boxes = Object.values(points);
+      groups.push({points, width:Math.max(...boxes.map(p => p.x+p.width)), height:Math.max(...boxes.map(p => p.y+p.height))});
+    }
+    // Choose a compact arrangement for the wide board above the evidence
+    // table. Prefer one stack if it already fits comfortably at full scale.
+    let best = {score:Infinity, positions:{}};
+    for (let count = 1; count <= Math.min(3,groups.length); count++) {
+      const stacks = Array.from({length:count}, () => ({width:0, height:0, groups:[]}));
+      for (const group of groups) {
+        const stack = stacks.reduce((a,b) => a.height <= b.height ? a : b);
+        stack.groups.push(group);
+        stack.height += group.height+56;
+        stack.width = Math.max(stack.width,group.width);
+      }
+      const width = stacks.reduce((w,s) => w+s.width+84, -84);
+      const height = Math.max(...stacks.map(s => s.height))-56;
+      const score = Math.max(width/1320, height/520, .85);
+      if (score >= best.score) continue;
+      const positions = Object.create(null);
+      let x = MARGIN;
+      for (const stack of stacks) {
+        let y = MARGIN;
+        for (const {points, height} of stack.groups) {
+          for (const [id,p] of Object.entries(points)) positions[id] = {...p, x:p.x+x, y:p.y+y};
+          y += height+56;
+        }
+        x += stack.width+84;
+      }
+      best = {score, positions};
+    }
+    return best.positions;
   }
 
   function ports(box, offset) {
@@ -404,5 +600,5 @@
     return routes;
   }
 
-  return { computeMechanismDrawingLayout, routeMechanismDrawingEdges };
+  return { computeMechanismDrawingLayout, computeChatFigureMapLayout, routeMechanismDrawingEdges };
 });

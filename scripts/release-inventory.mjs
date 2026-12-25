@@ -54,7 +54,8 @@ export function releaseInventory(rootDir = DEFAULT_ROOT, profile = 'full', spec 
     for (const entry of fs.readdirSync(absolute, {withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
       const rel = `${directory}/${entry.name}`;
       verify(rel);
-      if (entry.isDirectory()) walk(rel); else files.push(rel);
+      if (entry.isDirectory()) walk(rel);
+      else if (!spec.sourceOnlyAssets?.includes(rel)) files.push(rel);
     }
   }
   for (const directory of directories) walk(directory);

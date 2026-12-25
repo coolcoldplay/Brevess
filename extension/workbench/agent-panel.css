@@ -24,3 +24,5 @@
 .agent-panel .agent-config select{min-width:0;max-width:45%;text-overflow:ellipsis}
 .agent-panel .agent-config [data-agent-effort]{flex:0 1 auto;max-width:22%}
 .agent-heading button[aria-expanded=true]{background:var(--bv-raised, #ededf0);color:var(--bv-text, #202123)}
+
+.agent-panel [data-agent-setup]{font-size:12px;white-space:nowrap;color:var(--bv-muted,#64686d);text-underline-offset:3px}

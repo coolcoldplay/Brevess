@@ -229,6 +229,9 @@
     if (top === null || bottom === null || bottom <= top || !Array.isArray(records)) {
       return null;
     }
+    // At high zoom a figure at the bottom of a long page may fill most
+    // of the viewer, with just the next page's header below it.
+    const height = r => Math.min(r.bottom,bottom) - Math.max(r.top,top);
     return records
       .filter(record => {
         const recordTop = finiteNumber(record?.top);
@@ -236,7 +239,8 @@
         return recordTop !== null && recordBottom !== null &&
           recordBottom > top && recordTop < bottom;
       })
-      .sort((left, right) => Math.abs(left.top - top) - Math.abs(right.top - top))[0] || null;
+      .sort((left, right) => height(right) - height(left) ||
+        Math.abs(left.top - top) - Math.abs(right.top - top))[0] || null;
   }
 
   function pdfNativeScrollDelta(beforeTop, afterTop) {
@@ -737,17 +741,55 @@
 
   function normalizePdfNativePageText(textContent, options = {}) {
     const maximum = boundedPositiveInteger(options?.maxLength, 50000, 200000);
+    const glyphs = options?.ligatures ? [] : null;
     let result = '';
     for (const item of Array.isArray(textContent?.items) ? textContent.items : []) {
-      const value = String(item?.str || '').normalize('NFKC').trim();
+      const source = String(item?.str || '');
+      const value = source.normalize('NFKC').trim();
       if (!value) continue;
       if (result && !result.endsWith('\n')) result += ' ';
+      // NFKC expands real ligatures to ordinary letters. Retain only their
+      // UTF-16 positions during this pass, never the page or a second index.
+      if (glyphs && /[ﬁﬂ]/u.test(source)) {
+        const trimmed = source.trim();
+        let previous = 0, offset = result.length;
+        for (const match of trimmed.matchAll(/[ﬁﬂ]/gu)) {
+          offset += trimmed.slice(previous, match.index).normalize('NFKC').length;
+          if (offset >= maximum) break;
+          glyphs.push(offset);
+          previous = match.index + 1;
+          offset += 2;
+        }
+      }
       result += value;
       if (item?.hasEOL) result += '\n';
       if (result.length >= maximum) break;
     }
-    return result.replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ')
+    const normalized = result.replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ')
       .trim().slice(0, maximum);
+    if (glyphs?.length) {
+      // Only retain candidate splits. Account for whitespace removed before
+      // the glyph, but leave the indexed string and its length limit intact.
+      let removed = 0, next = 0;
+      function recordUntil(end) {
+        while (next < glyphs.length && glyphs[next] < end) {
+          const pos = glyphs[next++] - removed;
+          if (normalized[pos] !== 'f' || !/[il]/u.test(normalized[pos + 1] || '')) continue;
+          if ((normalized[pos - 1] === ' ' && /[fF]/u.test(normalized[pos - 2] || '')) ||
+              (normalized[pos + 2] === ' ' && /[fF]/u.test(normalized[pos - 1] || ''))) {
+            options.ligatures.add(pos);
+          }
+        }
+      }
+      if (normalized.length !== result.trimEnd().length) {
+        for (const gap of result.matchAll(/[ \t]+\n|[ \t]{2,}/gu)) {
+          recordUntil(gap.index);
+          removed += gap[0].length - 1;
+        }
+      }
+      recordUntil(result.length);
+    }
+    return normalized;
   }
 
   function classifyPdfNativePageContent(textContent, operatorList = {}, operators = {}) {
@@ -794,6 +836,41 @@
       },
       clear() { entries.clear(); characters = 0; },
       usage() { return { characters, pages: entries.size, maxChars }; }
+    });
+  }
+
+  // PDF.js uses the same worker for the displayed page and background
+  // artwork scans. Give a find jump the first turn, including text reloads
+  // before the render queue. A burst of keystrokes shares one hard deadline.
+  function createPdfNativeSearchPriority(clock = globalThis) {
+    let pending = null;
+    let destination = null;
+    let deadline, quiet, resume;
+    function release() {
+      if (!pending) return;
+      clock.clearTimeout(deadline);
+      clock.clearTimeout(quiet);
+      resume();
+      pending = destination = resume = null;
+    }
+    function painted(pageNumber) {
+      if (!pending || destination !== pageNumber) return;
+      destination = null;
+      // Avoid admitting another expensive batch between successive inputs.
+      quiet = clock.setTimeout(release, 150);
+    }
+    return Object.freeze({
+      start(pageNumber, alreadyPainted) {
+        if (!pending) {
+          pending = new Promise(resolve => { resume = resolve; });
+          deadline = clock.setTimeout(release, 2500);
+        }
+        clock.clearTimeout(quiet);
+        destination = pageNumber;
+        if (alreadyPainted) painted(pageNumber);
+      },
+      painted, release,
+      wait() { return pending; }
     });
   }
 
@@ -997,6 +1074,7 @@
     classifyPdfNativePageContent,
     createPdfNativeTextBudget,
     createPdfNativePageTextCache,
+    createPdfNativeSearchPriority,
     yieldPdfNativePaint,
     createPdfNativePageMountController,
     completePdfNativeRender,

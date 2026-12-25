@@ -458,6 +458,48 @@
     return 'response';
   }
 
+  // One lookup per observed page. Waiters share only the read, never the
+  // preparation that may itself need to join that read before its first write.
+  function createPageAnnotationRestore(page) {
+    let pending = null;
+    let failedHref = '';
+    async function restore(lookupOnly = false) {
+      const href = page.url();
+      if (!/^(https?:|file:)/.test(href)) return;
+      if (page.checked() === href && !(lookupOnly && failedHref === href)) {
+        if (lookupOnly && pending?.href === href) await pending.read;
+        return;
+      }
+      page.begin(href);
+      failedHref = '';
+      const request = { href };
+      pending = request;
+      try {
+        let response;
+        try {
+          request.read = page.read(href);
+          response = await request.read;
+          if (pending !== request) return;
+        } catch (error) {
+          // A busy store allows explicit retry, not a retry per DOM mutation.
+          if (pending === request && page.checked() === href) failedHref = href;
+          throw error;
+        } finally {
+          if (pending === request) pending = null;
+        }
+        if (page.url() !== href || page.checked() !== href) return;
+        if (!response?.record?.annotations?.length && !response?.hasPaperAnnotations) return;
+        if (response.record) page.hint(href, response.record);
+        if (!lookupOnly) await page.prepare(href);
+      } catch (error) {
+        // Selection remains available after a failed background lookup. An
+        // explicit caller cannot write a second identity while lookup fails.
+        if (lookupOnly) throw error;
+      }
+    }
+    return { restore, isPending: href => pending?.href === href };
+  }
+
   function manualAnnotationEventCommitMode(
     verifiedState,
     event,
@@ -487,6 +529,7 @@
     manualDocumentSourceIdentity,
     sameManualAnnotationRefreshIdentity,
     manualAnnotationRefreshCommitMode,
-    manualAnnotationEventCommitMode
+    manualAnnotationEventCommitMode,
+    createPageAnnotationRestore
   };
 });

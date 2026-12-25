@@ -603,7 +603,32 @@
     return links;
   }
 
-  function collectFigureImageCandidates(imageElement, baseUrl = '') {
+  // JCI embeds a small GIF, but the paper's numbered viewer and its zoom
+  // control serve medium/large JPEGs. Match all four identities before using
+  // those alternatives, even if the viewer itself returns no HTML.
+  function jciThumbnailSources(imageElement, baseUrl, figureLabel = '') {
+    const source = imageElement?.currentSrc || imageElement?.src || elementAttribute(imageElement, 'src');
+    if (!source || !source.includes('/small/') || !source.includes('.cloudfront.net/')) return [];
+    try {
+      const owner = new URL(baseUrl);
+      const asset = new URL(source, owner);
+      const journal = JCI_IMAGE_HOSTS.get(asset.origin);
+      const paper = /^\/articles\/view\/([1-9]\d*)\/?$/.exec(owner.pathname);
+      const thumb = /^\/manuscripts\/\d+\/(\d+)\/small\/(jci|jci\.insight\.)(\d+)\.f([1-9]\d{0,2})\.gif$/i.exec(asset.pathname);
+      if (!journal || !paper || !thumb || owner.protocol !== 'https:' || owner.port ||
+          !journal.site.test(owner.hostname) || thumb[2].toLowerCase() !== journal.prefix ||
+          asset.search || asset.hash || asset.username || asset.password ||
+          paper[1] !== thumb[1] || paper[1] !== thumb[3]) return [];
+      const link = imageElement?.closest?.('a[href]');
+      const viewer = new URL(elementAttribute(link, 'href') || link?.href, owner);
+      if (viewer.href !== owner.origin + '/articles/view/' + paper[1] + '/figure/' + thumb[4]) return [];
+      if (figureLabel && /^(?:Figure|Fig\.?)\s*([1-9]\d{0,2})$/i.exec(figureLabel)?.[1] !== thumb[4]) return [];
+      return ['large', 'medium'].map(size =>
+        asset.href.replace('/small/', '/' + size + '/').replace(/\.gif$/i, '.jpg'));
+    } catch (_) { return []; }
+  }
+
+  function collectFigureImageCandidates(imageElement, baseUrl = '', figureLabel = '') {
     const candidates = [];
     const seen = new Set();
     const push = value => {
@@ -636,6 +661,14 @@
     // are optional upgrades and must not preempt these observed sources.
     push(elementAttribute(imageElement, 'data-viewer-src'));
     viewerLinks.filter(value => IMAGE_EXTENSIONS.test(value)).forEach(push);
+    jciThumbnailSources(imageElement, baseUrl, figureLabel).forEach(push);
+    // A ready, full-size, highest-ranked srcset image beats a guessed
+    // upgrade of its fallback src. Keep publisher-provided originals first.
+    if (imageElement?.complete && imageElement.naturalWidth >= 1600 &&
+        !explicitOriginals.length && !pictureSources.length && srcset.length &&
+        safeFigureSource(srcset[0], baseUrl) === imageElement.currentSrc) {
+      push(imageElement.currentSrc);
+    }
     [...explicitOriginals, ...srcset, ...pictureSources, ...displayed]
       .forEach(value => collectOriginalUrlVariants(value, baseUrl).forEach(push));
     explicitOriginals.forEach(push);
@@ -772,7 +805,7 @@
       }
     }
     Array.from(figure?.imageElements || []).forEach(imageElement => {
-      collectFigureImageCandidates(imageElement, baseUrl).forEach(source => {
+      collectFigureImageCandidates(imageElement, baseUrl, figure.figureLabel).forEach(source => {
         if (seen.has(source)) return;
         seen.add(source);
         candidates.push(source);
@@ -1024,6 +1057,7 @@
     unscaledQueryImageSource,
     collectOriginalUrlVariants,
     collectFigureViewerLinks,
+    jciThumbnailSources,
     collectFigureImageCandidates,
     extractFigureImageCandidatesFromHtml,
     collectFigureImageSources,

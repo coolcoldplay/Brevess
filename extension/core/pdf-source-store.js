@@ -62,6 +62,7 @@
     const token = crypto.randomUUID();
     let target = documentId ? {tabId:tab.id, documentIds:[documentId]} : {tabId:tab.id, frameIds:[0]};
     const execute = async (func, args) => (await chromeApi.scripting.executeScript({target, func, args}))[0];
+    if (globalThis.SciLLM.outboundPrivacy && (await globalThis.SciLLM.outboundPrivacy.current()).strictLocal) cacheOnly = true;
     const ready = await execute(async (expected, token, limit, cacheOnly) => {
       if (location.href.split('#')[0] !== expected || !/^application\/(?:x-)?pdf\b/i.test(document.contentType)) return 0;
       // The already-open document supplies the publisher session and HTTP cache.

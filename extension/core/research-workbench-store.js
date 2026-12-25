@@ -6,6 +6,7 @@
 })(globalThis, function (s) {
   'use strict';
   const STORES = ['projects', 'assets', 'outbox', 'recycle', 'views', 'conflicts', 'meta'];
+  const OBSOLETE_BATCH_SIZE = 32;
   function removedEntityIds(value) {
     const ids=new Set();const collect=item=>{if(!item||typeof item!=='object')return;if(typeof item.id==='string')ids.add(item.id);for(const child of Object.values(item))if(child&&typeof child==='object')collect(child);};collect(value);return ids;
   }
@@ -41,6 +42,16 @@
     }
     return { async get(name,key) {
       const db=await open();return new Promise((resolve,reject)=>{const tx=db.transaction([name],'readonly');const request=tx.objectStore(name).get(key);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+    }, async listOutbox() {
+      // IDB already returns detached copies. Reading history needs neither a
+      // write transaction nor a second clone of every project snapshot.
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(['outbox'], 'readonly');
+        const request = tx.objectStore('outbox').getAll();
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error || s.wbError('WORKBENCH_TRANSACTION_ABORTED'));
+      });
     }, async listReadingQueues() {
       const db = await open();
       return new Promise((resolve, reject) => {
@@ -112,7 +123,7 @@
           const old=maps.projects.get(id); if (!old) throw s.wbError('WORKBENCH_PROJECT_NOT_FOUND');
           const conflict=expected(old,revision,{id,operation:'mutation'},maps); if(conflict)return {conflict};
           const next=update(maps,s.wbClone(old)); return {value:next};
-        });
+        }, {projects:[id], outbox:[], conflicts:[], meta:['sync:'+id,'lastProject','workbenchSelection']});
         if(result.conflict)throw s.wbError('WORKBENCH_REVISION_CONFLICT',result.conflict); return result.value;
       });
     }
@@ -232,7 +243,37 @@
           }m.recycle.delete(recycleId);return putRevision(m,old.project,previous,false);
         },precondition);
       },
-      async listOutbox() { return atomic(['outbox'],m=>[...m.outbox.values()].sort((a,b)=>a.revision-b.revision).map(s.wbClone)); },
+      async listOutbox() {
+        const rows = backend.listOutbox ? await backend.listOutbox() : await atomic(['outbox'],m=>[...m.outbox.values()].map(s.wbClone));
+        return rows.sort((a,b)=>a.revision-b.revision);
+      },
+      async settleSupersededOutbox(items) {
+        // A newer item is only a hint. Recheck each project and queue entry
+        // together, releasing the write transaction between small batches.
+        const latest = new Map(), settled = new Set();
+        for (const item of items) latest.set(item.projectId, item.revision);
+        const candidates = items.filter(item => item.revision < latest.get(item.projectId));
+        for (let i = 0; i < candidates.length; i += OBSOLETE_BATCH_SIZE) {
+          const batch = candidates.slice(i, i + OBSOLETE_BATCH_SIZE);
+          await atomic(['projects','outbox'], maps => {
+            for (const item of batch) {
+              const current = maps.projects.get(item.projectId), queued = maps.outbox.get(item.id);
+              if (!current || current.id !== item.projectId || !(current.revision > item.revision) ||
+                  !queued || queued.id !== item.id ||
+                  queued.projectId !== item.projectId || queued.revision !== item.revision ||
+                  queued.deleted !== item.deleted || !['pending','failed'].includes(queued.state)) break;
+              queued.state = 'obsolete';
+              queued.attempts++;
+              queued.error = null;
+              maps.outbox.set(item.id, queued);
+              settled.add(item.id);
+            }
+          }, {projects:[...new Set(batch.map(q=>q.projectId))], outbox:batch.map(q=>q.id)});
+          // Leave the first uncertain entry and the rest for ordered processing.
+          if (settled.size !== i + batch.length) break;
+        }
+        return settled;
+      },
       async getSyncStatus(projectId) { return atomic(['meta'],m=>s.wbClone(m.meta.get(`sync:${projectId}`) || {localSaved:false,state:'localSaved',revision:0,syncedRevision:0})); },
       async settleOutbox(item,state,error=null) { return atomic(['projects','outbox','meta'],m=>{
         const queued=m.outbox.get(item.id);if(!queued)return;const p=m.projects.get(item.projectId);queued.state=state;queued.attempts++;queued.error=error;m.outbox.set(item.id,queued);
@@ -244,7 +285,7 @@
         return atomic(['projects','assets','outbox','meta','views'],m=>{
           for(const e of entries)if(m.projects.has(e.project.id))throw s.wbError('WORKBENCH_IMPORT_ID_COLLISION');
           const rows=entries.map(e=>{for(const a of e.assets || [])m.assets.set(`${e.project.id}/${a.id}`,{...s.wbClone(a),projectId:e.project.id});if(e.view)m.views.set(e.project.id,{projectId:e.project.id,revision:1,view:s.wbClone(e.view)});for(const v of e.entityViews || []){const key=`${e.project.id}/${v.kind}/${v.kind==='figure'?v.planId+'/':''}${v.id}`;m.views.set(key,{...s.wbClone(v),projectId:e.project.id,revision:1});}return putRevision(m,e.project,null);});if(selection){m.meta.set('workbenchSelection',{revision:(m.meta.get('workbenchSelection')?.revision || 0)+1,selection:s.wbClone(selection)});m.meta.set('lastProject',selection.projectId || null);}return rows;
-        },{assets:entries.flatMap(e=>(e.assets || []).map(a=>`${e.project.id}/${a.id}`))});
+        },{outbox:[],assets:entries.flatMap(e=>(e.assets || []).map(a=>`${e.project.id}/${a.id}`))});
       }
     };return api;
   }

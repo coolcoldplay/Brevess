@@ -60,6 +60,37 @@
       const remapSource=id=>assetMap.get(id)||resourceMap.get(id)||id;
       function refs(v){if(!v||typeof v!=='object'||v.workspaceId)return;for(const [key,value] of Object.entries(v)){if(key==='groupTable'||key==='materialLinks'||key==='evidenceBlocks')continue;if(['resourceId','ownAssetId'].includes(key)&&typeof value==='string')v[key]=remapSource(value);else if(['paperId','figureId','parentResourceId'].includes(key)&&typeof value==='string'&&resourceMap.has(value))v[key]=resourceMap.get(value);else if(['papers','panels'].includes(key)&&Array.isArray(value)&&value.every(x=>typeof x==='string'))v[key]=value.map(remapSource);else if(value&&typeof value==='object')refs(value);}}
       for(const h of p.hypotheses){const oldId=h.id;h.id=hypothesisMap.get(oldId);const nodeMap=new Map(h.nodes.map(n=>[n.id,s.wbNewId('node')]));nodeMaps.set(oldId,nodeMap);const edgeMap=new Map(h.edges.map(e=>[e.id,s.wbNewId('edge')]));edgeMaps.set(oldId,edgeMap);for(const n of h.nodes)n.id=nodeMap.get(n.id);for(const e of h.edges){e.id=edgeMap.get(e.id);e.source=nodeMap.get(e.source);e.target=nodeMap.get(e.target);for(const b of e.bindings || [])if(b.id)b.id=s.wbNewId('binding');}if(h.view?.selection)h.view.selection=h.view.selection.map(id=>nodeMap.get(id)||edgeMap.get(id)||id);}
+      if(p.mainHypothesisId)p.mainHypothesisId=hypothesisMap.get(p.mainHypothesisId)||null;
+      for(const [old,edges] of edgeMaps){
+        const h=p.hypotheses.find(x=>x.id===hypothesisMap.get(old));
+        // Resolve each guide inside its own hypothesis. Keep the original
+        // claim endpoints so an outdated guide cannot match a rewired edge.
+        const guide=h.readingGuide,nodes=nodeMaps.get(old),layout=h.mechanismLayout;
+        if(Array.isArray(layout?.routeOrder))layout.routeOrder=layout.routeOrder.map(id=>edges.get(id)).filter(Boolean);
+        if(layout?.labelWidths)layout.labelWidths=Object.fromEntries(Object.entries(layout.labelWidths)
+          .filter(([id])=>edges.has(id)).map(([id,w])=>[edges.get(id),w]));
+        if(Array.isArray(guide?.topics)){
+          for(const topic of guide.topics)if(Array.isArray(topic?.path)){
+            topic.path=topic.path.filter(id=>edges.has(id)).map(id=>edges.get(id));
+          }
+        }
+        if(Array.isArray(guide?.steps)){
+          guide.steps=guide.steps.filter(s=>edges.has(s?.id))
+            .map(s=>({...s,id:edges.get(s.id)}));
+        }
+        if(Array.isArray(guide?.claims)){
+          guide.claims=guide.claims.filter(q=>edges.has(q?.id)&&nodes.has(q.from)&&nodes.has(q.to))
+            .map(q=>({...q,id:edges.get(q.id),from:nodes.get(q.from),to:nodes.get(q.to)}));
+        }
+        for(const {watch} of h.edges)if(watch){
+          // A transfer never implicitly subscribes a second project to local radar jobs.
+          if(Array.isArray(watch.tracks))watch.tracks=watch.tracks.map(t=>({...t,project:null,paused:true}));
+          for(const row of [watch,...(Array.isArray(watch.history)?watch.history:[])]){
+            const d=row?.decision;
+            if(Array.isArray(d?.dependencies))d.dependencies=d.dependencies.map(id=>edges.get(id)).filter(Boolean);
+          }
+        }
+      }
       const planMap=new Map();const figureMaps=new Map(),planPanelMaps=new Map(),planPanelResourceMap=new Map(),evidenceBlockMap=new Map();
       for(const plan of p.plans){
         const oldPlan=plan.id;planMap.set(oldPlan,s.wbNewId('plan'));const figureMap=new Map(),panelMaps=new Map();figureMaps.set(oldPlan,figureMap);planPanelMaps.set(oldPlan,panelMaps);

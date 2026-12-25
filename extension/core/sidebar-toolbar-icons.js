@@ -85,7 +85,7 @@
     ...menuArt,
 
     collapseAllOutlineLevels: disclosureList, collapseAllFigureLevels: disclosureList,
-    collapseAllNoteLevels: disclosureList,
+    collapseAllNoteLevels: disclosureList, collapseAllChatLevels: disclosureList,
     translateNavigationTitles: titleLanguage,
     refreshArticleNavigation: refresh, refreshFigureInventory: refresh,
     requestNavigationOutline: line('M4.7 3.2 3.1 17q-.3 2 1.7 2h3.4M4.8 5.5h7.6M4 12.2h4.6') +
@@ -99,7 +99,7 @@
       line('M3.3 18.6a2.7 2.7 0 1 0 5.4 0 2.7 2.7 0 1 0-5.4 0Zm12 0a2.7 2.7 0 1 0 5.4 0 2.7 2.7 0 1 0-5.4 0Z'),
     figureBoardReview: page + line('m8 14 2.5 2.5 5-5'),
     openSupplementalFigureImport: shade('M3.5 16.5 9 11l5 5 2.5-2.5L20 17v3H4Z') + line('M11.6 4H6.4Q3 4 3 7.4v9.8q0 3.3 3.4 3.3h10.2q3.4 0 3.4-3.3V13M3 16.7l4.7-4.6q1.4-1.4 2.9 0l3.4 3.5 1.2-1q1.1-1.1 2.3 0L20 17M18 2v8m-4-4h8') + dot(7.2,8,1.3),
-    clearFigureResults: trash, clearArticleChat: trash,
+    clearFigureResults: trash,
     copyLiteratureNote: shade('M8.5 9H20v12H8.5Z') + line('M11 8.4h7.1q2.7 0 2.7 2.7v7.4q0 2.7-2.7 2.7H11q-2.7 0-2.7-2.7v-7.4q0-2.7 2.7-2.7ZM15.8 5.4q0-2.6-2.7-2.6H5.8q-2.6 0-2.6 2.6v7.4q0 2.6 2.6 2.6'),
     exportLiteratureNoteMarkdown: line('M2.7 18V6l5.1 6.5L13 6v12m5.8-12v12M16 15l2.8 3 3-3'),
     toggleLiteratureNoteMarkdown: group('bt-rest', line('M7 6 2 12l5 6M17 6l5 6-5 6M14 3l-4 18')) + group('bt-alt', eye),
@@ -196,7 +196,7 @@
     const width = bar.getBoundingClientRect().width;
     if (!width || !header.getClientRects().length) return;
     const visible = [...tools.querySelectorAll('button,select')].filter(el =>
-      !el.closest('[hidden]') && el.getClientRects().length);
+      !el.closest('[hidden],[role="menu"]') && el.getClientRects().length);
     const hasChoice = visible.some(el => el.matches('select,.researcher-choice'));
     const slots = visible.length - Number(hasChoice) + 5 +
       Number(!!document.getElementById('sidePanelDocumentStatusText').getClientRects().length);
@@ -231,15 +231,23 @@
   const notice = document.getElementById('sidePanelToolbarNotice');
   // Track navigation independently of article mutations. A change in the
   // old document or a stale timer must never clear a newer tab's indicator.
-  let owner = null, navigating = false, changing = false, settled;
+  let owner = null, navigation = null, changing = false, settled;
   const filterButton = document.getElementById('sidePanelDocumentStatusText');
+  function readingFeed() {
+    return loading.hasAttribute('data-feed-ready') &&
+      document.getElementById('workspace-navigation')?.classList.contains('active') &&
+      !statusRow.classList.contains('is-error') &&
+      /^(等待正文加载|正在读取页面结构…|Waiting for the page text|Reading the page structure…)$/i.test(label.textContent.trim());
+  }
   function activity() {
     if (!owner || owner !== activePanelTabContext || owner.pdfMode || owner.offlineMode ||
         !/^https?:/i.test(owner.url)) return '';
-    if (navigating) return 'loading';
+    if (navigation) return 'loading';
     if (changing) return 'changing';
-    if (!loading.hidden || (!statusRow.classList.contains('is-ready') &&
-        !statusRow.classList.contains('is-error') && /正在加载|等待正文加载|正在读取|loading|reading/i.test(label.textContent))) return 'loading';
+    // Background outline sync has its own progress notice. Once the article
+    // is ready it must not keep the page filter in a loading state.
+    if (statusRow.classList.contains('is-ready') || statusRow.classList.contains('is-error')) return '';
+    if (!loading.hidden || (!readingFeed() && /正在加载|等待正文加载|正在读取|loading|reading/i.test(label.textContent))) return 'loading';
     return '';
   }
   function draw() {
@@ -249,6 +257,25 @@
     else delete filterButton.dataset.pageActivity;
     renderPublisherReaderLayoutToggle();
   }
+  function finish(ticket) {
+    if (!ticket || ticket !== navigation || ticket.owner !== activePanelTabContext) return;
+    navigation = null;
+    draw();
+  }
+  async function checkBoundDocument(ticket, tab) {
+    // Edge reports a loading tab while a child frame is fetching an ad.
+    // It may never emit tabs.onUpdated(complete) for this subframe load.
+    const context = ticket.owner;
+    if (tab.pendingUrl || !context.activated || context.pageAccess === 'all' || !context.browserDocumentId ||
+        !/^https?:/i.test(context.url) || !globalThis.chrome?.scripting?.executeScript) return;
+    try {
+      const [frame] = await chrome.scripting.executeScript({
+        target:{tabId:context.tabId, frameIds:[0]}, injectImmediately:true,
+        func:() => document.readyState
+      });
+      if (frame?.documentId === context.browserDocumentId && frame.result === 'complete') finish(ticket);
+    } catch { /* Navigation may already have replaced this document. */ }
+  }
   globalThis.BrevessFilterActivity = {
     bind(context, tab) {
       if (context !== owner) {
@@ -256,14 +283,24 @@
         changing = false;
         owner = context;
       }
-      navigating = tab?.status === 'loading';
+      navigation = tab?.status === 'loading' ? {owner} : null;
+      if (navigation) void checkBoundDocument(navigation, tab);
       draw();
     },
-    status(tabId, status) {
-      if (owner?.tabId !== tabId || !['loading','complete'].includes(status)) return;
-      navigating = status === 'loading';
-      if (navigating) { clearTimeout(settled); changing = false; }
+    status(tabId, status, documentId) {
+      if (!owner || owner.tabId !== tabId || !['loading','complete'].includes(status)) return;
+      if (documentId && owner.browserDocumentId && documentId !== owner.browserDocumentId) return;
+      navigation = status === 'loading' ? {owner} : null;
+      if (navigation) { clearTimeout(settled); changing = false; }
       draw();
+    },
+    // Reuse the visible-tab query. Capture the ticket before the asynchronous
+    // lookup so an old 'complete' result cannot clear a later navigation.
+    pendingCheck() {
+      const ticket = navigation;
+      if (ticket) return tab => {
+        if (tab.id === ticket.owner.tabId && tab.status === 'complete') finish(ticket);
+      };
     },
     mutation(sender, pending) {
       if (owner?.tabId !== sender?.tab?.id || sender?.frameId !== 0 ||
@@ -281,7 +318,7 @@
     const ready = statusRow.classList.contains('is-ready') && !statusRow.classList.contains('is-error');
     const regular = label.querySelector('.side-panel-status-base') ||
       text === label.dataset.layoutStatusBase || /^(本机原文|Local original)/i.test(text);
-    const show = !ready || !regular || /仅公开预览|public preview/i.test(text);
+    const show = !readingFeed() && (!ready || !regular || /仅公开预览|public preview/i.test(text));
     const message = [show ? text : '', loading.hidden ? '' : loading.textContent.trim()].filter(Boolean).join(' · ');
     if (notice.textContent !== message) notice.textContent = message;
     notice.hidden = !message;
@@ -289,6 +326,8 @@
   const changes = new MutationObserver(syncNotice);
   changes.observe(statusRow,{attributes:true,attributeFilter:['class']});
   changes.observe(label,{childList:true,characterData:true,subtree:true});
-  changes.observe(loading,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  changes.observe(loading,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['hidden','data-feed-ready']});
+  const navigationView = document.getElementById('workspace-navigation');
+  if (navigationView) changes.observe(navigationView,{attributes:true,attributeFilter:['class']});
   syncNotice();
 })();

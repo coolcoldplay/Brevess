@@ -44,6 +44,8 @@
         } else if (['present','focus'].includes(message.type)) {
           for (const view of session.views) post(view,message);
         }
+      } else if (message.type === 'figureNoteCommand' && ['save','cancel'].includes(message.command)) {
+        post(session.client, { type:'figureNoteCommand', command:message.command });
       } else if (message.type === 'value' && message.unready) {
         post(session.client,{type:'value',id:message.id});
       } else if (['input','value'].includes(message.type) && typeof message.value === 'string' && message.value.length <= 10000) {

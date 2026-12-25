@@ -30,20 +30,29 @@
         const report=async current=>{try{await onProgress?.({total,completed:results.length,current,results:[...results]});}catch{}};
         for(const radar of snapshot.radars){
           if(signal?.aborted)break;await report({id:radar.id,name:radar.name});
-          try{results.push({id:radar.id,name:radar.name,...await checkOne(radar.id,{signal})});}
+          try{results.push({id:radar.id,name:radar.name,...await checkOne(radar.id,{signal,expectedVersion:m.radarRevision(radar).number})});}
           catch(error){if(signal?.aborted)break;results.push({id:radar.id,name:radar.name,error:{code:error.code,message:error.message}});}
           await report(null);
         }
         return {total,results,cancelled:!!signal?.aborted};
       });
     }
-    async function checkOne(id, { signal } = {}) {
-      if((await store.get(id)).sourceQueries)return checkMulti(id,{signal});
+    // A preview or alarm may refer to a revision that changed while waiting
+    // for the scan lock. Recheck inside the same transaction as the claim.
+    function assertScan(radar, expectedVersion, scheduledEdit) {
+      if ((expectedVersion !== undefined && m.radarRevision(radar).number !== expectedVersion) ||
+          (scheduledEdit !== undefined && (!radar.enabled || radar.editVersion !== scheduledEdit))) {
+        throw m.radarError('RADAR_STALE', '任务已变化，请核对检索范围后再检查。');
+      }
+    }
+    async function checkOne(id, { signal, expectedVersion, scheduledEdit } = {}) {
+      if((await store.get(id)).sourceQueries)return checkMulti(id,{signal, expectedVersion, scheduledEdit});
       signal?.throwIfAborted();
       const startedAt = now(), owner = crypto.randomUUID();
       const snapshot = await store.transact(state => {
         if (state.active && state.active.expiresAt > startedAt) throw m.radarError('RADAR_BUSY', 'RADAR_BUSY：另一个雷达正在检查，请稍后重试。');
         const radar = store.find(state, id), revision = m.radarRevision(radar);
+        assertScan(radar, expectedVersion, scheduledEdit);
         if (!adapters[radar.source]?.discover) throw m.radarError('RADAR_SOURCE_UNAVAILABLE');
         state.active = { owner, id, revision: revision.number, expiresAt: startedAt + timeoutMs + 30000 };
         revision.lastAttemptAt = startedAt;
@@ -67,17 +76,29 @@
           signal?.throwIfAborted();
           const radar = store.find(state, id), revision = m.radarRevision(radar);
           if (state.active?.owner !== owner || revision.number !== snapshot.revision.number) throw m.radarError('RADAR_STALE', '检索式已变化，本次旧结果未写入。');
-          const known = new Set(revision.articles.map(p => p.id)), baseline = !revision.baselineAt;
+          const known = new Map(revision.articles.map(p => [p.id, p])), baseline = !revision.baselineAt;
           const dismissed = m.radarDismissalFilter(revision);
           let added = 0;
           for (const paper of result.articles) {
             const url=m.radarPaperUrl(radar.source,paper);
             if (!url || typeof paper.title !== 'string') throw m.radarError('RADAR_RESULT_INVALID');
             if (dismissed(radar.source,paper)) continue;
-            if (known.has(paper.id)) { mergeAbstract(revision.articles.find(p=>p.id===paper.id),paper); continue; }
-            known.add(paper.id); added++;
-            revision.articles.push({ ...paper, url,
-              firstSeenAt: startedAt, isBaseline: baseline, read: false });
+            if (known.has(paper.id)) {
+              const previous = known.get(paper.id);
+              // A revised preprint may keep the same source ID. Preserve the
+              // baseline, read marker and first sighting while updating text.
+              if (paper.title.trim()) previous.title = paper.title;
+              for (const key of ['version','publicationDate','relatedPublications','doi','preprint']) {
+                if (paper[key] !== undefined && paper[key] !== '') previous[key] = paper[key];
+              }
+              previous.url = url;
+              mergeAbstract(previous, paper);
+              continue;
+            }
+            const entry = { ...paper, url, firstSeenAt: startedAt, isBaseline: baseline, read: false };
+            known.set(paper.id, entry);
+            added++;
+            revision.articles.push(entry);
           }
           revision.windowStart ||= snapshot.window.startDay;
           revision.baselineAt ||= startedAt;
@@ -104,11 +125,12 @@
         throw error;
       } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
     }
-    async function checkMulti(id,{signal}={}) {
+    async function checkMulti(id,{signal, expectedVersion, scheduledEdit}={}) {
       signal?.throwIfAborted();const startedAt=now(),owner=crypto.randomUUID();
       const snapshot=await store.transact(state=>{
         if(state.active?.expiresAt>startedAt)throw m.radarError('RADAR_BUSY');
         const radar=store.find(state,id),revision=m.radarRevision(radar),queries=m.radarSourceQueries(revision.sourceQueries?revision:radar);
+        assertScan(radar, expectedVersion, scheduledEdit);
         state.active={owner,id,revision:revision.number,expiresAt:startedAt+timeoutMs+30000};revision.lastAttemptAt=startedAt;
         return {radar,revision,queries};
       });
@@ -240,7 +262,7 @@
       }).sort((a, b) => (m.radarRevision(a).lastAttemptAt || 0) - (m.radarRevision(b).lastAttemptAt || 0));
       // One rule per wake keeps an MV3 event bounded; the next wake handles the next due rule.
       if (!due.length) return [];
-      try { return [await check(due[0].id)]; }
+      try { return [await check(due[0].id, { scheduledEdit: due[0].editVersion })]; }
       catch (error) { return [{ id: due[0].id, error: { code: error.code, message: error.message } }]; }
     }
     return { check, checkAll, checkDue, backfillAbstracts, backfillBaseline };

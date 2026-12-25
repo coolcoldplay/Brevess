@@ -14,6 +14,18 @@
   if (!doc) return;
   const jobs = new WeakMap();
   let field = null, status = null, sequence = null, provider = null;
+  let enabled = !root.BrevessPageAccess?.observePage;
+  function reset() {
+    if (field) jobs.get(field)?.abort();
+    field = null;
+    sequence = null;
+    provider?.destroy(); provider = null;
+    status?.remove(); status = null;
+  }
+  root.BrevessPageAccess?.observePage?.(mode => {
+    enabled = mode === 'normal';
+    if (!enabled) reset();
+  });
   function editable(node) {
     if (!node || node.disabled || node.readOnly) return null;
     if (node.tagName === 'TEXTAREA' || (node.tagName === 'INPUT' && ['text','search','url','tel',''].includes(node.type))) return node;
@@ -34,6 +46,7 @@
     if(status){status.textContent=message;status.hidden=!message;}
   }
   function focus(event) {
+    if (!enabled) return;
     const next = editable(event.composedPath?.()[0] || event.target);
     if (field !== next) { if (field) jobs.get(field)?.abort(); paint(); sequence = null; }
     field = next;
@@ -69,6 +82,7 @@
       if (!root.BrevessLocalTranslator) throw Error('翻译引擎未就绪');
       provider ||= root.BrevessLocalTranslator.createProvider({ sourceLanguage: 'zh', targetLanguage: 'en' });
       await provider.initialize({ signal: controller.signal });
+      if (controller.signal.aborted || !enabled) return;
       const result = await provider.translate(source, { signal: controller.signal, foreground: true });
       if (!controller.signal.aborted && field === node && node.isConnected && read(node) === snapshot && jobs.get(node) === controller) {
         jobs.delete(node); write(node, typeof result === 'string' ? result : result.translatedText);
@@ -88,6 +102,7 @@
   }, true);
   doc.addEventListener('compositionstart', () => { sequence = null; }, true);
   doc.addEventListener('keydown', event => {
+    if (!enabled) return;
     const node = editable(event.composedPath?.()[0] || event.target);
     if (!node || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
         event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== ' ') { sequence = null; return; }
@@ -111,5 +126,5 @@
     event.preventDefault();
     void translate(node, current, source);
   }, true);
-  root.addEventListener('pagehide', () => { if (field) jobs.get(field)?.abort(); provider?.destroy(); status?.remove(); status=null; }, { once: true });
+  root.addEventListener('pagehide', reset);
 })(globalThis);

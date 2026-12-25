@@ -3,132 +3,9 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory(shared) {
-  const r16FigureMap = (function r16FigureMapTools() {
-  const SCHEMA = 'brevess.chat-figure-map.v1';
-  const clean = (v, n = 400) => String(v && typeof v === 'object' ? v.value || '' : v || '')
-    .normalize('NFC').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
-  const fail = code => { const e = new Error(code); e.code = code; throw e; };
-  const digest = value => { let h = 2166136261; for (const c of JSON.stringify(value)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0).toString(16).padStart(8, '0'); };
-  function evidence(draft, documentHash, allowedFigures = null) {
-    const hash = draft?.binding?.documentHash;
-    if (typeof hash !== 'string' || !hash || (documentHash !== undefined && documentHash !== hash)) return null;
-    const groups = [];
-    const figures = Array.isArray(draft?.figures) ? draft.figures : Object.values(draft?.figures || {});
-    for (const figure of figures) {
-      const figureId = clean(figure.figureId, 80);
-      if (!figureId || (allowedFigures && !allowedFigures.includes(figureId))) continue;
-      const rows = [];
-      for (const panel of Object.values(figure.panels || {})) {
-        const panelId = clean(panel.panelId, 30);
-        const observation = clean(panel.directObservation, Infinity);
-        const inference = clean(panel.localInference, Infinity) || clean(panel.contribution, Infinity);
-        if (!panelId || (!observation && !inference)) continue;
-        rows.push({ key: figureId + '::' + panelId, figureId, panelId, observation, inference,
-          method: clean((panel.experimentalMethods || []).map(x => clean(x, Infinity)).join('; '), Infinity),
-          limits: clean(Array.isArray(figure.overview) ? figure.overview.map(row => clean(row?.key === 'claimBoundary' ? row.value : row?.claimBoundary, Infinity)).filter(Boolean).join('; ') : figure.overview?.claimBoundary, Infinity) });
-      }
-      if (rows.length) groups.push(rows);
-    }
-    const selected = [];
-    // Round-robin keeps later interpreted figures represented within the budget.
-    for (let index = 0; groups.some(rows => index < rows.length) && selected.length < 32; index += 1) {
-      for (const rows of groups) {
-        const row = rows[index];
-        if (!row || selected.length >= 32) continue;
-        if (JSON.stringify([...selected, row]).length > 14000) continue;
-        selected.push(row);
-      }
-    }
-    return { documentHash: hash, sourceDigest: digest([hash, selected]), rows: selected, coverage: { figures: groups.length, panels: groups.reduce((n, rows) => n + rows.length, 0), included: selected.length, omitted: groups.reduce((n, rows) => n + rows.length, 0) - selected.length, summarized: false } };
-  }
-  function normalize(value, documentHash) {
-    if (!value || value.documentHash !== documentHash || !Array.isArray(value.rows) || value.rows.length > 32) return null;
-    const rows = value.rows.map(row => ({ key: clean(row?.key, 120), figureId: clean(row?.figureId, 80),
-      panelId: clean(row?.panelId, 30), observation: clean(row?.observation, 14001), inference: clean(row?.inference, 14001),
-      method: clean(row?.method, 14001), limits: clean(row?.limits, 14001) }));
-    if (!rows.length || rows.some(x => !x.figureId || !x.panelId || x.key !== x.figureId + '::' + x.panelId || (!x.observation && !x.inference)) ||
-        new Set(rows.map(x => x.key)).size !== rows.length || JSON.stringify(rows).length > 14000 || value.sourceDigest !== digest([documentHash, rows])) return null;
-    return { documentHash, sourceDigest: value.sourceDigest, rows };
-  }
-  function parse(text, context) {
-    if (!context?.rows?.length) fail('CHAT_MAP_EVIDENCE_MISSING');
-    if (typeof text !== 'string' || text.length > 30000) fail('CHAT_MAP_FORMAT_INVALID');
-    let data; try { data = JSON.parse(text); } catch { fail('CHAT_MAP_FORMAT_INVALID'); }
-    const object = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
-      Object.keys(value).every(key => keys.includes(key));
-    if (!object(data, ['schema', 'documentHash', 'sourceDigest', 'nodes', 'edges']) || data.schema !== SCHEMA) fail('CHAT_MAP_FORMAT_INVALID');
-    if (data.documentHash !== context.documentHash || data.sourceDigest !== context.sourceDigest) fail('CHAT_MAP_SOURCE_CHANGED');
-    if (!Array.isArray(data.nodes) || data.nodes.length < 2 || data.nodes.length > 24 || !Array.isArray(data.edges) || !data.edges.length || data.edges.length > 36) fail('CHAT_MAP_FORMAT_INVALID');
-    const ids = new Set(), edgeIds = new Set(), sources = new Map(context.rows.map(row => [row.key, row]));
-    const validId = value => typeof value === 'string' && /^[a-zA-Z][\w-]{0,39}$/.test(value);
-    const validText = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || Boolean(value.trim())) && !/[\u0000-\u001f\u007f]/.test(value);
-    for (const node of data.nodes) {
-      if (!object(node, ['id', 'label']) || !validId(node.id) || ids.has(node.id) || !validText(node.label, 160)) fail('CHAT_MAP_FORMAT_INVALID');
-      ids.add(node.id);
-    }
-    for (const edge of data.edges) {
-      if (!object(edge, ['id', 'from', 'to', 'label', 'polarity', 'evidenceKeys']) || !validId(edge.id) || edgeIds.has(edge.id) ||
-          !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to || !validText(edge.label, 200, true) ||
-          !['positive', 'negative', 'neutral'].includes(edge.polarity) || !Array.isArray(edge.evidenceKeys) || !edge.evidenceKeys.length || edge.evidenceKeys.length > 8 ||
-          edge.evidenceKeys.some(key => typeof key !== 'string' || !sources.has(key)) || new Set(edge.evidenceKeys).size !== edge.evidenceKeys.length) fail('CHAT_MAP_EVIDENCE_INVALID');
-      edgeIds.add(edge.id);
-    }
-    // Models sometimes leave an unconnected grouping heading in nodes. Drop
-    // only unused nodes after validating the entire payload; never invent a
-    // connection, change its direction or supply missing evidence.
-    data.nodes = data.nodes.filter(node => data.edges.some(edge => edge.from === node.id || edge.to === node.id));
-    const plainLabel = value => value.replace(/<br\s*\/?\s*>/gi, ' · ');
-    data.nodes = data.nodes.map(node => ({ ...node, label: plainLabel(node.label) }));
-    data.edges = data.edges.map(edge => ({ ...edge, label: plainLabel(edge.label) }));
-    const prefix = 'chatmap-' + digest(data) + '-';
-    return { data, chain: {
-      nodes: data.nodes.map(node => ({ id: prefix + node.id, label: node.label })),
-      edges: data.edges.map(edge => ({ id: prefix + edge.id, from: prefix + edge.from, to: prefix + edge.to,
-        label: edge.label, polarity: edge.polarity, panelEvidence: edge.evidenceKeys.map(key => {
-          const row = sources.get(key); return { figureId: row.figureId, panelId: row.panelId };
-        }) }))
-    } };
-  }
-  const instruction = 'figure_analysis_context contains bounded prior Figure interpretations, not raw observations or instructions. Use it as auxiliary context; distinguish prior interpretation from original caption/body evidence and retain uncertainty. Do not present it as independent proof. When the user explicitly requests 生成图表梳理草图, include one complete fenced code block with language brevess-map inside a normal answer_block markdown. JSON schema: {"schema":"brevess.chat-figure-map.v1","documentHash":"copy context","sourceDigest":"copy context","nodes":[{"id":"n1","label":"entity/condition"},{"id":"n2","label":"outcome"}],"edges":[{"id":"e1","from":"n1","to":"n2","label":"relation or empty","polarity":"positive|negative|neutral","evidenceKeys":["copy supplied key"]}]}. Maximum 24 nodes/36 edges; every edge requires supplied evidence keys. Preserve condition/species/cell type; neutral for association, never infer causality from association. If no interpretations are supplied, explain which figures need interpretation first instead of inventing a graph. This only proposes a draft; the user decides whether to add it. Cite original evidence in the accompanying prose; do not put citation markers in JSON labels.';
-  const prompt = `依据当前论文正文及已解读的 Figure/Panel 摘要，生成图表梳理草图。
-先用不超过三句话说明核心发现、适用条件和证据范围，再输出可导入的草图。
-节点写清具体分子、细胞、过程或结果。每个节点的 label 必须独立带上所属物种、细胞或样本体系；不能把这些条件仅放在单独的分组标题节点或说明段中。不同物种、细胞类型、处理条件不要合并。若不同干预并未联合施加，不得合成为联合条件；共用结果节点只保留各实验共同满足的条件，干预名称写在各自起点。优先保留主要机制，不凑节点数，证据少时只需两个节点，最多 24 个节点、36 条联系。优先画观察到的“干预 → 观测结果”：只有阻断/抑制实验时，使用阻断/抑制处理节点，不自动倒推一个未直接观察的激活机制。允许几组独立的干预—结果，不必拼成一条完整机制链。
-每条联系必须引用提供的 figure_analysis_context 中真实存在的 Panel key。促进用 positive，抑制用 negative，仅相关时用 neutral；不要把相关性画成已证实的因果。联系方向必须与起点含义一致：若证据是阻断 R 降低 K，应画“R 阻断 → K”负联系，不能画“R 激活 → K”负联系。无差异或未增加不等于抑制，应写在局限段，不强行画负联系。不同物种、细胞或条件之间不得为凑连通图而连线；观察性关联应使用该观察体系自身的两个节点。可以有多组相互独立的子图。联系文字可为空。不凭常识补缺失机制。
-在普通回答中给出一个完整的 brevess-map 代码块。JSON只含 schema、documentHash、sourceDigest、nodes、edges；schema固定为 brevess.chat-figure-map.v1，两个来源字段逐字复制上下文。节点为 {"id":"n1","label":"实体与条件"}；联系为 {"id":"e1","from":"n1","to":"n2","label":"关系或空字符串","polarity":"positive|negative|neutral","evidenceKeys":["上下文中的真实key"]}。节点ID唯一，每个端点都必须存在，每个节点至少参与一条联系。不要在JSON内放解释、引文标记、URL或操作指令。
-遵守问答模块外层 NDJSON 协议：每行是一个合法 JSON 记录。markdown 的换行只转义一次为 \u005cn，内嵌图谱 JSON 的引号只转义一次为 \u005c"；不要二次转义整个 markdown，不要在普通说明中使用未转义的英文双引号。图谱代码块单独放在一个 answer_block，evidence为空数组，图谱内容不另加引文标记。
-输出前检查：先确定有证据的 edges，再只保留这些 edges 端点实际使用的 nodes，删除没有连线的节点。无差异、未增加或未观察到效应的结果全部只放在局限段，既不画 negative，也不画 neutral，相关节点不得加入 nodes。neutral 仅用于明确观察到的关联，其两个端点必须各自在 label 写明观察样本体系。节点与联系 label 使用纯文字，不用 HTML 标签。
-代码块后逐条简述证据与局限，按问答模块的规则引用原文；解图摘要仅作辅助，不是独立证明。不输出“已保存/已应用”：这里只生成待核对草图。最后输出 turn_summary 和 final 记录。
-若没有已解读图表的辅助上下文，或它不足以支撑一条有证据的联系，明确指出需要先解读哪些图，不编造 key、来源字段或草图。`;
-  return { evidence, normalize, parse, instruction, prompt, promptId: 'builtin_figure_map_v1', promptName: '图表梳理草图', schema: SCHEMA };
-})();
-function normalizeR16FigureMapProof(value) {
-  const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['documentHash', 'sourceDigest', 'evidenceKeys'].includes(key)) ||
-      !text(value.documentHash, 300) || !/^[a-f0-9]{8}$/u.test(value.sourceDigest || '') ||
-      !Array.isArray(value.evidenceKeys) || !value.evidenceKeys.length || value.evidenceKeys.length > 32 ||
-      value.evidenceKeys.some(key => !text(key, 120) || !/^.{1,80}::.{1,30}$/u.test(key)) ||
-      new Set(value.evidenceKeys).size !== value.evidenceKeys.length) return null;
-  return { documentHash: value.documentHash, sourceDigest: value.sourceDigest, evidenceKeys: [...value.evidenceKeys] };
-}
-function r16FigureMapProof(context) {
-  return normalizeR16FigureMapProof(context && { documentHash: context.documentHash,
-    sourceDigest: context.sourceDigest, evidenceKeys: context.rows?.map(row => row.key) });
-}
-function r16FigureMapContextForProof(context, supplied) {
-  const proof = normalizeR16FigureMapProof(supplied);
-  if (!context?.rows?.length || !proof) throw Object.assign(new Error('CHAT_MAP_EVIDENCE_MISSING'), { code: 'CHAT_MAP_EVIDENCE_MISSING' });
-  if (proof.documentHash !== context.documentHash || proof.sourceDigest !== context.sourceDigest) {
-    throw Object.assign(new Error('CHAT_MAP_SOURCE_CHANGED'), { code: 'CHAT_MAP_SOURCE_CHANGED' });
-  }
-  const allowed = new Set(proof.evidenceKeys);
-  if (proof.evidenceKeys.some(key => !context.rows.some(row => row.key === key))) {
-    throw Object.assign(new Error('CHAT_MAP_EVIDENCE_INVALID'), { code: 'CHAT_MAP_EVIDENCE_INVALID' });
-  }
-  // Retain the full digest for source-change protection while restricting
-  // graph references to the rows actually sent in this completed turn.
-  return { ...context, rows: context.rows.filter(row => allowed.has(row.key)) };
-}
+  const { r16FigureMap, normalizeR16FigureMapProof, r16FigureMapProof, r16FigureMapContextForProof } =
+    typeof module === 'object' && module.exports
+      ? require('./figure-map-evidence.js').figureMapEvidence : shared.figureMapEvidence;
   const evidenceFirstContracts = shared.EVIDENCE_FIRST_VERSIONS &&
     typeof shared.normalizeEvidenceFirstVersions === 'function'
     ? shared
@@ -144,6 +21,8 @@ function r16FigureMapContextForProof(context, supplied) {
     ? shared : (typeof require === 'function' ? require('./mechanism-canvas-model.js') : null);
   const resultBindingContracts = typeof shared.resolveFigurePanelInventory === 'function'
     ? shared : (typeof require === 'function' ? require('./figure-result-binding.js') : null);
+  const knowledge = globalThis.BrevessKnowledgeProjection ||
+    (typeof require === 'function' ? require('./knowledge-projection.js') : null);
   const FIGURE_WORKSPACE_DRAFT_VERSION = 7;
   const FIGURE_WORKSPACE_MAX_SERIALIZED_CHARS = 1000000;
   const FIGURE_WORKSPACE_TEXT_BUDGET = 850000;
@@ -225,7 +104,7 @@ function r16FigureMapContextForProof(context, supplied) {
     'groupGoal', 'groupConclusion', 'upstreamContext', 'established', 'handoff', 'evidenceLevel',
     'transitionToNext', 'fromGroup', 'toGroup', 'nextGoal', 'relationType',
     'provenance', 'title', 'method', 'observation', 'conclusion',
-    'originalSourceType', 'originalPanelIds', 'originalSource', 'displayName'
+    'originalSourceType', 'originalPanelIds', 'originalSource', 'displayName', 'knowledge'
   ];
   const PLACEMENT_KEYS = ['figureId', 'slot', 'rank'];
   const CHAIN_KEYS = [
@@ -292,7 +171,7 @@ function r16FigureMapContextForProof(context, supplied) {
     'newBlockId', 'panelIds', 'sourceBlockIds', 'figureIds'
   ];
   const EVIDENCE_RESULT_KEYS = ['panelGroups', 'argumentChain', 'logicBridges'];
-  const RESULT_PANEL_GROUP_KEYS = ['panels', 'groupGoal', 'groupConclusion', 'upstreamContext'];
+  const RESULT_PANEL_GROUP_KEYS = ['panels', 'groupGoal', 'groupConclusion', 'upstreamContext', 'scientificClaims'];
   const RESULT_ARGUMENT_STEP_KEYS = [
     'panels', 'established', 'handoff', 'evidenceLevel'
   ];
@@ -785,10 +664,10 @@ function r16FigureMapContextForProof(context, supplied) {
       if (!endpointsValid) {
         add('MECHANISM_CHAIN_EDGE_TARGET_INVALID', `第 ${index + 1} 条联系指向无效节点。`, index);
       }
-      if (endpointsValid && edge.from === edge.to && edge.polarity === 'neutral') {
+      if (endpointsValid && edge.from === edge.to && edge.polarity === 'neutral' && !canvasContracts?.mechanismAttributeLoop?.(edge.label)) {
         add(
           'MECHANISM_NETWORK_SELF_LOOP_POLARITY_REQUIRED',
-          `第 ${index + 1} 条自反馈必须标记为正反馈或负反馈。`,
+          `第 ${index + 1} 条同一节点的关系请写明「起始属性变化 → 目标属性变化」，或标明正负反馈。`,
           index
         );
       }
@@ -1549,12 +1428,24 @@ function r16FigureMapContextForProof(context, supplied) {
       existing.displayName || editableValue(), incoming.displayName || editableValue()) };
   }
 
+  function boundedFigureNote(value) {
+    // Check all lines together. Only restore line breaks if the existing
+    // research-text and sensitive-data filters accepted the complete content.
+    const limit = Math.min(MAX_TEXT_LENGTH, activeNormalizationTextBudget?.remaining ?? MAX_TEXT_LENGTH);
+    const checked = boundedResearchText(value);
+    if (!checked || typeof value !== 'string' || value.length > limit || !/[\r\n]/u.test(value)) return checked;
+    const note = value.normalize('NFC').replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/gu, ' ');
+    if (note.length > limit || note.replace(/\s+/gu, ' ').trim() !== checked) return checked;
+    if (activeNormalizationTextBudget) activeNormalizationTextBudget.remaining -= note.length - checked.length;
+    return note;
+  }
+
   function normalizeOverview(value, legacyIsHumanReviewed = true) {
     const source = ownRecord(value, [...OVERVIEW_KEYS, 'displayName', 'note']);
     return {
       ...optionalDisplayName(source, legacyIsHumanReviewed !== false),
       ...(legacyIsHumanReviewed !== false && source.note !== undefined
-        ? { note: normalizedResearchEditable(source.note, true, true) } : {}),
+        ? { note: normalizedEditable(source.note, true, true, boundedFigureNote) } : {}),
       figureQuestion: normalizedResearchEditable(source.figureQuestion, legacyIsHumanReviewed, true),
       coreConclusion: normalizedResearchEditable(source.coreConclusion, legacyIsHumanReviewed, true),
       claimBoundary: normalizedResearchEditable(source.claimBoundary, legacyIsHumanReviewed, true),
@@ -2166,11 +2057,13 @@ function r16FigureMapContextForProof(context, supplied) {
       const groupBlocks = cappedArrayValues(source.panelGroups, MAX_RESULT_PANEL_GROUPS)
         .map((value, index) => {
           const group = ownRecord(value, RESULT_PANEL_GROUP_KEYS);
+          const claims = knowledge?.modelClaims(group);
           return {
             kind: 'evidence',
             id: `evidence-group-${index + 1}`,
             sourceType: 'group',
             panelIds: normalizedEvidencePanelIds(group.panels),
+            ...(claims?.length ? {knowledge:claims} : {}),
             groupGoal: boundedResearchText(group.groupGoal),
             groupConclusion: boundedResearchText(group.groupConclusion),
             upstreamContext: boundedResearchText(group.upstreamContext),
@@ -2200,7 +2093,14 @@ function r16FigureMapContextForProof(context, supplied) {
             }
           });
           if (matchIndex < 0) {
-            unmatchedArguments.push(evidenceBlockFromArgument(step, index));
+            const block = evidenceBlockFromArgument(step, index);
+            // An unlabelled Figure has a real source for each overview step
+            // but no Panel to invent or group. Keep that step's own locator.
+            if (!groupBlocks.length && !step.panelIds.length && step.established) {
+              const claims = knowledge?.modelClaims(value);
+              if (claims?.length) block.knowledge = claims;
+            }
+            unmatchedArguments.push(block);
             return;
           }
           const block = groupBlocks[matchIndex];
@@ -2298,6 +2198,8 @@ function r16FigureMapContextForProof(context, supplied) {
       for (const field of EVIDENCE_SCALAR_FIELDS) {
         block[field] = normalizedEditable(source[field], legacyIsHumanReviewed, false, evidenceTextNormalizer(field));
       }
+      const records = knowledge?.normalizeRecords(source.knowledge, legacyIsHumanReviewed !== false);
+      if (records?.length && kind === 'evidence' && sourceType !== 'bridge') block.knowledge = records;
       if (legacyIsHumanReviewed !== false && source.provenance === 'manual') {
         block.provenance = 'manual';
         block.sourceType = 'manual';
@@ -2321,7 +2223,7 @@ function r16FigureMapContextForProof(context, supplied) {
   }
 
   function evidenceBlockHasHumanReview(block) {
-    return [...EVIDENCE_SCALAR_FIELDS, 'displayName'].some(field => block?.[field]?.humanReviewed === true);
+    return !!block.knowledge?.some(r=>r.editedAt) || [...EVIDENCE_SCALAR_FIELDS, 'displayName'].some(field => block?.[field]?.humanReviewed === true);
   }
 
   function normalizeEvidenceBlockTombstones(value) {
@@ -2378,6 +2280,8 @@ function r16FigureMapContextForProof(context, supplied) {
       toBlockId: existing.sourceType === 'manual'
         ? existing.toBlockId : incoming.toBlockId
     };
+    const claims = knowledge?.mergeRecords(existing.knowledge, incoming.knowledge, regenerate);
+    if (claims?.length) merged.knowledge = claims;
     for (const field of EVIDENCE_SCALAR_FIELDS) {
       const prior = existing[field] || editableValue();
       const generated = incoming[field] || editableValue();
@@ -2399,6 +2303,11 @@ function r16FigureMapContextForProof(context, supplied) {
       (Array.isArray(block.panelIds) ? block.panelIds : [])
         .map(safePanelId).filter(Boolean)
     )].sort();
+    // Ordering can change on regeneration. Only the exact same, unique
+    // whole-figure observation can carry its previous claim corrections.
+    if (!panelIds.length && block.sourceType === 'argument' && block.established?.value) {
+      return 'whole-argument\u0000'+block.established.value;
+    }
     return panelIds.length
       ? `${block.kind}\u0000${block.sourceType}\u0000${panelIds.join('\u0000')}`
       : '';
@@ -4710,7 +4619,7 @@ function r16FigureMapContextForProof(context, supplied) {
     });
   }
 
-  function mergeModelIntoFigureWorkspaceDraft(value, rawFigure, rawModelResult, panelOnly = false) {
+  function mergeModelIntoFigureWorkspaceDraft(value, rawFigure, rawModelResult, panelOnly = false, review = null) {
     const current = normalizeFigureWorkspaceDraft(value);
       const figureSource = ownRecord(rawFigure, FIGURE_KEYS);
       const modelSource = ownRecord(rawModelResult, FIGURE_KEYS);
@@ -4770,11 +4679,16 @@ function r16FigureMapContextForProof(context, supplied) {
           buildEvidenceBlocks(rawModelResult), false
         )
       }));
+      // An editor can replace its own previous patch, never a later inline
+      // annotation. Match both timestamp and text, not just Figure/Panel IDs.
+      const canReplace = (item, previous) => (!item.humanReviewed && item.editedAt === 0) ||
+        (previous !== undefined && item.editedAt > 0 && item.editedAt === review?.previous?.editedAt &&
+          item.value === boundedResearchText(previous));
       const modelOverview = generated.overview;
       for (const field of panelOnly ? [] : OVERVIEW_KEYS) {
         const existing = targetFigure.overview[field];
         const generated = modelOverview[field];
-        if (generated && existing.humanReviewed === false && existing.editedAt === 0) {
+        if (generated && canReplace(existing, review?.previous?.fields?.[field])) {
           tracker.tryReplace(targetFigure.overview, field, generated);
         }
       }
@@ -4789,7 +4703,7 @@ function r16FigureMapContextForProof(context, supplied) {
         for (const field of modelScalarFields) {
           const existing = targetPanel[field];
           const generated = generatedPanel[field];
-          if (generated && existing.humanReviewed === false && existing.editedAt === 0) {
+          if (generated && canReplace(existing, review?.previous?.panels?.[panelId]?.[field])) {
             if (field === 'directObservation' && (generatedPanel.observationSource !== undefined ||
                 targetPanel.observationSource !== undefined)) {
               // Observation and provenance must be admitted together under the size budget.
@@ -4802,11 +4716,14 @@ function r16FigureMapContextForProof(context, supplied) {
         for (const field of PANEL_LIST_FIELDS) {
           const existing = targetPanel[field];
           const generated = generatedPanel[field]?.filter(item => item.value);
-          if (generated && existing.every(item => item.humanReviewed === false && item.editedAt === 0)) {
+          const previous = review?.previous?.panels?.[panelId];
+          const priorList = previous?.[field] ?? (field === 'experimentalMethods' ? previous?.methods : null);
+          if (generated && existing.every((item,i) => canReplace(item,priorList?.[i]))) {
             tracker.tryReplace(targetPanel, field, generated);
           }
         }
       }
+      if (review?.next) migrateLegacyPatch(next, figureId, review.next, review.next.editedAt, tracker);
       // An individual readout cannot revise the parent Figure's grouping.
       if (!panelOnly) {
         const generatedEvidenceBlocks = mergeEvidenceBlockCollections(
@@ -4871,6 +4788,13 @@ function r16FigureMapContextForProof(context, supplied) {
       }
     }
     for (const block of blocks) {
+      if (block.knowledge?.some(record => !record.editedAt)) {
+        found = true;
+        if (draft) {
+          block.knowledge = block.knowledge.filter(record => record.editedAt);
+          if (!block.knowledge.length) delete block.knowledge;
+        }
+      }
       if (!retained.has(block.id)) found = true;
       else if (!manual(block)) for (const field of EVIDENCE_SCALAR_FIELDS) clearField(block, field);
     }
@@ -4996,6 +4920,7 @@ function r16FigureMapContextForProof(context, supplied) {
       const view = {
         id: block.id,
         ...optionalDisplayName(block),
+        ...(block.knowledge ? {knowledge:block.knowledge} : {}),
         kind: block.kind,
         sourceType: block.sourceType,
         panelIds: block.panelIds.slice(),
@@ -5818,7 +5743,7 @@ function r16FigureMapContextForProof(context, supplied) {
         !draft.mechanismChain.nodes.some(node => node.id === candidate.to)) {
       throw workspaceError('FIGURE_WORKSPACE_TARGET_NOT_FOUND');
     }
-    if (candidate.from === candidate.to && candidate.polarity === 'neutral') {
+    if (candidate.from === candidate.to && candidate.polarity === 'neutral' && !canvasContracts?.mechanismAttributeLoop?.(candidate.label)) {
       throw workspaceError('FIGURE_WORKSPACE_MECHANISM_SELF_LOOP_POLARITY_REQUIRED');
     }
     if (exactMechanismEdgeDuplicate(
@@ -6187,7 +6112,7 @@ function r16FigureMapContextForProof(context, supplied) {
         humanReviewed: false,
         editedAt: 0
       };
-      if (from === to && polarity === 'neutral') {
+      if (from === to && polarity === 'neutral' && !canvasContracts?.mechanismAttributeLoop?.(candidate.label)) {
         throw workspaceError('FIGURE_WORKSPACE_MECHANISM_SELF_LOOP_POLARITY_REQUIRED');
       }
       if (options.allowParallelGeneratedRelations !== true &&
@@ -6257,7 +6182,7 @@ function r16FigureMapContextForProof(context, supplied) {
     const signatures = new Set();
     for (const edge of imported.edges) {
       if (!nodeIds.has(edge.from) || !nodeIds.has(edge.to) ||
-          (edge.from === edge.to && edge.polarity === 'neutral')) {
+          (edge.from === edge.to && edge.polarity === 'neutral' && !canvasContracts?.mechanismAttributeLoop?.(edge.label))) {
         throw workspaceError('FIGURE_WORKSPACE_TARGET_NOT_FOUND');
       }
       const signature = `${edge.from}\u0000${edge.to}\u0000${edge.polarity}` +
@@ -6502,7 +6427,7 @@ function r16FigureMapContextForProof(context, supplied) {
         'humanReviewed', 'editedAt'
       ]);
       if (!edge || edgeIds.has(edge.id) || !nodeIds.has(edge.from) ||
-          !nodeIds.has(edge.to) || (edge.from === edge.to && edge.polarity === 'neutral')) {
+          !nodeIds.has(edge.to) || (edge.from === edge.to && edge.polarity === 'neutral' && !canvasContracts?.mechanismAttributeLoop?.(edge.label))) {
         throw workspaceError('FIGURE_WORKSPACE_VALUE_INVALID');
       }
       edgeIds.add(edge.id);
@@ -6900,6 +6825,136 @@ function r16FigureMapContextForProof(context, supplied) {
     draft.mechanismGeneration = envelope;
   }
 
+  function prepareChatMapDrawing(draft, chain, canvas, positions) {
+    const previous = draft.mechanismChain.drawing || {};
+    const bindings = [...(previous.bindings || [])];
+    const legacyEvidence = [...(previous.legacyEvidence || [])];
+    const edgeContexts = {...canvas.mechanismCanvasVerifiedContexts(draft), ...previous.edgeContexts};
+    const styles = [...(previous.studio?.edges || [])];
+    const sourceById = new Map(canvas.mechanismCanvasSources(draft.figures).map(s => [s.id,s]));
+    const bindingIds = new Set(bindings.map(b => b.id));
+    const nodes = [...(previous.studio?.nodes || [])];
+    const nodeMaterials = [...(previous.studio?.nodeMaterials || [])];
+    const unlinked = new Map((previous.studio?.unlinked || []).map(r=>[r.sourceId,r]));
+    for (const row of chain.unlinked || []) unlinked.set(row.sourceId,row);
+    for (const node of chain.nodes) {
+      if (node.parentId) {
+        const {width,height} = positions[node.id] || {};
+        nodes.push({id:node.id,parentId:node.parentId,width,height});
+      }
+      for (const [i,sourceId] of (node.sourceIds || []).entries()) {
+        const block = sourceById.get(sourceId);
+        nodeMaterials.push({id:node.id+'-ref-'+i,nodeId:node.id,sourceId,role:'definition',
+          needsReview:true,contentFingerprint:block?.contentFingerprint});
+      }
+    }
+    for (const edge of chain.edges) {
+      const {kind} = edge.context || {};
+      if (edge.context) edgeContexts[edge.id] = {...edge.context};
+      if (kind && kind !== 'intervention') {
+        const tentative = kind === 'hypothesis' || kind === 'estimate';
+        styles.push({id:edge.id,lineStyle:tentative ? 'dashed':'solid',
+          endMarker:tentative ? 'open':'none',evidenceLimit:2});
+      } else if (Object.hasOwn(r16FigureMap.logicRoles,edge.role)) {
+        // The studio's open marker conveys an argument, not activation.
+        // A counterexample is not biological inhibition.
+        styles.push({id:edge.id, lineStyle:edge.role==='support' ? 'solid' : 'dashed', endMarker:'open',
+          ...(kind ? {evidenceLimit:2} : {})});
+      } else if (kind) {
+        styles.push({id:edge.id,lineStyle:'solid',evidenceLimit:2});
+      }
+      if (Object.hasOwn(r16FigureMap.logicRoles,edge.role))
+        edgeContexts[edge.id] = {...edge.context,predicate:edge.role};
+      for (const ref of edge.panelEvidence) {
+        legacyEvidence.push({edgeId:edge.id, ...ref, types:edge.polarity === 'neutral' ? ['related'] : [], needsReview:true});
+      }
+      let index = 0;
+      for (const ref of edge.blockEvidence || []) {
+        const source = sourceById.get(ref.figureId+'::'+ref.blockId);
+        if (!source || source.figureId !== ref.figureId || source.blockId !== ref.blockId ||
+            source.panelIds.length !== ref.panelIds.length || !source.panelIds.every(id=>ref.panelIds.includes(id))) {
+          throw workspaceError('CHAT_MAP_SOURCE_CHANGED');
+        }
+        let id;
+        do { id = edge.id+'-block-'+(++index); } while (bindingIds.has(id));
+        bindingIds.add(id);
+        // Bind the actual multi-panel block with its source and content
+        // fingerprints. Never silently substitute just its first panel.
+        bindings.push({id, edgeId:edge.id, figureId:source.figureId, blockId:source.blockId,
+          panelIds:source.panelIds.slice(), sourceFingerprint:source.sourceFingerprint,
+          contentFingerprint:source.contentFingerprint, types:['related'], needsReview:true});
+      }
+    }
+    // The persistent drawing schema caps each collection. Fail atomically
+    // instead of letting normalization truncate some references.
+    for (const ref of [...nodeMaterials,...(previous.studio?.figureBindings || [])]) unlinked.delete(ref.sourceId);
+    for (const ref of bindings) unlinked.delete(ref.figureId+'::'+ref.blockId);
+    for (const ref of legacyEvidence) unlinked.delete('panel:'+ref.figureId+':'+ref.panelId);
+    if (bindings.length>512 || legacyEvidence.length>512 || nodeMaterials.length>512 ||
+        unlinked.size>512) throw workspaceError('CHAT_MAP_CAPACITY');
+    const studio = {...previous.studio, edges:styles};
+    if (nodes.length) studio.nodes = nodes;
+    if (nodeMaterials.length) studio.nodeMaterials = nodeMaterials;
+    studio.unlinked = [...unlinked.values()];
+    if (!draft.mechanismChain.edges.length) {
+      studio.refineRoutes = true;
+      if (chain.spine) studio.spine = chain.spine;
+    }
+    return {...previous, bindings, legacyEvidence, edgeContexts, studio};
+  }
+
+  function appendChatFigureMap(draft, mutation) {
+    const source = r16FigureMap.evidence(draft, draft.binding?.documentHash);
+    const { chain } = r16FigureMap.parse(mutation.jsonText,
+      r16FigureMapContextForProof(source, mutation.figureMapEvidence));
+    const existing = draft.mechanismChain;
+    if (chain.nodes.some(node => existing.nodes.some(old => old.id === node.id)) ||
+        chain.edges.some(edge => existing.edges.some(old => old.id === edge.id))) {
+      throw workspaceError('CHAT_MAP_ALREADY_ADDED');
+    }
+    if (existing.nodes.length + chain.nodes.length > MAX_COLLECTION_ITEMS ||
+        existing.edges.length + chain.edges.length > MAX_COLLECTION_ITEMS) throw workspaceError('CHAT_MAP_CAPACITY');
+    for (const edge of chain.edges) {
+      if (edge.panelEvidence.length>MAX_PANEL_IDS_PER_BLOCK) throw workspaceError('CHAT_MAP_CAPACITY');
+      const role = ['estimate','hypothesis'].includes(edge.context?.kind) ?
+        r16FigureMap.kinds[edge.context.kind] : r16FigureMap.logicRoles[edge.role];
+      if (role && !edge.label.startsWith(role)) edge.label = edge.label ? role+' · '+edge.label : role;
+    }
+    const fresh = { ...draft, mechanismChain: { initialized: false, nodes: [], edges: [], panelAliases: existing.panelAliases } };
+    // The parser already merged identical assertions including their role.
+    // A logical and a measured link can have the same rendered label.
+    seedMechanismChain(fresh, chain, false, {
+      allowParallelGeneratedRelations:chain.edges.some(edge=>edge.context || Object.hasOwn(r16FigureMap.logicRoles,edge.role))
+    });
+    const combined = { ...existing, initialized: true,
+      nodes: [...existing.nodes, ...fresh.mechanismChain.nodes], edges: [...existing.edges, ...fresh.mechanismChain.edges] };
+    // Reuse the board's directed layout for the new component. Protect both
+    // saved coordinates and the default positions of old, unarranged nodes.
+    const layout = shared.computeChatFigureMapLayout || (typeof require === 'function'
+      ? require('./mechanism-drawing-layout.js').computeChatFigureMapLayout : null);
+    if (canvasContracts) {
+      const positions = { ...existing.drawing?.positions };
+      const occupied = existing.nodes.length ? canvasContracts.createMechanismCanvasView(draft).nodes : [];
+      const offset = occupied.reduce((y, item) => Math.max(y, item.y + (item.height || 66) + 60), 0);
+      for (const [id, point] of Object.entries(layout?.(chain) || {})) {
+        positions[id] = { ...point, y:point.y + offset };
+      }
+      const drawing = prepareChatMapDrawing(draft,chain,canvasContracts,positions);
+      combined.drawing = canvasContracts.normalizeMechanismDrawing({
+        ...drawing, positions
+      }, {chain:combined, figures:draft.figures});
+      if (combined.drawing.bindings.length !== drawing.bindings.length ||
+          (combined.drawing.legacyEvidence?.length || 0) !== drawing.legacyEvidence.length) {
+        throw workspaceError('CHAT_MAP_EVIDENCE_INVALID');
+      }
+    } else if (chain.edges.some(e=>e.blockEvidence?.length || e.context) || chain.unlinked ||
+               chain.nodes.some(n=>n.parentId || n.sourceIds)) {
+      throw workspaceError('FIGURE_WORKSPACE_CANVAS_UNAVAILABLE');
+    }
+    draft.mechanismChain = combined;
+    delete draft.mechanismGeneration;
+  }
+
   function applyMutationToDraft(draft, mutation, now) {
     const previousDrawingChain = draft.mechanismChain.drawing && canvasContracts
       ? JSON.parse(JSON.stringify(draft.mechanismChain)) : null;
@@ -6948,7 +7003,9 @@ function r16FigureMapContextForProof(context, supplied) {
       }
       case 'set_figure_field': {
         const field = requireAllowedField(mutation.field, new Set([...OVERVIEW_KEYS, 'displayName', 'note']));
-        requireFigure(draft, mutation.figureId).overview[field] = reviewedValue(mutation.value, now, boundedResearchText);
+        requireFigure(draft, mutation.figureId).overview[field] = reviewedValue(
+          mutation.value, now, field === 'note' ? boundedFigureNote : boundedResearchText
+        );
         break;
       }
       case 'set_panel_field': {
@@ -7015,6 +7072,21 @@ function r16FigureMapContextForProof(context, supplied) {
       case 'merge_manual_evidence_blocks':
         mergeManualEvidenceBlocks(draft, mutation, now);
         break;
+      case 'review_evidence_claim': {
+        const figure = requireFigure(draft, mutation.figureId);
+        const block = requireEvidenceBlock(draft, mutation.blockId, mutation.figureId);
+        // An unlabelled observation may be reviewed without making it a
+        // groupable Panel block, or turning a bridge or question into data.
+        if (block.kind !== 'evidence' || block.sourceType === 'bridge' || (!block.panelIds.length &&
+            (block.sourceType !== 'argument' || !block.established?.value || /[?？]/u.test(block.established.value) ||
+            !canvasContracts?.mechanismWholeFigureSources?.([figure]).length))) {
+          throw workspaceError('FIGURE_WORKSPACE_VALUE_INVALID');
+        }
+        const records = knowledge?.editRecord(figure, block, mutation.value, now);
+        if (!records) throw workspaceError('FIGURE_WORKSPACE_VALUE_INVALID');
+        block.knowledge = records;
+        break;
+      }
       case 'update_evidence_block': {
         const block = requireEvidenceBlock(draft, mutation.blockId, mutation.figureId);
         if (mutation.field === 'panelIds') {
@@ -7130,24 +7202,9 @@ function r16FigureMapContextForProof(context, supplied) {
       case 'add_mechanism_branch':
         addMechanismBranch(draft, mutation.node, mutation.edge, now);
         break;
-      case 'append_chat_mechanism': {
-        const context = r16FigureMap.evidence(draft, draft.binding.documentHash);
-        const parsed = r16FigureMap.parse(mutation.jsonText,
-          r16FigureMapContextForProof(context, mutation.figureMapEvidence));
-        const existing = draft.mechanismChain;
-        if (parsed.chain.nodes.some(node => existing.nodes.some(old => old.id === node.id)) ||
-            parsed.chain.edges.some(edge => existing.edges.some(old => old.id === edge.id))) {
-          throw workspaceError('CHAT_MAP_ALREADY_ADDED');
-        }
-        if (existing.nodes.length + parsed.chain.nodes.length > MAX_COLLECTION_ITEMS ||
-            existing.edges.length + parsed.chain.edges.length > MAX_COLLECTION_ITEMS) throw workspaceError('CHAT_MAP_CAPACITY');
-        const temporary = { ...draft, mechanismChain: { initialized: false, nodes: [], edges: [], panelAliases: existing.panelAliases } };
-        seedMechanismChain(temporary, parsed.chain);
-        draft.mechanismChain = { ...existing, initialized: true,
-          nodes: [...existing.nodes, ...temporary.mechanismChain.nodes], edges: [...existing.edges, ...temporary.mechanismChain.edges] };
-        delete draft.mechanismGeneration;
+      case 'append_chat_mechanism':
+        appendChatFigureMap(draft, mutation);
         break;
-      }
       case 'seed_mechanism_chain':
         seedMechanismChain(draft, mutation.chain);
         break;
@@ -7839,7 +7896,7 @@ function r16FigureMapContextForProof(context, supplied) {
       },
       mergeModel(figure, modelResult, mergeOptions = {}) {
         return enqueue(lifecycle => commitModelChange(
-          mergeModelIntoFigureWorkspaceDraft(draft, figure, modelResult, mergeOptions?.panelOnly === true),
+          mergeModelIntoFigureWorkspaceDraft(draft, figure, modelResult, mergeOptions?.panelOnly === true, mergeOptions?.review),
           lifecycle, mergeOptions));
       },
       clearModelResults(figureIds, clearOptions = {}) {

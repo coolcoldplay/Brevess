@@ -355,3 +355,99 @@ body.content-plan-mode #stage{touch-action:auto}
 
 .quick-target {display:flex;gap:10px;justify-content:space-between;text-align:left;width:100%;height:auto;white-space:normal;padding:10px}
 .quick-target small{flex:none;align-self:center}
+.panel-name-draft {
+  position:absolute; z-index:8; display:grid; align-items:center; box-sizing:border-box;
+  background:var(--bv-surface,#fff); border:2px solid var(--wb-accent,#08776d);
+  border-radius:8px; box-shadow:0 1px 8px #15392f18; padding:6px; pointer-events:none;
+}
+#panel-name-editor {
+  width:100%; min-width:0; border:0; outline:0; background:transparent;
+  color:inherit; font-size:15px; font-weight:600; text-align:center; pointer-events:auto;
+}
+
+/* The active hypothesis owns the swatches and their actions. */
+footer:has(> #color-legend) { flex-wrap:nowrap; padding-block:4px; }
+footer:has(> #color-legend) #context-status {
+  min-width:0;
+  flex:0 1 auto;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+footer > #color-legend ~ #agent-status { display:none; }
+#color-legend, #color-swatches, #color-legend button {
+  display:flex;
+  align-items:center;
+  min-width:0;
+  gap:5px;
+}
+#color-legend {
+  margin-inline-start:auto;
+  flex:0 1 auto;
+  max-width:80%;
+  font-size:12px;
+}
+#color-swatches { overflow-x:auto; scrollbar-width:thin; }
+#paper-locate {
+  font:inherit;
+  color:var(--wb-accent,#08796e);
+  background-color:var(--bv-surface,#fff);
+  border:1px solid color-mix(in srgb,currentColor 28%,transparent);
+  border-radius:6px;
+  padding:3px 6px;
+  width:10em;
+  min-width:7.8em;
+  min-height:26px;
+}
+#paper-locate:focus-visible { outline:2px solid currentColor; outline-offset:1px; }
+#color-legend button {
+  flex:none;
+  padding:2px 6px;
+  border:0;
+  border-radius:5px;
+  min-height:26px;
+  background:transparent;
+  color:var(--bv-text,#242827);
+  white-space:nowrap;
+  font:inherit;
+}
+#color-legend i {
+  width:15px;
+  height:12px;
+  border-radius:4px;
+  border:1px solid #606e7955;
+}
+#color-legend [data-cmd="color-labels"] { color:var(--bv-muted,#596063); }
+#color-legend button:is(:hover,[aria-pressed="true"]) {
+  background:color-mix(in srgb, var(--wb-accent,#08796e) 11%, var(--bv-surface,#fff));
+  color:light-dark(#08796e,#63d8c7);
+}
+#color-legend button:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+
+/* The planning board shares the hypothesis toolbar and zoom controls. */
+#plan-colors,body.plan-mode footer #agent-status{display:none}
+body.plan-mode #plan-colors{display:flex;align-items:center;margin-left:auto;gap:16px;flex-shrink:0;color:var(--bv-text,#242424);font-size:12px}
+#plan-colors span{display:inline-flex;align-items:center;gap:6px}
+#plan-colors i{width:15px;height:12px;border:1px solid #0003;border-radius:4px}
+body.plan-mode #contextbar{padding:7px 14px;min-height:48px;gap:6px}
+body.plan-mode #contextbar .spacer,body.plan-mode #contextbar .segmented:empty{display:none}
+body.plan-mode .r20-plan-selector{flex:1 1 124px}
+body.plan-mode .r20-plan-selector>summary{font-weight:650;padding:4px 0;align-items:center}
+#plan-actions{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:3px;max-width:100%}
+#contextbar #plan-actions button,#plan-actions summary{font-size:13px;border-radius:7px;line-height:18px}
+#contextbar #plan-actions button.plan-icon,#viewport-controls button,#tool-rail button.plan-icon{padding:0;display:inline-grid;place-items:center}
+#contextbar #plan-actions button.plan-icon{width:30px;height:30px;border:0;background:transparent}
+#contextbar #plan-actions button.plan-icon:hover,#contextbar #plan-actions button[aria-expanded=true]{background:var(--bv-hover,#eef1f1)}
+#plan-actions .canvas-actions:first-child{padding-inline-end:6px;margin-inline-end:3px;border-inline-end:1px solid var(--bv-line,#e3e5e8)}
+#plan-actions summary.canvas-icon::after{display:none}
+body.plan-mode #tool-rail{left:12px;top:14px;gap:3px;padding:5px;border-radius:12px;box-shadow:0 3px 14px #0001}
+body.plan-mode #tool-rail:empty{display:none}
+body.plan-mode #tool-rail button{border-radius:7px}
+body.plan-mode #tool-rail button.active{background:#242424;color:#fff}
+#viewport-controls button{width:30px;height:30px}
+#viewport-controls #zoom-label{font-size:13px;min-width:42px;text-align:center;font-variant-numeric:tabular-nums}
+.panel-table-scroll .panel-group-table{table-layout:fixed;width:100%;min-width:0;border-collapse:collapse}
+.panel-table-scroll .panel-group-table :is(td,th){font-size:13px;line-height:19px;padding:5px;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+@media(max-width:750px){body.plan-mode #plan-colors{gap:6px;font-size:11px}}
+
+#modal .plan-preview>svg{height:min(55vh,480px)}

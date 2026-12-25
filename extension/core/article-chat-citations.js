@@ -506,11 +506,15 @@
   }
 
   function normalizeQuoteTextCanonical(value) {
-    return buildQuoteTextIndex(value).canonicalText;
+    return extractQuoteTextTokens(value).join(' ');
   }
 
   function extractQuoteTextTokens(value) {
-    return buildQuoteTextIndex(value).tokens.map(token => token.text);
+    // Matching needs the same token boundaries as navigation, but only the
+    // winning paragraph needs a second set of offsets for highlighting.
+    const sourceText = typeof value === 'string' ? value : '';
+    return mergeSourceTokens(rawTokensFromSource(sourceText), sourceText)
+      .map(token => token.text);
   }
 
   function isCanonicalMatchBoundary(canonicalText, canonicalStart, canonicalEnd) {
@@ -536,8 +540,37 @@
   }
 
   function countCanonicalTextMatches(text, query) {
-    const canonicalText = normalizeQuoteTextCanonical(text);
-    const canonicalQuery = normalizeQuoteTextCanonical(query);
+    return countNormalizedMatches(normalizeQuoteTextCanonical(text), normalizeQuoteTextCanonical(query));
+  }
+
+  // Reuse only a target's text projection. Navigation owns the target's
+  // lifetime. Never cache matches, offsets, paragraph IDs or the search pool.
+  const pdfQuoteProjections = new WeakMap();
+  function findPdfSemanticQuoteMatches(targets, quote) {
+    const query = normalizeQuoteTextCanonical(quote);
+    if (!query) return [];
+    const matches = [];
+    for (const target of targets) {
+      const text = target.expectedNormalizedQuote;
+      let cached = pdfQuoteProjections.get(target);
+      if (!cached || cached.text !== text) {
+        cached = {text, projection:normalizeQuoteTextCanonical(text)};
+        pdfQuoteProjections.set(target, cached);
+      }
+      const count = countNormalizedMatches(cached.projection, query);
+      if (!count) continue;
+      // A verbatim sentence may end with spaced citation punctuation. The
+      // token fallback alone would lose the suffix and change its raw proof.
+      const start = text.indexOf(quote);
+      const unique = count === 1 && start >= 0 && text.indexOf(quote, start + 1) < 0;
+      const span = unique ? {sourceStart:start, sourceEnd:start + quote.length}
+        : findCanonicalQuoteSourceSpan(text, quote);
+      if (span) matches.push({target, count, span});
+    }
+    return matches;
+  }
+
+  function countNormalizedMatches(canonicalText, canonicalQuery) {
     if (!canonicalText || !canonicalQuery) return 0;
     let count = 0;
     let cursor = 0;
@@ -750,11 +783,14 @@
     const sourceKey = normalizeEvidenceIdentity(evidence?.sourceKey);
     const textHash = normalizeEvidenceIdentity(evidence?.textHash).toLowerCase();
     const quote = normalizeEvidenceIdentity(evidence?.quote || evidence?.support);
+    const canonicalQuote = normalizeQuoteTextCanonical(quote);
+    const occurrences = paragraph => countNormalizedMatches(
+      normalizeQuoteTextCanonical(paragraph?.text), canonicalQuote
+    );
     // A model-supplied locator cannot verify a quote that belongs to another
     // page. Keep identity-only navigation compatible, but verify every supplied
     // field before taking the fast path; otherwise try the unique exact quote.
-    const quoteMatches = paragraph => !quote ||
-      countCanonicalTextMatches(paragraph?.text, quote) === 1;
+    const quoteMatches = paragraph => !quote || occurrences(paragraph) === 1;
     if (paragraphId) {
       const candidates = paragraphs.filter(paragraph =>
         normalizeEvidenceIdentity(paragraph?.paragraphId) === paragraphId &&
@@ -790,7 +826,7 @@
     if (quote) {
       const exactMatches = [];
       paragraphs.forEach(paragraph => {
-        const count = countCanonicalTextMatches(paragraph?.text, quote);
+        const count = occurrences(paragraph);
         for (let index = 0; index < count; index += 1) exactMatches.push(paragraph);
       });
       if (exactMatches.length === 1) {
@@ -941,6 +977,7 @@
     extractQuoteTextTokens,
     findCanonicalTextMatchStart,
     countCanonicalTextMatches,
+    findPdfSemanticQuoteMatches,
     findCanonicalQuoteSourceSpan,
     articleChatQuoteContext,
     verifyArticleChatEvidence,

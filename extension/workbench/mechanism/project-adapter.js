@@ -5,8 +5,9 @@
   const stance = (v) => (v === 'neutral' || !v ? 'pending' : v);
   const props = (obj, keys) =>
     Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined).map((k) => [k, obj[k]]));
-  const nodeFields = ['color', 'sizeMode', 'locked', 'layoutPinned'];
+  const nodeFields = ['entityId','entityName','entityType','qualifiers','color', 'sizeMode', 'locked', 'layoutPinned', 'existenceClaim'];
   const edgeFields = [
+    'knowledgeClaim','knowledgeSources',
     'endMarker',
     'lineStyle',
     'labelFraction',
@@ -113,7 +114,7 @@
       docId: doc.id,
       kind,
       title,
-      locator: locator || kinds[kind],
+      locator: panelIds.length===1 && /^all$/i.test(panelIds[0]) && num ? 'Fig '+num+' 整图' : locator || kinds[kind],
       anchorId: d.panelAnchorId || d.figureAnchorId || d.paragraphAnchorId || '',
       page: d.pageNumber || row.sourceSnapshot?.inventory?.pageNumber || null,
       figureId: row.figureId || '',
@@ -182,7 +183,7 @@
       sources.set(key, src);
       return src;
     }
-    for (const key of h.recordedSources || []) resolve(key);
+    for (const key of h.recordedSources || []) sources.set(key,{...resolve(key), recorded:true});
     const bindings = [],
       nodeMaterials = [];
     for (const l of links) {
@@ -190,6 +191,11 @@
       if (l.targetType === 'edge')
         bindings.push({
           id: l.id,
+          ...props(l,['knowledgeKey','knowledgeBasis']),
+          ...(l.knowledgeKey ? {knowledgeHistory:(h.edges.find(e=>e.id===l.targetId)?.knowledgeHistory||[])
+            .filter(r=>r.source&&root.BrevessKnowledgeMerge?.key(r.source)===l.knowledgeKey)
+            .map(r=>({revision:r.source.revision,at:r.at,previous:r.previous}))} : {}),
+          ...(l.needsReview ? {needsReview:true} : {}),
           edgeId: l.targetId,
           sourceId: src.id,
           obsId: l.observationId || 'finding',
@@ -199,7 +205,10 @@
       else
         nodeMaterials.push({
           id: l.id,
-          nodeId: l.targetId,
+          ...(l.needsReview ? {needsReview:true} : {}),
+          nodeId: l.targetId, stance: stance(l.stance),
+          ...(l.nodeBasis ? {nodeBasis:l.nodeBasis} : {}),
+          ...(l.observationId ? {obsId:l.observationId} : {}),
           sourceId: src.id,
           docId: src.docId,
           role: l.materialRole || 'background',
@@ -210,7 +219,7 @@
     for(const n of h.nodes)if(n.resourceId&&!nodeMaterials.some(m=>m.nodeId===n.id&&m.sourceId===n.resourceId)){
       const src=resolve(n.resourceId);
       nodeMaterials.push({id:'legacy-node:'+n.id,nodeId:n.id,sourceId:src.id,docId:src.docId,
-        legacyNode:true,role:n.materialRole||'background',note:n.materialNote||'',evidenceTags:n.materialTags||[]});
+        legacyNode:true,stance:stance(n.materialStance),nodeBasis:n.materialBasis,role:n.materialRole||'background',note:n.materialNote||'',evidenceTags:n.materialTags||[]});
     }
     for(const edge of h.edges)for(const [index,item] of (edge.papers||[]).entries()){
       const key=item.resourceId||item;
@@ -242,7 +251,7 @@
         claim: e.condition || '',
         polarity: 'neutral',
         ...(e.claim ? { name: e.claim } : { hideName: true }),
-        ...props(e, edgeFields)
+        ...props(e, edgeFields), ...(e.paperOrigin ? {paperOrigin:e.paperOrigin} : {})
       };
       const from = byNode.get(e.source),
         to = byNode.get(e.target);
@@ -288,6 +297,13 @@
     return {
       version: 1,
       title: h.name,
+      ...(h.knowledgeDecisions ? {knowledgeDecisions:h.knowledgeDecisions} : {}),
+      // Legacy topic names are only a fallback until this graph gets its own labels.
+      // An explicitly empty list must keep deleted labels from reappearing.
+      ...(Array.isArray(h.nodeColorLabels) ? {nodeColorLabels: structuredClone(h.nodeColorLabels)}
+        : Array.isArray(h.readingGuide?.topics)
+          ? {nodeColorLabels: h.readingGuide.topics.map(t => ({color:t?.color, name:t?.name}))}
+          : {}),
       documents: [...docs.values()],
       sources: [...sources.values()],
       bindings,
@@ -301,7 +317,7 @@
         y: n.y ?? 0,
         width: n.w ?? n.width ?? 146,
         height: n.h ?? n.height ?? 66,
-        ...props(n, nodeFields)
+        ...props(n, nodeFields), ...(n.paperMatches?.length ? {paperMatches:n.paperMatches} : {}), ...(n.paperOrigin ? {paperOrigin:n.paperOrigin} : {})
       })),
       edges: h.edges.map(edgeView)
     };
@@ -319,6 +335,14 @@
     const refs = new Map((project.resources ||= []).map((r) => [r.id, r]));
     function capture(s) {
       const doc = docs.get(s.docId);
+      const prior = refs.get(s.id);
+      const before = prior?.bibliography;
+      if (s.kind==='paper' && doc?.manualCitation && before?.manualCitation && before.id===doc.id &&
+          (!before.pmid || before.pmid===doc.pmid) && (!before.doi || before.doi===doc.doi)) {
+        prior.bibliography = doc;
+        prior.title = prior.subtitle = doc.title;
+        if (prior.mechanismSource) prior.mechanismSource.title = doc.title;
+      }
       if (!refs.has(s.id)) {
         const row = {
           ...s.origin,
@@ -350,11 +374,13 @@
       };
       const legacy=graph.nodeMaterials?.find(m=>m.nodeId===n.id&&m.legacyNode);
       if(legacy){
+        if(legacy.stance!=='pending'||v.materialStance)v.materialStance=legacy.stance==='pending'?'neutral':legacy.stance;
+        if(legacy.nodeBasis)v.materialBasis=legacy.nodeBasis;
         if(legacy.note||v.materialNote)v.materialNote=legacy.note;
         if(legacy.evidenceTags?.length||v.materialTags)v.materialTags=legacy.evidenceTags;
         if(legacy.role!=='background'||v.materialRole)v.materialRole=legacy.role;
       }else if(v.resourceId&&![...oldLinks.values()].some(l=>l.targetType==='node'&&l.targetId===n.id&&l.resourceId===v.resourceId) && !graph.nodeMaterials?.some(m=>m.nodeId===n.id&&m.sourceId===v.resourceId)){
-        delete v.resourceId;delete v.materialNote;delete v.materialTags;delete v.materialRole;
+        delete v.resourceId;delete v.materialStance;delete v.materialBasis;delete v.materialNote;delete v.materialTags;delete v.materialRole;
       }
       for (const k of nodeFields) delete v[k];
       return Object.assign(v, props(n, nodeFields));
@@ -407,6 +433,22 @@
         });
       return Object.assign(v, props(e, edgeFields));
     });
+    // Explicit removal does not silently re-create the same proposal on the next scan.
+    const merge=root.BrevessKnowledgeMerge;
+    if(merge){
+      for(const old of edges.values()){
+        if(!old.knowledgeSources?.length)continue;
+        const live=h.edges.find(e=>e.id===old.id);
+        const keys=new Set(graph.bindings.filter(b=>b.edgeId===old.id).map(b=>b.knowledgeKey));
+        for(const row of old.knowledgeSources){
+          if(live&&keys.has(merge.key(row)))continue;
+          const decisions=(h.knowledgeDecisions||=[]),version=merge.version(row);
+          if(!decisions.some(d=>d.version===version))decisions.push({version,action:'remove',at:new Date().toISOString()});
+          if(live)live.knowledgeSources=live.knowledgeSources.filter(r=>merge.key(r)!==merge.key(row));
+        }
+      }
+    }
+    if (Array.isArray(graph.nodeColorLabels)) h.nodeColorLabels = structuredClone(graph.nodeColorLabels);
     const layout = props(graph, layoutFields);
     if (Object.keys(layout).length) h.mechanismLayout = layout;
     else delete h.mechanismLayout;
@@ -415,7 +457,7 @@
       h.recordedSources = recorded.map((s) => s.id);
       for (const s of recorded) {
         capture(s);
-        refs.get(s.id).mechanismSource = s;
+        if(!s.origin?.source?.workspaceId&&!s.id.startsWith('excerpt:'))refs.get(s.id).mechanismSource = s;
       }
     }
     const links = (project.materialLinks || []).filter((l) => l.hypothesisId !== id);
@@ -441,8 +483,13 @@
       }
       if (!s) throw Error('材料来源已变更，请重新选择');
       capture(s);
+      const reviewed=prior?.needsReview&&['support','oppose'].includes(b.stance)&&(b.nodeId ? b.needsReview===false : b.stance!==prior.stance);
+      const tags=reviewed?(b.evidenceTags||[]).filter(t=>!['待复核','材料更新待核','来源更新待核','解图待核','待核查'].includes(t)):b.evidenceTags;
       links.push({
         ...prior,
+        ...(reviewed?{needsReview:false}:{}),
+        ...(prior?.knowledgeKey&&merge&&b.stance!==stance(prior.stance)?
+          {knowledgeBasis:merge.bindingBasis(h,h.edges.find(e=>e.id===b.edgeId)),needsReview:false}:{}),
         id: b.id,
         hypothesisId: id,
         targetType: b.nodeId ? 'node' : 'edge',
@@ -456,9 +503,10 @@
               : 'paper',
         sourceKind: s.sourceKind || 'library',
         sourceSnapshot: prior?.sourceSnapshot || s.origin?.source || null,
-        stance: b.nodeId ? prior?.stance || 'neutral' : b.stance === 'pending' ? 'neutral' : b.stance,
+        stance: !b.stance ? prior?.stance || 'neutral' : b.stance === 'pending' ? 'neutral' : b.stance,
+        ...(b.nodeId && b.nodeBasis ? {nodeBasis:b.nodeBasis} : {}),
         note: b.note || '',
-        ...(b.evidenceTags?.length || prior?.evidenceTags ? {evidenceTags: b.evidenceTags || []} : {}),
+        ...(tags?.length || prior?.evidenceTags ? {evidenceTags: tags || []} : {}),
         ...(!prior?.citation && docs.get(s.docId)?.pmid && prior?.note!==b.note ?
           {citation:props(docs.get(s.docId),['pmid','doi','url','articleVersion','accessLabel'])}:{}),
         ...(prior && (prior.note !== b.note || JSON.stringify(prior.evidenceTags||[])!==JSON.stringify(b.evidenceTags||[]))

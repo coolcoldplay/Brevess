@@ -703,28 +703,77 @@ function classifyTurnError(turnError = {}) {
   return error;
 }
 
+function localWindowsPath(file) {
+  return typeof file === 'string' && /^[a-z]:[\\/]/i.test(file) && !/[\0\r\n"]/.test(file);
+}
+
+function windowsCliFile(file) {
+  try { return localWindowsPath(file) && fs.statSync(file).isFile(); }
+  catch { return false; }
+}
+
+function windowsPathMatches(name) {
+  const { SystemRoot, PATH } = process.env;
+  if (!localWindowsPath(SystemRoot)) return [];
+  const cwd = path.normalize(process.cwd()).toLowerCase();
+  const dirs = (PATH || '').split(';').map(dir => dir.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(localWindowsPath).filter(dir => path.resolve(dir).toLowerCase() !== cwd);
+  if (!dirs.length) return [];
+  // where.exe normally includes the current directory. Limit both the
+  // lookup executable and its search to explicit, absolute locations.
+  const result = spawnSync(path.join(SystemRoot, 'System32', 'where.exe'), ['$BREVESS_CLI_PATH:' + name], {
+    env: { ...process.env, BREVESS_CLI_PATH: dirs.join(';') },
+    encoding: 'utf8', windowsHide: true, timeout: 5000, shell: false
+  });
+  const allowed = new Set(dirs.map(dir => path.resolve(dir).toLowerCase()));
+  return String(result.stdout || '').split(/\r?\n/).map(item => item.trim())
+    .filter(file => localWindowsPath(file) && allowed.has(path.dirname(file).toLowerCase()) && windowsCliFile(file));
+}
+
+function npmCodexEntry(binary) {
+  return path.join(path.dirname(binary), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+}
+
+function windowsNodeHost() {
+  // The legacy self-contained Windows host is not a Node CLI.
+  return localWindowsPath(process.execPath) && path.basename(process.execPath).toLowerCase() === 'node.exe';
+}
+
+function windowsNpmShim() {
+  if (!windowsNodeHost() || !localWindowsPath(process.env.APPDATA)) return '';
+  return path.join(process.env.APPDATA, 'npm', 'codex.cmd');
+}
+
 function findCodexBinary() {
   const configured = String(process.env.SCI_READER_CODEX_BIN || '').trim();
-  if (configured && fs.existsSync(configured)) return configured;
+  if (configured && (process.platform === 'win32' ? windowsCliFile(configured) : fs.existsSync(configured))) return configured;
   if (process.platform === 'darwin') {
     const apps = ['/Applications/Codex.app/Contents/Resources/codex',
-      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'];
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+      path.join(os.homedir(), '.local', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
     for (const binary of apps) if (fs.existsSync(binary)) return binary;
   }
-  const command = process.platform === 'win32' ? 'where.exe' : 'which';
-  const names = process.platform === 'win32' ? ['codex', 'codex.exe'] : ['codex'];
-  for (const name of names) {
-    const result = spawnSync(command, [name], {
+  if (process.platform === 'win32') {
+    for (const name of ['codex', 'codex.exe']) {
+      const candidates = windowsPathMatches(name);
+      const executable = candidates.find(file => /\.(?:cmd|bat)$/i.test(file)) ||
+        candidates.find(file => /\.exe$/i.test(file));
+      if (executable) return executable;
+    }
+    // A browser opened before npm installed Codex may still have the old
+    // PATH. Only accept the standard pair, and never shell out to this shim.
+    const shim = windowsNpmShim();
+    if (shim && path.dirname(shim).toLowerCase() !== path.normalize(process.cwd()).toLowerCase() &&
+        windowsCliFile(shim) && windowsCliFile(npmCodexEntry(shim))) return shim;
+  } else {
+    const result = spawnSync('which', ['codex'], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000
     });
     const candidates = String(result.stdout || '').split(/\r?\n/)
       .map(item => item.trim()).filter(Boolean);
-    const executable = process.platform === 'win32'
-      ? candidates.find(candidate => fs.existsSync(candidate) && /\.(?:cmd|bat)$/i.test(candidate)) ||
-        candidates.find(candidate => fs.existsSync(candidate) && /\.exe$/i.test(candidate))
-      : candidates.find(candidate => fs.existsSync(candidate));
+    const executable = candidates.find(candidate => fs.existsSync(candidate));
     if (executable) return executable;
   }
   throw codedError(
@@ -740,26 +789,15 @@ function codexSpawnSpec(binary) {
     '--config', 'web_search="disabled"'
   ];
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
-    const npmEntry = path.join(
-      path.dirname(binary),
-      'node_modules',
-      '@openai',
-      'codex',
-      'bin',
-      'codex.js'
-    );
-    if (fs.existsSync(npmEntry)) {
-      const nodeLookup = spawnSync('where.exe', ['node.exe'], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 5000
-      });
-      const nodeBinary = String(nodeLookup.stdout || '').split(/\r?\n/)
-        .map(item => item.trim())
-        .find(candidate => candidate && fs.existsSync(candidate));
+    const npmEntry = npmCodexEntry(binary);
+    if (windowsCliFile(npmEntry)) {
+      const nodeBinary = windowsNodeHost() ? process.execPath : windowsPathMatches('node.exe')[0];
       if (nodeBinary) {
         return { command: nodeBinary, args: [npmEntry, ...appServerArgs] };
       }
+    }
+    if (binary.toLowerCase() === windowsNpmShim().toLowerCase()) {
+      throw codedError('CODEX_NOT_INSTALLED', 'The Codex npm installation is incomplete.');
     }
     return {
       command: binary,
@@ -1891,7 +1929,7 @@ class PdfTranslationPageServer {
 }
 
 // This backend remains in host.js: the Windows SEA build embeds only this file.
-const HARNESS_SUPPORTED_VERSIONS = new Set(['0.2.0-rc.2', '0.2.2-rc.2']);
+const HARNESS_SUPPORTED_VERSIONS = new Set(['0.2.0-rc.2', '0.2.2-rc.2', '0.3.0-rc.2']);
 const HARNESS_PROVIDER = 'deepseek-account';
 const HARNESS_MAX_TEXT = 2 * 1024 * 1024;
 
@@ -2044,6 +2082,19 @@ function findHarnessInstallation() {
   throw codedError('HARNESS_NOT_INSTALLED', 'DeepSeek Harness is not installed');
 }
 
+// SDK 0.3 journals the raw JSON, but passes decoded arguments to tools.guard.
+// Validate both representations against the same closed web_search contract.
+function validHarnessSearchArgs(args) {
+  if (typeof args === 'string') {
+    if (args.length > 65536) return false;
+    try { args = JSON.parse(args); } catch { return false; }
+  }
+  const queries = args?.queries;
+  return !!args && typeof args === 'object' && !Array.isArray(args) && Object.keys(args).length === 1 &&
+    Array.isArray(queries) && queries.length === 1 && typeof queries[0] === 'string' &&
+    queries[0].length <= 8192 && !!queries[0].trim();
+}
+
 // Fixed bootstrap program; content/system/image data never enters argv or code.
 async function closedHarnessBootstrap() {
   const fs = require('node:fs'), path = require('node:path');
@@ -2051,24 +2102,30 @@ async function closedHarnessBootstrap() {
   for (const method of ['log', 'info', 'debug', 'warn', 'error']) console[method] = () => {};
   const archive = process.argv[2];
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
-  const modern = JSON.parse(fs.readFileSync(path.join(archive, 'package.json'), 'utf8')).version === '0.2.2-rc.2';
+  const version = JSON.parse(fs.readFileSync(path.join(archive, 'package.json'), 'utf8')).version;
+  const registry = version === '0.3.0-rc.2';
+  const modern = registry || version === '0.2.2-rc.2';
   const accountModule = modern ? 'dsh-deepseek-account' : 'dsh-deepseek-account-platform';
   const names = ['cordis', 'dsh-session', 'dsh-agent', 'dsh-llm', 'dsh-session-projection',
     'dsh-system-prompt', 'dsh-tools', 'dsh-agent-loop', 'dsh-attachment-local',
     'dsh-credentials-local', 'dsh-authorization', accountModule,
     'dsh-llm-deepseek-account', 'dsh-sdk-protocol', 'dsh-sdk-jsonrpc-server',
     'dsh-web', 'dsh-web-search-deepseek', 'dsh-tool-web', 'dsh-tool-call-timeout-policy'];
-  if (modern) names.push('dsh-tool-executor-native', 'dsh-deepseek-llm-api-extensions');
+  if (registry) names.push('dsh-session-data-persisted', 'dsh-session-store', 'dsh-deepseek-auth', 'dsh-tool-registry-native');
+  if (modern && !registry) names.push('dsh-tool-executor-native');
+  if (modern) names.push('dsh-deepseek-llm-api-extensions');
   const modules = {};
   for (const name of names) modules[name] = await import(pathToFileURL(path.join(base, name, 'lib', 'index.js')).href);
   const { Context } = modules.cordis;
   const ctx = new Context();
   const mount = async (name, config) => ctx.plugin(modules[name].default || modules[name], config);
-  await mount('dsh-session'); await mount('dsh-agent'); await mount('dsh-llm');
+  // No sessionPersistence backend is mounted, so the official data service stays in memory.
+  if (registry) await mount('dsh-session-data-persisted');
+  await mount(registry ? 'dsh-session-store' : 'dsh-session'); await mount('dsh-agent'); await mount('dsh-llm');
   await mount('dsh-session-projection');
   await mount('dsh-system-prompt', { includeHarnessIdentity: false, includeRuntimeContext: false });
   await mount('dsh-tools', modern ? {} : { mode: 'native' });
-  if (modern) { await mount('dsh-tool-executor-native'); await mount('dsh-deepseek-llm-api-extensions'); }
+  if (modern) { await mount(registry ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native'); await mount('dsh-deepseek-llm-api-extensions'); }
   // Search producers mount only for an explicit standalone web request below.
   // No loader, filesystem, skills, jobs, PTC or subagent plugins.
   await mount('dsh-agent-loop', { agents: [] });
@@ -2077,19 +2134,18 @@ async function closedHarnessBootstrap() {
   await mount('dsh-credentials-local', { watch: false });
   await mount('dsh-authorization');
   await mount(accountModule, { desktopPlatform: process.platform });
+  if (registry) await mount('dsh-deepseek-auth');
   // Explicit official endpoint prevents an inherited project env changing auth destination.
   await mount('dsh-llm-deepseek-account', { baseURL: 'https://api.deepseek.com/anthropic' });
   let webSearch = false, searchCalls = 0;
   ctx.tools.guard(exec => {
-    const queries = exec.arguments?.queries;
     if (!webSearch || exec.name !== 'web_search' || searchCalls >= 1 ||
-        !Array.isArray(queries) || queries.length !== 1 || typeof queries[0] !== 'string' ||
-        !queries[0].trim() || queries[0].length > 8192) return 'HARNESS_TOOL_DISABLED';
+        !validHarnessSearchArgs(exec.arguments)) return 'HARNESS_TOOL_DISABLED';
     searchCalls++;
   });
   ctx.on('system-prompt/assemble', (assembly) => {
     // 0.2.2 assembles tool schemas after this event; inspect the closed registry.
-    const tools = modern ? ctx.tools.schemas() : assembly.tools;
+    const tools = registry ? ctx.tools.getAll() : modern ? ctx.tools.schemas() : assembly.tools;
     if (!Array.isArray(tools) || (webSearch ? tools.length !== 1 || tools[0].name !== 'web_search'
       : tools.length !== 0)) throw new Error('HARNESS_TOOL_DISABLED');
     return assembly;
@@ -2171,7 +2227,8 @@ async function closedHarnessBootstrap() {
 }
 
 function harnessBootstrapSource() {
-  return "'use strict';\n(" + closedHarnessBootstrap.toString() + ")().catch(() => process.exit(71));\n";
+  return "'use strict';\n" + validHarnessSearchArgs.toString() + "\n(" +
+    closedHarnessBootstrap.toString() + ")().catch(() => process.exit(71));\n";
 }
 
 class HarnessSdkProcess {
@@ -2397,14 +2454,14 @@ class HarnessBridgeService {
       context.webEvents.set(event.seq, fingerprint); context.lastWebSeq = event.seq;
     }
     if (event.type === 'tool/call') {
-      const queries = data.arguments?.queries;
       if (!context.input.webSearch || data.name !== 'web_search' || context.webCall ||
           typeof data.callId !== 'string' || !data.callId || data.callId.length > 200 || /[\x00-\x1f\x7f]/.test(data.callId) ||
-          !Number.isSafeInteger(data.step) || data.step < 1 || !Array.isArray(queries) || queries.length !== 1 ||
-          typeof queries[0] !== 'string' || !queries[0].trim() || queries[0].length > 8192) {
+          !Number.isSafeInteger(data.step) || data.step < 1 || !validHarnessSearchArgs(data.arguments)) {
         this.finish(context, 'error', { code: 'HARNESS_TOOL_DISABLED' }); return;
       }
-      context.webCall = { callId: data.callId, step: data.step, seq: event.seq }; return;
+      context.webCall = { callId: data.callId, step: data.step, seq: event.seq };
+      this.send({ type: 'harness.turn.search', requestId: context.requestId, stage: 'searching' });
+      return;
     }
     if (event.type === 'tool/result' && context.input.webSearch) {
       const call = context.webCall, message = data.message, sources = harnessWebSources(data.meta);
@@ -2414,7 +2471,9 @@ class HarnessBridgeService {
           event.sourceEventSeqs.length !== 1 || event.sourceEventSeqs[0] !== call.seq || !sources) {
         this.finish(context, 'error', { code: 'WEB_SEARCH_GROUNDING_MISSING' }); return;
       }
-      context.webResult = { seq: event.seq, sources }; return;
+      context.webResult = { seq: event.seq, sources };
+      this.send({ type: 'harness.turn.search', requestId: context.requestId, stage: 'completed' });
+      return;
     }
     if (event.type === 'assistant/message') {
       const identity = 'message:' + (event.seq ?? data.step);

@@ -148,12 +148,20 @@ export function nativeTargets(platform, home, root) {
     : ['google-chrome', 'microsoft-edge'].map(x => p.join(home, '.config', x, 'NativeMessagingHosts'))).map(x => p.join(x, HOST + '.json'));
 }
 
-export function launcherText(platform, node, entry) {
+export function launcherText(platform, node, entry, env = process.env) {
   if ([node, entry].some(x => /[\r\n\0]/u.test(x))) fail('PATH_INVALID', 'Invalid launcher path.');
-  if (platform !== 'win32') return '#!/bin/sh\nexec ' + shellQuote(node) + ' ' + shellQuote(entry) + ' "$@"\n';
+  if (platform !== 'win32') return '#!/bin/sh\nunset NODE_OPTIONS NODE_PATH\nexec ' + shellQuote(node) + ' ' + shellQuote(entry) + ' "$@"\n';
   // Batch expansion remains active within double quotes. Reject such paths instead of guessing escaping.
   if ([node, entry].some(x => /[%!"^&|<>]/u.test(x))) fail('PATH_INVALID', 'Windows launcher path contains a command-expansion character.');
-  return '@echo off\r\n"' + node + '" "' + entry + '" %*\r\n';
+  // Keep the installed script ASCII even for a non-ASCII user profile. The
+  // browser may launch cmd without a console, where chcp is unavailable.
+  const relative = /\\agent\\(versions\\[0-9a-f]{20}\\native-host\\entry\.cjs)$/iu.exec(entry);
+  const target = relative ? '%~dp0' + relative[1] : entry;
+  const profile = ['LOCALAPPDATA','APPDATA','USERPROFILE'].find(key =>
+    env[key] && node.toLowerCase().startsWith(env[key].toLowerCase() + '\\'));
+  const runtime = profile ? '%' + profile + '%' + node.slice(env[profile].length) : node;
+  if (/[^\x20-\x7e]/u.test(runtime)) fail('PATH_INVALID', 'Choose Node.js in Program Files or local app data.');
+  return '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "NODE_OPTIONS="\r\nset "NODE_PATH="\r\n"' + runtime + '" "' + target + '" %*\r\n';
 }
 
 // A live service can finish its existing sessions during a companion upgrade.
@@ -178,12 +186,13 @@ export function createPlan(options = {}) {
   const sourceRoot = options.sourceRoot || SOURCE, home = options.home || os.homedir();
   const platform = options.platform || process.platform, env = options.env || process.env;
   const defaults = defaultPaths(platform, home, env), root = options.root || defaults.root;
-  const clients = [...new Set((options.clients || ['codex']).flatMap(x => x.split(',')))];
+  if (options.hostOnly && options.clients) fail('ARGUMENT_INVALID', 'Use --host-only without --client.');
+  const clients = options.hostOnly ? [] : [...new Set((options.clients || ['codex']).flatMap(x => x.split(',')))];
   if (clients.some(x => !getAgentSetupClients().some(c => c.id === x))) fail('CLIENT_INVALID', 'Choose a listed Agent client.');
   const extensionIds = extensionIdsFromManifest(path.join(sourceRoot, 'manifest.json'));
   const extensionId = options.extensionId;
   if (!/^[a-p]{32}$/u.test(extensionId || '') || !extensionIds.includes(extensionId)) fail('EXTENSION_MISMATCH', 'The extension ID does not match this source package. Use the installed extension version.');
-  const files = options.registerOnly ? [] : [...new Set([...runtimeFiles(sourceRoot), 'native-host/host.js', 'native-host/entry.cjs', 'native-host/workbench-agents.cjs', 'native-host/antigravity-runtime.cjs', 'scripts/setup-agent-connection.mjs'])].sort();
+  const files = options.registerOnly ? [] : [...new Set([...runtimeFiles(sourceRoot), 'native-host/host.js', 'native-host/entry.cjs', 'native-host/workbench-agents.cjs', 'native-host/zcode.cjs', 'native-host/agent-login.cjs', 'core/agent-login.js', 'native-host/antigravity-runtime.cjs', 'scripts/setup-agent-connection.mjs'])].sort();
   const sourceBytes = name => fs.readFileSync(name === 'scripts/setup-agent-connection.mjs'
     ? installerFile : path.join(sourceRoot, name));
   const hash = crypto.createHash('sha256');
@@ -192,6 +201,11 @@ export function createPlan(options = {}) {
   const payloadRoot = path.join(root, 'agent', 'versions', revision);
   const activePath = path.join(root, 'agent', 'active.json'), beforeActive = readOptional(activePath);
   let active; try { active = beforeActive ? JSON.parse(beforeActive) : null; } catch { fail('CONFIG_PARSE_FAILED', 'Active companion descriptor is invalid.'); }
+  if (beforeActive && (active?.version !== 1 || typeof active.stateDir !== 'string' ||
+      typeof active.allowWrite !== 'boolean' || !Number.isInteger(active.port) || active.port < 1 || active.port > 65535 ||
+      ['configuredClients','directClients'].some(key => key in active && !Array.isArray(active[key])))) {
+    fail('CONFIG_UNSAFE', 'Existing companion settings cannot be upgraded safely.');
+  }
   if (options.registerOnly && (!active || fs.realpathSync(payloadRoot) !== fs.realpathSync(sourceRoot) ||
       fs.realpathSync(active.payloadRoot) !== fs.realpathSync(sourceRoot))) fail('AGENT_INSTALLATION_MISMATCH', 'Reload the current BREVESS companion.');
   const stateDir = active?.stateDir || options.stateDir || defaults.stateDir;
@@ -203,10 +217,17 @@ export function createPlan(options = {}) {
   const changes = [], recipes = [];
   const add = (file, data, mode = 0o600) => {
     const before = readOptional(file), after = Buffer.from(data);
-    if (!before || !before.equals(after)) changes.push({ file, before, after, mode, beforeMode: before ? fs.statSync(file).mode & 0o777 : null });
+    const beforeMode = before ? fs.statSync(file).mode & 0o777 : null;
+    if (!before || !before.equals(after) || (platform !== 'win32' && mode === 0o700 && beforeMode !== mode)) {
+      changes.push({ file, before, after, mode, beforeMode });
+    }
   };
   const owns = value => Array.isArray(value?.args) && value.args[0]?.startsWith(path.join(root, 'agent', 'versions') + path.sep) && value.args[0]?.endsWith(path.join('mcp', 'server.js'));
-  for (const client of clients) {
+  // Direct Q&A only authorizes named local adapters in our own companion.
+  // No client config, MCP servers, or browser pairing on this path.
+  if (options.directOnly && (!options.registerOnly || clients.some(id =>
+      !getAgentSetupClients().some(c => c.id === id && c.transport)))) fail('CLIENT_INVALID', 'Unsupported direct adapter.');
+  for (const client of options.directOnly ? [] : clients) {
     const registration = {command:node, args:[path.join(payloadRoot,'mcp','presentation-client.cjs'),client]};
     const managedPresenter = val => val?.args?.[1]===client && val.args[0]?.startsWith(path.join(root,'agent','versions')+path.sep) && val.args[0].endsWith(path.join('mcp','presentation-client.cjs'));
     if (client === 'opencode') {
@@ -224,6 +245,15 @@ export function createPlan(options = {}) {
         add(file, mergeJsonc(base, [...parents,'brevess-presentations'], entryFor(registration), value => managed(managedPresenter,value)));
         continue;
       }
+    }
+    if (client === 'zcode') {
+      const baseDir = env.ZCODE_DATA_BASE_DIR || home;
+      const file = path.join(baseDir, '.zcode', 'cli', 'config.json');
+      const old = readOptional(file)?.toString('utf8') || '';
+      const stdio = item => ({type:'stdio', ...item, enabled:true});
+      const base = mergeJsonc(old, ['mcp','servers','brevess'], stdio(entry), owns);
+      add(file, mergeJsonc(base, ['mcp','servers','brevess-presentations'], stdio(registration), managedPresenter));
+      continue;
     }
     if (client === 'workbuddy') {
       const file = path.join(home, '.workbuddy', 'mcp.json');
@@ -250,13 +280,23 @@ export function createPlan(options = {}) {
   }
   for (const f of files) add(path.join(payloadRoot, f), sourceBytes(f));
   const configuredClients=[...new Set([...(Array.isArray(active?.configuredClients)?active.configuredClients:[]),
-    ...clients.filter(id=>!recipes.some(recipe=>recipe.client===id))])];
+    ...clients.filter(id=>!options.directOnly&&!recipes.some(recipe=>recipe.client===id))])];
+  const directClients=[...new Set([...(Array.isArray(active?.directClients)?active.directClients:[]),
+    ...(options.directOnly ? clients : [])])];
   const retiringService=runningPreviousService(active,root,payloadRoot,allowWrite);
-  add(activePath, json({ version: 1, payloadRoot, stateDir, nativeStateDir: root, port, allowWrite, configuredClients,
-    ...(retiringService ? {retiringService} : {}) }));
+  const { retiringService: _oldService, ...existing } = active || {};
+  add(activePath, json({ ...existing, version: 1, payloadRoot, stateDir, nativeStateDir: root, port, allowWrite, configuredClients,
+    ...(directClients.length ? {directClients} : {}), ...(retiringService ? {retiringService} : {}) }));
   if (options.registerOnly) return {root, clients, platform, revision, payloadRoot, node, extensionId, stateDir, allowWrite, changes, recipes, registry:[]};
   const launcher = path.join(root, 'agent', platform === 'win32' ? 'native-host.cmd' : 'native-host');
-  add(launcher, launcherText(platform, node, path.join(payloadRoot, 'native-host/entry.cjs')), 0o700);
+  add(launcher, launcherText(platform, node, path.join(payloadRoot, 'native-host/entry.cjs'), env), 0o700);
+  if (platform === 'darwin') {
+    const {guide} = require('../core/agent-login.js');
+    const {launcherPath, macLauncher} = require('../native-host/agent-login.cjs');
+    for (const {id} of getAgentSetupClients()) {
+      if (guide(id)?.command) add(launcherPath(root,id), macLauncher(node,payloadRoot,id), 0o700);
+    }
+  }
   const manifest = { name: HOST, description: 'BREVESS local Agent connection', path: launcher, type: 'stdio', allowed_origins: extensionIds.map(id => `chrome-extension://${id}/`) };
   const nativeFiles = nativeTargets(platform, home, root); for (const f of nativeFiles) add(f, json(manifest));
   const registry = platform === 'win32' ? ['Google\\Chrome', 'Microsoft\\Edge'].map(x => ({ key: 'HKCU\\Software\\' + x + '\\NativeMessagingHosts\\' + HOST, value: nativeFiles[0] })) : [];
@@ -266,35 +306,52 @@ export function createPlan(options = {}) {
 function writeAtomic(file, bytes, mode) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = file + '.' + crypto.randomUUID() + '.tmp';
-  try { fs.writeFileSync(tmp, bytes, { flag: 'wx', mode }); fs.renameSync(tmp, file); }
+  try {
+    fs.writeFileSync(tmp, bytes, { flag: 'wx', mode });
+    if (process.platform !== 'win32' && mode !== null) fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, file);
+  }
   finally { if (exists(tmp)) fs.unlinkSync(tmp); }
 }
-function reg(args) {
-  const r = spawnSync('reg.exe', args, { encoding: 'utf8', windowsHide: true, shell: false });
-  if (r.error) fail('REGISTRY_FAILED', 'Could not run Windows registry utility.');
-  return r;
-}
+// reg query writes localized console text. Unicode paths and access failures
+// must round-trip exactly, including the previous registration for rollback.
 function regRead(key) {
-  const r = reg(['query', key, '/ve']);
-  if (r.status !== 0) return null;
-  const match = /REG_SZ\s+([^\r\n]+)/u.exec(r.stdout);
-  if (!match) fail('REGISTRY_CONFLICT', 'Existing native host registration is not REG_SZ.');
-  return match[1].trim();
+  const command = [
+    "$ErrorActionPreference='Stop'",
+    "$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:BREVESS_REG_KEY)",
+    "if (!$k -or ($k.GetValueNames() -notcontains '')) { exit 3 }",
+    "if ($k.GetValueKind('') -ne 'String') { exit 4 }",
+    "[Console]::Write([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($k.GetValue(''))))"
+  ].join('; ');
+  const exe = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const r = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding:'ascii', windowsHide:true, shell:false, timeout:10000,
+    env:{ ...process.env, BREVESS_REG_KEY: key.slice('HKCU\\'.length) }
+  });
+  if (r.status === 3) return null;
+  if (r.status === 4) fail('REGISTRY_CONFLICT', 'Existing native host registration is not REG_SZ.');
+  if (r.status !== 0) fail('REGISTRY_FAILED', 'Could not read native host registration.');
+  const bytes = Buffer.from(r.stdout, 'base64');
+  if (bytes.toString('base64') !== r.stdout) fail('REGISTRY_FAILED', 'Unexpected registration output.');
+  return bytes.toString('utf16le');
 }
 function regWrite(key, value) {
-  const r = value === null ? reg(['delete', key, '/ve', '/f']) : reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', value, '/f']);
+  const args = value === null ? ['delete', key, '/ve', '/f'] : ['add', key, '/ve', '/t', 'REG_SZ', '/d', value, '/f'];
+  const r = spawnSync(path.join(process.env.SystemRoot, 'System32', 'reg.exe'), args,
+    { windowsHide:true, shell:false, timeout:10000 });
   if (r.status !== 0) fail('REGISTRY_FAILED', 'Could not update native host registration.');
 }
 
 export function applyPlan(plan) {
   const check = spawnSync(plan.node, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5000, shell: false });
-  if (check.status !== 0 || !/^v(?:2[2-9]|[3-9]\d)\./u.test(check.stdout)) fail('NODE_REQUIRED', 'Use an installed Node.js 22 or newer runtime.');
-  // Preflight all writes before the first mutation, including any concurrent edits.
+  if (check.status !== 0 || !(Number(/^v(\d+)\./u.exec(check.stdout)?.[1]) >= 22)) fail('NODE_REQUIRED', 'Use an installed Node.js 22 or newer runtime.');
+  // Read the registry before the last file checks. Starting PowerShell can
+  // take time, during which a live client might change its settings.
+  const registry = plan.registry.map(r => ({ ...r, before: regRead(r.key) })).filter(r => r.before !== r.value);
   for (const c of plan.changes) {
     const now = readOptional(c.file);
     if ((now === null) !== (c.before === null) || (now && !now.equals(c.before))) fail('CONFIG_CHANGED', 'Configuration changed while preparing setup. Retry.');
   }
-  const registry = plan.registry.map(r => ({ ...r, before: regRead(r.key) })).filter(r => r.before !== r.value);
   if (!plan.changes.length && !registry.length) return { status: plan.recipes.length ? 'client-setup-required' : 'already-configured', recipes: plan.recipes };
   const backupDir = path.join(plan.root, 'agent', 'backups', new Date().toISOString().replaceAll(':', '-') + '-' + crypto.randomUUID().slice(0, 8));
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
@@ -309,7 +366,11 @@ export function applyPlan(plan) {
   const applied = [], appliedRegistry = [];
   try {
     for (const c of plan.changes) { writeAtomic(c.file, c.after, c.mode); applied.push(c); }
-    for (const r of registry) { regWrite(r.key, r.value); appliedRegistry.push(r); }
+    for (const r of registry) {
+      regWrite(r.key, r.value);
+      appliedRegistry.push(r);
+      if (regRead(r.key) !== r.value) fail('REGISTRY_FAILED', 'Could not verify native host registration.');
+    }
     receipt.state = 'applied'; writeAtomic(receiptFile, json(receipt), 0o600);
   } catch (error) {
     for (const r of appliedRegistry.reverse()) regWrite(r.key, r.before);
@@ -335,7 +396,7 @@ export function restoreReceipt(receiptFile) {
   return { status: 'restored', files: receipt.files.length, researchDataRemoved: false };
 }
 
-export function registerInstalledClient({payloadRoot, extensionId, client}) {
+export function registerInstalledClient({payloadRoot, extensionId, client, directOnly=false}) {
   const root = path.resolve(payloadRoot, '../../..');
   const directory = path.join(root, 'agent', 'client-settings-locks');
   fs.mkdirSync(directory, {recursive:true, mode:0o700});
@@ -354,7 +415,7 @@ export function registerInstalledClient({payloadRoot, extensionId, client}) {
       }
       fail('AGENT_CONNECTION_BUSY', 'Another client setup is in progress.');
     }
-    const plan = createPlan({sourceRoot:payloadRoot, root, clients:[client], extensionId, registerOnly:true});
+    const plan = createPlan({sourceRoot:payloadRoot, root, clients:[client], extensionId, registerOnly:true, directOnly});
     const result = applyPlan(plan);
     return {client, registered:plan.recipes.length === 0, state:result.status,
       ...(plan.recipes.length ? {configuration:JSON.parse(fs.readFileSync(plan.recipes[0].configurationFile,'utf8'))} : {})};
@@ -368,6 +429,8 @@ export function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--host-only') options.hostOnly = true;
+    else if (arg === '--guided') options.guided = true;
     else if (arg === '--allow-write') options.allowWrite = true;
     else if (arg === '--read-only') options.allowWrite = false;
     else if (['--client', '--extension-id', '--restore'].includes(arg)) {
@@ -378,18 +441,52 @@ export function parseArgs(args) {
   return options;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function installHint(code) {
+  switch (code) {
+    case 'NODE_REQUIRED': return '请从 https://nodejs.org 安装 Node.js 22 或更新版本，再双击安装文件。';
+    case 'REGISTRY_CONFLICT':
+    case 'REGISTRY_FAILED': return '无法确认当前用户的浏览器注册信息。请联系管理员检查 Windows PowerShell 和本机消息传递策略。';
+    case 'PATH_INVALID': return '请使用默认位置安装的 Node.js，并检查安装路径是否含特殊字符。';
+    case 'CONFIG_CHANGED':
+    case 'EBUSY': return '正在修改安装文件。请等待其他安装或连接操作结束后重试。';
+    case 'CONFIG_PARSE_FAILED':
+    case 'CONFIG_UNSAFE': return '现有配置无法安全更新。请保留原文件和备份，联系维护者。';
+    case 'EPERM':
+    case 'EACCES': return '无法写入当前用户目录。请检查文件权限或联系管理员，不要关闭系统保护。';
+    case 'ENOSPC': return '磁盘空间不足。请腾出空间后重试。';
+    default: return '请重新下载与扩展同版本的官方组件，完整解压后再试。';
+  }
+}
+
+if (import.meta.main ?? (process.argv[1] && exists(process.argv[1]) && !path.relative(fs.realpathSync(process.argv[1]), installerFile))) {
+  const guided = process.argv.includes('--guided');
   try {
     const options = parseArgs(process.argv.slice(2));
+    if (Number(process.versions.node.split('.')[0]) < 22) fail('NODE_REQUIRED', installHint('NODE_REQUIRED'));
+    if (guided && (!options.hostOnly || options.restore || options.dryRun || options.allowWrite !== undefined)) {
+      fail('ARGUMENT_INVALID', 'Guided installation supports host-only setup.');
+    }
     if (options.restore) {
       if (options.dryRun) fail('ARGUMENT_INVALID', '--restore and --dry-run cannot be combined.');
       console.log(json(restoreReceipt(options.restore)));
     } else {
+      if (options.hostOnly && options.dryRun && !options.extensionId) {
+        options.extensionId = extensionIdsFromManifest(path.join(SOURCE, 'manifest.json'))[0];
+      }
       const plan = createPlan(options);
-      console.log(json(options.dryRun ? { status: 'plan-only', clients: plan.clients, root: plan.root,
+      if (guided) {
+        const result = applyPlan(plan);
+        console.log(result.status === 'already-configured' ? '本机组件已是当前版本，无需重复安装。' : '本机组件已安装。');
+        if (result.receipt) console.log('回退记录编号 ' + path.basename(path.dirname(result.receipt)) + '（见 README.txt）。');
+        console.log('现在可以关闭此窗口。回到 BREVESS 的「本机 Agent」，选择应用并完成连接测试。');
+      } else console.log(json(options.dryRun ? { status: 'plan-only', clients: plan.clients, root: plan.root,
         files: plan.changes.map(c => c.file), registry: plan.registry.map(r => r.key), recipes: plan.recipes,
         officialLogin: 'unchanged', modelRoutes: 'unchanged', allowWrite: plan.allowWrite }
         : applyPlan(plan)));
     }
-  } catch (error) { console.error(json({ error: error.code || 'SETUP_FAILED', message: error.code ? error.message : 'Setup failed; review file permissions and the configuration format.' })); process.exitCode = 1; }
+  } catch (error) {
+    if (guided) console.log('安装未完成。' + installHint(error.code));
+    else console.error(json({ error: error.code || 'SETUP_FAILED', message: error.code ? error.message : 'Setup failed; review file permissions and the configuration format.' }));
+    process.exitCode = guided ? 2 : 1;
+  }
 }

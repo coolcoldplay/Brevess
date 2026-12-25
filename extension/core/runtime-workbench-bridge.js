@@ -4,8 +4,10 @@
   const OWNER_CHALLENGE = 'RESEARCH_WORKBENCH_OWNER_CHALLENGE';
   const OWNER_PROOF = 'RESEARCH_WORKBENCH_OWNER_PROOF';
   const fault = code => Object.assign(new Error(code),{code});
-  // Options, the action popup and the library link all use this entry route.
-  const validWorkbenchFragment = hash => !hash || hash === '#library' || hash === '#radar';
+  // The message receiver starts before app.js consumes the one-time key.
+  // Browser contexts may still report this initial fragment after replaceState.
+  const isPaperMergeFragment = hash => /^#paper-merge=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(hash);
+  const validWorkbenchFragment = hash => !hash || hash === '#library' || hash === '#radar' || isPaperMergeFragment(hash);
   function validMcpBridgeQuery(url) {
     const allowed = new Set(['mcpServer', 'mcpToken', 'mcpBridge']);
     const entries = [...url.searchParams.entries()];
@@ -192,20 +194,48 @@
       let tab=matching.find(item=>item.id===message.sourceTabId)||matching.find(item=>item.active)||matching[0];
       if(!tab)tab=await chromeApi.tabs.create({url,active:true});
       else await chromeApi.tabs.update(tab.id,{active:true});
+      const localPdf=url.startsWith(chromeApi.runtime.getURL('pdf-reader.html')+'?');
+      const attempts=localPdf?48:16;
       let ready;
-      for(let attempt=0;attempt<16;attempt++) {
+      for(let attempt=0;attempt<attempts;attempt++) {
         await authorize(sender);
+        if(localPdf && attempt){
+          const current=await chromeApi.tabs.get(tab.id);
+          if(!current?.active || current.url?.split('#')[0]!==url.split('#')[0])
+            throw fault('WORKBENCH_SOURCE_IDENTITY_CHANGED');
+        }
         try {ready=await sendToSource(tab.id,{action:'prepareWorkbenchSource',source:message.source});}catch {ready=null;}
         if(ready?.success&&ready.ready===true)break;
-        if(attempt<15)await sleep(250);
+        if(attempt+1<attempts)await sleep(250);
       }
       if(!ready?.success||ready.ready!==true)throw fault('WORKBENCH_SOURCE_NOT_READY');
       await resources.validateReference(message.source);await project(message.projectId);await authorize(sender);
       if(message.prepareOnly===true)return {...ready,tabId:tab.id};
       if(JSON.stringify(ready.navigationIdentity)!==JSON.stringify(message.expectedNavigationIdentity)||
         JSON.stringify(ready.documentIdentity)!==JSON.stringify(message.expectedDocumentIdentity))throw fault('WORKBENCH_SOURCE_IDENTITY_CHANGED');
-      const receipt=await sendToSource(tab.id,{action:'focusWorkbenchSource',source:message.source,target:message.target,
-        expectedNavigationIdentity:message.expectedNavigationIdentity,expectedDocumentIdentity:message.expectedDocumentIdentity});
+      const request={action:'focusWorkbenchSource',source:message.source,target:message.target,
+        expectedNavigationIdentity:message.expectedNavigationIdentity,expectedDocumentIdentity:message.expectedDocumentIdentity};
+      let receipt=await sendToSource(tab.id,request);
+      // On a cold PDF open, the text can be available before the figure
+      // inventory settles. Never rebind the request to a different document.
+      if(localPdf && ['figure','panel'].includes(message.target?.kind)){
+        for(const ms of [300,600,1200,1800]){
+          if(!(receipt?.success===false && receipt.code==='PDF_FIGURE_CONTEXT_STALE') &&
+             !(receipt?.success===true && receipt.ready===false))break;
+          await sleep(ms);
+          await authorize(sender);await resources.validateReference(message.source);await project(message.projectId);
+          const current=await chromeApi.tabs.get(tab.id);
+          if(!current?.active || current.url?.split('#')[0]!==url.split('#')[0])
+            throw fault('WORKBENCH_SOURCE_IDENTITY_CHANGED');
+          const probe=await sendToSource(tab.id,{action:'prepareWorkbenchSource',source:message.source});
+          if(probe?.success && probe.ready===false)continue;
+          if(!probe?.success||!probe.ready||
+             JSON.stringify(probe.navigationIdentity)!==JSON.stringify(ready.navigationIdentity)||
+             JSON.stringify(probe.documentIdentity)!==JSON.stringify(ready.documentIdentity))
+            throw fault('WORKBENCH_SOURCE_IDENTITY_CHANGED');
+          receipt=await sendToSource(tab.id,request);
+        }
+      }
       await authorize(sender);await resources.validateReference(message.source);await project(message.projectId);
       if(receipt?.success===false && new Set([
         'WORKBENCH_SOURCE_VERSION_CHANGED','WORKBENCH_SOURCE_IDENTITY_CHANGED',
@@ -243,5 +273,5 @@
     }
     return {handle,scheduleSync,authorize};
   }
-  return {createRuntimeWorkbenchBridge,installRuntimeWorkbenchOwnerReceiver,RUNTIME_WORKBENCH_MESSAGE_TYPES:TYPES};
+  return {createRuntimeWorkbenchBridge,installRuntimeWorkbenchOwnerReceiver,isPaperMergeFragment,RUNTIME_WORKBENCH_MESSAGE_TYPES:TYPES};
 });

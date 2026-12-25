@@ -176,6 +176,22 @@
         return `${prefix}${lower} to ${upper}`;
       });
   }
+  // A PDF without bookmarks uses "inferred" for printed headings. A
+  // paragraph can also be the fallback target of a section. Authorize only
+  // headings bound to this exact edition and the printed source range.
+  function isPrintedPdfNavigationHeading(section, navigation) {
+    const target = section?.target;
+    if (section?.source !== 'inferred' || target?.kind !== 'heading' ||
+        !navigation?.documentHash || !navigation.revision ||
+        !['documentId', 'documentHash', 'documentGeneration', 'revision', 'semanticCacheKey', 'semanticProvenanceKey']
+          .every(key => navigation[key] === target[key])) return false;
+    const { documentHash, revision, pageNumber, start, end, headingId, expectedNormalizedQuote } = target;
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || section.pageNumber !== pageNumber ||
+        !Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start ||
+        headingId !== `pdf-heading:${documentHash}:${revision}:${pageNumber}:${start}:${end}`) return false;
+    const plain = value => String(value || '').normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
+    return Boolean(plain(expectedNormalizedQuote)) && plain(section.title) === plain(expectedNormalizedQuote);
+  }
   function navigationTitleBatchItems(targets) {
     return targets.map(target => ({ sourceKey: `${target.sourceKind}\u0000${target.sectionId}`,
       sourceTitle: target.sourceTitle, parentTitle: target.parentTitle || '' }));
@@ -239,6 +255,9 @@
       ? Object.freeze({ sourceLanguage: 'zh', targetLanguage: 'en' }) : PAIR;
     const native = options.Translator ?? globalThis.Translator;
     const runtime = options.runtime ?? globalThis.chrome?.runtime;
+    // The sidebar translates in its extension document on behalf of the page.
+    // Native fallbacks can also run in the page without using the worker port.
+    const pageUrl = () => options.pageUrl?.() || globalThis.location?.href;
     const ownPdfReader = Boolean(runtime?.id && runtime.getURL &&
       globalThis.location?.href?.split(/[?#]/u)[0] === runtime.getURL('pdf-reader.html'));
     const brokerEligible = Boolean(runtime?.id && runtime.connect && runtime.getURL &&
@@ -263,7 +282,7 @@
         let status;
         if (primary) {
           try { status = await primary.availability(pair, signal); }
-          catch (error) { if (signal?.aborted || !fallback?.availability) throw error; }
+          catch (error) { if (signal?.aborted || !fallback?.availability || ['PAGE_AI_DISABLED','PAGE_DISABLED'].includes(error?.code)) throw error; }
           if (status === 'available') return status;
         }
         if (!fallback?.availability) return status || 'unavailable';
@@ -279,7 +298,8 @@
         if (!first?.create) throw failure('API_UNAVAILABLE', 'The browser does not expose its Translator API.');
         try { return await first.create(settings); }
         catch (error) {
-          if (settings.signal.aborted || !second?.create || error?.name === 'TypeError') throw error;
+          if (settings.signal.aborted || !second?.create || error?.name === 'TypeError' ||
+              ['PAGE_AI_DISABLED','PAGE_DISABLED'].includes(error?.code)) throw error;
           try { return await second.create(settings); }
           catch (other) {
             if (settings.signal.aborted) throw abortError();
@@ -332,6 +352,9 @@
               throw error;
             }
           }
+          // Preserve transient user activation for an already permitted page.
+          const access = globalThis.BrevessPageAccess;
+          if (access && access.mode !== 'normal') await access.assertAI(pageUrl());
           if (signal.aborted) throw abortError();
           if (retries) publish({ phase:'initializing', retryAttempt:0, error:null, diagnostic:null });
           return await api.create(createOptions);
@@ -357,6 +380,7 @@
     }
     async function availability({ signal, fromInitialization = false } = {}) {
       if (signal?.aborted) throw abortError();
+      if (globalThis.BrevessPageAccess?.mode && globalThis.BrevessPageAccess.mode !== 'normal') return 'unavailable';
       const environment = environmentError();
       if (environment) {
         publish({ phase: 'unavailable', availability: 'unavailable', error: environment.code, diagnostic: nativeDiagnostic(environment, 'capability') });
@@ -544,7 +568,7 @@
         cacheSize -= oldest.length + cache.get(oldest).translatedText.length; cache.delete(oldest);
       }
     }
-    function drainNative() {
+    async function drainNative() {
       if (nativeRunning || !nativeQueue.length) return;
       const rank = entry => {
         try { const value = entry.context.getPriority?.() ?? entry.context.priority; return Number.isFinite(value) ? value : 0; }
@@ -557,8 +581,16 @@
       nativeRunning = entry;
       entry.context.stats.queueWaitMs += Math.max(0, clock() - entry.queuedAt);
       if (!entry.started()) { nativeRunning = null; drainNative(); return; }
-      try { entry.context.onAttempt?.(entry.attemptInfo); }
-      catch (error) { entry.reject(error); nativeRunning = null; drainNative(); return; }
+      try {
+        // A queued chunk may start after the reader disabled the page.
+        if (globalThis.BrevessPageAccess) await globalThis.BrevessPageAccess.assertAI(pageUrl());
+        if (entry.signal.aborted || entry.context.epoch !== generation) throw abortError();
+        entry.context.onAttempt?.(entry.attemptInfo);
+      } catch (error) {
+        entry.reject(error);
+        if (nativeRunning === entry) { nativeRunning = null; drainNative(); }
+        return;
+      }
       entry.context.stats.nativeCalls++;
       const startedAt = clock();
       let operation;
@@ -621,6 +653,7 @@
       });
     }
     async function translateOnce(text, { signal, priority = 0, getPriority, onProgress, onAttempt, foreground = false, resumeFrom, expectedGlossarySignature, scientificContext: suppliedContext } = {}) {
+      if (globalThis.BrevessPageAccess) await globalThis.BrevessPageAccess.assertAI(pageUrl());
       if (signal?.aborted) throw abortError();
       if (sessionFault || nativeRunning?.signal.aborted || (!session && initialization)) await initialize({ signal });
       const current = session, epoch = generation;
@@ -1150,5 +1183,6 @@
     };
   }
   return { glossary, createProvider, createTaskProvider, createRuntimeBridge, splitText, validateTranslation,
-    navigationTitleBatchItems, parseNavigationTitleBatch, validateNavigationTitleTranslations, createNavigationTitleBatches };
+    isPrintedPdfNavigationHeading, navigationTitleBatchItems, parseNavigationTitleBatch,
+    validateNavigationTitleTranslations, createNavigationTitleBatches };
 });

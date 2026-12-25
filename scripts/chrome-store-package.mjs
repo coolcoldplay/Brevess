@@ -72,11 +72,12 @@ function crc32(bytes) {
 export function createZip(files) {
   const chunks = [], central = [], names = new Set();
   let offset = 0, centralSize = 0;
-  for (const { name, bytes } of files) {
+  for (const { name, bytes, deflated } of files) {
     safeName(name);
     if (names.has(name)) throw new Error(`Duplicate ZIP entry: ${name}`);
     names.add(name);
-    const encoded = Buffer.from(name), compressed = deflateRawSync(bytes, { level: 9 });
+    const encoded = Buffer.from(name), normal = deflateRawSync(bytes, { level: 9 });
+    const compressed = deflated && deflated.length < normal.length ? deflated : normal;
     if (encoded.length > 65535 || bytes.length > 0xffffffff || compressed.length > 0xffffffff)
       throw new Error('ZIP32 limit exceeded');
     const header = Buffer.alloc(30);
@@ -132,9 +133,15 @@ export function readZip(zip) {
   return files;
 }
 
+// Independent of the staging walk. Covers computed URLs, conditional imports,
+// CMaps, worker assets, fonts, model badges and legacy offline readers.
+export const runtimePaths = Object.freeze(fs.readFileSync(
+  new URL('./browser-runtime.txt', import.meta.url), 'utf8').trim().split(/\r?\n/));
+
 export function auditPackage(files) {
   const errors = auditReleaseHygiene(files).map(f => `Package hygiene: ${f.path}: ${f.rule}`), review = [];
   const requireFile = (name, owner) => { if (!files.has(name)) errors.push(`${owner}: missing ${name}`); };
+  for (const name of runtimePaths) requireFile(name, 'runtime inventory');
   const manifest = JSON.parse(files.get('manifest.json') || '{}');
   if (manifest.manifest_version !== 3 || manifest.key || manifest.update_url) errors.push('Invalid store manifest');
   if (!/^\d+(\.\d+){0,3}$/.test(manifest.version || '') || manifest.version.split('.').some(n => Number(n) > 65535) ||
@@ -169,10 +176,16 @@ export function auditPackage(files) {
     const source = bytes.toString('utf8');
     if (/\bsk-[A-Za-z0-9_-]{24,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(source)) errors.push(`Possible embedded secret: ${name}`);
     if (name.endsWith('.html')) {
+      for (const m of source.matchAll(/<img\b[^>]*?\ssrc=["']([^"']+)["']/gi)) resource(m[1], name);
       for (const m of source.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)) resource(m[1], name);
       for (const m of source.matchAll(/<link\b[^>]*\bhref=["']([^"']+\.css(?:[?#][^"']*)?)["']/gi)) resource(m[1], name);
     }
     if (/\.[cm]?js$/.test(name)) {
+      if (!name.startsWith('vendor/')) {
+        for (const m of source.matchAll(/\bgetURL\(\s*['"`]([^'"\`$?#]+\.(?:[cm]?js|css|html|png|svg|webp|wasm))(?:[?#][^'"\`]*)?['"\`]\s*\)/g)) {
+          requireFile(m[1], name);
+        }
+      }
       for (const m of source.matchAll(/importScripts\s*\(([\s\S]*?)\)/g))
         for (const ref of m[1].matchAll(/["']([^"']+\.js)["']/g)) resource(ref[1], name);
       for (const m of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*)["']((?:https?:\/\/|\.\.\/|\.\/)[^"']+)["']/g)) resource(m[1], name);

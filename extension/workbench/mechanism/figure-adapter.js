@@ -8,6 +8,7 @@
   const fields = (v, keys) =>
     Object.fromEntries(keys.filter((k) => v?.[k] !== undefined).map((k) => [k, v[k]]));
   const keyed = (rows) => new Map((rows || []).map((x) => [x.id, x]));
+  const claimFields = row => fields(row,['sourceClaimId','sourceKey','sourceBlockId','knowledgeClaim']);
   function anchor(n, p) {
     if (!n || !p) return null;
     return {
@@ -22,6 +23,13 @@
       fs = v.materialFigures || {};
     const sources = F.projectMaterials(fs).filter((s) => s.kind !== 'block'),
       index = keyed(sources);
+    for (const row of v.wholeFigureSources || []) {
+      const source=index.get(row.id);
+      const data={...F.projectSource(row),kind:'figure'};
+      delete data.blockId;
+      if(source) Object.assign(source,data,{title:source.title});
+      else { sources.push(data); index.set(row.id,data); }
+    }
     for (const row of v.sources) {
       const s = F.projectSource(row, row.condition);
       sources.push(s);
@@ -62,8 +70,17 @@
       bindings = [];
     const edges = v.edges.map((e) => {
       const extra = es.get(e.id) || {},
-        notes = new Map((extra.notes || []).map((n) => [n.id, n.note])),
+        notes = keyed(extra.notes),
         refs = [];
+      function judgment(id) {
+        const note = notes.get(id);
+        const stance = note?.stance || e.context?.stance;
+        return {
+          ...(note?.stance ? {evidenceStance:note.stance} : {}),
+          stance: stance === 'against' ? 'oppose' : stance === 'support' ? 'support' : 'pending',
+          note: note?.note || ''
+        };
+      }
       for (const b of e.evidence) {
         const sourceId = b.blockId
           ? b.figureId + '::' + b.blockId
@@ -76,9 +93,9 @@
           edgeId: e.id,
           sourceId,
           obsId: 'finding',
-          stance: 'support',
+          ...judgment(b.id),
+          ...claimFields(b),
           types: F.gradeTypes(F.gradeOf(b.types)),
-          note: notes.get(b.id) || '',
           needsReview: b.needsReview || b.unresolved,
           ...(b.legacy ? { legacy: true } : {})
         });
@@ -89,9 +106,8 @@
           refs.push({
             ...b,
             types: F.gradeTypes(F.gradeOf(b.types)),
-            note: notes.get(b.id) || '',
             obsId: 'finding',
-            stance: 'support'
+            ...judgment(b.id)
           });
         }
       const order = new Map((extra.order || []).map((id, i) => [id, i]));
@@ -104,9 +120,10 @@
         from: e.from,
         to: e.to,
         polarity: e.polarity,
+        ...(Object.keys(e.context || {}).length ? {context:{...e.context}} : {}),
         ...(e.label ? { name: e.label } : { hideName: true }),
         claim: e.context?.summary || e.context?.condition || '',
-        ...fields(extra, ['lineStyle', 'endMarker', 'evidenceLayout', 'showAllEvidence', 'evidenceLimit', 'labelFraction']),
+        ...fields(extra, ['knowledgeClaim','lineStyle', 'endMarker', 'evidenceLayout', 'showAllEvidence', 'evidenceLimit', 'labelFraction']),
         ...fields(e, ['sourcePort', 'targetPort']),
         ...(e.waypoints?.length && start && end
           ? {
@@ -141,10 +158,10 @@
       })),
       nodeMaterials,
       materialTiles,
-      ...fields(config, ['routeOrder', 'refineRoutes', 'spine'])
+      ...fields(config, ['nodeColorLabels','routeOrder', 'refineRoutes', 'spine','unlinked'])
     };
   }
-  function command(v, g) {
+  function command(v, g, {candidate=false}={}) {
     const snap = clone(v.snapshot),
       drawing = clone(v.drawing),
       before = project(v),
@@ -153,6 +170,9 @@
       original = keyed(before.edges),
       sourceMap = keyed(g.sources);
     const oldBlocks = keyed(drawing.bindings);
+    const semantic = n => JSON.stringify([n?.label,n?.entityId,n?.qualifiers,n?.entityType]);
+    const oldInstances = keyed(before.nodes);
+    const changedInstance = id => semantic(oldInstances.get(id)) !== semantic(g.nodes.find(n=>n.id===id));
     const nids = new Set(g.nodes.map((n) => n.id)),
       eids = new Set(g.edges.map((e) => e.id));
     if (
@@ -165,7 +185,7 @@
       throw Error('当前文献的画布最多支持 64 个节点、64 条联系和每类 512 项材料。');
     const now = Date.now();
     const reviewed = (old, value) =>
-      old && val(old) === value ? old : { value, humanReviewed: true, editedAt: now };
+      old && val(old) === value ? old : { value, humanReviewed: !candidate, editedAt: candidate ? 0 : now };
     snap.nodes = g.nodes.map((n) => ({
       ...oldNodes.get(n.id),
       id: n.id,
@@ -180,6 +200,8 @@
     const config = {
       nodes: g.nodes.map((n) => ({
         id: n.id,
+        ...fields(n, ['entityId','entityName','entityType','qualifiers','color']),
+        ...(nids.has(n.parentId) ? {parentId:n.parentId} : {}),
         caption: n.caption || '',
         sizeMode: n.sizeMode || 'manual',
         locked: !!n.locked,
@@ -188,9 +210,15 @@
       })),
       edges: [],
       figureBindings: [],
-      nodeMaterials: g.nodeMaterials,
+      nodeMaterials: g.nodeMaterials.map(ref=>{
+        const old = oldNodes.get(ref.nodeId);
+        const review = old && changedInstance(old.id);
+        const fingerprint = ref.contentFingerprint || sourceMap.get(ref.sourceId)?.contentFingerprint;
+        return {...ref,...(review ? {needsReview:true}:{}),...(fingerprint ? {contentFingerprint:fingerprint}:{})};
+      }),
+      unlinked:(g.unlinked || []).filter(r=>![...g.bindings,...g.nodeMaterials].some(b=>b.sourceId===r.sourceId)),
       tiles: g.materialTiles,
-      ...fields(g, ['routeOrder', 'refineRoutes', 'spine'])
+      ...fields(g, ['nodeColorLabels','routeOrder', 'refineRoutes', 'spine'])
     };
     drawing.bindings = [];
     drawing.legacyEvidence = [];
@@ -213,16 +241,17 @@
         old.to !== e.to ||
         old.polarity !== e.polarity ||
         val(old.label) !== label;
+      const contextChanged = JSON.stringify(e.context || {}) !== JSON.stringify(oldView?.context || {});
       const review =
         !!old &&
-        (changed ||
-          [e.from, e.to].some(
-            (id) => g.nodes.find((n) => n.id === id)?.label !== val(oldNodes.get(id)?.label)
-          ));
+        (changed || contextChanged || e.claim !== oldView?.claim ||
+          JSON.stringify(e.knowledgeClaim) !== JSON.stringify(oldView?.knowledgeClaim) ||
+          [e.from, e.to].some(changedInstance));
       if (changed) {
-        out.humanReviewed = true;
-        out.editedAt = now;
+        out.humanReviewed = !candidate;
+        out.editedAt = candidate ? 0 : now;
       }
+      if (contextChanged) drawing.edgeContexts[e.id] = {...e.context};
       if (e.claim !== (oldView?.claim || ''))
         drawing.edgeContexts[e.id] = {
           ...drawing.edgeContexts[e.id],
@@ -242,7 +271,7 @@
       if (Object.keys(route).length) routes[e.id] = route;
       const extra = {
         id: e.id,
-        ...fields(e, ['endMarker', 'lineStyle', 'evidenceLayout', 'showAllEvidence', 'evidenceLimit', 'labelFraction']),
+        ...fields(e, ['knowledgeClaim','endMarker', 'lineStyle', 'evidenceLayout', 'showAllEvidence', 'evidenceLimit', 'labelFraction']),
         ...(e.routing?.preserveOffsets ? { preserveOffsets: true } : {}),
         order: [],
         notes: []
@@ -268,13 +297,15 @@
                 panelIds: catalog.panelIds,
                 sourceFingerprint: catalog.sourceFingerprint,
                 contentFingerprint: catalog.contentFingerprint,
+                ...claimFields(b),
                 needsReview: false
               };
-          if (!prior || F.gradeOf(prior.types) !== F.gradeOf(types)) {
+          if (!prior || b.reviewed || F.gradeOf(prior.types) !== F.gradeOf(types)) {
             record.types = types;
             record.needsReview = false;
           }
           if (review && prior) record.needsReview = true;
+          if (!prior && b.needsReview) record.needsReview = true;
           drawing.bindings.push(record);
         } else if (src.kind === 'panel') {
           const prev = v.edges.find((x) => x.id === e.id)?.evidence.find((x) => x.id === b.id && x.legacy);
@@ -299,7 +330,7 @@
             const saved = v.drawing.legacyEvidence?.find(
               (j) => j.edgeId === e.id && j.figureId === ref.figureId && j.panelId === ref.panelId
             );
-            if (!prev || F.gradeOf(prev.types) !== F.gradeOf(types))
+            if (!prev || (b.reviewed && !review) || (!review && F.gradeOf(prev.types) !== F.gradeOf(types)))
               drawing.legacyEvidence.push({
                 edgeId: e.id,
                 figureId: ref.figureId,
@@ -317,15 +348,22 @@
               });
             else if (saved) drawing.legacyEvidence.push(saved);
           }
-        } else if (src.kind === 'figure')
+        } else if (src.kind === 'figure') {
+          const current=v.wholeFigureSources?.find(s=>s.id===src.id);
+          const fingerprint=b.reviewed && !b.unresolved ? current?.contentFingerprint
+            : b.contentFingerprint || current?.contentFingerprint;
           config.figureBindings.push({
             id,
             edgeId: e.id,
             sourceId: src.id,
+            ...claimFields(b),
             types,
+            ...(fingerprint ? {contentFingerprint:fingerprint} : {}),
+            ...(b.unresolved ? {unresolved:true} : {}),
             ...(review || b.needsReview ? { needsReview: true } : {})
           });
-        if (b.note) extra.notes.push({ id, note: b.note });
+        }
+        if (b.note || b.evidenceStance) extra.notes.push({ id, note: b.note,stance:b.evidenceStance });
         extra.order.push(id);
       }
       if (out.panelEvidence.length > 32)
@@ -392,13 +430,15 @@
     for (const b of [...backup.bindings,...backup.nodeMaterials,...backup.materialTiles]) {
       const live = currentSources.get(b.sourceId), archived = importedSources.get(b.sourceId);
       if (!live || !archived || live.missing || live.kind !== archived.kind ||
-          (live.kind === 'block' && (live.sourceFingerprint !== archived.sourceFingerprint ||
+          ((live.kind === 'block' || (live.kind === 'figure' && (live.contentFingerprint || archived.contentFingerprint))) && (live.sourceFingerprint !== archived.sourceFingerprint ||
           live.contentFingerprint !== archived.contentFingerprint))) {
         throw Error('备份中有已变更或无法定位的材料，请核对原文。');
       }
     }
     const graph = {...current, ...fields(backup, Object.keys(lists))};
-    for (const k of ['routeOrder','refineRoutes','spine']) {
+    if (backup.unlinked && (!Array.isArray(backup.unlinked) || backup.unlinked.length>512 ||
+      backup.unlinked.some(r=>typeof r?.reason!=='string' || typeof r.sourceId!=='string'))) invalid();
+    for (const k of ['nodeColorLabels','routeOrder','refineRoutes','spine','unlinked']) {
       delete graph[k];
       if (Object.hasOwn(backup,k)) graph[k] = backup[k];
     }

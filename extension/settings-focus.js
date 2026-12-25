@@ -41,6 +41,30 @@ API 连接	API connections
 模型与 Token	Models & tokens
 连接与权限	Connections & permissions
 连接你的 Agent	Connect your Agent
+本机 Agent	Local agents
+一键连接	Connect
+检测到本机应用 · 点击发送一条测试消息	Detected on this device · Click to send one test message
+查看所有 Agent	All agents
+已验证 · 随时可用	Verified · Saved
+本机已检测到	Detected on this device
+海外 Agent	International agents
+连接一次，之后可在问答和工作台直接使用。	Connect once to use an agent in Q&A and the workbench.
+已在本机找到 · 支持问答直连	Detected · Direct chat available
+只发送一条测试消息	One test message
+测试不包含论文。文献库访问可在高级选项中单独开启。	No paper is sent. Enable library access separately under Advanced.
+上次问答已通过	Last chat test passed
+已保存连接。下次提问时自动调用，无需再次测试。	Your connection is saved. Ask your next question without testing again.
+连接帮助 ↗	Connection help ↗
+重新测试问答	Retest chat
+从 Agent 读取文献	Access papers from your agent
+配置并连接文献工具	Connect library tools
+暂停 MCP	Pause MCP
+移除 MCP 配对	Remove MCP pairing
+已连接，问答测试通过	Connected · Chat test passed
+首次使用，安装一次本机组件	Install the local helper once
+查看安装步骤 ↗	Installation guide ↗
+重新检测	Check again
+复制给 Agent 的安装指令	Copy setup instructions for your agent
 选择你在用的客户端，让它帮你完成接入。	Choose your client and let it set up the connection.
 选择 Agent 客户端	Choose an Agent client
 插件内调用与 MCP	Model access and MCP
@@ -185,6 +209,11 @@ Panel 追问	Panel follow-ups
     gear: '<path d="M10.3 2.5h3.4l.6 2.3 1.3.6 2.1-1.2 2.4 2.4-1.2 2.1.6 1.3 2.3.6V14l-2.3.6-.6 1.3 1.2 2.1-2.4 2.4-2.1-1.2-1.3.6-.6 2.3h-3.4l-.6-2.3-1.3-.6-2.1 1.2-2.4-2.4 1.2-2.1-.6-1.3-2.3-.6v-3.4l2.3-.6.6-1.3-1.2-2.1 2.4-2.4 2.1 1.2 1.3-.6z"/><circle cx="12" cy="12.3" r="3.2"/>',
     quick: '<path d="M13.5 2.5 4.8 13h6.4l-.7 8.5L19.2 11h-6.4z"/>',
     search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+    star: '<path d="m12 2.5 2.96 6.16 6.78.87-5 4.73 1.28 6.73L12 17.7 5.98 21l1.28-6.74-5-4.73 6.78-.87Z"/>',
+    heart: '<path d="M20.3 5.7a5.4 5.4 0 0 0-7.6 0l-.7.8-.7-.8a5.4 5.4 0 0 0-7.6 7.7L12 21l8.3-7.6a5.4 5.4 0 0 0 0-7.7Z"/>',
+    caret: '<path d="m6 9 6 6 6-6"/>',
+    feedback: '<path d="M4.5 17a9 9 0 1 1 3 2.8L3 21Z"/><path d="M8 10h8m-8 4h5"/>',
     arrow: '<path d="m9 5 7 7-7 7"/>',
     plus: '<path d="M12 4v16M4 12h16"/>',
     edit: '<path d="m15 4 5 5M4 20l1-5L16 4a2 2 0 0 1 4 4L9 19z"/>',
@@ -196,10 +225,13 @@ Panel 追问	Panel follow-ups
   function icon(name) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (icons[name] || icons.arrow) + '</svg>'; }
   function providerGlyph(profile) {
     const glyph = element('span', 'focus-service-icon');
-    const brand = root.SciLLM?.getProviderBrand?.(profile);
+    const agentId = profile.agentId || (['codex-local','deepseek-harness'].includes(profile.providerId) && profile.providerId);
+    const agentBrand = agentId && root.BrevessAgentLogin?.brand(agentId);
+    const brand = agentBrand || root.SciLLM?.getProviderBrand?.(profile);
     if (!brand) { glyph.innerHTML = icon('model'); return glyph; }
     const image = element('img', 'focus-provider-logo');
-    image.src = brand.src; image.alt = ''; image.title = brand.label;
+    if (agentBrand) image.classList.add('agent-brand');
+    image.src = brand.src; image.alt = ''; image.title = brand.label || profile.name || '';
     image.width = 28; image.height = 28;
     image.addEventListener('error', () => { glyph.replaceChildren(); glyph.innerHTML = icon('model'); }, { once: true });
     glyph.append(image); return glyph;
@@ -225,7 +257,7 @@ Panel 追问	Panel follow-ups
     { id: 'reading-preferences', label: '网页滤镜', icon: 'filter', group: '阅读工具' },
     { id: 'data', label: '数据与备份', icon: 'folder', group: '应用设置' },
     { id: 'privacy', label: '隐私与权限', icon: 'shield', group: '应用设置' },
-    { id: 'about', label: '关于 BREVESS', icon: 'info', group: '应用设置', keywords: '反馈 许可 开源 license version' },
+    { id: 'about', label: '关于 BREVESS', icon: 'info', group: '应用设置', keywords: '官网 版本 反馈 邮箱 许可 开源 赞赏码 支持 微信 支付宝 GitHub star email feedback license version support' },
     { id: 'quick-setup', label: '快速配置', parent: 'overview', keywords: '入门 引导 onboarding' },
     { id: 'modes', label: '阅读场景', parent: 'reading', keywords: '阅读模式 证据类别' },
     { id: 'categories', label: '高亮类别', parent: 'reading', keywords: '正则 rules 颜色 高亮规则' },
@@ -307,6 +339,11 @@ Panel 追问	Panel follow-ups
     page('quick-setup');
     $('reopenOnboarding').textContent = '快速配置';
     const title = document.querySelector('.page-header'); title.classList.add('focus-page-heading');
+    for (const mark of $('aboutSettings').querySelectorAll('[data-about-icon]')) {
+      mark.innerHTML = icon(mark.dataset.aboutIcon);
+    }
+    const manifest = root.chrome?.runtime?.getManifest?.();
+    $('aboutVersion').textContent = manifest?.version_name || manifest?.version || '';
     const content = document.querySelector('.settings-content'); content.prepend(title);
     title.append($('reopenOnboarding')); $('settingsOverview').setAttribute('aria-label', '设置概览');
     const language = element('section', 'focus-language-row'); language.append(element('strong', '', '界面语言'), header.querySelector('.language-switcher'));
@@ -338,11 +375,11 @@ Panel 追问	Panel follow-ups
     defaults.id = 'focus-default-model'; usage.append(defaults);
     const agent = document.querySelector('.external-agent-settings');
     agent.hidden = true; summary.append(agent);
-    const agentGroup = group('Agent', summary);
+    const agentGroup = group('本机 Agent', summary);
     const agents = element('div','focus-connections'); agents.id='focus-agent-connections'; agentGroup.append(agents);
-    const agentEntry = row('连接你的 Agent', '选择本机客户端，在这里完成配置和问答测试。', () => {delete $('externalAgentManage').dataset.client;$('externalAgentManage').click();});
+    const agentEntry = row('查看所有 Agent', '管理问答连接与文献工具', () => root.BrevessAgentSetup.open());
     agentEntry.querySelector('.focus-row-value').textContent = '管理'; agentEntry.id = 'focus-agent-entry'; agentGroup.append(agentEntry);
-    usage.before(agentGroup);
+    services.before(agentGroup);
     const riskLink = row('隐私与权限', '管理正文发送许可与资料外发范围。', () => api.navigate('privacy'));
     riskLink.id = 'focus-risk-link'; usage.append(riskLink);
     const reviewPermission = button('查看隐私与权限', () => {
@@ -425,6 +462,10 @@ Panel 追问	Panel follow-ups
       else b.removeAttribute('aria-current');
     });
     if (activePage !== current) {
+      if (activePage === 'about') {
+        $('supportCodes').open = false;
+        $('supportCopyStatus').textContent = '';
+      }
       activePage = current;
       const main = document.querySelector('.settings-content'); if (main) main.scrollTop = 0;
       for (const d of dialogs.values()) if (d.open) d.close();
@@ -449,29 +490,73 @@ Panel 追问	Panel follow-ups
     if (!rows.length) return;
     const keys = rows.flatMap(row => ['desktop','cli'].map(mode => lastTestPrefix + row.dataset.testedClient + '.' + mode));
     const saved = await chrome.storage.local.get(keys);
-    const labels = {passed:'通过', login:'需登录', region:'账号地区受限', incomplete:'未通过'};
+    const labels = {passed:'通过', login:'需登录', region:'地区受限', incomplete:'未通过'};
     for (const row of rows) {
       if (!row.isConnected) continue;
       const client = row.dataset.testedClient;
+      const tests = Object.fromEntries(['cli','desktop'].map(mode=>[mode,saved[lastTestPrefix + client + '.' + mode]]));
       const history = (client === 'workbuddy' ? ['desktop','cli'] : ['cli']).flatMap(mode => {
-        const test = saved[lastTestPrefix + client + '.' + mode];
+        const test = tests[mode];
         if (!test?.checkedAt || !labels[test.result]) return [];
         const name = client === 'workbuddy' ? (mode === 'desktop' ? '桌面' : '命令行') : '问答';
         return [name + labels[test.result]];
       });
-      if (history.length) row.querySelector('small').textContent = '上次测试 · ' + history.join('，');
+      if (history.length && row.querySelector('small')) row.querySelector('small').textContent = '上次测试 · ' + history.join('，');
+      const action=row.querySelector('.focus-row-value');
+      if (action && !['codex','dsh'].includes(client) && history.length) {
+        const passed=!!root.SciLLM.lastVerifiedAgentMode(client,tests);
+        const detected=row.dataset.detected==='true';
+        const desktop = row.dataset.embedded === 'true' && !passed;
+        if (desktop && !tests.desktop?.checkedAt) row.querySelector('small').textContent='使用桌面账号，无需在命令行登录';
+        action.textContent=passed?'已保存':desktop?'桌面接单':!detected?'管理':tests.cli?.result==='login'?'需登录':'重新测试';
+        row.dataset.saved=String(passed);
+        row.dataset.login=String(!passed && tests.cli?.result==='login');
+      }
     }
   }
   chrome.storage.onChanged.addListener((changes,area) => {
     if (area === 'local' && Object.keys(changes).some(key => key.startsWith(lastTestPrefix))) void showLastAgentTests().catch(() => {});
   });
-  function agentRow(client) {
-    const item = row(client.label, '已在本机登记 · 点击验证能否问答', () => {
-      $('externalAgentManage').dataset.client = client.id;
-      $('externalAgentManage').click();
-    });
+  function agentRow(client, detected=false, active=false, embedded=false) {
+    const item = row(client.label, active?'已保存连接':embedded?'使用桌面账号，无需在命令行登录':detected?'检测到本机应用 · 点击发送一条测试消息':'已登记文献工具，点击管理',
+      () => root.BrevessAgentSetup.open(client.id,detected && !embedded && item.dataset.saved!=='true' && item.dataset.login!=='true'),
+      active?'已保存':embedded?'桌面接单':detected?'一键连接':'管理');
+    item.dataset.embedded=String(embedded);
+    item.dataset.saved=String(active);
     item.dataset.testedClient = client.id;
+    item.prepend(providerGlyph({agentId:client.id, name:client.label}));
+    item.dataset.detected=String(detected);
     return item;
+  }
+  async function loadAgents(agents,stamp) {
+    const setup=root.BrevessAgentSetup;
+    if(!setup)return;
+    let inventory, errorCode='';
+    try {inventory=await setup.inventory();}
+    catch(error) {errorCode=error?.code || 'AGENT_CONNECTION_NATIVE_UNAVAILABLE';}
+    if (agents.dataset.discovery===stamp) syncAgentInventory(inventory,errorCode);
+  }
+  // Reuse the dialog's result so the settings list updates without another native request.
+  function syncAgentInventory(inventory,errorCode) {
+    const agents=$('focus-agent-connections'), entry=$('focus-agent-entry');
+    if (!mounted || !agents || !entry) return;
+    agents.dataset.discovery=String(++agentDiscovery);
+    for(const item of agents.querySelectorAll('[data-detected]'))item.remove();
+    const clients=root.SciLLM?.getAgentSetupClients?.()||[];
+    if (errorCode) {
+      entry.querySelector('small').textContent=root.SciLLM?.componentNotice?.(errorCode)?.[0] || '暂时无法检测应用';
+      entry.querySelector('.focus-row-value').textContent='查看步骤';
+      void showLastAgentTests().catch(()=>{});return;
+    }
+    entry.querySelector('small').textContent='管理问答连接与文献工具';
+    entry.querySelector('.focus-row-value').textContent='管理';
+    for (const info of [...inventory].sort((a,b)=>Number(!!b.cliAvailable)-Number(!!a.cliAvailable))){
+      const client=clients.find(c=>c.id===info.id);
+      if(!client || !(info.cliAvailable||info.registered||info.active&&!client.modelAdapter) ||
+        agents.querySelector('[data-tested-client="'+info.id+'"]'))continue;
+      agents.append(agentRow(client,info.cliAvailable===true,!!info.active,!!info.embedded));
+    }
+    void showLastAgentTests().catch(()=>{});
   }
   let agentDiscovery=0;
   function sync(data) {
@@ -491,11 +576,14 @@ Panel 追问	Panel follow-ups
       else if (!['codex-local','deepseek-harness'].includes(profile.providerId)) text.append(element('small', '', profile.config?.hasApiKey ? '密钥已设置' : '未填写密钥'));
       const state = element('span', 'focus-connection-state', profile.config?.hasApiKey || ['codex-local','deepseek-harness'].includes(profile.providerId) ? '已配置' : '待配置');
       const linked = root.SciLLM?.getAgentSetupClients?.().find(client => client.modelAdapter === profile.providerId);
-      if (linked) b.dataset.testedClient = linked.id;
+      if (linked) {
+        b.dataset.testedClient = linked.id;
+        if(!text.querySelector('small'))text.append(element('small','','已保存，可直接在问答中选择'));
+      }
       const pencil = element('span', 'focus-row-arrow'); pencil.innerHTML = icon('arrow'); b.append(glyph, text, state, pencil); (['codex-local','deepseek-harness'].includes(profile.providerId)?agents:list).append(b);
     }
     const stamp=String(++agentDiscovery);agents.dataset.discovery=stamp;
-    void chrome.runtime.sendMessage({type:'BREVESS_ARTICLE_PRESENTATION',op:'clients'}).then(r=>{if(agents.dataset.discovery!==stamp||!r?.success)return;for(const id of r.data||[]){const client=root.SciLLM?.getAgentSetupClients?.().find(c=>c.id===id);if(!client||client.modelAdapter&&order.some(key=>settings.profiles[key]?.providerId===client.modelAdapter))continue;agents.append(agentRow(client));}void showLastAgentTests().catch(()=>{});}).catch(()=>{});
+    void loadAgents(agents,stamp).catch(()=>{});
     if (!list.childNodes.length) list.append(element('p', 'focus-empty', '尚未配置 API。'));
     const profile = settings.profiles?.[settings.globalProfileId];
     $('focus-default-model').querySelector('.focus-row-value').textContent = profile ? (profile.config?.model || profile.name) : '未配置';
@@ -516,7 +604,7 @@ Panel 追问	Panel follow-ups
     const id=event.detail?.client, client=root.SciLLM?.getAgentSetupClients?.().find(item=>item.id===id);
     const agents=$('focus-agent-connections');
     if(!agents || !client || client.modelAdapter || [...agents.querySelectorAll('strong')].some(n=>n.textContent===client.label))return;
-    agents.append(agentRow(client));
+    agents.append(agentRow(client,false,false));
     void showLastAgentTests().catch(()=>{});
   });
   // A target belongs to exactly one page. Old #focus links follow that owner too.
@@ -538,6 +626,7 @@ Panel 追问	Panel follow-ups
     ['调整显示快捷指令', 'reading-preferences', 'displayPromptSettings', '滤镜 显示 页面布局 display prompt'],
     ['论文网址白名单', 'reading-preferences', 'literatureUrlSettings', '网站 域名 URL allowlist'],
     ['此前保存的滤镜', 'reading-preferences', 'legacyPageFilters', '旧版 legacy'],
+    ['临时网页保留期限', 'data', 'webRetention', '管理与清理网页 自动清理 网页保留时间 天数 temporary page retention cleanup'],
     ['保存目录与加密备份', 'data', 'directorySyncSettings', '文件夹 授权 同步 folder backup'],
     ['浏览器数据备份与恢复', 'data', 'openDataTransfer', '导入 导出 浏览器 迁移 跨设备 restore transfer'],
     ['离线内容与高清原图', 'data', 'figureOriginalSettings', 'offline cache 快照 快照图片 图像缓存'],
@@ -609,5 +698,5 @@ Panel 追问	Panel follow-ups
     document.addEventListener('focusin', e => { if (!inside(e.target)) close(); });
     document.addEventListener('pointerdown', e => { if (!inside(e.target)) close(); });
   }
-  root.BrevessSettingsUI = { sections, mount, sync, reveal, updateChrome, openRequestedSection };
+  root.BrevessSettingsUI = { sections, mount, sync, syncAgentInventory, reveal, updateChrome, openRequestedSection };
 })(globalThis);

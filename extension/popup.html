@@ -33,9 +33,16 @@
 <link rel="stylesheet" href="core/sidebar-abbreviations.css">
 <link rel="stylesheet" href="core/sidebar-figure-import.css">
 <script defer src="core/side-panel-surface.js"></script>
+<link rel="stylesheet" href="core/agent-brand.css">
 </head>
 <body data-ui-surface="sidebar">
     <div id="sidePanelApp" class="side-panel-app">
+      <section id="settingsReaderNotice" aria-labelledby="settingsReaderTitle" hidden>
+        <img src="icons/icon48.png" width="32" height="32" alt="">
+        <h2 id="settingsReaderTitle">研读侧栏</h2>
+        <p>当前是 BREVESS 设置页。切换到文献网页或 PDF 后，侧栏会自动显示对应内容。</p>
+        <button type="button" id="returnToReaderTab" hidden>返回刚才的文献</button>
+      </section>
       <div id="sidePanelToolbar" role="group" aria-labelledby="sidePanelPaperTitle">
       <div id="sidePanelDocumentStatus" class="side-panel-document-status">
         <div class="side-panel-global-tools" role="group" aria-label="当前论文的本地工作区与档案">
@@ -134,11 +141,22 @@
           </div>
           <div id="chatModuleTools" class="module-action-tools" data-workspace-tools="chat"
             role="group" aria-label="问答工具" hidden>
+            <button id="collapseAllChatLevels" type="button" class="side-panel-tool-button" data-action-icon="none"
+              aria-pressed="false" aria-controls="articleChatMessages" aria-label="单击查看问答大纲，双击仅显示提问"
+              title="单击查看问答大纲，双击仅显示提问"></button>
             <button id="chatDisplayMode" type="button" class="side-panel-tool-button" title="调整网页显示" aria-label="调整网页显示" aria-pressed="false"></button>
             <button id="sidePanelSavedScripts" type="button" class="side-panel-tool-button" title="我的脚本" aria-label="我的脚本" ></button>
-            <button id="clearArticleChat" class="side-panel-tool-button" type="button"
-              aria-label="清空对话" title="清空对话">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <button id="highlightArticleChatMatches" class="side-panel-tool-button" type="button" data-action-icon="none"
+              aria-controls="articleChatHighlightControls" aria-pressed="false" aria-label="查找并高亮"
+              title="查找并高亮 · 在问答中描述要高亮的正文">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 13 9-10 4 4-10 9-3-3ZM9 13l-4 4v2h4l3-3M3 21h16"/></svg>
+            </button>
+            <button id="articleChatWebSearch"
+              class="side-panel-tool-button" type="button"
+              aria-pressed="false" aria-label="为下一轮开启联网搜索"
+              aria-describedby="articleChatSearchOption"
+              title="联网搜索已关闭；点击后下一轮将检索网络">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3a17 17 0 0 1 0 18 17 17 0 0 1 0-18Z"/></svg>
             </button>
           </div>
           <span id="bilingualTranslationAnnouncement" class="visually-hidden" role="status" aria-live="polite"></span>
@@ -157,12 +175,13 @@
           <time id="sidePanelNotificationTime" datetime="">--:--</time>
           <span id="sidePanelNotificationLatest">暂无通知</span>
         </button>
-        <button id="sidePanelDocumentStatusText" class="side-panel-layout-toggle" type="button"
-          aria-label="切换原网页与聚焦布局" aria-pressed="false" aria-live="polite" aria-describedby="sidePanelDocumentLabel" disabled><span id="sidePanelDocumentLabel">已激活，正在读取当前页面</span><span id="articleOutlineLoading" hidden></span></button>
         <button id="showArticleAbbreviations" class="side-panel-tool-button" type="button"
             aria-label="查看全文缩写表" title="查看全文缩写表">
           </button>
         <button id="toggleBilingualTranslation" type="button" class="side-panel-tool-button" title="翻译全文" aria-label="翻译全文" ></button>
+        <!-- reading-focus-ui inserts the timer immediately after translation. -->
+        <button id="sidePanelDocumentStatusText" class="side-panel-layout-toggle" type="button"
+          aria-label="切换原网页与聚焦布局" aria-pressed="false" aria-live="polite" aria-describedby="sidePanelDocumentLabel" disabled><span id="sidePanelDocumentLabel">已激活，正在读取当前页面</span><span id="articleOutlineLoading" hidden></span></button>
         <details id="sidePanelMoreTools" class="side-panel-more-tools"
             data-sidebar-focus-escape-priority>
             <summary id="sidePanelMoreToolsSummary" class="side-panel-tool-button"
@@ -191,7 +210,7 @@
                 <span class="side-panel-tool-letter" aria-hidden="true">P</span><span>导出 PPT 材料包</span>
               </button>
               <button id="exportJournalClubPpt" class="side-panel-more-tool" type="button" role="menuitem">
-                <span class="side-panel-tool-letter" aria-hidden="true">P</span><span>导出 Journal Club PPT 草稿</span>
+                <span class="side-panel-tool-letter" aria-hidden="true">P</span><span>导出 Journal Club PPT</span>
               </button>
               <button id="exportEnhancedSnapshotToZotero" class="side-panel-more-tool" type="button" role="menuitem">
                 <span class="side-panel-tool-letter" aria-hidden="true">Z</span><span>导出到 Zotero</span>
@@ -354,28 +373,6 @@
         </div>
 
       </div>
-                <details class="article-chat-highlight-section" id="semanticHighlightControls">
-          <summary><i class="ph ph-list-magnifying-glass" aria-hidden="true"></i><span>智能检索高亮</span></summary>
-          <p id="articleSemanticHighlightHelp">输入想查找的内容，在正文中生成可编辑高亮；不会发送问答或改动问答草稿。</p>
-          <label class="visually-hidden" for="articleSemanticHighlightQuery">检索内容</label>
-          <textarea id="articleSemanticHighlightQuery" rows="2" maxlength="4000"
-            aria-describedby="articleSemanticHighlightHelp" placeholder="例如：本文支持核心结论的实验依据"></textarea>
-          <label class="article-semantic-model-field" for="articleSemanticHighlightProfile">
-            <span>检索模型</span>
-            <select id="articleSemanticHighlightProfile" aria-label="选择智能检索高亮模型"></select>
-          </label>
-          <div class="article-chat-highlight-row">
-            <select id="articleChatHighlightCategory" aria-label="选择智能检索高亮类别"></select>
-            <label class="article-chat-color-field" for="articleChatHighlightColor">
-              <span class="visually-hidden">高亮颜色</span>
-              <input id="articleChatHighlightColor" type="color" value="#2F80ED"
-                aria-label="选择智能检索高亮颜色">
-            </label>
-            <button id="highlightArticleChatMatches" class="btn btn-secondary" type="button">
-              <i class="ph ph-highlighter" aria-hidden="true"></i>查找并高亮
-            </button>
-          </div>
-        </details>
         </details>
 
         <section id="highlightDistribution" class="side-panel-result-card" aria-label="高亮分布">
@@ -465,6 +462,15 @@
             aria-label="本轮限定章节" hidden></div>
           <div id="articleChatAttachments" class="article-chat-attachments" aria-label="本轮附件" hidden></div>
           <input id="articleChatAttachmentFiles" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.pdf">
+          <div class="article-chat-highlight-row" id="articleChatHighlightControls" role="group" aria-label="查找并高亮" hidden>
+            <label for="articleChatHighlightCategory">正文高亮</label>
+            <select id="articleChatHighlightCategory" aria-label="选择智能检索高亮类别"></select>
+            <label class="article-chat-color-field" for="articleChatHighlightColor">
+              <span class="visually-hidden">高亮颜色</span>
+              <input id="articleChatHighlightColor" type="color" value="#2F80ED" aria-label="选择智能检索高亮颜色">
+            </label>
+            <span id="articleChatHighlightHelp">描述要找的句子，可指定颜色。发送后只标出正文中核验通过的原句。</span>
+          </div>
           <div class="article-chat-input-row">
             <div class="article-chat-question-wrap">
               <textarea id="articleChatQuestion" rows="3" maxlength="4000"
@@ -478,13 +484,6 @@
             <div class="article-chat-submit-controls">
               <div class="article-chat-submit-options">
                 <button id="addArticleChatAttachment" class="btn btn-secondary article-chat-attachment-add" type="button" aria-label="添加附件" title="添加图片、文本或可读 PDF；也可拖放或粘贴图片，最多 4 个"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9m-6 12 8-8"/></svg></button>
-                <button id="articleChatWebSearch"
-                  class="btn btn-secondary article-chat-web-search-toggle" type="button"
-                  aria-pressed="false" aria-label="为下一轮开启联网搜索"
-                  aria-describedby="articleChatSearchOption"
-                  title="联网搜索已关闭；点击后下一轮将检索网络">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3a17 17 0 0 1 0 18 17 17 0 0 1 0-18Z"/></svg>
-                </button>
                 <label class="article-chat-model-picker" for="articleChatProfile" title="本轮模型">
                   <span class="visually-hidden">本轮模型</span>
                   <select id="articleChatProfile" aria-label="选择全文问答模型"
@@ -494,6 +493,23 @@
               <button id="sendArticleChat" class="btn btn-primary" type="submit"
                 aria-labelledby="sendArticleChatLabel">
                 <i class="send-plane" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="M12 2 22 21 12 17 2 21Z M12 17V9"/></svg></i>
+                <!-- Brevie, from the film's 608 × 625 BREVESS mark, rotated counterclockwise. -->
+                <svg class="brevie-thinking" viewBox="-8 -14 641 641" width="32" height="32" aria-hidden="true" focusable="false">
+                  <g class="brevie-face" fill="#08090b">
+                    <path class="brevie-outline" d="M0 367Q0 209 0 209Q0 209 308 209L308 167Q624 167 624 167Q624 167 624 367L624 506H1V525H0Z"/>
+                    <path class="brevie-arch-left" d="M0 250.75V209C0 116.77 68.948 42 154 42S308 116.77 308 209V250.75Z"/>
+                    <path class="brevie-arch-right" d="M308 208.75V167C308 74.77 378.74 0 466 0S624 74.77 624 167V208.75Z"/>
+                    <path class="brevie-jaw" d="M1 457H624L625 506Q625 608 625 608L313 573.52L1 539.03Q1 539.03 1 457Z"/>
+                    <path class="brevie-left" fill="#fffefa" d="M107 204Q107 196 115 196H183Q191 196 191 204V390Q191 398 183 398H115Q107 398 107 390Z"/>
+                    <path class="brevie-right" fill="#fffefa" d="M419 164Q419 156 427 156H495Q503 156 503 164V390Q503 398 495 398H427Q419 398 419 390Z"/>
+                    <path class="brevie-mark" fill="#ffc000" d="M266 398V210L307.5 248.69L349 210V398L307.5 398Z"/>
+                    <path class="brevie-mouth" fill="none" stroke="#fffefa" stroke-width="23" d="M107 422.5Q206 432.5 305 442.6Q404 452.6 503 462.7"/>
+                    <g class="brevie-cat">
+                      <ellipse cx="177" cy="304" rx="22" ry="50"/>
+                      <ellipse cx="448" cy="299" rx="22" ry="53"/>
+                    </g>
+                  </g>
+                </svg>
                 <span id="sendArticleChatLabel">发送</span>
               </button>
             </div>
@@ -888,16 +904,30 @@
     <script src="core/article-workspace-save.js"></script>
     <script src="core/article-chat-attachments.js"></script>
     <script src="core/article-chat-research.js"></script>
+    <script src="core/figure-map-evidence.js"></script>
     <script src="core/article-chat.js"></script>
-    <script src="core/agent-setup-prompt.js"></script>
+    <script src="core/provider-brand-icons.js"></script>
+    <script src="core/article-chat-progress.js"></script>
+    <script src="core/article-chat-outline.js"></script>
+    <script src="core/agent-login.js"></script><script src="core/agent-setup-prompt.js"></script>
     <script src="core/article-presentation.js"></script>
     <script src="core/article-presentation-ui.js"></script>
     <script src="core/workbench-agent-connections.js"></script>
     <script src="workbench/agent-runner.js"></script>
     <script src="core/article-chat-agent-controls.js"></script>
+    <script src="core/selection-translation-picker.js"></script>
+    <script src="core/module-ai-routes.js"></script>
+    <script src="core/sidebar-model-picker.js"></script>
     <script src="core/article-chat-web-sources.js"></script>
+    <script src="core/article-chat-scholarly.js"></script>
+    <script src="core/literature-radar-model.js"></script>
+    <script src="core/literature-radar-pubmed.js"></script>
+    <script src="core/article-chat-pubmed.js"></script>
+    <script src="core/article-chat-context-planner.js"></script>
+    <script src="core/article-chat-web-research.js"></script>
     <script src="core/article-archive.js"></script>
     <script src="core/article-chat-citations.js"></script>
+    <script src="core/article-chat-highlight.js"></script>
     <script src="core/abbreviation-extractor.js"></script>
     <script src="core/abbreviation-lookup.js"></script>
     <script src="core/translation-checkpoint.js"></script>
@@ -908,6 +938,7 @@
     <script src="core/cross-figure-logic.js"></script>
     <script src="core/panel-context-guard.js"></script>
     <script src="core/tab-activation.js"></script>
+    <script src="core/page-access.js"></script>
     <script src="core/page-tools.js"></script>
     <script src="core/offline-article-workspace.js"></script>
     <script src="core/figure-source-lease.js"></script>
@@ -949,7 +980,10 @@
 <script src="core/i18n-reader-patterns.js"></script>
     <script src="core/figure-extractor.js"></script>
     <script src="core/figure-panel-planner.js"></script>
-    <script src="core/figure-analysis.js"></script>
+    <script src="core/knowledge-projection.js"></script>
+<script src="core/research-knowledge.js"></script>
+<script src="core/library-source-actions.js"></script>
+<script src="core/figure-analysis.js"></script>
     <script src="core/figure-result-binding.js"></script>
     <script src="core/user-data-database.js"></script>
     <script src="core/directory-sync.js"></script>
@@ -958,6 +992,7 @@
     <script src="core/mechanism-canvas-model.js"></script>
     <script src="core/mechanism-drawing-bridge.js"></script>
     <script src="core/mechanism-drawing-panel.js"></script>
+    <script src="core/figure-map-chat-ui.js"></script>
     <script src="core/research-workbench-canvas-interaction.js"></script>
     <script src="core/mechanism-drawing-layout.js"></script>
     <script src="workbench/mechanism/model.js"></script>
@@ -969,7 +1004,7 @@
     <script src="workbench/mechanism/figure-adapter.js"></script>
     <script src="core/mechanism-plan.js"></script>
     <script src="core/document-agent-host.js"></script>
-    <script src="core/mechanism-plan-chat.js"></script>
+    <script src="core/mechanism-plan-chat.js"></script><script src="core/knowledge-plan.js"></script>
     <script src="core/codex-native-client.js"></script>
     <script src="core/harness-native-client.js"></script>
     <script src="core/document-agent-bridge.js"></script>
@@ -1006,8 +1041,14 @@
     <script src="core/web-media.js"></script>
     <script src="core/literature-note-inserts.js"></script>
     <script src="core/navigation-outline.js"></script>
-    <script src="core/citation-counts.js"></script><script src="core/citation-counts-ui.js"></script><script src="core/journal-metrics-ui.js"></script><script src="core/journal-metrics-filter.js"></script><script src="popup.js"></script>
+    <script src="core/video-publication.js"></script>
+    <script src="core/citation-counts.js"></script><script src="core/citation-counts-ui.js"></script><script src="core/journal-metrics-ui.js"></script><script src="core/journal-metrics-filter.js"></script><script src="core/credential-boundary.js"></script><script src="core/figure-source-preflight.js"></script>
+    <script src="core/figure-result-editor.js"></script>
+    <script src="core/sidebar-state.js"></script>
+    <script src="core/supplemental-figure-import.js"></script>
+    <script src="popup.js"></script>
     <script src="core/publisher-skill-request.js"></script>
+    <script src="core/article-chat-figure-map.js"></script>
     <script src="core/article-chat-reading-tools.js"></script>
     <script src="core/journal-club-note-slides.js"></script>
     <script src="core/journal-club-ppt.js"></script>
@@ -1023,6 +1064,7 @@
 <script src="core/library-classification.js"></script>
 <script src="workspace-storage-choices.js"></script>
 <script src="web-filters-general/ux-context.js"></script>
+<script src="web-filters-general/filter-agent.js"></script>
 <script src="providers/provider-registry.js"></script>
 <script src="web-filters-general/ux-composer.js"></script>
 <script src="web-filters-general/ux-workflow.js"></script>

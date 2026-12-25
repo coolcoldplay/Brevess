@@ -104,6 +104,24 @@
     }
     return { text: chars.join(''), starts, ends };
   }
+  // The owner holds the cache and drops it when the local view is stopped.
+  // A replaced source may keep its text and ID but have a new fingerprint.
+  function cachedCrossFormatText(state, owner, blocks) {
+    const cached = state.textIndex;
+    if (cached && cached.owner === owner && cached.blocks.length === blocks.length &&
+        cached.blocks.every((old, i) => {
+          const block = blocks[i];
+          return old.blockId === block.blockId && old.text === block.text &&
+            old.blockFingerprint === block.blockFingerprint && old.fingerprint === block.fingerprint &&
+            old.separatorBefore === block.separatorBefore;
+        })) return cached.index;
+    const index = prepareCrossFormatText(blocks);
+    const snapshot = blocks.map(({ blockId, text, blockFingerprint, fingerprint, separatorBefore }) =>
+      ({ blockId, text, blockFingerprint, fingerprint, separatorBefore }));
+    state.textIndex = { owner, index, blocks: snapshot };
+    return index;
+  }
+
   function prepareCrossFormatText(items) {
       if (!Array.isArray(items) || !items.length || items.length > 10000) fail('INVALID_TARGET_BLOCKS');
       const ids = new Set(), blocks = [];
@@ -202,6 +220,6 @@
        !((p.format==='html'&&p.evidence==='article-meta-doi')||(p.format==='pdf'&&p.evidence==='pdf-own-doi')))return '';
     return 'main';
   }
-  return { prepareCrossFormatText, automaticCrossFormatRole, createCrossFormatAssociation, revokeCrossFormatAssociation, locateCrossFormatAnnotation,
+  return { cachedCrossFormatText, prepareCrossFormatText, automaticCrossFormatRole, createCrossFormatAssociation, revokeCrossFormatAssociation, locateCrossFormatAnnotation,
     normalizeCrossFormatPaperDoi, normalizeCrossFormatSource: normalizeSource };
 });

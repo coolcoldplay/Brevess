@@ -11,6 +11,40 @@
   const PDF_MINERU_PRIORITY_PAGE_QUOTA = 2000;
   const PDF_MINERU_MAX_FILE_BYTES = 200 * 1024 * 1024;
 
+  // Validate the workspace and its source before any saved result can be
+  // published. The caller separately checks lifecycle and user progress.
+  function readNativePdfCheckpointAssets(response, workspace, expectedHash) {
+    const checkpoint = response?.data;
+    const saved = checkpoint?.workspace;
+    if (!expectedHash || !workspace?.workspaceId || response?.success !== true ||
+        !saved || saved.deletionPending || saved.workspaceId !== workspace.workspaceId ||
+        Number(saved.workspaceGeneration || 1) !== Number(workspace.workspaceGeneration || 1) ||
+        saved.canonicalUrl !== workspace.canonicalUrl) {
+      return { code: 'PDF_WORKSPACE_CHECKPOINT_INVALID' };
+    }
+    // Legacy archive imports have their own authorization/identity flow. Local
+    // re-opening hydrates only the current workspace's dedicated checkpoints.
+    const assetPath = asset => asset?.relativePath || asset?.path;
+    const assets = (Array.isArray(checkpoint.assets) ? checkpoint.assets : [])
+      .filter(asset => assetPath(asset) !== 'legacy/archive.json');
+    const sourceAsset = assets.find(asset => assetPath(asset) === 'article/structure.json');
+    const savedHash = String((sourceAsset?.content ?? sourceAsset?.data)?.documentHash || '');
+    const localHashBound = String(workspace.canonicalUrl || '')
+      .startsWith(`file:///brevess-local-pdf/${expectedHash}/`);
+    const hasSavedResults = checkpoint.hasSavedResults === true || (checkpoint.turns || []).length > 0 || assets.some(asset =>
+      !['article/structure.json', 'article/paragraphs.json'].includes(assetPath(asset)));
+    if ((savedHash && savedHash !== expectedHash) ||
+        (!savedHash && hasSavedResults && !localHashBound)) {
+      return { code: 'PDF_WORKSPACE_SOURCE_CHANGED' };
+    }
+    // A partial text index gets a new content hash as more pages arrive. The
+    // stored original-file hash remains authoritative across those revisions.
+    if (saved.contentHash !== workspace.contentHash && savedHash !== expectedHash && !localHashBound) {
+      return { code: 'PDF_WORKSPACE_CHECKPOINT_INVALID' };
+    }
+    return { assets, turns: checkpoint.turns };
+  }
+
   function normalizePdfSourceUrl(value) {
     const raw = String(value || '').trim();
     if (!raw) return '';
@@ -1971,6 +2005,7 @@
   }
 
   return {
+    readNativePdfCheckpointAssets,
     PDF_READER_PATH,
     PDF_MINERU_SETTINGS_KEY,
     PDF_MINERU_USAGE_KEY,

@@ -6,11 +6,11 @@ const context=object(Object.fromEntries(['species','tissue','model','time','cond
 const target=object({tabId:{type:'integer',minimum:0},contextKey:string,documentKey:string,documentId:id,workspaceId:id,workspaceGeneration:{type:'integer',minimum:1},workspaceLifecycle:{type:'integer',minimum:0}});
 const evidence=object({sourceFingerprint:id,contentFingerprint:id});
 const command=(type,properties,required=Object.keys(properties))=>object({type:{const:type},...properties},['type',...required]);
-const ref=object({ref:id,role:{enum:['observation','control','replication','prediction','tracing','intervention','loss','gain','both','boundary']},
+const ref=object({ref:id,pick:{type:'string',pattern:'^p[1-9][0-9]*$'},role:{enum:['observation','control','replication','prediction','tracing','intervention','loss','gain','both','boundary']},
   grade:{enum:['related','necessary','sufficient','both']},note:string},['ref','role','note']);
 const arrayOf=(items,maxItems=64,minItems=0)=>({type:'array',items,minItems,maxItems});
-const plan=object({thesis:string,limits:string,spine:arrayOf(id,12,2),
-  nodes:arrayOf(object({id,label:string,note:string},['id','label']),64,2),
+const plan=object({thesis:string,limits:string,spine:arrayOf(id,12,1),
+  nodes:arrayOf(object({id,label:string,note:string,type:{enum:['entity','intervention','unknown']}},['id','label']),64,1),
   edges:arrayOf(object({from:id,to:id,label:string,claim:string,kind:{enum:['association','direction','promotes','inhibits','gap']},evidence:arrayOf(ref,512)}),64,1),
   unused:arrayOf(object({ref:id,reason:string}),512),
   rows:arrayOf(arrayOf({anyOf:[id,{type:'null'}]},24,1),24,1)},['thesis','limits','spine','nodes','edges']);

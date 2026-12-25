@@ -1,12 +1,18 @@
 param(
-  [string]$BuildName='Brevess-v1.0.1-build1-store-release',
+  [string]$BuildName='',
   [ValidateSet('full','browser')][string]$PackageVariant='full',
   [switch]$SkipNativeHostBuild
 )
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path -Parent $PSScriptRoot
 $distRoot=Join-Path $projectRoot 'dist'
-if([string]::IsNullOrWhiteSpace($BuildName)){$BuildName='Brevess-v1.0.1-build1-store-release'}
+if([string]::IsNullOrWhiteSpace($BuildName)){
+  $manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'extension/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $version=[string]$manifest.version_name
+  if([string]::IsNullOrWhiteSpace($version)){$version=[string]$manifest.version}
+  if([string]::IsNullOrWhiteSpace($version)){throw 'Missing manifest version.'}
+  $BuildName='Brevess-v'+($version.Trim() -replace '\s+', '-')
+}
 if($BuildName -notmatch '^Brevess-[A-Za-z0-9._-]+$'){throw 'Invalid local build name.'}
 $target=[IO.Path]::GetFullPath((Join-Path $distRoot $BuildName))
 $distPrefix=[IO.Path]::GetFullPath($distRoot).TrimEnd('\')+'\'

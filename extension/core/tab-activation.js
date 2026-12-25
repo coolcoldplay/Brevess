@@ -53,18 +53,42 @@
       .slice(0, MAX_ACTIVATED_DOCUMENTS_PER_TAB);
   }
 
+  // The background worker owns session activation writes. Serialize the entire
+  // read-modify-write with removal, while keeping reads and other tabs independent.
+  const activationTails = new WeakMap();
+  function enqueueActivationChange(storageArea, tabId, change) {
+    let tails = activationTails.get(storageArea);
+    if (!tails) {
+      tails = new Map();
+      activationTails.set(storageArea, tails);
+    }
+    const previous = tails.get(tabId) || Promise.resolve();
+    const result = previous.then(change);
+    function release() {
+      if (tails.get(tabId) !== settled) return;
+      tails.delete(tabId);
+      if (!tails.size) activationTails.delete(storageArea);
+    }
+    // Propagate the failure to its caller only. The next operation reads storage anew.
+    const settled = result.then(release, release);
+    tails.set(tabId, settled);
+    return result;
+  }
+
   async function markTabActivated(storageArea, tab) {
     const record = createTabActivation(tab);
-    const previous = await readTabActivation(storageArea, record.tabId);
-    const documents = normalizeActivatedDocuments(previous)
-      .filter(item => item.url !== record.url);
-    record.documents = [{
-      url: record.url,
-      title: record.title,
-      activatedAt: record.activatedAt
-    }, ...documents].slice(0, MAX_ACTIVATED_DOCUMENTS_PER_TAB);
-    await storageArea.set({ [tabActivationStorageKey(record.tabId)]: record });
-    return record;
+    return enqueueActivationChange(storageArea, record.tabId, async () => {
+      const previous = await readTabActivation(storageArea, record.tabId);
+      const documents = normalizeActivatedDocuments(previous)
+        .filter(item => item.url !== record.url);
+      record.documents = [{
+        url: record.url,
+        title: record.title,
+        activatedAt: record.activatedAt
+      }, ...documents].slice(0, MAX_ACTIVATED_DOCUMENTS_PER_TAB);
+      await storageArea.set({ [tabActivationStorageKey(record.tabId)]: record });
+      return record;
+    });
   }
 
   async function readTabActivation(storageArea, tabId) {
@@ -86,8 +110,10 @@
   async function clearTabActivation(storageArea, tabId) {
     const numericTabId = Number(tabId);
     if (!Number.isInteger(numericTabId) || numericTabId < 0) return false;
-    await storageArea.remove(tabActivationStorageKey(numericTabId));
-    return true;
+    return enqueueActivationChange(storageArea, numericTabId, async () => {
+      await storageArea.remove(tabActivationStorageKey(numericTabId));
+      return true;
+    });
   }
 
   return {

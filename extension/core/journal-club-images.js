@@ -136,6 +136,13 @@
       for (const label of expected)
         if (!pictures.some((p) => p.label === label) && !labels.includes(label))
           warnings.push('缺少 Panel ' + label + ' 的可靠边界');
+      // A partial set of crops can silently omit the control. Prefer the
+      // already bound artwork, never an unlocated PDF page or a guessed crop.
+      const source = data.sources.length === 1 && data.sources[0];
+      if (source?.wholeVerified && warnings.length && !source.panels.some((p) => p.method === 'manual')) {
+        pictures.splice(0, pictures.length, { group: 0, label: '', rect: whole, source });
+        warnings.unshift('已保留整图，请核对分图');
+      }
       if (!pictures.length && !warnings.length) warnings.push('未取得可核验的高清原图');
       record.pictures = pictures;
       return {

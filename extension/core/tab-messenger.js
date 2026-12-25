@@ -4,6 +4,7 @@
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function factory() {
   const CONTENT_SCRIPT_FILES = [
+    'core/page-access.js',
     'core/credential-boundary.js',
     'core/ui-action-icons.js',
     'core/i18n.js',
@@ -37,8 +38,10 @@
     'core/article-preindex.js',
     'core/abbreviation-extractor.js',
     'core/article-chat-citations.js',
+    'core/article-chat-highlight.js',
     'core/literature-note-sources.js',
     'core/article-chat-attachments.js',
+    'core/figure-map-evidence.js',
     'core/article-chat.js',
     'core/agent-setup-prompt.js',
     'core/article-presentation.js',
@@ -62,6 +65,7 @@
     'core/figure-annotation-ui.js',
     'core/figure-image-tiles.js',
     'core/figure-concurrency.js',
+    'core/knowledge-projection.js',
     'core/figure-analysis.js',
     'core/pdf-panel-evidence.js',
     'core/web-panel-reader.js',
@@ -82,6 +86,7 @@
     'core/cross-format-view.js',
     'core/pdf-native-document.js',
     'core/reading-tools.js',
+    'core/connected-reading-items.js',
     'core/figure-review.js',
     'core/cache-planner.js',
     'core/review-outline.js',
@@ -106,6 +111,9 @@
     'core/translation-source.js',
     'core/translation-checkpoint.js',
     'core/selection-tts.js',
+    'core/selection-lookup.js',
+    'core/selection-placement.js',
+    'core/selection-translation-picker.js',
     'core/translation-glossary.js', 'core/browser-translation-bridge.js', 'core/local-translator.js',
     'core/input-tools.js',
     'core/bilingual-translation-controller.js',
@@ -122,16 +130,71 @@
     
 
 
+    'core/figure-source-preflight.js',
+    'core/page-storage-policy.js',
     'content.js',
     'semantic-find-content.js',
     'page-load-indicator-content.js'
   ];
   const CONTENT_STYLE_FILES = ['content.css', 'semantic-find.css', 'bilingual-translation.css', 'ui-theme.css'];
   const CONTENT_SCRIPT_REVISION =
-    '1.0.3-reading-tools-r91';
+    '1.0.3-reading-tools-r144';
   // A replaced extension world leaves the old page and DOM marker behind.
   // Only our shipped reader revisions can enter the in-place recovery path.
   const IN_PLACE_READER_PREDECESSORS = new Set([
+    '1.0.3-reading-tools-r143',
+    '1.0.3-reading-tools-r142',
+    '1.0.3-reading-tools-r141',
+    '1.0.3-reading-tools-r140',
+    '1.0.3-reading-tools-r139',
+    '1.0.3-reading-tools-r138',
+    '1.0.3-reading-tools-r137',
+    '1.0.3-reading-tools-r136',
+    '1.0.3-reading-tools-r135',
+    '1.0.3-reading-tools-r134',
+    '1.0.3-reading-tools-r133',
+    '1.0.3-reading-tools-r132',
+    '1.0.3-reading-tools-r131',
+    '1.0.3-reading-tools-r130',
+    '1.0.3-reading-tools-r129',
+    '1.0.3-reading-tools-r128',
+    '1.0.3-reading-tools-r127',
+    '1.0.3-reading-tools-r126',
+    '1.0.3-reading-tools-r125',
+    '1.0.3-reading-tools-r124',
+    '1.0.3-reading-tools-r123',
+    '1.0.3-reading-tools-r122',
+    '1.0.3-reading-tools-r121',
+    '1.0.3-reading-tools-r120',
+    '1.0.3-reading-tools-r119',
+    '1.0.3-reading-tools-r118',
+    '1.0.3-reading-tools-r117',
+    '1.0.3-reading-tools-r116',
+    '1.0.3-reading-tools-r115',
+    '1.0.3-reading-tools-r114',
+    '1.0.3-reading-tools-r113',
+    '1.0.3-reading-tools-r112',
+    '1.0.3-reading-tools-r111',
+    '1.0.3-reading-tools-r110',
+    '1.0.3-reading-tools-r109',
+    '1.0.3-reading-tools-r108',
+    '1.0.3-reading-tools-r107',
+    '1.0.3-reading-tools-r106',
+    '1.0.3-reading-tools-r105',
+    '1.0.3-reading-tools-r104',
+    '1.0.3-reading-tools-r103',
+    '1.0.3-reading-tools-r102',
+    '1.0.3-reading-tools-r101',
+    '1.0.3-reading-tools-r100',
+    '1.0.3-reading-tools-r99',
+    '1.0.3-reading-tools-r98',
+    '1.0.3-reading-tools-r97',
+    '1.0.3-reading-tools-r96',
+    '1.0.3-reading-tools-r95',
+    '1.0.3-reading-tools-r94',
+    '1.0.3-reading-tools-r93',
+    '1.0.3-reading-tools-r92',
+    '1.0.3-reading-tools-r91',
     '1.0.3-reading-tools-r90',
     '1.0.3-reading-tools-r89',
     '1.0.3-reading-tools-r88',
@@ -256,6 +319,7 @@
     '1.0.1-build2-nature-extended-data';
   const recoveryByTab = new Map();
   const revisionRecoveryByTab = new Map();
+  const receiverProbeByTab = new Map();
   const verifiedRevisionByTab = new Map();
   const recoveryEpochByTab = new Map();
   const CONTENT_INJECTION_CLAIM = 'sciLlmContentInjectionClaim';
@@ -446,11 +510,27 @@
     return receipt;
   }
 
+  async function readReceiverRevision(chromeApi, tabId, binding, documentId) {
+    // Share only the outstanding, read-only browser call. Each caller keeps
+    // its own navigation checks, cancellation, and business dispatch.
+    const pending = receiverProbeByTab.get(tabId);
+    if (pending?.chromeApi === chromeApi && pending.documentId === documentId &&
+        sameNavigationBinding(pending.binding, binding)) return pending.promise;
+    const promise = chromeApi.tabs.sendMessage(tabId, { action: 'getContentScriptRevision' });
+    if (!binding) return promise;
+    const entry = { chromeApi, binding, documentId, promise };
+    receiverProbeByTab.set(tabId, entry);
+    try {
+      return await promise;
+    } finally {
+      if (receiverProbeByTab.get(tabId) === entry) receiverProbeByTab.delete(tabId);
+    }
+  }
+
   async function probeContentScriptReceiver(chromeApi, tabId, options = {}) {
     await assertMessageCurrent(chromeApi, tabId, options);
-    const receipt = await chromeApi.tabs.sendMessage(tabId, {
-      action: 'getContentScriptRevision'
-    });
+    const binding = navigationBinding(tabId, options);
+    const receipt = await readReceiverRevision(chromeApi, tabId, binding, options.expectedDocumentId);
     await assertMessageCurrent(chromeApi, tabId, options);
     // Passive translation/load listeners can exist before content.js. An
     // empty probe requires injection and a fresh, fully bound handshake.
@@ -460,7 +540,6 @@
     if (receipt?.contentRevision !== CONTENT_SCRIPT_REVISION) {
       throw receiverRevisionError();
     }
-    const binding = navigationBinding(tabId, options);
     if (binding && normalizeNavigationUrl(receipt?.navigationIdentity) !== binding.expectedUrl) {
       throw receiverIdentityError();
     }
@@ -510,15 +589,30 @@
     throw new Error('CONTENT_SCRIPT_RELOAD_TIMEOUT');
   }
 
-  function ensureCompatibleContentRevision(chromeApi, tabId, options = {}) {
-    const binding = navigationBinding(tabId, options);
+  async function ensureCompatibleContentRevision(chromeApi, tabId, options = {}) {
+    const guardedOptions = recoveryOptionsFor(tabId, options, recoveryEpoch(tabId));
+    const marker = await prepareContentRevision(chromeApi, tabId, guardedOptions);
+    // Only standalone compatibility checks need this extra step. Activation
+    // and bound sends always probe immediately after the shared preparation.
+    if (marker !== CONTENT_SCRIPT_REVISION || !guardedOptions.expectedUrl) return;
+    try {
+      const receipt = await probeContentScriptReceiver(chromeApi, tabId, guardedOptions);
+      markContentScriptVerified(tabId, guardedOptions, receipt);
+    } catch (error) {
+      // A DOM marker can outlive the receiver. Leave it unverified so a
+      // subsequent send can enter the controlled injector.
+      if (!isMissingReceiverError(error)) throw error;
+    }
+  }
+
+  function prepareContentRevision(chromeApi, tabId, guardedOptions) {
+    const binding = navigationBinding(tabId, guardedOptions);
     const verified = verifiedRevisionByTab.get(tabId);
     if (binding && verified?.revision === CONTENT_SCRIPT_REVISION &&
         sameNavigationBinding(verified.binding, binding)) {
       return Promise.resolve();
     }
     const epoch = recoveryEpoch(tabId);
-    const guardedOptions = recoveryOptionsFor(tabId, options, epoch);
     const existing = revisionRecoveryByTab.get(tabId);
     if (existing && existing.epoch === epoch &&
         sameNavigationBinding(existing.binding, binding)) return existing.promise;
@@ -526,27 +620,13 @@
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
       const liveRevision = await inspectLiveContentRevision(chromeApi, tabId);
       await assertMessageCurrent(chromeApi, tabId, guardedOptions);
-      if (!liveRevision) return;
-      if (liveRevision === CONTENT_SCRIPT_REVISION) {
-        if (binding) {
-          try {
-            const receipt = await probeContentScriptReceiver(chromeApi, tabId, guardedOptions);
-            markContentScriptVerified(tabId, guardedOptions, receipt);
-          } catch (error) {
-            // A current DOM marker only proves the page once hosted this
-            // revision. A missing receiver is the one recoverable condition;
-            // leave it unverified so the caller enters the controlled injector.
-            if (!isMissingReceiverError(error)) throw error;
-          }
-        }
-        return;
-      }
+      if (!liveRevision || liveRevision === CONTENT_SCRIPT_REVISION) return liveRevision;
       // Reloading the extension leaves DOM attributes in existing tabs. A
       // fresh isolated world can take over without reloading the user's page.
       if (CONTENT_SCRIPT_RELOADABLE_PREDECESSORS.has(liveRevision) &&
           (liveRevision.startsWith('1.0.2-reading-tools-r') || IN_PLACE_READER_PREDECESSORS.has(liveRevision))) {
         const [world] = await chromeApi.scripting.executeScript({
-          target: options.expectedDocumentId ? {tabId, documentIds: [options.expectedDocumentId]} : {tabId},
+          target: guardedOptions.expectedDocumentId ? {tabId, documentIds: [guardedOptions.expectedDocumentId]} : {tabId},
           injectImmediately: true,
           func: () => typeof readArticleWorkspaceSnapshot === 'undefined'
         });
@@ -832,8 +912,13 @@
     throw lastError || new Error('CONTENT_SCRIPT_RECEIVER_UNAVAILABLE');
   }
 
-  async function ensureContentScriptForActivation(chromeApi, tabId, options = {}) {
-    await ensureCompatibleContentRevision(chromeApi, tabId, options);
+  async function ensureContentScriptForActivation(chromeApi, tabId, callerOptions = {}) {
+    const options = recoveryOptionsFor(tabId, callerOptions, recoveryEpoch(tabId));
+    if (globalThis.BrevessPageAccess) {
+      const current = options.expectedUrl || (await chromeApi.tabs.get(tabId)).url;
+      await globalThis.BrevessPageAccess.assertEnabled(current);
+    }
+    await prepareContentRevision(chromeApi, tabId, options);
     // A DOM marker can survive while an extension content world has gone away.
     // Confirm a receiver at the current revision before treating the marker as
     // reusable; a missing receiver must take the existing recovery injector.
@@ -850,14 +935,20 @@
 
   function forgetContentScriptState(tabId) {
     verifiedRevisionByTab.delete(tabId);
+    receiverProbeByTab.delete(tabId);
     recoveryByTab.delete(tabId);
     revisionRecoveryByTab.delete(tabId);
     recoveryEpochByTab.set(tabId, recoveryEpoch(tabId) + 1);
   }
 
-  async function sendTabMessageWithRecovery(chromeApi, tabId, message, options = {}) {
+  async function sendTabMessageWithRecovery(chromeApi, tabId, message, callerOptions = {}) {
+    const options = recoveryOptionsFor(tabId, callerOptions, recoveryEpoch(tabId));
+    if (globalThis.BrevessPageAccess) {
+      const current = options.expectedUrl || (await chromeApi.tabs.get(tabId)).url;
+      await globalThis.BrevessPageAccess.assertEnabled(current);
+    }
     await assertMessageCurrent(chromeApi, tabId, options);
-    await ensureCompatibleContentRevision(chromeApi, tabId, options);
+    await prepareContentRevision(chromeApi, tabId, options);
     await assertMessageCurrent(chromeApi, tabId, options);
     if (navigationBinding(tabId, options)) {
       try {

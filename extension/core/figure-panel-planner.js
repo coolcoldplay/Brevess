@@ -239,7 +239,30 @@
     return merged.map(span => text.slice(span.index, span.end).trim()).filter(Boolean).join(' ');
   }
 
-  function extractFigurePanelCaption(caption, requestedPanel) {
+  // A printed legend can define abbreviations between two headings, e.g.
+  // "A, Diagram. X, control. Y, treatment. B, Images. C, Counts." Keep the
+  // definitions in their original section, only with a corroborating PDF run.
+  function pdfInlineHeadings(text, candidates, expected) {
+    if (!Array.isArray(expected) || expected.length < 3 ||
+        expected.join('') !== 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, expected.length)) return candidates;
+    const headings = candidates.filter(m => m.panels.some(label => expected.includes(label)));
+    if (headings.length !== expected.length ||
+        !headings.every((m, i) => m.panels.length === 1 && m.panels[0] === expected[i])) return candidates;
+    const keep = new Set(headings);
+    const result = [];
+    for (let i = 0; i < candidates.length;) {
+      const start = i;
+      while (i < candidates.length && !keep.has(candidates[i])) i++;
+      const definitions = start > 0 && i < candidates.length && i - start >= 2 &&
+        candidates.slice(start, i).every((m, j) =>
+          /^[A-Z],\s+[a-z]+(?:[- ][a-z]+){0,2}\.\s*$/u.test(text.slice(m.index, candidates[start + j + 1].index)));
+      if (!definitions) result.push(...candidates.slice(start, i));
+      if (i < candidates.length) result.push(candidates[i++]);
+    }
+    return result;
+  }
+
+  function extractFigurePanelCaption(caption, requestedPanel, expectedPanels) {
     const text = cleanSourceText(caption, 12000);
     const depths = new Uint16Array(text.length + 1);
     let depth = 0;
@@ -264,7 +287,7 @@
         panels: markerPanels(match[2])
       });
     }
-    const markers = longestSequentialInlineRun(inlineCandidates);
+    const markers = longestSequentialInlineRun(pdfInlineHeadings(text, inlineCandidates, expectedPanels));
     const declarations = captionDeclarations(text, 0, text.length);
     const parenthesized = new RegExp(`[\\(（]\\s*(${group})\\s*[\\)）]\\s*`, 'gi');
     for (const match of text.matchAll(parenthesized)) {

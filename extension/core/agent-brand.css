@@ -1,0 +1,88 @@
+img.agent-brand, .settings-focus img.focus-provider-logo.agent-brand {
+  display:inline-block; flex:0 0 auto; vertical-align:middle; width:22px; height:22px;
+  box-sizing:border-box; padding:2px; object-fit:contain; border-radius:6px; background:#fff;
+}
+.settings-focus img.focus-provider-logo.agent-brand { width:28px; height:28px; }
+.chat-composer-picker img.agent-brand { width:22px; height:22px; padding:1px; pointer-events:none; }
+/* Equal optical size for square app tiles and logos with a built-in inset. */
+.chat-composer-picker img.agent-brand:is([data-agent="codex"],[data-agent="antigravity"],[data-provider="gemini"],
+  [data-provider="ai21"],[data-provider="fireworks"],[data-provider="ibm"],[data-provider="xiaomimimo"],[data-provider="grok"]) { padding:0; }
+.chat-composer-picker img.agent-brand[data-agent="codex"] { transform:scale(1.1); }
+.chat-composer-picker img.agent-brand:is([data-agent="codebuddy"],[data-agent="workbuddy"],[data-provider="openai"],
+  [data-provider="api"],[data-provider="kimi"],[data-provider="minimax"]) { padding:2px; }
+select.agent-picker.agent-picker-logo {
+  padding-inline-start:38px !important; background-image:var(--agent-logo) !important;
+  background-size:22px 22px !important; background-repeat:no-repeat !important; background-position:10px center !important;
+}
+@media (prefers-color-scheme:dark) {
+  select.agent-picker.agent-picker-logo { background-image:var(--agent-logo),radial-gradient(closest-side,#fff 99%,transparent) !important; background-size:18px 18px,28px 28px !important; background-position:14px center,9px center !important; }
+}
+@supports (appearance:base-select) {
+  select.agent-picker, select.agent-picker::picker(select) { appearance:base-select !important; }
+  select.agent-picker::picker(select) {
+    color:CanvasText; background:Canvas; border:1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+    border-radius:13px; box-shadow:0 8px 30px #0002; padding:5px;
+    width:max(anchor-size(width),min(288px,90vw)); max-width:94vw; max-height:min(64vh,520px); box-sizing:border-box; overflow-y:auto; overflow-x:hidden;
+  }
+  select.agent-picker optgroup { color:inherit; font:600 12px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; padding:4px; }
+  select.agent-picker option {
+    display:flex; align-items:center; gap:9px; border-radius:7px; white-space:normal; overflow-wrap:anywhere; min-width:0; color:inherit; padding:7px 8px;
+    font:400 14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  }
+  select.agent-picker option:checked { background:color-mix(in srgb, CanvasText 7%, Canvas); }
+  select.agent-picker option:is(:hover,:focus-visible) { background:color-mix(in srgb, CanvasText 12%, Canvas); }
+  select.agent-picker option::checkmark { order:1; margin-inline-start:auto; }
+  dialog.brevess-agent-connection select.agent-picker { display:flex; justify-content:space-between; align-items:center; }
+}
+dialog.brevess-agent-connection details.agent-login-guide {
+  padding:0; margin:12px 0 0; border:1px solid var(--bv-line,#dedfe1); border-radius:12px;
+}
+dialog.brevess-agent-connection .agent-login-guide summary {
+  padding:10px 13px; color:inherit; font-weight:550; font-size:13px;
+}
+.brevess-agent-connection .agent-guide-content {
+  padding:0 13px 12px; font-size:13px; line-height:1.6; overflow-wrap:anywhere;
+}
+.brevess-agent-connection .agent-guide-content ol { margin:4px 0 8px; padding-inline-start:20px; }
+.brevess-agent-connection .agent-guide-content li + li { margin-top:7px; }
+.brevess-agent-connection .agent-guide-command {
+  display:flex; gap:6px; align-items:center; padding:4px 4px 4px 10px; background:var(--bv-raised,#f4f4f6);
+  border-radius:8px; margin-top:5px;
+}
+.brevess-agent-connection .agent-guide-command code {
+  user-select:all; flex:1; font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;
+}
+dialog.brevess-agent-connection .agent-login-guide button { padding:5px 10px; min-height:30px; font-size:12px; border-radius:7px; }
+dialog.brevess-agent-connection .agent-login-guide button.agent-guide-launch { min-height:36px; margin-bottom:5px; padding:6px 14px; font-size:13px; font-weight:600; }
+.brevess-agent-connection .agent-guide-switch { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+.brevess-agent-connection .agent-guide-note:not(:empty) { margin:6px 0; color:var(--bv-muted,#64686d); }
+
+/* Keep installation separate from account sign-in and optional MCP pairing. */
+dialog.brevess-agent-connection .agent-download {
+  display:flex; flex:1; justify-content:center; align-items:center;
+  box-sizing:border-box; min-height:42px; padding:9px 12px; text-decoration:none;
+  font-size:13px; font-weight:600; line-height:1.45; border-radius:10px; text-align:center;
+}
+dialog.brevess-agent-connection .agent-download:hover { background:var(--bv-selected-hover,#3a3a3a); }
+dialog.brevess-agent-connection a:focus-visible { outline:2px solid var(--bv-focus,#3866ba); outline-offset:3px; }
+dialog.brevess-agent-connection .agent-version {
+  display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px;
+  color:var(--bv-muted,#64686d); font-size:12px; margin-top:8px;
+}
+dialog.brevess-agent-connection .agent-install a { text-underline-offset:3px; color:inherit; }
+dialog.brevess-agent-connection[data-setup="component"] :is(.agent-login-guide,[for="agentWorkBuddyMode"],#agentWorkBuddyMode,.agent-capability) { display:none!important; }
+dialog.brevess-agent-connection[data-setup="component"] .agent-subtitle { margin-bottom:13px; }
+dialog.brevess-agent-connection[data-setup="component"] .agent-version { font-size:13px; color:inherit; }
+dialog.brevess-agent-connection .agent-install-steps {
+  display:grid; gap:8px; list-style:decimal; padding:14px 14px 14px 34px;
+  margin:12px 0 9px; background:var(--bv-raised,#f6f6f7); border-radius:12px; overflow-wrap:anywhere;
+}
+dialog.brevess-agent-connection .agent-install-steps li::marker { font-weight:650; }
+dialog.brevess-agent-connection .agent-install-steps code { font-size:.94em; font-weight:600; user-select:all; }
+dialog.brevess-agent-connection .agent-node { color:var(--bv-muted,#64686d); font-size:12px; }
+dialog.brevess-agent-connection .agent-primary-actions:has(.agent-download:not([hidden])) button {
+  flex:0 0 auto; color:var(--bv-text,#25272b); background:var(--bv-surface,#fff); border-color:var(--bv-line,#dddfe2);
+}
+@media (max-width:380px) {
+  dialog.brevess-agent-connection .agent-primary-actions { flex-direction:column; }
+}

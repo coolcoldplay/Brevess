@@ -114,7 +114,7 @@
     delete p.lastView; delete p.view;
     const omit = (o, fields) => fields.forEach(k => delete o[k]);
     for (const h of p.hypotheses) {
-      omit(h, ['view', 'revision','mechanismLayout']);
+      omit(h, ['view', 'revision','mechanismLayout','nodeColorLabels']);
       for (const node of h.nodes) omit(node, ['x', 'y', 'w', 'h', 'width', 'height','layoutPinned','locked','sizeMode','color']);
       for (const edge of h.edges) omit(edge, ['sourcePort', 'targetPort', 'route', 'waypoints', 'labelPosition','routing','labelFraction','lineStyle','endMarker']);
     }
@@ -129,7 +129,7 @@
   }
   function wbLayoutProjection(project) {
     return {
-      hypotheses: project.hypotheses.map(h => ({ id: h.id, ...(h.mechanismLayout?{mechanismLayout:h.mechanismLayout}:{}), nodes: h.nodes.map(n => Object.fromEntries(['id','x','y','w','h','width','height','layoutPinned','locked','sizeMode','color'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]]))), edges: h.edges.map(e => Object.fromEntries(['id','sourcePort','targetPort','route','waypoints','labelPosition','routing','labelFraction','lineStyle','endMarker'].filter(k => Object.hasOwn(e,k)).map(k => [k,e[k]]))) })),
+      hypotheses: project.hypotheses.map(h => ({ id: h.id, ...(h.mechanismLayout?{mechanismLayout:h.mechanismLayout}:{}), ...(h.nodeColorLabels?{nodeColorLabels:h.nodeColorLabels}:{}), nodes: h.nodes.map(n => Object.fromEntries(['id','x','y','w','h','width','height','layoutPinned','locked','sizeMode','color'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]]))), edges: h.edges.map(e => Object.fromEntries(['id','sourcePort','targetPort','route','waypoints','labelPosition','routing','labelFraction','lineStyle','endMarker'].filter(k => Object.hasOwn(e,k)).map(k => [k,e[k]]))) })),
       plans: project.plans.map(p => ({ id:p.id, figures:p.figures.map(f => ({id:f.id,panels:f.panels.map(n => Object.fromEntries(['id','x','y','w','h','rotation','zIndex'].filter(k => Object.hasOwn(n,k)).map(k => [k,n[k]])))})) }))
     };
   }

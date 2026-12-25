@@ -510,54 +510,169 @@
   }
 
   function installReaderControls() {
-    let searchMatches = [], searchIndex = -1;
+    const findInput = element('pdfReaderFind');
+    let searchMatches = [], searchIndex = -1, searchOwner = null, pendingSearch = null;
+    let allowLateSearchJump = false, searchNavigation = null;
+    const navigation = () => state.nativeReader?.getNavigationSequence?.();
+    function cancelSearchJump() {
+      state.nativeReader?.releaseSearchPriority?.();
+      pendingSearch = null;
+      allowLateSearchJump = false;
+    }
+    function removeSearchLayer() {
+      document.querySelectorAll('.pdf-native-search-layer').forEach(layer => layer.remove());
+    }
+    function clearSearch() {
+      searchMatches = []; searchIndex = -1; pendingSearch = null;
+      element('pdfReaderFindStatus').textContent = '';
+      removeSearchLayer();
+    }
+    function resetSearch() {
+      clearSearch();
+      findInput.value = '';
+      searchOwner = null;
+      cancelSearchJump();
+    }
+    document.addEventListener('brevess:pdf-source-changing', resetSearch);
+    document.addEventListener('brevess:native-pdf-ready', () => {
+      const native = globalThis.__brevessNativePdfDocument;
+      if (searchOwner && searchOwner !== native?.documentGeneration) {
+        resetSearch();
+      } else if (findInput.value.trim() && native?.structure?.diagnostics?.textCoverage?.terminal) {
+        // An input on the first page only searched the published prefix.
+        // Refresh once the complete scan is published, including partial PDFs.
+        updateSearch(true);
+      }
+    });
     function showSearchMatch() {
       const hit = searchMatches[searchIndex];
-      document.querySelectorAll('.pdf-native-search-layer').forEach(layer => layer.remove());
-      element('pdfReaderFindStatus').textContent = searchMatches.length ? `${searchIndex + 1}/${searchMatches.length}` : '';
-      if (!hit) return;
-      const projection = nativeReaderCommand('getPageProjection', hit.pageNumber);
+      if (!hit || searchOwner !== globalThis.__brevessNativePdfDocument?.documentGeneration) return;
+      removeSearchLayer();
+      element('pdfReaderFindStatus').textContent = (searchIndex + 1) + '/' + searchMatches.length;
+      // Repeated find inputs can arrive after text layout but before paint.
+      const projection = nativeReaderCommand('getPageProjection', hit.pageNumber, { requireCanvas: true });
       if (!projection?.textLayer) return;
-      const map = SciLLM.readPdfTextProjection(projection.textLayer);
-      const range = SciLLM.pdfProjectionRange(map, hit, document);
-      if (!range) return;
+      // The page index may include running headers that the reading layer
+      // omits. A matching prefix through the hit cannot distinguish a
+      // repeated heading from the first word in the body. Compare the full
+      // indexed portion (the reader can truncate long pages).
+      const paragraph = globalThis.__brevessNativePdfDocument.structure.paragraphs
+        .find(item => item.pageNumber === hit.pageNumber);
+      if (!paragraph) return;
+      let map = SciLLM.readPdfTextProjection(projection.textLayer);
+      if (!map.text.startsWith(paragraph.text)) {
+        const raw = SciLLM.readPdfTextProjection(projection.textLayer, { mode: 'raw-offset', forSearch: true });
+        const text = raw.text.replace(/\n/g, ' ');
+        if (!text.startsWith(paragraph.text)) return;
+        map = { ...raw, text };
+      }
       const layer = document.createElement('div');
       layer.className = 'pdf-native-search-layer';
-      for (const rect of SciLLM.pdfProjectionRects(range, projection.pageElement.getBoundingClientRect())) {
-        const mark = document.createElement('div');
-        mark.className = 'pdf-native-search-hit';
-        for (const [key, value] of Object.entries(rect)) mark.style[key] = `${value}px`;
-        layer.appendChild(mark);
+      // Validate and draw separate ranges off-DOM. A single range across
+      // a wrapped cell would paint unrelated columns between the two lines.
+      const pageRect = projection.pageElement.getBoundingClientRect();
+      for (const part of hit.parts || [hit]) {
+        const range = SciLLM.pdfProjectionRange(map, part, document);
+        if (!range) return;
+        const rects = SciLLM.pdfProjectionRects(range, pageRect, { includeFurniture: map.mode === 'raw-offset' });
+        if (!rects.length) return;
+        for (const rect of rects) {
+          const mark = document.createElement('div');
+          mark.className = 'pdf-native-search-hit';
+          for (const [key, value] of Object.entries(rect)) mark.style[key] = `${value}px`;
+          layer.appendChild(mark);
+        }
       }
       projection.pageElement.appendChild(layer);
+      // Scroll once for the requested hit, never on a background remount.
+      // Figure, outline and semantic jumps can bypass the toolbar entirely.
+      // A later navigation owns scrolling even on the same page or a remount.
+      if (pendingSearch === hit && searchNavigation === navigation() && layer.firstElementChild) {
+        pendingSearch = null;
+        const viewer = element('pdfNativeViewer');
+        const top = layer.firstElementChild.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
+        const inset = Math.min(viewer.clientHeight*.4, Math.max(element('pdfReaderToolbar').offsetHeight+16, viewer.clientHeight*.28));
+        viewer.scrollBy({top:top-inset, behavior:'instant'});
+      }
     }
     function moveSearch(direction = 1) {
-      if (!searchMatches.length) return;
+      if (!searchMatches.length || searchOwner !== globalThis.__brevessNativePdfDocument?.documentGeneration) return;
       searchIndex = (searchIndex + direction + searchMatches.length) % searchMatches.length;
       const hit = searchMatches[searchIndex];
-      nativeReaderCommand('focusPage', hit.pageNumber);
+      allowLateSearchJump = false;
+      pendingSearch = hit;
+      nativeReaderCommand('focusPage', hit.pageNumber, { searchMatch: true });
+      searchNavigation = navigation();
       element('pdfReaderPageNumber').value = String(hit.pageNumber);
       showSearchMatch();
     }
-    element('pdfReaderFind').addEventListener('input', () => {
-      const query = element('pdfReaderFind').value.normalize('NFKC').trim().toLowerCase();
-      searchMatches = []; searchIndex = -1;
-      document.querySelectorAll('.pdf-native-search-layer').forEach(layer => layer.remove());
-      if (query) for (const paragraph of globalThis.__brevessNativePdfDocument?.structure?.paragraphs || []) {
-        for (const hit of SciLLM.findPdfTextMatches(paragraph.text, query, 10000-searchMatches.length)) {
-          searchMatches.push({pageNumber:paragraph.pageNumber,...hit});
+    function updateSearch(refresh = false) {
+      const query = findInput.value.normalize('NFKC').trim().toLowerCase();
+      const previous = refresh && searchMatches[searchIndex];
+      const wasPending = previous && previous === pendingSearch;
+      const previousIndex = searchIndex;
+      clearSearch();
+      const native = globalThis.__brevessNativePdfDocument;
+      searchOwner = native?.documentGeneration;
+      if (!refresh) {
+        allowLateSearchJump = Boolean(query);
+        searchNavigation = navigation();
+      }
+      if (!query) return cancelSearchJump();
+      const checkLigatures = /ff[il]/u.test(query);
+      const checkCells = query.includes(' ');
+      for (const paragraph of native?.structure?.paragraphs || []) {
+        if (searchMatches.length >= 10000) break;
+        const ligatures = checkLigatures
+          ? state.nativeReader?.searchLigaturePositions?.(paragraph.pageNumber, paragraph.text.length) : null;
+        const cells = checkCells
+          ? state.nativeReader?.searchCellPairs?.(paragraph.pageNumber, paragraph.text) : null;
+        for (const hit of SciLLM.findPdfTextMatches(paragraph.text, query, 10000 - searchMatches.length, ligatures, cells)) {
+          searchMatches.push({ pageNumber: paragraph.pageNumber, ...hit });
         }
       }
-      element('pdfReaderFindStatus').textContent = query && !searchMatches.length ? '无匹配' : '';
-      moveSearch(1);
-    });
-    element('pdfReaderFind').addEventListener('keydown', event => {
+      if (!searchMatches.length) {
+        state.nativeReader?.releaseSearchPriority?.();
+        element('pdfReaderFindStatus').textContent = '无匹配';
+      } else if (previous) {
+        // More pages may have arrived before the selected occurrence. Do not
+        // move the reader back to the first match on a background refresh.
+        searchIndex = searchMatches.findIndex(hit => hit.pageNumber === previous.pageNumber &&
+          hit.start === previous.start && hit.end === previous.end && hit.quote === previous.quote &&
+          hit.parts?.[1].start === previous.parts?.[1].start);
+        if (searchIndex < 0) searchIndex = Math.min(previousIndex, searchMatches.length - 1);
+        if (wasPending) pendingSearch = searchMatches[searchIndex];
+        showSearchMatch();
+      } else if (allowLateSearchJump && searchNavigation === navigation()) {
+        moveSearch(1);
+      } else {
+        // Navigation wins over an earlier query that had no results yet.
+        searchIndex = 0;
+        showSearchMatch();
+      }
+    }
+    findInput.addEventListener('input', () => updateSearch());
+    findInput.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); moveSearch(event.shiftKey ? -1 : 1); }
     });
     element('pdfReaderFindNext').addEventListener('click', () => moveSearch(1));
     element('pdfReaderFindPrevious').addEventListener('click', () => moveSearch(-1));
-    document.addEventListener('brevess:pdf-page-rendered', showSearchMatch);
+    // Neighbouring pages mount in the background. Only rebuild the projection
+    // when the page owning the active hit is rendered again.
+    const ownsSearchHit = event => event.detail?.documentGeneration === searchOwner &&
+      event.detail?.pageNumber === searchMatches[searchIndex]?.pageNumber;
+    document.addEventListener('brevess:pdf-page-rendered', event => {
+      if (ownsSearchHit(event)) showSearchMatch();
+    });
+    document.addEventListener('brevess:pdf-page-unmounted', event => {
+      if (ownsSearchHit(event)) removeSearchLayer();
+    });
+    for (const type of ['wheel', 'pointerdown', 'touchstart']) {
+      element('pdfNativeViewer').addEventListener(type, cancelSearchJump, { passive: true });
+    }
+    document.addEventListener('brevess:focus-native-pdf-page', cancelSearchJump);
     const navigatePage = value => {
+      cancelSearchJump();
       const count = globalThis.__brevessNativePdfDocument?.pageCount || 1;
       const page = Math.max(1, Math.min(count, Math.floor(Number(value) || 1)));
       element('pdfReaderPageNumber').value = String(page);
@@ -657,29 +772,519 @@
   // Render an accessible companion column from the same PDF.js document as the
   // canvas. Only pages near the bilingual viewport need a text projection.
   let bilingualPane = null;
+  const bilingualToggle = element('pdfReaderBilingual');
+  function refreshBilingualToggle() {
+    if (!bilingualToggle) return;
+    const viewer = element('pdfOriginalViewer');
+    const open = viewer.classList.contains('pdf-bilingual-open');
+    const reviewing = viewer.classList.contains('pdf-figure-review-open');
+    const adapter = globalThis.__brevessBilingualTranslation;
+    const native = globalThis.__brevessNativePdfDocument;
+    const ready = native?.structure?.documentHash && native.pageCount && native.readPageTextContent;
+    const allowed = adapter && (!globalThis.BrevessPageAccess || globalThis.BrevessPageAccess.mode === 'normal');
+    const label = reviewing ? '请先结束图像核对' : !ready ? '正在准备 PDF 文字'
+      : !allowed ? '当前页面无法使用翻译' : open ? '关闭对照栏，保留已有译文'
+      : bilingualPane?.isCurrent() ? '显示已有译文' : '开启全文翻译并显示对照栏';
+    bilingualToggle.title = t(label);
+    bilingualToggle.setAttribute('aria-label',bilingualToggle.title);
+    bilingualToggle.setAttribute('aria-pressed',String(open && !reviewing));
+    bilingualToggle.disabled = !ready || !allowed || reviewing;
+  }
+  function showBilingualPane(visible) {
+    const viewer = element('pdfOriginalViewer');
+    viewer.classList.toggle('pdf-bilingual-open',visible);
+    if (visible) bilingualPane?.sync?.schedule();
+    else {
+      // Hiding the translation also moves the divider to a new width. Keep
+      // manual zoom through that resize just as we do for a drag.
+      const original = element('pdfNativeViewer');
+      original.dataset.bilingualSplitWidth = String(original.clientWidth);
+      document.dispatchEvent(new Event('brevess:pdf-reading-display-change'));
+    }
+    refreshBilingualToggle();
+  }
+  async function toggleBilingualPane(event) {
+    refreshBilingualToggle();
+    if (!event.isTrusted || bilingualToggle.disabled) return;
+    const adapter = globalThis.__brevessBilingualTranslation;
+    const viewer = element('pdfOriginalViewer');
+    const current = globalThis.__brevessNativePdfDocument;
+    const status = adapter.getState();
+    try {
+      if (viewer.classList.contains('pdf-bilingual-open')) {
+        // Keep the text nodes, edits, reading point and source-key identity.
+        // Stop the active translation queue before hiding its output.
+        const stopping = (status.active || status.enabled) && adapter.setEnabled(false,{pdfToolbar:true});
+        showBilingualPane(false);
+        await stopping;
+      } else if (bilingualPane?.isCurrent()) {
+        if (status.translationsHidden) adapter.hideTranslations(false);
+        showBilingualPane(true);
+      } else if (status.stopPending || status.stopUnknown) {
+        await adapter.confirmStopped();
+      } else {
+        if (status.translationsHidden) adapter.hideTranslations(false);
+        await adapter.setEnabled(true,{wholePage:true,pdfToolbar:true});
+      }
+    } catch (error) {
+      if (current === globalThis.__brevessNativePdfDocument) setPdfSaveStatus('error',t('无法打开翻译对照栏'));
+    } finally { refreshBilingualToggle(); }
+  }
+  if (bilingualToggle) {
+    bilingualToggle.addEventListener('click',toggleBilingualPane);
+    document.addEventListener('brevess:native-pdf-ready',refreshBilingualToggle);
+    globalThis.BrevessPageAccess?.observePage?.(refreshBilingualToggle);
+    new MutationObserver(refreshBilingualToggle).observe(element('pdfOriginalViewer'),{attributeFilter:['class']});
+    refreshBilingualToggle();
+  }
   function closePdfBilingual() {
     bilingualPane?.observer.disconnect();
+    bilingualPane?.sync.dispose();
     bilingualPane?.article.remove();
     document.getElementById('pdfOriginalViewer')?.classList.remove('pdf-bilingual-open');
     bilingualPane = null;
+    refreshBilingualToggle();
   }
+
+  const splitPreference = 'brevess-pdf-bilingual-split-v1';
+  const defaultSplit = .55;
+  let preferredSplit = defaultSplit;
+  try {
+    const saved = Number(localStorage.getItem(splitPreference));
+    if (saved > 0 && saved < 1) preferredSplit = saved;
+  } catch (_) { /* Session-only when local storage is unavailable. */ }
+
+  function installBilingualDivider({article,original,signal,isCurrent,reflow}) {
+    const viewer = article.parentElement;
+    const divider = document.createElement('div');
+    divider.className = 'pdf-bilingual-divider';
+    divider.dataset.sciPluginUi = '';
+    divider.tabIndex = 0;
+    divider.setAttribute('role','separator');
+    divider.setAttribute('aria-orientation','vertical');
+    divider.setAttribute('aria-controls',original.id);
+    divider.setAttribute('aria-label',t('调整原文与译文宽度'));
+    divider.title = t('左右拖动调整宽度，双击恢复默认比例。方向键微调，按住 Shift 加快。');
+    divider.setAttribute('aria-description',divider.title);
+    // Leave the article and its paragraphs in place for saved translations.
+    article.after(divider);
+    let drag = null, frame = 0, ratio = preferredSplit;
+    const limit = () => Math.min(.5,280 / Math.max(1,viewer.clientWidth * (window.visualViewport?.scale || 1)));
+    const clamp = value => Math.max(limit(),Math.min(1-limit(),value));
+    function announce() {
+      const percent = value => String(Math.round(value * 1000) / 10);
+      const actual = clamp(ratio);
+      divider.setAttribute('aria-valuemin',percent(limit()));
+      divider.setAttribute('aria-valuemax',percent(1-limit()));
+      divider.setAttribute('aria-valuenow',percent(actual));
+      divider.setAttribute('aria-valuetext',t('原文 {left}% · 译文 {right}%')
+        .replace('{left}',percent(actual)).replace('{right}',percent(1-actual)));
+    }
+    function apply(value) {
+      if (value === ratio || !isCurrent()) return;
+      ratio = value;
+      viewer.style.setProperty('--pdf-original-share',ratio*100+'%');
+      original.dataset.bilingualSplitWidth = String(original.clientWidth);
+      reflow();
+      announce();
+    }
+    function remember() {
+      preferredSplit = ratio;
+      try { localStorage.setItem(splitPreference,String(ratio)); } catch (_) {}
+    }
+    function paint() {
+      frame = 0;
+      if (drag && drag.moved) apply(clamp((drag.x - drag.offset) / viewer.clientWidth));
+    }
+    function finish(cancel) {
+      if (!drag) return;
+      cancelAnimationFrame(frame);
+      if (cancel) apply(drag.initial);
+      else if (drag.moved) { paint(); remember(); }
+      const id = drag.id;
+      drag = null; frame = 0;
+      delete divider.dataset.dragging;
+      if (divider.hasPointerCapture(id)) divider.releasePointerCapture(id);
+    }
+    divider.addEventListener('pointerdown',event=>{
+      if (drag || !isCurrent() || event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      divider.setPointerCapture(event.pointerId);
+      drag = {id:event.pointerId,initial:ratio,x:event.clientX,
+        offset:event.clientX-original.getBoundingClientRect().width};
+      divider.dataset.dragging = '';
+    },{signal});
+    divider.addEventListener('pointermove',event=>{
+      if (drag?.id !== event.pointerId || event.clientX === drag.x) return;
+      drag.x = event.clientX; drag.moved = true;
+      if (!frame) frame = requestAnimationFrame(paint);
+    },{signal});
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+      divider.addEventListener(type,event=>{
+        if (drag?.id === event.pointerId) finish(type !== 'pointerup');
+      },{signal});
+    }
+    window.addEventListener('blur',()=>finish(true),{signal});
+    window.addEventListener('keydown',event=>{
+      if (event.key === 'Escape' && drag) { event.preventDefault(); finish(true); }
+    },{signal,capture:true});
+    divider.addEventListener('dblclick',event=>{
+      event.preventDefault();
+      apply(defaultSplit); remember();
+    },{signal});
+    divider.addEventListener('keydown',event=>{
+      if (drag || event.altKey || event.ctrlKey || event.metaKey || !isCurrent()) return;
+      const step = event.shiftKey ? .05 : .01;
+      const value = {ArrowLeft:clamp(ratio)-step,ArrowRight:clamp(ratio)+step,
+        Home:0,End:1,Enter:defaultSplit}[event.key];
+      if (typeof value !== 'number') return;
+      event.preventDefault(); event.stopPropagation();
+      apply(clamp(value)); remember();
+    },{signal});
+    viewer.style.setProperty('--pdf-original-share',ratio*100+'%');
+    const layout = new ResizeObserver(()=>{
+      if (drag && !divider.offsetWidth) finish(true);
+      announce();
+    });
+    layout.observe(viewer); layout.observe(divider);
+    announce();
+    signal.addEventListener('abort',()=>{
+      finish(true); layout.disconnect(); divider.remove();
+      viewer.style.removeProperty('--pdf-original-share');
+      delete original.dataset.bilingualSplitWidth;
+    },{once:true});
+  }
+
+  // Both projections use the PDF.js page box. Keep the y coordinates independent
+  // of the virtual text layer, which disappears when a page is unmounted.
+  function pdfReadingAnchors(page, paragraphs, elements, paragraphText) {
+    const [,bottom,,top] = page.view || [];
+    if (page.rotate || !(top > bottom)) return [];
+    const anchors = [];
+    let verticalOrder = true;
+    for (const [index, paragraph] of paragraphs.entries()) {
+      const y = (top - paragraph.origin?.[1]) / (top - bottom);
+      if (!(y > 0 && y < 1)) continue;
+      paragraphText.get(elements[index]).y = y;
+      const previous = anchors.at(-1);
+      // Reading order can restart near the top in the second column. A vertical
+      // scrollbar cannot distinguish columns. Use page progress in that case.
+      if (previous && y < previous.y - .06) verticalOrder = false;
+      if (!previous || y > previous.y + .004) anchors.push({paragraph:elements[index],y});
+    }
+    return verticalOrder ? anchors : [];
+  }
+
+  function connectPdfBilingualScroll({article, fill, anchors, isCurrent}) {
+    const original = element('pdfNativeViewer');
+    const viewer = article.parentElement;
+    const nativePages = original.getElementsByClassName('pdf-native-page');
+    const lifetime = new AbortController(), {signal} = lifetime;
+    const previousTabIndex = original.getAttribute('tabindex');
+    if (previousTabIndex === null) original.tabIndex = 0;
+    article.tabIndex = 0;
+    const strip = document.createElement('div'), modes = document.createElement('div');
+    strip.className = 'pdf-bilingual-tools';
+    strip.dataset.sciPluginUi = '';
+    modes.className = 'pdf-bilingual-modes';
+    modes.setAttribute('role','group');
+    modes.setAttribute('aria-label',t('译文显示方式'));
+    article.dataset.mode = 'both';
+    for (const [mode,label] of [['both','中英对照'],['zh','仅中文']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.pdfReadingMode = mode;
+      button.textContent = t(label);
+      button.setAttribute('aria-pressed',String(mode === article.dataset.mode));
+      button.addEventListener('click',() => setMode(mode),{signal});
+      modes.append(button);
+    }
+    const counter = document.createElement('span');
+    counter.className = 'pdf-bilingual-position';
+    const follow = document.createElement('button');
+    follow.type = 'button';
+    follow.className = 'pdf-bilingual-follow';
+    follow.textContent = t('同步滚动');
+    strip.append(modes, counter, follow);
+    article.before(strip);
+
+    let linked = true, leader = original, frame = 0, pinned = null, readingPoint = null;
+    let companionScale = 1;
+    const tracked = new Map([[original,original.scrollTop],[article,article.scrollTop]]);
+    const maxTop = pane => Math.max(0,pane.scrollHeight - pane.clientHeight);
+    // getBoundingClientRect uses viewport units. scrollTop and offsetHeight
+    // use each pane's own layout units, including the companion's CSS zoom.
+    const units = pane => pane === article ? companionScale : 1;
+    const topIn = (pane,item) => (item.getBoundingClientRect().top - pane.getBoundingClientRect().top) * units(pane) + pane.scrollTop;
+    const line = pane => Math.min(180,pane.clientHeight * .35);
+    const inset = () => Math.min(original.clientHeight * .35,(element('pdfReaderToolbar')?.offsetHeight || 0) + 12);
+    // Binary search among ordered page shells. The native reader can insert a
+    // missing shell later, so its collection index is not a PDF page number.
+    function atLine(pane, items) {
+      const y = pane.getBoundingClientRect().top + line(pane) / units(pane);
+      let lo = 0, hi = items.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (items[mid].getBoundingClientRect().top <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      return items[Math.max(0,lo-1)];
+    }
+    function move(pane, top) {
+      if (!Number.isFinite(top)) return;
+      pane.scrollTop = Math.min(maxTop(pane),Math.max(0,top));
+      // Chromium quantizes the actual offset at the current device scale. Do
+      // not ignore input for a timeout: an immediate direction change is valid.
+      tracked.set(pane,pane.scrollTop);
+    }
+    function mappedTop(page, section, source) {
+      const fromPdf = source === original;
+      const other = fromPdf ? article : original;
+      if (source.scrollTop <= 0) return 0;
+      if (maxTop(source) - source.scrollTop < 1) return maxTop(other);
+      const left = topIn(original,page), right = topIn(article,section);
+      const a = left - line(original), b = right - line(article);
+      const last = Number(section.dataset.page) === article.childElementCount;
+      // Use the very same piecewise-linear curve in both directions. Its ends
+      // include the page gap, and are clipped to the scrollable range.
+      const endX = last ? maxTop(original) : a + page.offsetHeight + (parseFloat(getComputedStyle(original).rowGap) || 0);
+      const endY = last ? maxTop(article) : b + section.offsetHeight;
+      let x = Math.max(0,a), y = Math.max(0,b);
+      const value = source.scrollTop;
+      function segment(nextX,nextY) {
+        if (nextX <= x || nextY <= y) return null;
+        const progress = fromPdf ? (value-x)/(nextX-x) : (value-y)/(nextY-y);
+        if (progress <= 1) return fromPdf ? y + progress*(nextY-y) : x + progress*(nextX-x);
+        x = nextX; y = nextY;
+        return null;
+      }
+      const point = (px,py) => px < endX && py < endY ? segment(px,py) : null;
+      // The toolbar's page jump reserves space for the floating controls.
+      let result = point(left - inset(),right);
+      if (result !== null) return result;
+      for (const anchor of anchors.get(section) || []) {
+        if (anchor.paragraph.offsetHeight <= 1) continue;
+        result = point(a + anchor.y * page.offsetHeight,topIn(article,anchor.paragraph) - line(article));
+        if (result !== null) return result;
+      }
+      return segment(endX,endY) ?? (fromPdf ? endY : endX);
+    }
+    function updatePageCounter(pageNumber) {
+      if (!pageNumber || counter.dataset.page === pageNumber) return;
+      counter.dataset.page = pageNumber;
+      counter.textContent = pageNumber + ' / ' + article.childElementCount;
+      counter.setAttribute('aria-label',t('第 {page} 页').replace('{page}',pageNumber));
+    }
+    function paint() {
+      frame = 0;
+      if (signal.aborted || !isCurrent() || !article.clientHeight || !original.clientHeight) return;
+      if (pinned?.isConnected) {
+        move(article,topIn(article,pinned) - 16);
+      } else if (linked && leader === original) {
+        const page = atLine(original,nativePages);
+        const section = article.children[Number(page?.dataset.pdfPageNumber)-1];
+        if (section) {
+          if (!section.dataset.loaded && !section.querySelector('button')) void fill(section);
+          move(article,mappedTop(page,section,original));
+        }
+      } else if (readingPoint?.item.isConnected) {
+        // A translation can expand above the reader during an async restore.
+        const {item, fraction, edge} = readingPoint;
+        move(article,edge === 'start' ? 0 : edge === 'end' ? maxTop(article)
+          : topIn(article,item) + fraction * item.offsetHeight - line(article));
+      }
+      const active = atLine(article,article.children);
+      if (!active) return;
+      const pageNumber = active.dataset.page;
+      updatePageCounter(pageNumber);
+      if (linked && leader === article && !pinned) {
+        const page = original.querySelector('.pdf-native-page[data-pdf-page-number="' + pageNumber + '"]');
+        if (page) move(original,mappedTop(page,active,article));
+      }
+      if (leader === article || !linked) {
+        const item = atLine(article,active.children) || active;
+        const edge = article.scrollTop === 0 ? 'start' : maxTop(article)-article.scrollTop < 1 ? 'end' : '';
+        readingPoint = {item,edge,fraction:(article.scrollTop + line(article) - topIn(article,item)) / Math.max(1,item.offsetHeight)};
+      }
+    }
+    function schedule() {
+      if (!frame && !signal.aborted) frame = requestAnimationFrame(paint);
+    }
+    // Trackpad pinch arrives as a cancellable Ctrl-wheel on desktop Chromium.
+    // Leave ordinary scrolling (including horizontal trackpad pans) native.
+    let wheelFrame = 0, wheelDelta = 0, pointer;
+    function zoomAtPointer() {
+      wheelFrame = 0;
+      const delta = wheelDelta;
+      wheelDelta = 0;
+      if (!isCurrent() || !article.clientHeight || !original.clientHeight || !delta) return;
+      const {clientX,clientY} = pointer;
+      const page = document.elementFromPoint(clientX,clientY)?.closest('.pdf-native-page') || atLine(original,nativePages);
+      if (!page || !original.contains(page)) return;
+      const bounds = page.getBoundingClientRect();
+      const scale = Number(page.style.getPropertyValue('--scale-factor')) || state.nativeScale;
+      if (!bounds.width || !bounds.height || (delta>0 && scale<=.5) || (delta<0 && scale>=3)) return;
+      const next = Math.round(100 * scale * Math.exp(-delta)) / 100;
+      // The native renderer quantizes manual zoom to hundredths. Accumulate
+      // fine wheel input until it changes the scale instead of rerendering it.
+      if (next === scale) { wheelDelta = delta; return; }
+      if (linked) { leader = original; pinned = readingPoint = null; }
+      setReaderZoom(Math.max(.5,Math.min(3,next)),{preservePage:Number(page.dataset.pdfPageNumber),zoomPoint:{
+        clientX,clientY, x:(clientX-bounds.left)/bounds.width, y:(clientY-bounds.top)/bounds.height
+      }});
+      schedule();
+    }
+    original.addEventListener('wheel',event=>{
+      if (!event.ctrlKey || !event.cancelable || !event.deltaY || !state.nativeReader ||
+          !isCurrent() || !article.clientHeight || state.view !== 'original') return;
+      event.preventDefault();
+      pointer = {clientX:event.clientX,clientY:event.clientY};
+      wheelDelta += event.deltaY * (event.deltaMode === 1 ? .08 : event.deltaMode === 2 ? .4 : .004);
+      if (!wheelFrame) wheelFrame = requestAnimationFrame(zoomAtPointer);
+    },{passive:false,signal});
+    const viewport = window.visualViewport;
+    let lastX = 0, lastY = 0;
+    function resetViewport() {
+      viewer.removeAttribute('data-bilingual-viewport');
+      for (const key of ['x','y','width','height','inverse']) viewer.style.removeProperty('--pdf-pane-'+key);
+      companionScale = 1;
+    }
+    // Touchscreen pinch and system-level zoom may bypass wheel events. The
+    // floating toolbar already follows this visual viewport independently.
+    function syncViewport() {
+      if (!viewport || !isCurrent() || !viewport.width || !viewport.height) return;
+      const {scale,offsetLeft,offsetTop,width,height} = viewport;
+      if (scale === 1 && companionScale === 1) return;
+      const dx = offsetLeft-lastX, dy = offsetTop-lastY;
+      lastX = offsetLeft; lastY = offsetTop;
+      if (scale > 1) {
+        companionScale = scale;
+        viewer.setAttribute('data-bilingual-viewport','');
+        viewer.style.setProperty('--pdf-pane-inverse',String(1/scale));
+        for (const [key,value] of Object.entries({x:offsetLeft,y:offsetTop,width,height})) {
+          viewer.style.setProperty('--pdf-pane-'+key,value+'px');
+        }
+      } else resetViewport();
+      if (article.clientHeight && (dx || dy)) original.scrollBy({left:dx,top:dy,behavior:'instant'});
+      schedule();
+    }
+    viewport?.addEventListener('resize',syncViewport,{passive:true,signal});
+    viewport?.addEventListener('scroll',syncViewport,{passive:true,signal});
+    syncViewport();
+    signal.addEventListener('abort',()=>{
+      cancelAnimationFrame(wheelFrame); resetViewport();
+    },{once:true});
+    for (const pane of [original,article]) pane.addEventListener('scroll', () => {
+      if (pane.scrollTop === tracked.get(pane)) return;
+      tracked.set(pane,pane.scrollTop);
+      if (!linked && pane === original) return;
+      leader = pane; pinned = readingPoint = null;
+      schedule();
+    }, {passive:true,signal});
+    function setLinked(value) {
+      linked = value; leader = original; pinned = readingPoint = null;
+      follow.setAttribute('aria-pressed',String(linked));
+      follow.title = linked ? t('两栏同步滚动，点击后可分别阅读') : t('以原文当前位置恢复同步滚动');
+      schedule();
+    }
+    function setMode(mode) {
+      if (!isCurrent() || mode === article.dataset.mode) return;
+      document.dispatchEvent(new Event('brevess:pdf-reading-display-change'));
+      // Changing only presentation must not replace the source elements that
+      // own translation checkpoints, manual edits and sentence alignments.
+      if (linked) leader = original;
+      article.dataset.mode = mode;
+      article.setAttribute('aria-label',t(mode === 'zh' ? 'PDF 中文译文' : 'PDF 双语阅读'));
+      for (const button of modes.children) {
+        button.setAttribute('aria-pressed',String(button.dataset.pdfReadingMode === mode));
+      }
+      // Restore the reading point before scrollTop clamping from the shorter
+      // layout can be mistaken for a gesture in the right pane.
+      cancelAnimationFrame(frame);
+      paint();
+      tracked.set(article,article.scrollTop);
+    }
+    follow.addEventListener('click',() => setLinked(!linked),{signal});
+    setLinked(true);
+    installBilingualDivider({article,original,signal,isCurrent,reflow() {
+      cancelAnimationFrame(frame);
+      paint();
+      tracked.set(article,article.scrollTop);
+    }});
+    const resize = new ResizeObserver(schedule);
+    for (const item of [article,original,...article.children,...nativePages]) resize.observe(item);
+    const pages = new MutationObserver(changes => {
+      for (const change of changes) {
+        for (const node of change.addedNodes) if (node.matches?.('.pdf-native-page')) resize.observe(node);
+        for (const node of change.removedNodes) if (node.nodeType === 1) resize.unobserve(node);
+      }
+      schedule();
+    });
+    pages.observe(original,{childList:true});
+    // On a sparse page the section can remain a full viewport high even
+    // though translated paragraphs inside it change height.
+    const textChanges = new MutationObserver(schedule);
+    textChanges.observe(article,{childList:true,subtree:true,attributeFilter:['hidden']});
+    return {
+      schedule,
+      showParagraph(paragraph) {
+        pinned = paragraph;
+        move(article,topIn(article,paragraph) - 16);
+        schedule();
+      },
+      showTranslation(ranges) {
+        if (!linked || !isCurrent() || !article.clientHeight) return;
+        const bounds = article.getBoundingClientRect();
+        const rects = ranges.flatMap(range => [...range.getClientRects()]).filter(r => r.height && r.width);
+        if (!rects.length || rects.some(r => r.bottom > bounds.top + 6 && r.top < bounds.bottom - 6)) return;
+        // Move only the companion pane. A translated sentence can be many
+        // lines below the start of the paragraph in the bilingual layout.
+        move(article,article.scrollTop + (rects[0].top - bounds.top) * companionScale - line(article));
+        updatePageCounter(atLine(article,article.children)?.dataset.page);
+      },
+      showSource(paragraph,ranges,origin,onlyOutside) {
+        if (!linked || !isCurrent()) return;
+        const rect = ranges[0]?.getBoundingClientRect();
+        const page = original.querySelector('.pdf-native-page[data-pdf-page-number="' + paragraph.closest('section')?.dataset.page + '"]');
+        if (!page) return;
+        const bounds = original.getBoundingClientRect();
+        const y = rect?.top ?? page.getBoundingClientRect().top + page.offsetHeight * (origin || 0);
+        if (!onlyOutside || y < bounds.top || y >= bounds.bottom - 12) {
+          move(original,original.scrollTop + y - bounds.top - Math.max(line(original),inset()));
+        }
+        if (rect) {
+          if (rect.left < bounds.left || rect.left > bounds.right) original.scrollLeft += rect.left - bounds.left - 16;
+        }
+      },
+      dispose() {
+        document.dispatchEvent(new Event('brevess:pdf-reading-display-change'));
+        lifetime.abort(); pages.disconnect(); textChanges.disconnect(); resize.disconnect(); cancelAnimationFrame(frame); strip.remove();
+        if (previousTabIndex === null) original.removeAttribute('tabindex');
+      }
+    };
+  }
+
   function openPdfBilingual() {
     const native = globalThis.__brevessNativePdfDocument;
     const hash = native?.structure?.documentHash, generation = native?.documentGeneration;
     if (!hash || !native.pageCount || !native.readPageTextContent) return null;
     const requestedHash = workspaceSourceUrl().match(/^file:\/\/\/brevess-local-pdf\/([a-f0-9]{64})\//)?.[1];
     if (requestedHash && requestedHash !== hash) return null;
-    if (bilingualPane?.hash === hash && bilingualPane.generation === generation) return bilingualPane.article;
+    if (bilingualPane?.hash === hash && bilingualPane.generation === generation) {
+      if (!element('pdfOriginalViewer').classList.contains('pdf-bilingual-open')) showBilingualPane(true);
+      return bilingualPane.article;
+    }
     closePdfBilingual();
     const article = document.createElement('article');
     article.className = 'pdf-bilingual-reading'; article.dataset.brevessPdfBilingual = '';
     article.setAttribute('aria-label',t('PDF 双语阅读'));
     const viewer = document.getElementById('pdfOriginalViewer');
+    // Saved translations use the article's original DOM path. Keep it a direct child.
     viewer.append(article); viewer.classList.add('pdf-bilingual-open');
     const isCurrent = () => bilingualPane?.article === article &&
       globalThis.__brevessNativePdfDocument?.documentGeneration === generation &&
       globalThis.__brevessNativePdfDocument?.structure?.documentHash === hash;
-    const pending = new WeakMap(), paragraphText = new WeakMap();
+    const pending = new WeakMap(), paragraphText = new WeakMap(), anchors = new WeakMap();
     function fill(section) {
       if (!pending.has(section)) pending.set(section,loadSection(section).finally(() => pending.delete(section)));
       return pending.get(section);
@@ -690,17 +1295,40 @@
       try {
         const page = await native.readPageTextContent(Number(section.dataset.page),{translationColors:true});
         if (!isCurrent() || page.documentGeneration !== generation || page.documentHash !== hash) return;
-        const paragraphs = SciLLM.pdfTranslationPageParagraphs(page.textContent);
+        const rows = SciLLM.pdfTranslationPageParagraphs(page.textContent);
+        const translator = globalThis.__brevessBilingualTranslation, checkpoint = globalThis.BrevessTranslationCheckpoint;
+        let paragraphs = rows;
+        if (checkpoint?.pdfReadingLayout && rows.some(row => row.parts?.length)) {
+          const legacy = SciLLM.pdfTranslationPageParagraphs(page.textContent, {legacy:true});
+          paragraphs = translator?.pdfReadingLayout?.(section,hash,generation,rows,legacy) ||
+            checkpoint.pdfReadingLayout(rows,legacy,() => null);
+        }
         const fragment = document.createDocumentFragment(), source = globalThis.BrevessTranslationSource;
-        paragraphs.forEach(({text,scientificContext,appearance,origin},i) => {
+        const elements = paragraphs.map(({text,scientificContext,appearance,origin,position,legacy},i) => {
           const p = document.createElement('p'); p.id = 'pdf-' + hash + '-' + section.dataset.page + '-' + (i+1);
-          source.paintScientific(p,source.sourceNotation(text,scientificContext),scientificContext,appearance);
-          paragraphText.set(p,{text,origin});
+          const english = document.createElement('span');
+          english.className = 'pdf-bilingual-source';
+          source.paintScientific(english,source.sourceNotation(text,scientificContext),scientificContext,appearance);
+          p.append(english);
+          p.dataset.noTranslation = t('此处暂无译文');
+          p.dataset.waitingTranslation = t('正在翻译本段…');
+          p.dataset.hiddenTranslation = t('译文已隐藏');
+          checkpoint?.bindPdfPosition?.(p,position);
+          paragraphText.set(p,{text,origin,legacy});
           fragment.append(p);
+          return p;
         });
+        anchors.set(section,pdfReadingAnchors(page,paragraphs,elements,paragraphText));
         section.append(fragment); section.dataset.loaded = 'true';
-        if (!paragraphs.length) section.append(t('本页没有可提取的文字。'));
+        paragraphs.forEach((row,i) => {
+          if (row.composed) translator?.bindJoinedPdfHistory?.(elements[i],row.composed);
+        });
+        if (!paragraphs.length) {
+          const empty = document.createElement('div'); empty.className = 'pdf-bilingual-empty';
+          empty.textContent = t('本页没有可提取的文字。'); section.append(empty);
+        }
         else globalThis.__brevessBilingualTranslation?.restorePdfSection?.(section, hash, generation);
+        bilingualPane.sync.schedule();
       } catch (_) {
         if (!isCurrent()) return;
         delete section.dataset.loaded;
@@ -711,7 +1339,7 @@
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) if (entry.isIntersecting) {observer.unobserve(entry.target); void fill(entry.target);}
     },{root:article,rootMargin:'600px 0px'});
-    bilingualPane = {hash,generation,article,observer,fill,paragraphText};
+    bilingualPane = {hash,generation,article,observer,fill,paragraphText,passages:new WeakMap(),isCurrent};
     const current = Math.max(1,Math.min(native.pageCount, Number(document.getElementById('pdfReaderPageNumber')?.value) || 1));
     for (let page = 1; page <= native.pageCount; page++) {
       const section = document.createElement('section'); section.dataset.page = String(page);
@@ -720,8 +1348,41 @@
       observer.observe(section);
     }
     const start = article.children[current-1]; article.scrollTop = start.offsetTop - article.firstElementChild.offsetTop;
+    bilingualPane.sync = connectPdfBilingualScroll({article,fill,anchors,isCurrent});
+    refreshBilingualToggle();
     void fill(start);
     return article;
+  }
+  function matchingPdfParagraph(pane,section,passage) {
+    if (!passage?.text) return null;
+    const candidates=[...section.querySelectorAll('p')].filter(p=>{
+      const entry=pane.paragraphText.get(p);
+      return entry?.origin?.[0]===passage.origin[0] && entry.origin[1]===passage.origin[1] &&
+        (entry.text===passage.text || entry.text.includes(passage.text));
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  // Hover only consults already mounted text and existing translations. It
+  // must never open the companion pane, enroll a paragraph or start a model.
+  function mountedPdfPassage(span) {
+    const pane = bilingualPane;
+    if (!pane?.isCurrent() || !pane.article.clientHeight || !span?.isConnected) return null;
+    const page = span.closest('.pdf-native-page')?.dataset.pdfPageNumber;
+    const section = pane.article.children[Number(page)-1];
+    if (!section?.querySelector('.sci-bilingual-translation:not([hidden])')) return null;
+    for (const legacy of [false,true]) {
+      const key = SciLLM.pdfTranslationParagraphKey(span,{legacy});
+      if (!key) continue;
+      const cached = pane.passages.get(key);
+      if (cached?.source.element.isConnected && cached.paragraph.isConnected) return cached;
+      const source = SciLLM.readPdfTranslationParagraph(span,{legacy});
+      const paragraph = source?.text && matchingPdfParagraph(pane,section,source);
+      if (!paragraph?.querySelector('.sci-bilingual-translation:not([hidden])')) continue;
+      const passage = {paragraph,source,hit:globalThis.BrevessTranslationSource.indexHoverSentences(source)};
+      pane.passages.set(key,passage);
+      return passage;
+    }
+    return null;
   }
   async function openPdfBilingualParagraph(span) {
     const page = span.closest('.pdf-native-page')?.dataset.pdfPageNumber;
@@ -731,32 +1392,35 @@
     if (!section) return null;
     await pane.fill(section);
     if (pane!==bilingualPane) return null;
-    const candidates=[...section.querySelectorAll('p')].filter(p=>{
-      const entry=pane.paragraphText.get(p);
-      return entry?.origin?.[0]===passage.origin[0] && entry.origin[1]===passage.origin[1] &&
-        (entry.text===passage.text || entry.text.includes(passage.text));
-    });
-    if (candidates.length!==1) return null;
-    const target=candidates[0];
+    const target=matchingPdfParagraph(pane,section,passage) ||
+      matchingPdfParagraph(pane,section,SciLLM.readPdfTranslationParagraph(span,{legacy:true}));
+    if (!target) return null;
     pane.paragraphText.get(target).span = span;
-    pane.article.scrollTop += target.getBoundingClientRect().top-pane.article.getBoundingClientRect().top-20;
+    pane.sync.showParagraph(target);
     return target;
   }
   function originalSentenceRanges(paragraph, text, start, end) {
     const entry = bilingualPane?.paragraphText.get(paragraph);
-    if (!entry || !text || end <= start) return [];
+    if (!entry || !text || start < 0 || end > text.length || end <= start ||
+        globalThis.__brevessNativePdfDocument?.documentGeneration !== bilingualPane.generation ||
+        globalThis.__brevessNativePdfDocument?.structure?.documentHash !== bilingualPane.hash) return [];
     const pageNumber = paragraph.closest('section')?.dataset.page;
     const page = document.querySelector('.pdf-native-page[data-pdf-page-number="' + pageNumber + '"]');
-    const bounds = page?.getBoundingClientRect();
-    if (!bounds || bounds.bottom <= 0 || bounds.top >= innerHeight) return [];
-    if (!entry.span?.isConnected) {
+    const layer = page?.querySelector('.pdf-native-text-layer');
+    if (!layer) return [];
+    if (!entry.span?.isConnected || !layer.contains(entry.span)) {
       // The PDF viewer rebuilds a page's text layer after scrolling or zooming.
-      entry.span = [...page.querySelectorAll('.pdf-native-text-layer span')].find(span => {
-        const first = SciLLM.pdfTranslationParagraphKey(span)?.[0]?.runs?.[0];
-        return first && first.x === entry.origin[0] && first.y === entry.origin[1];
-      });
+      // Several glyphs can own the same paragraph, but two distinct paragraphs
+      // at one coordinate do not provide a unique source for a highlight.
+      const candidates = new Map();
+      for (const span of layer.querySelectorAll('span')) {
+        const key = SciLLM.pdfTranslationParagraphKey(span,{legacy:entry.legacy}), first = key?.[0]?.runs?.[0];
+        if (first && first.x === entry.origin[0] && first.y === entry.origin[1]) candidates.set(key,span);
+      }
+      if (candidates.size !== 1) return [];
+      entry.span = candidates.values().next().value;
     }
-    const source = entry.span && SciLLM.readPdfTranslationParagraph(entry.span);
+    const source = entry.span && SciLLM.readPdfTranslationParagraph(entry.span,{legacy:entry.legacy});
     if (!source?.text) return [];
     if (source.text !== text) {
       const sentence = text.slice(start,end);
@@ -770,9 +1434,20 @@
     get hasSource() { return Boolean(state.localFile || workspaceSourceUrl()); },
     get preparationError() { return state.nativeReaderFailure?.message || ''; },
     open:openPdfBilingual, close:closePdfBilingual,
-    openParagraph:openPdfBilingualParagraph, originalSentenceRanges};
+    openParagraph:openPdfBilingualParagraph, originalSentenceRanges,
+    mountedPassage:mountedPdfPassage,
+    revealTranslation(paragraph,ranges) {
+      if (bilingualPane?.paragraphText.has(paragraph)) bilingualPane.sync.showTranslation(ranges);
+    },
+    revealSentence(paragraph,text,start,end,onlyOutside = false) {
+      if (!bilingualPane?.paragraphText.has(paragraph)) return;
+      bilingualPane.sync.showSource(paragraph,originalSentenceRanges(paragraph,text,start,end),
+        bilingualPane.paragraphText.get(paragraph).y,onlyOutside);
+    }};
   document.addEventListener('brevess:pdf-source-changing', () => {
-    if (bilingualPane) void globalThis.__brevessBilingualTranslation?.setEnabled(false);
+    if (!bilingualPane) return;
+    void globalThis.__brevessBilingualTranslation?.setEnabled(false);
+    closePdfBilingual();
   });
   async function handoffToInlineTranslationPage() {
     if (state.translationHandoffStarted) return false;
@@ -986,8 +1661,49 @@
     return requireParentImages(response);
   }
 
+  async function assertPdfOnlinePermission(url, source) {
+    const permission = await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',
+      sources:[source?.source,sourceUrl || 'file:///',String(url)]});
+    if (!permission?.allowed) throw Object.assign(new Error('隐私设置已暂停 PDF 在线解析。'),{code:'OUTBOUND_DENIED'});
+    source?.assertCurrent();
+  }
+
+  async function fetchPdfService(url, options = {}, source) {
+    await assertPdfOnlinePermission(url, source);
+    return fetch(url, {...options, credentials:'omit', referrerPolicy:'no-referrer'});
+  }
+
+  async function requestMineruFileSlot(source, body) {
+    const url = `${SciLLM.PDF_MINERU_AGENT_BASE}/parse/file`;
+    const response = await fetchPdfService(url, {
+      method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ ...body, file_name:source.fileName })
+    }, source);
+    if (response.status !== 403 || (await response.clone().text()).trim() !== 'Invalid CORS request') {
+      return parseMineruResponse(response);
+    }
+    // A rejected extension origin has not created an upload. Only the slot
+    // request goes via the installed helper. The browser owns the upload.
+    await assertPdfOnlinePermission(url, source);
+    let timeout;
+    try {
+      const result = await Promise.race([
+        chrome.runtime.sendNativeMessage('com.sci_reader.codex_bridge', {type:'pdf.mineru.prepareLight', args:body}),
+        new Promise(resolve => { timeout = setTimeout(() => resolve(null), 18000); })
+      ]);
+      if (result?.success && SciLLM.isMineruUploadUrl(result.data?.file_url) &&
+          /^[a-z0-9_-]{8,128}$/i.test(result.data?.task_id || '')) return result.data;
+    } catch (_) {
+      // No compatible helper. Keep the built-in PDF text and explain recovery.
+    } finally { clearTimeout(timeout); }
+    throw new Error('MinerU 拒绝了浏览器申请，PDF 未上传。请在设置中更新本机 Agent 连接组件后重试，或继续使用内置文本。');
+  }
+
   async function apiJson(url, options = {}) {
-    const response = await fetch(url, options);
+    return parseMineruResponse(await fetchPdfService(url, options));
+  }
+
+  async function parseMineruResponse(response) {
     let payload = null;
     try {
       payload = await response.json();
@@ -1164,7 +1880,7 @@
     // bytes without adding that header.
     const bytes = await source.file.arrayBuffer();
     source.assertCurrent();
-    const response = await fetch(uploadUrl, { method: 'PUT', body: bytes, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
+    const response = await fetchPdfService(uploadUrl, { method:'PUT', body:bytes, redirect:'error' },source);
     source.assertCurrent();
     if (!response.ok) throw new Error(`PDF_UPLOAD_HTTP_${response.status}`);
   }
@@ -1400,6 +2116,7 @@
       } else if (sourceUrl) {
         const tab = await chrome.tabs.getCurrent().catch(() => null);
         const handoff = await SciLLM.readBrowserPdfHandoff(tab?.id, sourceUrl).catch(() => null);
+        if (!handoff) await SciLLM.assertReadingResource(sourceUrl);
         const response = handoff ? new Response(handoff) : await fetch(sourceUrl, {
           method: 'GET',
           credentials: 'include',
@@ -1610,7 +2327,7 @@
       );
       if (data.state === 'done' && data.markdown_url) {
         setProgress(74, '版面解析完成，正在下载结构化正文与图片…');
-        const response = await fetch(data.markdown_url);
+        const response = await fetchPdfService(data.markdown_url);
         if (!response.ok) throw new Error(`PDF_MARKDOWN_HTTP_${response.status}`);
         return {
           markdown: await response.text(),
@@ -1643,11 +2360,7 @@
     let taskId = '';
     if (source.file instanceof Blob || canRelayBrowserSessionSource()) {
       setProgress(10, '正在申请 PDF 安全上传地址…');
-      const created = await apiJson(`${SciLLM.PDF_MINERU_AGENT_BASE}/parse/file`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body, file_name: source.fileName })
-      });
+      const created = await requestMineruFileSlot(source, body);
       taskId = String(created.task_id || '');
       if (!taskId || !created.file_url) throw new Error('PDF_MINERU_UPLOAD_URL_MISSING');
       setProgress(17, '正在上传 PDF 到 MinerU…');
@@ -1760,7 +2473,7 @@
 
   async function loadPreciseZip(zipUrl) {
     setProgress(74, '精准解析完成，正在读取 Markdown 与 Figure 图片…');
-    const response = await fetch(zipUrl);
+    const response = await fetchPdfService(zipUrl);
     if (!response.ok) throw new Error(`PDF_ZIP_HTTP_${response.status}`);
     const entries = await SciLLM.extractZipEntries(await response.arrayBuffer());
     const markdownEntry = SciLLM.selectMineruMarkdownEntry(entries);
@@ -1875,7 +2588,7 @@
     const cached = await SciLLM.buildRemotePdfImageCache(
       blocks,
       reference => remoteAssetUrl(reference, parsed?.markdownUrl),
-      globalThis.fetch.bind(globalThis),
+      (url,options) => fetchPdfService(url,options),
       { existing: parsed?.cachedImageByReference || {} }
     );
     if (runId !== state.runId) throw new DOMException('Superseded', 'AbortError');
@@ -3123,7 +3836,7 @@
     }
     const privacy = await chrome.runtime.sendMessage({type:'BREVESS_OUTBOUND_PERMISSION',sources:[sourceUrl]});
     if (!privacy?.allowed) { setPdfEnhancementState('failed'); setProgress(0,'隐私设置已禁止上传此 PDF，原页仍可阅读。'); return; }
-    if (!globalThis.confirm('增强解析会将整份 PDF 和文件名上传至 MinerU 及其文件存储服务。继续上传？')) return;
+    if (!globalThis.confirm('增强解析会将整份 PDF 和文件名上传至 MinerU 及其文件存储服务。轻量解析遇到浏览器请求限制时，会由已安装的本机组件代为申请上传地址，组件不接收 PDF。继续上传？')) return;
     state.parsedPageBindingCleanup?.();
     const runId = ++state.runId;
     state.nativeFigureAbortController?.abort?.();
@@ -3593,10 +4306,20 @@
     }).catch(() => {});
   }
   async function ensureNativeFigureInventory() {
-    const native = globalThis.__brevessNativePdfDocument;
-    if (!state.nativeReader || !native?.structure?.documentHash ||
-        !['text-ready', 'partial-index'].includes(native.phase)) return [];
+    let native = globalThis.__brevessNativePdfDocument;
+    if (!native?.structure?.documentHash) return [];
     const documentHash = native.structure.documentHash;
+    if (!['text-ready', 'partial-index'].includes(native.phase) ||
+        native.structure.diagnostics?.textCoverage?.terminal !== true) {
+      // Hydrating one visible page can publish a transient partial index.
+      // Wait until every page has been attempted, even when some lack text.
+      const generation = native.documentGeneration;
+      native = await waitForOriginalPdfIndex(workspaceSourceUrl(), documentHash, { allPagesScanned: true });
+      if (native?.documentGeneration !== generation || native?.structure?.documentHash !== documentHash) return [];
+    }
+    // The outline is published before the first page registers its reader.
+    // The bounded index wait above also covers this initialization window.
+    if (!state.nativeReader) return [];
     const key = `${documentHash}:${native.documentGeneration}:${native.structure.diagnostics?.characterCount || 0}`;
     if (nativeFigureIndex?.key === key) return nativeFigureIndex.promise;
     const entry = { key, promise: null };
@@ -3611,9 +4334,11 @@
       if (!current()) return [];
       publishNativeFigurePreview(native, figures);
       const visualHints = {};
-      const candidatePages = new Set();
+      const bookmarks = SciLLM.nativePdfPlateBookmarks(native.outline, figures, pages);
+      const candidatePages = new Set(bookmarks.values());
       for (const figure of figures) {
         (figure.captionPageNumbers || [figure.pageNumber]).forEach(page => candidatePages.add(page));
+        if (figure.pageNumber > 1) candidatePages.add(figure.pageNumber-1);
         for (let page = Math.max(1, figure.pageNumber - 3); page < figure.pageNumber; page++) {
           const content = pages.find(item => item.pageNumber === page);
           if (content && SciLLM.nativePdfPageLines(content).reduce((sum, line) => sum + line.text.length, 0) <= 400)
@@ -3621,21 +4346,41 @@
         }
       }
       if (typeof state.nativeReader.readPageArtworkHints === 'function') {
-        for (const page of candidatePages) {
+        // Avoid holding operator lists for the entire article in memory.
+        const candidates = [...candidatePages];
+        for (let i = 0; i < candidates.length; i += 2) {
           if (!current()) return [];
-          try {
-            const hint = await state.nativeReader.readPageArtworkHints(page);
-            if (!current() || hint.documentHash !== documentHash ||
-                hint.documentGeneration !== native.documentGeneration) return [];
-            visualHints[page] = hint;
-          } catch (_) { if (!current()) return []; }
+          const hints = await Promise.all(candidates.slice(i,i+2).map(async page => {
+            try { return await state.nativeReader.readPageArtworkHints(page); }
+            catch { return null; }
+          }));
+          if (!current()) return [];
+          for (const hint of hints) {
+            if (!hint) continue;
+            if (hint.documentHash !== documentHash || hint.documentGeneration !== native.documentGeneration) return [];
+            visualHints[hint.pageNumber] = hint;
+          }
         }
       }
       for (const figure of figures) {
+        const plate = bookmarks.get(figure.figureId);
+        if (plate && figure.captionPageNumbers.every(n=>Number.isFinite(visualHints[n]?.imageCoverage) && visualHints[n].imageCoverage < .15))
+          SciLLM.verifyNativePdfPlate(figure, plate, visualHints[plate]);
         figure.artworkPageRecommendation = SciLLM.recommendNativePdfFigurePages({
           figure, figures, pages, visualHints
         });
         figure.artworkPageCandidates = [...figure.artworkPageRecommendation];
+      }
+      const stackedCrops = SciLLM.stackedPdfArtworkCrops(figures, visualHints, pages);
+      for (const figure of figures) {
+        const source = pages.find(page => page.pageNumber === figure.pageNumber);
+        const crop = stackedCrops.get(figure) ||
+          SciLLM.nativePdfArtworkCrop(figure, figures, visualHints[figure.pageNumber], source?.textContent);
+        if (crop) {
+          figure.nativeArtworkCrop = crop;
+          figure.artworkPageEvidence = 'verified-page-regions';
+          figure.artworkCoverage = 'complete';
+        }
       }
       const sourceRevision = await sha256PdfBytes(new TextEncoder().encode(JSON.stringify({
         documentHash, extractorVersion: 'native-caption-v5',
@@ -3658,8 +4403,10 @@
       document.dispatchEvent(new CustomEvent('brevess:pdf-figure-inventory-ready', {
         detail: { documentHash, sourceRevision, documentGeneration: native.documentGeneration, figureCount: figures.length }
       }));
+      const located = figures.filter(figure => figure.artworkCoverage === 'complete').length;
       setPdfFigureEngineStatus(figures.length
-        ? `已从 PDF 图注建立 ${figures.length} 张图的目录；解图前请核对包含完整图像的页码。`
+        ? `已识别 ${figures.length} 张图，已定位 ${located} 张原图。` +
+          (located < figures.length ? '其余图片请在解图前核对页码。' : '')
         : globalThis.__brevessNativePdfDocument?.structure?.paragraphs?.length
           ? '未识别到明确图注。可使用增强识别补充图文索引。'
           : '原 PDF 没有可提取的文字层。原页可正常阅读；使用“增强文本识别”补充 OCR 后可进行划选、自动高亮和问答。',
@@ -3713,7 +4460,7 @@
       setPdfFigureEngineStatus('原 PDF 没有可提取的文字层。原页可正常阅读；使用“增强文本识别”补充 OCR 后可进行划选、自动高亮和问答。', 'empty');
     }
     if (native.phase === 'interactive') previewOpeningPdfFigures(native);
-    if (finished) void ensureNativeFigureInventory().catch(() => undefined);
+    if (finished && coverage.terminal) void ensureNativeFigureInventory().catch(() => undefined);
   });
   document.addEventListener('brevess:native-pdf-error', event => {
     const detail = event?.detail || {};
@@ -3751,6 +4498,7 @@
   });
   window.addEventListener('pagehide', revokeAssetUrls);
   window.addEventListener('pagehide', () => {
+    closePdfBilingual();
     state.nativeFigureAbortController?.abort?.();
     state.nativeReader?.dispose?.();
     if (state.originalObjectUrl) URL.revokeObjectURL(state.originalObjectUrl);

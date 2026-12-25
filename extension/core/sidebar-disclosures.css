@@ -6,7 +6,8 @@
   .workspace-figure-overview > summary .workspace-figure-overview-title,
   :is(.workspace-evidence-core, .workspace-panel-compatibility) > summary,
   .note-section-toggle
-)::before {
+)::before,
+#sidePanelApp #articleChatMessages .chat-index :is(.chat-index-question,summary)::before {
   content: "";
   display: inline-block;
   flex: 0 0 12px;
@@ -32,12 +33,16 @@
 #sidePanelApp #literatureNoteFields .note-section-toggle[aria-expanded=true]::before {
   transform: rotate(90deg);
 }
-:is(#collapseAllOutlineLevels,#collapseAllNoteLevels) .bt-disclose {
+#sidePanelApp #articleChatMessages .chat-index .chat-index-question[aria-expanded=true]::before,
+#sidePanelApp #articleChatMessages .chat-index details[open] > summary::before {
+  transform: rotate(90deg);
+}
+:is(#collapseAllOutlineLevels,#collapseAllNoteLevels,#collapseAllChatLevels) .bt-disclose {
   transform-origin: 4px 6.6px;
   @media (prefers-reduced-motion: no-preference) {
     transition: transform .16s ease-out;
   }
 }
-:is(#collapseAllOutlineLevels,#collapseAllNoteLevels)[aria-expanded=true] .bt-disclose {
+:is(#collapseAllOutlineLevels,#collapseAllNoteLevels,#collapseAllChatLevels)[aria-expanded=true] .bt-disclose {
   transform: rotate(90deg);
 }

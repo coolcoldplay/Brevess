@@ -1,0 +1,59 @@
+/* Keep search and presentation together when the toolbar wraps. */
+.canvas-actions { display:inline-flex; align-items:center; gap:3px; flex:none; }
+.canvas-actions:not(:has(> :not([hidden]))) { display:none; }
+#board-search { display:flex; flex:none; }
+:is(#contextbar,#figure-toolbar) :is(.canvas-icon,#board-search .board-find):not([hidden]) {
+  display:inline-grid; place-items:center; flex:none; width:30px; height:30px; padding:0;
+  color:inherit; border:0; border-radius:7px; background:transparent;
+}
+:is(#contextbar,#figure-toolbar) :is(.canvas-icon,#board-search .board-find):hover {
+  background:var(--bv-hover,#eff2f3);
+}
+:is(#contextbar,#figure-toolbar) :is(.canvas-icon,#board-search .board-find)[aria-expanded=true],
+#contextbar #plan-actions details[open] > summary.canvas-icon {
+  background:var(--bv-hover,#eff2f3); color:var(--wb-accent,var(--bv-accent,#00766d));
+}
+:is(#contextbar,#figure-toolbar) .canvas-icon[data-icon=panelRight]:not([aria-expanded=true]) {
+  color:var(--wb-muted,var(--bv-text-muted,#666));
+}
+.canvas-icon svg,.canvas-actions > button svg { pointer-events:none; }
+.canvas-icon[data-icon=panelRight] svg { width:20px; height:20px; }
+/* On desktop the two would otherwise sit side by side. Keep the pane's
+   own control in stacked layouts where the toolbar can scroll out of view. */
+@media (min-width:761px) {
+  #workbench:has(#contextbar .canvas-icon[aria-controls=right]:not([hidden])) > #right > .pane-switch {
+    display:none;
+  }
+  #workbench:has(#contextbar .canvas-icon[aria-controls=right]:not([hidden])) > #right #library > .pane-title {
+    padding-inline-start:10px;
+  }
+  body.plan-mode.right-collapsed #workbench { grid-template-columns:var(--r20-left) 5px minmax(0,1fr); }
+  body.plan-mode.right-collapsed :is(#right,#right-split) { display:none; }
+}
+#board-search .board-find-panel:not([hidden]) {
+  position:fixed; z-index:50; width:min(380px,calc(100vw - 16px)); padding:10px;
+  display:flex; flex-direction:column; gap:6px; text-align:left; overflow:hidden; box-sizing:border-box;
+  background:var(--bv-surface,Canvas); color:var(--wb-ink,CanvasText);
+  border:1px solid var(--wb-line,var(--bv-line,#8886)); border-radius:11px;
+  box-shadow:var(--wb-float,0 8px 32px #0002); font:400 13px/1.45 system-ui,sans-serif;
+}
+#board-search .board-find-panel input {
+  box-sizing:border-box; display:block; width:100%; min-width:0; flex:none;
+  background:var(--bv-surface,Canvas); color:inherit; padding:7px 9px;
+  border:1px solid var(--wb-line,var(--bv-line,#8886)); border-radius:6px;
+}
+#board-search .board-find-info { padding:1px 6px; color:var(--wb-muted,GrayText); font-size:12px; }
+#board-find-list { max-height:min(52vh,430px); overflow:auto; overscroll-behavior:contain; }
+#board-find-list [role=option] {
+  cursor:pointer; display:grid; grid-template-columns:auto minmax(0,1fr);
+  gap:1px 9px; border-radius:6px; align-items:center; padding:7px 8px;
+}
+#board-find-list [aria-selected=true],#board-find-list [role=option]:hover {
+  background:var(--wb-soft,var(--bv-hover,color-mix(in srgb,CanvasText 8%,Canvas)));
+}
+#board-find-list [aria-selected=true] { box-shadow:inset 2px 0 var(--wb-accent,currentColor); }
+#board-find-list [role=option] > * { overflow:hidden; text-overflow:ellipsis; white-space:pre; }
+#board-find-list span { font-size:13px; font-weight:550; }
+#board-find-list small { font:400 12px/1.4 system-ui,sans-serif; color:var(--wb-muted,GrayText); }
+#board-find-list [data-kind=edge] small:first-child { color:var(--wb-accent,CanvasText); }
+#board-find-list small:last-child { grid-column:2; }

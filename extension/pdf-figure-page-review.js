@@ -109,7 +109,9 @@
     // A dormant textarea must not look like an open workspace editor to the
     // restore guard. Its draft stays in this controller and is rebound on open.
     input.remove();
+    const needsContext=row=>row.code==='PDF_FIGURE_CONTEXT_UNAVAILABLE';
     function describe(row){
+      if(needsContext(row))return t('解图所需的原文尚未就绪。若 PDF 索引正在生成，完成后会自动复查。若仍未就绪，请核对原页并重新检查。');
       if(row.status==='ready')return row.figure.userCaption?t('可解读 · 使用人工图注'):row.bodyReferenceStatus==='not-found-in-index'?t('图注已核验；未找到正文对该图的明确引用。'):t('图注与正文检查通过');
       const reasons=row.figure.reviewReasons||[];
       if(row.code==='PDF_FIGURE_CAPTION_INCOMPLETE')return t(reasons.includes('unresolved-caption-control-glyph')?'图注含无法识别的字符，请对照原页修正。':'图注可能未完整提取，请补齐后重新检查。');
@@ -119,13 +121,26 @@
     function select(id){
       active=id;const row=rows.find(r=>r.figure.figureId===id);editor.hidden=!row;if(!row)return;
       const f=row.figure;name.textContent=f.figureLabel||id;reason.textContent=describe(row);originalText.textContent=f.caption;
+      hint.hidden=needsContext(row);
       input.value=drafts.get(id)??f.userCaption?.text??f.caption.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu,'�');
-      reset.disabled=saving||!f.userCaption;save.disabled=saving;input.disabled=saving;message.textContent='';links.replaceChildren();
+      reset.disabled=saving||!f.userCaption;save.disabled=saving;input.disabled=saving;message.textContent=drafts.has(id)?t('未保存'):'';links.replaceChildren();
       for(const page of f.captionPageNumbers||[]){const b=button('p. '+page,()=>void focus(f,page,context).catch(e=>{message.textContent=e.message;}));links.append(b);}
     }
     function render(){
-      list.replaceChildren();for(const row of rows){const f=row.figure;const b=button((f.figureLabel||f.figureId)+' · '+(row.status==='ready'?t('可解读'):t('需核查'))+' · '+(f.artworkCoverage==='complete'?t('图像页已确认'):t('图像页待核查')),()=>{if(!saving)select(f.figureId);});b.dataset.preflightFigure=f.figureId;b.dataset.status=row.status;list.append(b);}
-      summary.textContent=t('解图依据检查通过')+' '+rows.filter(r=>r.status==='ready').length+' / '+rows.length+' · '+t('检查不调用模型');
+      list.replaceChildren();
+      for(const row of rows){
+        const f=row.figure;
+        const state=needsContext(row)?t('原文尚未就绪'):row.status==='ready'?t('可解读'):t('需核查');
+        const b=button((f.figureLabel||f.figureId)+' · '+state+' · '+(f.artworkCoverage==='complete'?t('图像页已确认'):t('图像页待核查')),()=>{if(!saving)select(f.figureId);});
+        b.dataset.preflightFigure=f.figureId;b.dataset.status=row.status;list.append(b);
+      }
+      const unavailable=rows.filter(needsContext).length;
+      const ready=rows.filter(r=>r.status==='ready').length;
+      const review=rows.length-ready-unavailable;
+      const counts=unavailable
+        ? [t('原文尚未就绪')+' '+unavailable,review&&t('需核查')+' '+review,ready&&t('可解读')+' '+ready].filter(Boolean).join(' · ')
+        : t('解图依据检查通过')+' '+ready+' / '+rows.length;
+      summary.textContent=counts+' · '+t('检查不调用模型');
       select(rows.some(r=>r.figure.figureId===active)?active:(rows.find(r=>r.status!=='ready')||rows[0])?.figure.figureId);
     }
     input.oninput=()=>{drafts.set(active,input.value);message.textContent=t('未保存');};

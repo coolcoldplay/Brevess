@@ -25,7 +25,10 @@
     if(named)return {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '}[named.toLowerCase()];
     const n=parseInt(hex||num,hex?16:10);return n>0&&n<=0x10ffff&&!(n>=0xd800&&n<=0xdfff)?String.fromCodePoint(n):'';
   });
-  const plain=value=>decode(String(value||'').replace(/<[^>]*>/g,' ')).replace(/\s+/gu,' ').trim();
+  // Europe PMC can place literal inequalities (e.g. P < .01) before an
+  // HTML heading. Only remove complete tags so the intervening data survives.
+  const markup = /<\/?[a-z][\w.:-]*(?:\s+[\w.:-]+\s*=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s"'=<>]+))*\s*\/?>/gi;
+  const plain=value=>decode(String(value||'')).replace(markup,' ').replace(/\s+/gu,' ').trim();
   const day=value=>{const v=String(value||'').slice(0,10);return /^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v)?v:null;};
   const abstracts=(text,source)=>({abstractSections:text?[{label:'',text:plain(text)}]:[],abstractStatus:text?'ready':'missing',abstractSource:source,abstractError:null});
   const bad=()=>{throw m.radarError('RADAR_RESULT_INVALID','来源返回的数据不完整，未推进检查进度。');};
@@ -116,6 +119,17 @@
     }
     return {source,discover,publicationYears};
   }
+  // For workbench and Agent requests use the same outbound policy as the
+  // independent radar page. Missing permission or a dead worker fails closed.
+  async function permittedRadarFetch(url, options) {
+    const permission = await globalThis.chrome?.runtime?.sendMessage?.({
+      type: 'BREVESS_OUTBOUND_PERMISSION', sources: [String(url)]
+    }).catch(() => null);
+    if (permission?.allowed !== true) {
+      throw m.radarError('RADAR_OUTBOUND_DENIED', '未获得联网检索授权，请检查隐私设置。已保留本地结果。');
+    }
+    return globalThis.fetch(url, options);
+  }
   function createRadarAdapters(options={}){return Object.fromEntries(Object.keys(m.RADAR_SOURCES).map(source=>[source,source==='pubmed'?m.createPubMedRadarAdapter(options):source==='asta'?m.createAstaRadarAdapter({getConnection:loadRadarConnection,...options}):createAdditionalRadarAdapter(source,options)]));}
-  return {createAdditionalRadarAdapter,createRadarAdapters,parseRadarArxiv,loadRadarConnection,saveRadarConnection,removeRadarConnection};
+  return {permittedRadarFetch,createAdditionalRadarAdapter,createRadarAdapters,parseRadarArxiv,loadRadarConnection,saveRadarConnection,removeRadarConnection};
 });

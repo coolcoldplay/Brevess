@@ -1,6 +1,6 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SciLLM=Object.assign(root.SciLLM||{},api);})(typeof globalThis==='undefined'?this:globalThis,function(){
 'use strict';
-const TIFF_DECODER_VERSION='utif-3.1.0-pako-1.0.11-brevess-2';
+const TIFF_DECODER_VERSION='utif-3.1.0-pako-1.0.11-brevess-3';
 const TIFF_LIMITS=Object.freeze({bytes:20*1024*1024,edge:8192,pixels:16000000,workingBytes:256*1024*1024,tags:512,values:4096,strips:4096,timeoutMs:10000});
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 function inspectBoundedTiff(input){
@@ -49,7 +49,7 @@ function inspectBoundedTiff(input){
  const extraSamples=tags[338]?one(338):0;
  const rgb16=photometric===2 && samples===3 && bits[0]===16;
  if(!(rgb16||[0,1].includes(photometric)&&samples===1&&[1,8].includes(bits[0])||photometric===2&&[3,4].includes(samples)&&bits[0]===8||photometric===3&&samples===1&&bits[0]===8))fail('TIFF_UNSUPPORTED_COLOR');
- if(samples===4?extraSamples!==2:tags[338]!==undefined)fail('TIFF_UNSUPPORTED_ALPHA');
+ if(samples===4?![1,2].includes(extraSamples):tags[338]!==undefined)fail('TIFF_UNSUPPORTED_ALPHA');
  if(photometric===3&&(!tags[320]||tags[320].length!==768))fail('TIFF_PALETTE');
  if(![1,2].includes(predictor)||predictor===2&&bits[0]!==8&&!rgb16)fail('TIFF_UNSUPPORTED_PREDICTOR');
  const rowsPerStrip=one(278,height),offsets=tags[273],counts=tags[279];
@@ -121,7 +121,13 @@ function decodeBoundedTiff(input,UTIF,pako){
    if(n<128){if(p+size>strip.length)fail('TIFF_PACKBITS_INVALID');decoded.set(strip.subarray(p,p+size),q);p+=size;}else{if(p>=strip.length)fail('TIFF_PACKBITS_INVALID');decoded.fill(strip[p++],q,q+size);}q+=size;}if(q!==at+expected)fail('TIFF_STRIP_LENGTH');}
  });
  if(m.predictor===2 && m.bits===8)for(let y=0;y<m.height;y++){const row=y*m.rowBytes;for(let x=m.samples;x<m.rowBytes;x++)decoded[row+x]=(decoded[row+x]+decoded[row+x-m.samples])&255;}
- const rgba=m.bits===16 ? rgb16DisplayPixels(decoded,m) : UTIF.toRGBA8({width:m.width,height:m.height,data:decoded,t262:[m.photometric],t258:Array(m.samples).fill(m.bits),t320:m.tags[320]});
+ // TIFF ExtraSamples=1 stores premultiplied color. Canvas ImageData and
+ // PNG expect straight RGBA. Use the same bounded 8-bit strip buffer.
+ if(m.extraSamples===1)for(let i=0;i<decoded.length;i+=4){
+  const alpha=decoded[i+3];
+  for(let c=i;c<i+3;c++)decoded[c]=alpha ? Math.min(255,Math.round(decoded[c]*255/alpha)) : 0;
+ }
+ const rgba=m.samples===4 ? decoded : m.bits===16 ? rgb16DisplayPixels(decoded,m) : UTIF.toRGBA8({width:m.width,height:m.height,data:decoded,t262:[m.photometric],t258:Array(m.samples).fill(m.bits),t320:m.tags[320]});
  const swaps=m.orientation>=5,width=swaps?m.height:m.width,height=swaps?m.width:m.height;let oriented=rgba;
  if(m.orientation!==1){oriented=new Uint8Array(rgba.length);for(let y=0;y<m.height;y++)for(let x=0;x<m.width;x++){
   let ox=x,oy=y;switch(m.orientation){case 2:ox=m.width-1-x;break;case 3:ox=m.width-1-x;oy=m.height-1-y;break;case 4:oy=m.height-1-y;break;case 5:ox=y;oy=x;break;case 6:ox=m.height-1-y;oy=x;break;case 7:ox=m.height-1-y;oy=m.width-1-x;break;case 8:ox=y;oy=m.width-1-x;break;}

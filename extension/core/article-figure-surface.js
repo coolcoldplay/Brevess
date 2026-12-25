@@ -4,8 +4,8 @@
   const previews = new Map();
   let gallery;
   const page = () => location.href.split('#')[0];
-  const askButton = '<button type="button" class="image-action" data-ask aria-label="带图提问" title="带图提问">' +
-    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4Z"/><path d="m6.5 13 3.2-3.3 2.7 2.7 2-2 2.6 2.6"/><circle cx="15.4" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg></button>';
+  const askIcon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4Z"/><path d="m6.5 13 3.2-3.3 2.7 2.7 2-2 2.6 2.6"/><circle cx="15.4" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg>';
+  const askButton = '<button type="button" class="image-action" data-ask aria-label="带图提问" title="带图提问">' + askIcon + '</button>';
   const reviewButton = '<button type="button" class="image-action" data-review aria-label="核对原图" title="核对原图">' +
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.4" cy="10.4" r="6.7"/><path d="m15.4 15.4 5.1 5.1M6.9 12l2.5-2.6 2.2 2.1 1.8-1.9"/></svg></button>';
   const pageButton = '<button type="button" class="image-action" data-pages aria-label="核对图像页" title="核对图像页">' +
@@ -1071,10 +1071,12 @@
     );
     void load(label, redrawFigure === true);
   }
-  addEventListener('pagehide', () => {
+  function closeAll() {
     hidePreview();
     gallery?.close();
-  });
+  }
+  addEventListener('pagehide', closeAll);
+  globalThis.BrevessPageAccess?.observePage?.(mode => { if (mode === 'all') closeAll(); });
   function handleEscape(event) {
     if (previews.size && !gallery?.open) {
       hidePreview([...previews.keys()].at(-1));
@@ -1085,5 +1087,5 @@
     // The browser dismisses the modal. Keep the pinned reader open underneath.
     return gallery?.open === true;
   }
-  globalThis.BrevessArticleFigures = { showPreview, hidePreview, openGallery, readWholeFigureAttachment, handleEscape };
+  globalThis.BrevessArticleFigures = { askIcon, showPreview, hidePreview, openGallery, readWholeFigureAttachment, handleEscape };
 })();

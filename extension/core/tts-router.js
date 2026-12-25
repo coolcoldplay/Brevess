@@ -10,7 +10,8 @@
   const publicCodes = new Set(['TTS_FORBIDDEN', 'TTS_INVALID_REQUEST', 'TTS_AUTOPLAY_DISABLED',
     'TTS_CANCELLED', 'TTS_STALE_DOCUMENT', 'TTS_BUSY', 'TTS_NOT_CONFIGURED', 'TTS_INVALID_ENDPOINT',
     'TTS_INVALID_TEXT', 'TTS_INVALID_VOICE', 'TTS_INVALID_CONFIG', 'TTS_TIMEOUT', 'TTS_NETWORK',
-    'TTS_HTTP', 'TTS_REDIRECT', 'TTS_RESPONSE_TYPE', 'TTS_RESPONSE_SIZE', 'TTS_VOICES', 'TTS_COMPATIBILITY', 'TTS_BROWSER_ONLY']);
+    'TTS_HTTP', 'TTS_REDIRECT', 'TTS_RESPONSE_TYPE', 'TTS_RESPONSE_SIZE', 'TTS_VOICES', 'TTS_COMPATIBILITY', 'TTS_BROWSER_ONLY',
+    'PAGE_DISABLED', 'PAGE_AI_DISABLED']);
   const error = code => Object.assign(new Error(code), { code });
   function createTtsRouter({ runtimeExtensionId, loadSettings, saveSettings,
     service = shared.createTtsService(), createRemoteService }) {
@@ -76,8 +77,10 @@
         const settings = await loadSettings();
         assertCurrent(origin);
         const result = shared.getTtsPublicSettings(shared.resolveTtsSettings(settings));
-        if (result.mode === 'local') return result;
+        await globalThis.BrevessPageAccess?.assertEnabled(sender.tab?.url || sender.url);
         try {
+          await globalThis.BrevessPageAccess?.assertAI(sender.tab?.url || sender.url);
+          if (result.mode === 'local') return result;
           await shared.outboundPrivacy?.assertSources(sender.url);
           if (message.automatic && shared.outboundPrivacy && !await shared.outboundPrivacy.onlineSpeechAllowed(sender.url)) return {...result,mode:'browser',localOnly:true};
         }
@@ -128,6 +131,10 @@
           await shared.outboundPrivacy.assertSources(sender.url);
           if (message.automatic && !await shared.outboundPrivacy.onlineSpeechAllowed(sender.url)) throw error('TTS_AUTOPLAY_DISABLED');
         }
+        // The local service runs a Kokoro model. Only built-in offline speech
+        // (handled by the reader) remains available when AI is disabled.
+        await globalThis.BrevessPageAccess?.assertAI(sender.tab?.url || sender.url);
+        check(entry);
         if (message.type === 'TTS_SYNTHESIZE' && message.automatic === true && !settings.autoPlay) {
           throw error('TTS_AUTOPLAY_DISABLED');
         }

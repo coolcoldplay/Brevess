@@ -76,7 +76,7 @@
       contentFingerprint: block.contentFingerprint,
       originalTitle: block.title,
       title,
-      locator: block.panelLabel,
+      locator: block.panelLabel?.replace(/^(S?\d+)ALL$/i,'$1 整图'),
       summary: block.conclusion,
       method: block.method,
       hints: [],
@@ -151,7 +151,7 @@
         result.push(source);
       }
       for (const [id, panel] of panels) {
-        const label = num + id;
+        const label = /^ALL$/i.test(id) ? figureLabel+' 整图' : num + id;
         result.push(
           make(
             'panel:' + figureId + ':' + id,

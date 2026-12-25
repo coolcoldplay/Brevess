@@ -1,11 +1,19 @@
 importScripts('core/credential-boundary.js','core/private-editor-broker.js');
+importScripts('core/page-access.js');
 importScripts('core/browser-translation-bridge.js', 'core/safari-html-checkpoint.js');
 importScripts('core/publisher-page-rule-store.js');
 importScripts('core/figure-raster-type.js');
+importScripts('core/abbreviation-lookup.js');
+importScripts('core/video-publication.js');
 BrevessBrowserTranslation.install(chrome.runtime, globalThis.Translator);
 const credentialStorageReady = SciLLM.installCredentialBoundary(chrome);
 importScripts('core/outbound-policy.js','core/r20-agent-bridge.js');
-const outboundPrivacy = SciLLM.createOutboundPolicy(chrome.storage.local, chrome.storage.onChanged);
+// Keep research transports closed until the local upgrade finishes. A failed
+// privacy read must not take down the offline reader or manual saves.
+const outboundPrivacy = SciLLM.createOutboundPolicy({
+  async get(key) { await privacyUpgrade; return chrome.storage.local.get(key); },
+  set: data => chrome.storage.local.set(data)
+}, chrome.storage.onChanged);
 function handleOutboundPermission(msg,sender,reply) {
   if (!['BREVESS_OUTBOUND_PERMISSION','BREVESS_WORKBENCH_AGENT_DISPATCH','BREVESS_ARTICLE_AGENT_DISPATCH'].includes(msg?.type)) return;
   if (sender.id !== chrome.runtime.id) { reply({allowed:false}); return; }
@@ -41,6 +49,12 @@ function handleOutboundPermission(msg,sender,reply) {
     dispatch().then(reply,e=>reply({allowed:false,code:e.code})); return true;
   }
   const permission = async () => {
+    if (msg.resourceOnly === true) {
+      await outboundPrivacy.assertResource();
+      return {allowed:true};
+    }
+    if (sender.tab?.url) sources.push(sender.tab.url);
+    await globalThis.BrevessPageAccess?.assertAI(sources);
     const {rules}=await outboundPrivacy.assertSources(sources);
     const result={allowed:true,minimize:rules.minimize};
     if (msg.articleIdentity===true && Number.isInteger(sender.tab?.id) && sender.frameId===0 && sender.documentId) {
@@ -108,7 +122,6 @@ importScripts(
   'core/confidence-policy.js',
   'core/publisher-adapters.js',
   'core/publisher-page-adaptation.js',
-  'core/figure-raster-type.js',
   'core/publisher-skill-request.js',
   'core/article-structure.js',
   'core/abbreviation-extractor.js',
@@ -130,6 +143,8 @@ importScripts(
   'core/figure-panel-planner.js',
   'core/figure-panel-recovery.js',
   'core/figure-concurrency.js',
+  'core/knowledge-projection.js',
+  'core/research-knowledge.js',
   'core/figure-analysis.js',
   'core/figure-stage-diagnostics.js',
   'core/pdf-figure-request.js',
@@ -145,8 +160,12 @@ importScripts(
   'core/article-chat-stream.js',
   'core/article-chat-attachments.js',
   'core/article-chat-research.js',
+  'core/article-chat-scholarly.js',
+  'core/article-chat-pubmed.js',
+  'core/article-chat-web-research.js',
   'core/agent-setup-prompt.js',
   'core/article-presentation.js',
+  'core/figure-map-evidence.js',
   'core/article-chat.js',
   'core/article-presentation-background.js',
   'core/research-evidence.js',
@@ -194,10 +213,12 @@ importScripts(
   'providers/openai-compatible.js',
   'providers/provider-registry.js',
   'core/provider-model-discovery.js',
+  'core/module-ai-routes.js',
   'core/task-profile-router.js',
   'core/pdf-panel-evidence.js',
   'core/translation-checkpoint.js',
   'core/translation-glossary.js', 'core/local-translator.js',
+  'core/provider-brand-icons.js', 'core/selection-translation-routes.js',
   'core/translation-task-service.js',
   'core/operation-control.js',
   'core/analysis-pipeline.js',
@@ -215,6 +236,7 @@ importScripts(
   'core/figure-image-tiles.js',
   'core/article-workspace.js',
   'core/article-workspace-save.js',
+  'core/web-retention-policy.js',
   'core/article-workspace-store.js',
   'core/offline-article-workspace.js',
   'core/saved-reader-runtime.js',
@@ -224,10 +246,13 @@ importScripts(
   'core/pdf-article-metadata.js',
   'core/pdf-metadata-enrichment.js',
   'core/local-reading-library.js',
+  'core/library-reading-sources.js',
+  'core/library-reading-search.js',
   'core/token-usage-store.js',
   'core/document-store.js',
   'core/portable-config.js',
   'core/portable-config-manager.js',
+  'core/web-retention-directory.js',
   'core/directory-sync.js',
   'core/research-workbench-group-table.js',
   'core/research-workbench-model.js',
@@ -247,8 +272,24 @@ importScripts(
   'core/agent-library-host.js',
   'mcp/extension/workbench-mcp-bridge.js',
   'core/agent-connection-manager.js',
+  'core/figure-request-ledgers.js',
   'core/background-router.js'
 );
+
+// Remove legacy backup secrets even on devices that never edit a profile again.
+const privacyUpgrade = credentialStorageReady.then(async () => {
+  const local = chrome.storage.local;
+  if ((await local.get('brevessPrivacyReviewedV92')).brevessPrivacyReviewedV92 === true) return;
+  await SciLLM.scrubLegacyCredentials(local);
+  const saved = await local.get(['sciLlmSettingsV2','brevessAiPrivacyAcknowledgementV1','brevessOutboundPolicyV1']);
+  const profile = saved.sciLlmSettingsV2;
+  if (profile?.consentGranted && saved.brevessAiPrivacyAcknowledgementV1?.acknowledged !== true) {
+    await local.set({...SciLLM.migrationPrivacyChanges(saved.brevessOutboundPolicyV1),
+      sciLlmSettingsV2:SciLLM.localOnlySettings(profile)});
+  }
+  await local.set({brevessPrivacyReviewedV92:true});
+});
+privacyUpgrade.catch(() => console.warn('BREVESS privacy settings unavailable'));
 
 const agentLibraryHost = SciLLM.createAgentLibraryHost(async options =>
   SciLLM.queryLocalReadingLibrary(await loadLocalReadingLibrary(), {...options, kind:'articles'}),
@@ -508,6 +549,7 @@ async function actionPopupPublicState(sender, popupWindowId) {
   );
   const frame = r20WorkbenchTab(tab)?await r20WorkbenchContext(tab.id):readable ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null) : null;
   const nativePdf = readable && await SciLLM.isBrowserPdfTab(chrome, tab, frame?.documentId);
+  const pageTools = await independentPageTools.publicState(tab, {nativePdf});
   return {
     tabId: Number.isInteger(Number(tab?.id)) ? Number(tab.id) : null,
     title: String(tab?.title || '当前页面').trim().slice(0, 120),
@@ -521,7 +563,7 @@ async function actionPopupPublicState(sender, popupWindowId) {
     nonce: readable ? rememberActionPopupTab(tab, frame?.documentId, nativePdf) : '',
     pageDocumentId: frame?.documentId || '',
     pageUrl: String(tab?.url || '').split('#')[0],
-    pageTools: await independentPageTools.publicState(tab, {nativePdf})
+    pageTools
   };
 }
 
@@ -632,15 +674,17 @@ async function activateTabAndOpenSidePanel(tab, panelOpen) {
   if (!tab?.id || !tab?.windowId) return;
   const attempt = panelOpen || beginToolbarSidePanelOpen(tab);
   if (!attempt) return;
+  await globalThis.BrevessPageAccess?.assertEnabled(tab.url);
   activatedSidePanelTabIds.add(tab.id);
   const generation = tabSidePanelNavigationGenerations.get(tab.id) ||
     (++nextTabSidePanelNavigationGeneration);
   tabSidePanelNavigationGenerations.set(tab.id, generation);
   const expectedUrl = normalizedWarmUrl(tab);
+  const isCurrent = () => tabSidePanelNavigationGenerations.get(tab.id) === generation;
   const contentPromise = SciLLM.ensureContentScriptForActivation(chrome, tab.id, {
     expectedUrl,
     contextKey: String(generation),
-    isCurrent: () => tabSidePanelNavigationGenerations.get(tab.id) === generation
+    isCurrent
   });
   const activationPromise = SciLLM.markTabActivated(chrome.storage.session, tab);
   // Promise.all observes every branch even when another branch rejects.
@@ -649,6 +693,11 @@ async function activateTabAndOpenSidePanel(tab, panelOpen) {
   const [, , , activation] = await Promise.all([
     contentPromise, attempt.enablePromise, attempt.openPromise, activationPromise
   ]);
+  // The receiver can finish before storage or the native panel. A same-URL
+  // reload also retires the generation while those operations are pending.
+  if (!isCurrent()) {
+    throw Object.assign(new Error('当前标签页已经变化，请重新打开菜单。'), { code: 'TAB_MESSAGE_NAVIGATION_STALE' });
+  }
   chrome.runtime.sendMessage({
     type: 'PANEL_TAB_ACTIVATED',
     activation
@@ -827,6 +876,9 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url && !changeInfo.status) return;
+  if (changeInfo.url) {
+    void chrome.tabs.sendMessage(tabId, {action:'brevessPageAccessChanged'}).catch(() => {});
+  }
   let generation = tabSidePanelNavigationGenerations.get(tabId);
   // A complete notification belongs to the navigation that already started.
   // Retiring recovery here can race a pending injection (or a second complete
@@ -939,7 +991,7 @@ async function loadLocalReadingLibrary() {
     return localReadingLibraryCache.library;
   }
   const assets = await Promise.all(workspaces.map(workspace =>
-    articleWorkspaceStore.listAssets(workspace.workspaceId)
+    articleWorkspaceStore.listAssets(workspace.workspaceId, SciLLM.libraryMetadataAsset)
   ));
   const assetsByWorkspace = new Map(workspaces.map((workspace, index) => [
     workspace.workspaceId, assets[index]
@@ -1020,6 +1072,25 @@ const portableConfigManager = SciLLM.createPortableConfigManager({
   toBase64: SciLLM.toBase64,
   fromBase64: SciLLM.fromBase64,
   normalizeSettings: SciLLM.mergeSettings,
+  async loadRestrictions() {
+    const stored = await chrome.storage.local.get('brevessOutboundPolicyV1');
+    return SciLLM.normalizeOutboundPolicy(stored.brevessOutboundPolicyV1);
+  },
+  async protectRestore(normalized, {explicit, sameJsonValue:same}) {
+    const stored = await chrome.storage.local.get(['sciLlmSettingsV2','brevessOutboundPolicyV1',SciLLM.PDF_MINERU_SETTINGS_KEY]);
+    const current = stored.sciLlmSettingsV2;
+    const profile = normalized.settings;
+    // A cached reopening of the same local settings must not reset local choices.
+    if (!explicit && current &&
+        same(SciLLM.localOnlySettings(SciLLM.mergeSettings(current)), SciLLM.localOnlySettings(profile)) &&
+        (!normalized.hasMineruPdfSettings ||
+         same(SciLLM.normalizeMineruPdfSettings(stored[SciLLM.PDF_MINERU_SETTINGS_KEY]), normalized.mineruPdfSettings))) {
+      normalized.settings = SciLLM.mergeSettings(current);
+      return {};
+    }
+    normalized.settings = SciLLM.localOnlySettings(profile);
+    return SciLLM.migrationPrivacyChanges(stored.brevessOutboundPolicyV1,normalized.restrictions);
+  },
   normalizeAbbreviations: SciLLM.normalizeGlobalAbbreviationMemory,
   normalizeMineruSettings: SciLLM.normalizeMineruPdfSettings,
   loadSettings: () => SciLLM.loadSettings(portableSettingsStorage),
@@ -1047,7 +1118,7 @@ if ([
 ].some(method => typeof portableConfigManager?.[method] !== 'function')) {
   throw new Error('Portable configuration manager is unavailable');
 }
-portableConfigManager.probe().catch(() => {});
+privacyUpgrade.then(() => portableConfigManager.probe()).catch(() => {});
 const providerFetch = SciLLM.createOffscreenFetch(chrome);
 const decodeTiffSource = SciLLM.createTiffDecodeClient(chrome, providerFetch.ensureDocument);
 const fetchNativeTiffSource = SciLLM.createTiffSourceService({
@@ -1126,6 +1197,7 @@ const llmRouter = SciLLM.createBackgroundRouter({
   storageArea: chrome.storage.local,
   sessionStorageArea: chrome.storage.session,
   fetchImpl: outboundPrivacy.guardFetch(providerFetch),
+  articleResearchFetchImpl: outboundPrivacy.guardFetch((url, options) => globalThis.fetch(url, options)),
   nativeClient: codexNativeClient,
   harnessClient: harnessNativeClient,
   cacheStore: analysisCache,
@@ -1151,9 +1223,14 @@ const semanticFindService = SciLLM.createSemanticFindService({
   )
 });
 
+let runtimeWorkbenchStore;
+function getRuntimeWorkbenchStore() {
+  return runtimeWorkbenchStore ||= SciLLM.createResearchWorkbenchStore({ indexedDB });
+}
+
 function getRuntimeWorkbenchBridge() {
   if (getRuntimeWorkbenchBridge.instance) return getRuntimeWorkbenchBridge.instance;
-  const store = SciLLM.createResearchWorkbenchStore({ indexedDB });
+  const store = getRuntimeWorkbenchStore();
   const getHandle = () => SciLLM.loadDirectoryHandle(indexedDB);
   const adapter = SciLLM.createResearchWorkbenchDirectoryAdapter({ getHandle });
   const dataDirectories = SciLLM.createResearchWorkbenchDataDirectoryService({getHandle,locks:store.locks,
@@ -1460,6 +1537,7 @@ const ROUTED_MESSAGE_TYPES = new Set([
   'PORTABLE_CONFIG_UNLOCK',
   'PORTABLE_CONFIG_ROTATE_PASSPHRASE',
   'PORTABLE_CONFIG_FORGET_KEY',
+  'PORTABLE_CONFIG_CLEAR_MODEL_KEYS',
   'PORTABLE_CONFIG_BACKUP_NOW',
   'PORTABLE_CONFIG_STATUS',
   'USER_DATA_SYNC_STATUS',
@@ -1876,37 +1954,87 @@ function aggregateNotificationTokenUsage(events = []) {
   return usage.requests > 0 ? usage : null;
 }
 
-async function coordinateOpenArticleWorkspaceTabs(action, workspaceId, workspaceGeneration = 1, deleteModules) {
+async function coordinateOpenArticleWorkspaceTabs(action, workspaceId, workspaceGeneration = 1, deleteModules, context = {}) {
   const normalizedWorkspaceId = String(workspaceId || '');
   if (!normalizedWorkspaceId) return { checked: 0, matched: 0, failed: 0 };
-  const tabs = await chrome.tabs.query({});
-  const candidates = tabs.filter(tab => Number.isInteger(tab.id));
+  const preparing = action === 'prepareExternalArticleWorkspaceDeletion';
+  const resuming = action === 'resumeExternalArticleWorkspaceDeletion';
+  const committed = action === 'finalizeExternalArticleWorkspaceDeletion' || context.committed === true;
+  const owner = context.workspace || await articleWorkspaceStore.getWorkspace(normalizedWorkspaceId) ||
+    {workspaceId: normalizedWorkspaceId};
+  const base = chrome.runtime.getURL('');
+  const previous = context.coordinatedTabs || [];
+  if (preparing) context.preparationRecipients = [];
+  const candidates = (await BrevessWorkspaceStorage.queryWorkspaceTabs(chrome)).filter(tab => Number.isInteger(tab.id) &&
+    (!resuming || !context.preparationRecipients || context.preparationRecipients.includes(tab.id)) &&
+    (tab.id === context.tabId || previous.includes(tab.id) ||
+      (!tab.discarded && BrevessWorkspaceStorage.isOpenWorkspaceTab(tab, owner, SciLLM, base))));
+  const deadline = Date.now() + 2500;
   const responses = await Promise.all(candidates.map(async tab => {
+    const required = !resuming && (tab.id === context.tabId || previous.includes(tab.id));
+    const loading = preparing && (tab.status === 'loading' || Boolean(tab.pendingUrl));
+    const missing = {matched:false, error:loading ? 'WORKSPACE_OPEN_TAB_LOADING' :
+      required ? 'WORKSPACE_OPEN_TAB_MISSING' : ''};
+    if (tab.discarded) return missing;
     let timer;
     try {
       const response = await Promise.race([
-        chrome.tabs.sendMessage(tab.id, {
-          action,
-          ...(deleteModules ? {deleteModules} : {}),
-          workspaceId: normalizedWorkspaceId,
-          workspaceGeneration: Math.max(1, Number(workspaceGeneration) || 1)
-        }),
+        (async () => {
+          // Older readers invalidate tasks immediately on a whole-paper
+          // prepare. Check the existing receiver before sending a mutation.
+          const receiver = !resuming && await chrome.tabs.sendMessage(tab.id,
+            {action:'getContentScriptRevision'}, {frameId:0});
+          if (!resuming && !receiver) return null;
+          if (receiver && receiver.contentRevision !== SciLLM.CONTENT_SCRIPT_REVISION) {
+            return {success:false, error:'WORKSPACE_OPEN_TAB_STALE'};
+          }
+          if (Date.now() >= deadline) return {coordinationTimedOut:true};
+          if (preparing) context.preparationRecipients.push(tab.id);
+          return chrome.tabs.sendMessage(tab.id, {
+            action,
+            ...(deleteModules ? {deleteModules} : {}),
+            ...(context.removeOfflineCopy ? {removeOfflineCopy:true} : {}),
+            ...(preparing ? {coordinationDeadline: deadline} : {}),
+            ...(receiver ? {expectedDocumentIdentity:receiver.documentIdentity,
+              expectedNavigationIdentity:receiver.navigationIdentity} : {}),
+            committed, coordinationId: context.coordinationId || '',
+            workspaceId: normalizedWorkspaceId,
+            workspaceGeneration: Math.max(1, Number(workspaceGeneration) || 1)
+          }, {frameId: 0});
+        })(),
         new Promise(resolve => {
           timer = setTimeout(() => resolve({ coordinationTimedOut: true }), 2500);
         })
       ]);
-      if (response?.coordinationTimedOut) return { matched: false, failed: true };
-      return { matched: response?.matched === true, failed: response?.success === false };
-    } catch (_) {
-      return { matched: false, failed: false };
+      if (response?.coordinationTimedOut) return {matched:false, error:'WORKSPACE_OPEN_TAB_TIMEOUT'};
+      if (!response || response.matched === false) return missing;
+      if (response.matched !== true && response.success !== false) return missing;
+      return {tabId: tab.id, matched: response.matched === true,
+        error: response.success === true ? '' : response.error || 'WORKSPACE_OPEN_TAB_BUSY'};
+    } catch (error) {
+      // An untouched page has no content listener. A closed message port
+      // after delivery, however, cannot prove that the page was idle.
+      if (/receiving end does not exist|no tab with id/i.test(error?.message)) return missing;
+      return {matched:false, error:'WORKSPACE_OPEN_TAB_TIMEOUT'};
     } finally {
       clearTimeout(timer);
     }
   }));
+  if (!resuming && Number.isInteger(context.tabId) && !candidates.some(tab => tab.id === context.tabId)) {
+    responses.push({matched:false, error:'WORKSPACE_OPEN_TAB_MISSING'});
+  }
+  const matched = responses.filter(item => item.matched);
+  if (preparing) context.coordinatedTabs = matched.map(item => item.tabId);
+  const errors = responses.filter(item => item.error).map(item => item.error);
+  const error = ['WORKSPACE_OPEN_TAB_DRAFT', 'WORKSPACE_OPEN_TAB_TASK', 'WORKSPACE_OPEN_TAB_SAVING',
+    'WORKSPACE_DELETION_CONFLICT', 'WORKSPACE_OPEN_TAB_STALE', 'WORKSPACE_OPEN_TAB_LOADING',
+    'WORKSPACE_OPEN_TAB_TIMEOUT', 'WORKSPACE_OPEN_TAB_MISSING']
+    .find(code => errors.includes(code)) || (errors.length ? 'WORKSPACE_OPEN_TAB_BUSY' : '');
   return {
     checked: candidates.length,
-    matched: responses.filter(item => item.matched).length,
-    failed: responses.filter(item => item.failed).length
+    matched: matched.length,
+    failed: errors.length,
+    ...(error ? {error} : {})
   };
 }
 
@@ -2096,11 +2224,23 @@ async function verifyLiveTranslationContext(message, sender, assertCurrent, chro
       sender?.id !== chromeApi.runtime.id || !Number.isSafeInteger(sender?.tab?.id) || sender.tab.id < 0 ||
       !Number.isSafeInteger(sender?.frameId) || sender.frameId < 0 ||
       typeof sender?.documentId !== 'string' || !sender.documentId || typeof assertCurrent !== 'function') throw stale();
+  const abstract = message.documentBinding?.kind === 'evidence-abstract';
+  if (abstract) {
+    if (taskId !== 'full_text_translation' ||
+        message.documentBinding.pageUrl !== chromeApi.runtime.getURL('workbench/index.html') ||
+        !message.documentBinding.pageId || (message.sourceText !== undefined && message.sourceKey !== 'evidence-abstract')) throw stale();
+    assertCurrent = () => getRuntimeWorkbenchBridge().authorize(sender);
+  }
   await assertCurrent();
   let timer, response;
   try {
+    // Extension pages cannot receive tabs.sendMessage. Only challenge the
+    // live job with its random identifier and offsets. Never broadcast prose.
     response = await Promise.race([
-      chromeApi.tabs.sendMessage(sender.tab.id, {
+      abstract ? chromeApi.runtime.sendMessage({
+        action: 'validateEvidenceAbstract', pageId: message.documentBinding.pageId,
+        ...(message.sourceText === undefined ? {} : {start:message.sourceStart, end:message.sourceEnd})
+      }) : chromeApi.tabs.sendMessage(sender.tab.id, {
         action: taskId === 'navigation_title_translation' ? 'validateNavigationTranslationContext' : 'validateTranslationContext',
         request: { ...message, taskId }
       }, { frameId: sender.frameId, documentId: sender.documentId }),
@@ -2116,6 +2256,8 @@ async function verifyLiveTranslationContext(message, sender, assertCurrent, chro
       (taskId === 'navigation_title_translation' && (binding.kind !== 'navigation' || !binding.documentHash))) throw stale();
   const documentDigest = await translationContextDigest(binding);
   if (documentDigest !== await translationContextDigest(message.documentBinding)) throw stale();
+  if (abstract && message.sourceText !== undefined &&
+      response.data.sourceDigest !== await translationContextDigest(message.sourceText)) throw stale();
   const ownerDigest = await translationContextDigest([sender.id, sender.tab.id, sender.frameId, sender.documentId]);
   await assertCurrent();
   return { ownerDigest, documentDigest, documentBinding: binding };
@@ -2321,7 +2463,7 @@ async function handleRoutedMessage(
   message, sender, onProgress, reverseState = {}, onFigureCheckpoint = null,
   onWorkspaceCommitGuard = null
 ) {
-  try { await credentialStorageReady; SciLLM.assertCredentialMessageOwner(message, sender, chrome); }
+  try { await credentialStorageReady; await privacyUpgrade.catch(() => {}); SciLLM.assertCredentialMessageOwner(message, sender, chrome); }
   catch (_) { return {success:false,error:{code:'CREDENTIAL_ACCESS_DENIED'}}; }
   if (message?.type === 'BREVESS_DOCUMENT_AGENT_CALL') {
     try { return { success: true, data: await documentAgentBroker.handle(message, sender) }; }
@@ -2456,7 +2598,7 @@ async function handleRoutedMessage(
   const runtimeOwnerRequired=['CROSS_FORMAT_LINK','CROSS_FORMAT_NOTE_EDIT','CROSS_FORMAT_NOTE_DELETE','CROSS_FORMAT_SOURCE_ROLE','LLM_ANALYZE_DOCUMENT','LLM_ANALYZE_REVIEW_OUTLINE','LLM_AUTOFILL_LITERATURE_NOTE','LLM_LITERATURE_NOTE_CHECKPOINT_GET','RUNTIME_TASK_CONFIRM_SAVE'].includes(message?.type) || message?.operationScope==='runtime' || message?.runtimeCommit===true;
   const assertTrustedOwnerCurrent = () => assertOwnerCurrent(runtimeOwnerRequired);
   const assertDocumentCreationOwnerCurrent = () => assertOwnerCurrent(true);
-  let response = await llmRouter.handle(message, {
+  const routeMessage = () => llmRouter.handle(message, {
     noteTemplateUi: message.type === 'LLM_SELECT_LITERATURE_NOTE_TEMPLATE' && SciLLM.isPopupUiDocumentUrl(sender?.url, chrome.runtime.getURL('popup.html')),
     verifyLibraryHtmlIdentity: assertHtmlReaderCurrent,
     verifySavedReaderIdentity: assertSavedReaderCurrent,
@@ -2538,6 +2680,7 @@ async function handleRoutedMessage(
     readTrustedFrameUrl,
     assertDocumentCreationOwnerCurrent,
     senderUrl: String(sender?.url || ''),
+    outboundSources: sender?.tab?.url ? [sender.tab.url] : [],
     mirrorReaderPdfAttachments: (workspace, documentId) => mirrorReaderPdfAttachments(workspace, documentId, sender),
     onAnnotationCommitted: record => {
       const doi = SciLLM.paperReadingKey?.(record);
@@ -2554,6 +2697,17 @@ async function handleRoutedMessage(
     code: /^[A-Z][A-Z0-9_]{2,100}$/u.test(error?.code || '') ? error.code : 'LLM_TASK_FAILED',
     message: error?.code === 'CANCELLED' ? '任务已取消' : '任务未完成，请查看服务设置和诊断'
   } }));
+  const coordinatedDeletion = message?.coordinateOpenTabs === true &&
+    ['ARTICLE_WORKSPACE_BEGIN_DELETE', 'ARTICLE_WORKSPACE_FINALIZE_DELETE'].includes(message.type);
+  if (coordinatedDeletion && (sender?.id !== chrome.runtime.id ||
+      !sender?.url?.startsWith(chrome.runtime.getURL('')))) {
+    return {success:false, error:{code:'CREDENTIAL_ACCESS_DENIED'}};
+  }
+  let response = coordinatedDeletion
+    ? await BrevessWorkspaceStorage.coordinateWorkspaceRequest(message, routeMessage, {
+        store:articleWorkspaceStore, coordinate:coordinateOpenArticleWorkspaceTabs, api:SciLLM
+      })
+    : await routeMessage();
   const taskFinishedAt = Date.now();
   if (response?.success) {
     const record=response.data?.record;
@@ -2643,21 +2797,6 @@ async function handleRoutedMessage(
     response,
     reverseState
   );
-  if (!response?.success || message?.coordinateOpenTabs !== true) return response;
-  if (message.type === 'ARTICLE_WORKSPACE_BEGIN_DELETE') {
-    response.data.openTabs = await coordinateOpenArticleWorkspaceTabs(
-      'prepareExternalArticleWorkspaceDeletion',
-      message.workspaceId,
-      Number(response.data.workspaceGeneration) || 1
-    );
-  } else if (message.type === 'ARTICLE_WORKSPACE_FINALIZE_DELETE' &&
-      response.data.deleted && response.data.alreadyMissing !== true) {
-    response.data.openTabs = await coordinateOpenArticleWorkspaceTabs(
-      'finalizeExternalArticleWorkspaceDeletion',
-      message.workspaceId,
-      response.data.workspaceGeneration
-    );
-  }
   return response;
 }
 
@@ -2776,6 +2915,7 @@ async function resolveFigureImageCandidates(message = {}, options = {}) {
     }
     const deadline = exportResourceDeadline(options.signal, 8000);
     try {
+      await outboundPrivacy.assertResource();
       const response = await fetch(tileSource.manifestUrl, {
         method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
         referrerPolicy: 'no-referrer', signal: deadline.signal
@@ -2802,6 +2942,7 @@ async function resolveFigureImageCandidates(message = {}, options = {}) {
   }
   const deadline = exportResourceDeadline(options.signal, 30000);
   try {
+    await outboundPrivacy.assertResource();
     const response = await fetch(url.href, {
       method: 'GET',
       redirect: 'error',
@@ -3022,6 +3163,38 @@ function publicWebMediaPreviewLifetime(headers, now = Date.now()) {
   return Number.isFinite(expires) ? Math.max(0, Math.min(60000, expires - now)) : 60000;
 }
 
+// PLOS publishes some supporting figures only as EPS. Never run PostScript.
+// Use the publisher's public Figshare record and require an exact DOI and
+// unique numbered filename or the exact file ID embedded by the publisher.
+async function plosEpsPreview(articleDoi, number, owner, signal, expectedFileId = null) {
+  const fail = () => Object.assign(new Error('未找到与补充图编号一致的公开预览'),{code:'EXPORT_IMAGE_FETCH_FAILED'});
+  const read = async (url, image = false) => {
+    await outboundPrivacy.assertSources([owner,url]);
+    const response = await fetch(url, {credentials:'omit', redirect:'error', referrerPolicy:'no-referrer', signal});
+    if (!response.ok) throw fail();
+    if (image) {
+      if (response.headers.get('content-type')?.split(';')[0] !== 'image/jpeg') throw fail();
+      const bytes = await SciLLM.readBoundedBytes(response, 12 * 1024 * 1024, 'EXPORT_IMAGE_TOO_LARGE');
+      if (SciLLM.figureBinaryRasterType(bytes) !== 'image/jpeg') throw fail();
+      return bytes;
+    }
+    const bytes = await SciLLM.readBoundedBytes(response, 1024 * 1024, 'EXPORT_IMAGE_TOO_LARGE');
+    return JSON.parse(new TextDecoder().decode(bytes));
+  };
+  const api = 'https://api.figshare.com/v2/articles';
+  const index = await read(api + '?resource_doi=' + encodeURIComponent(articleDoi) + '&page_size=30');
+  const matches = item => item?.doi === articleDoi && item.resource_doi === articleDoi;
+  const rows = Array.isArray(index) ? index.filter(matches) : [];
+  if (rows.length !== 1 || !Number.isSafeInteger(rows[0].id) || rows[0].id < 1) throw fail();
+  const record = await read(api + '/' + rows[0].id);
+  if (!matches(record) || record.id !== rows[0].id || !Array.isArray(record.files)) throw fail();
+  const files = record.files.filter(file => expectedFileId === null
+    ? file?.name?.toLowerCase() === 's' + number + ' fig.eps'
+    : file?.id === expectedFileId && /^S[1-9]\d{0,5} Fig\.(?:eps|tiff?)$/i.test(file.name));
+  if (files.length !== 1 || !Number.isSafeInteger(files[0].id) || files[0].id < 1) throw fail();
+  return read('https://s3-eu-west-1.amazonaws.com/ppreviews-plos-725668748/' + files[0].id + '/preview.jpg', true);
+}
+
 async function fetchExportImageResourceUncached(message = {}, options = {}) {
   const rawUrl = String(message.url || '').trim();
   let url;
@@ -3043,10 +3216,33 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
       referrer = `${pageUrl.origin}/`;
     }
   } catch (_) {}
-  const deadline = exportResourceDeadline(options.signal, 45000);
+  const automaticPreview = message.webMediaPreview === true && message.autoPreview === true;
+  const deadline = exportResourceDeadline(options.signal, automaticPreview ? 9000 : 45000);
   if (options.signal?.aborted) { deadline.close(); throw exportAbortError(); }
   try {
     const authority = resourceAuthority(message,url);
+    if (automaticPreview) {
+      if (authority.sameOrigin || url.protocol !== 'https:' || !/^https?:\/\//i.test(message.resourceOwnerUrl)) {
+        throw Object.assign(new Error('图片不支持自动预览'), {code:'FIGURE_RESOURCE_ORIGIN_DENIED'});
+      }
+      await outboundPrivacy.assertSources([message.resourceOwnerUrl, url.href]);
+    }
+    // The embedded Figshare preview redirects. Resolve only this exact file
+    // under the sending article's DOI. Do not follow arbitrary preview links.
+    const embedded = message.type === 'EXPORT_FETCH_SNAPSHOT_RESOURCE' && message.kind === 'image' &&
+      !message.requireExactSource && !message.webMediaPreview && !message.tiffOnly &&
+      /^https:\/\/ndownloader\.figstatic\.com\/files\/([1-9]\d{0,14})\/preview\/\1\/preview\.jpg$/.exec(url.href);
+    if (embedded && message.resourceOwnerUrl) {
+      const owner = new URL(message.resourceOwnerUrl);
+      const doi = owner.searchParams.get('id');
+      if (owner.origin === 'https://journals.plos.org' && /^\/[a-z]+\/article$/.test(owner.pathname) &&
+          !owner.username && !owner.password && owner.searchParams.getAll('id').length === 1 &&
+          /^10\.1371\/journal\.[a-z]+\.\d+$/i.test(doi)) {
+        const bytes = await plosEpsPreview(doi, null, owner.href, deadline.signal, Number(embedded[1]));
+        return {dataUrl:'data:image/jpeg;base64,' + bytesToBase64(bytes), contentType:'image/jpeg',
+          sourceUrl:url.href, byteLength:bytes.length, privateResponse:true, previewSource:'PLOS Figshare'};
+      }
+    }
     // The public PLOS image route serves the DOI's artwork from a signed URL.
     // Only this fixed route for the sender's published article uses anonymous redirects.
     const plosOwner = authority.sameOrigin && url.origin === 'https://journals.plos.org' &&
@@ -3061,18 +3257,35 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
       uniqueParams(['id', 'size', 'download']) && !url.searchParams.get('download');
     const plosEquation = url.pathname === plosOwner?.pathname + '/file' && /^e\d+$/i.test(assetNumber) &&
       url.searchParams.get('type') === 'thumbnail' && uniqueParams(['id', 'type']);
+    const plosTiff = message.tiffOnly === true && url.pathname === plosOwner?.pathname + '/file' &&
+      /^s\d+$/i.test(assetNumber) && url.searchParams.get('type') === 'supplementary' &&
+      uniqueParams(['id','type']) && message.tiffBinding?.materialId === figureDoi &&
+      message.tiffBinding?.sourceUrl === url.href;
+    if (message.plosEpsPreview === true) {
+      if (!plosOwner || !/^\/[a-z]+\/article$/.test(plosOwner.pathname) ||
+          !/^10\.1371\/journal\.[a-z]+\.\d+$/i.test(articleDoi) || plosOwner.searchParams.getAll('id').length !== 1 ||
+          !figureDoi.startsWith(articleDoi + '.') || !/^s\d{1,6}$/.test(assetNumber) ||
+          url.pathname !== plosOwner.pathname + '/file' || url.searchParams.get('type') !== 'supplementary' ||
+          !uniqueParams(['id','type']) || message.tiffOnly) throw Object.assign(new Error('补图来源不匹配'),{code:'EXPORT_IMAGE_FETCH_FAILED'});
+      const bytes = await plosEpsPreview(articleDoi, Number(assetNumber.slice(1)), plosOwner.href, deadline.signal);
+      return {dataUrl:'data:image/jpeg;base64,' + bytesToBase64(bytes), contentType:'image/jpeg',
+        sourceUrl:url.href, byteLength:bytes.length, privateResponse:true, previewSource:'PLOS Figshare'};
+    }
     const plosImage = /^10\.1371\/journal\.[a-z]+\.\d+$/i.test(articleDoi) &&
       /^\/[a-z]+\/article$/.test(plosOwner.pathname) && figureDoi.startsWith(articleDoi + '.') &&
-      (plosFigure || plosEquation);
-    const request = credentials => fetch(url.href, {
-      method: 'GET',
-      redirect: plosImage && credentials === 'omit' ? 'follow' : 'error',
-      cache: 'no-store',
-      credentials,
-      referrer: referrer || undefined,
-      referrerPolicy: 'strict-origin-when-cross-origin',
-      signal: deadline.signal
-    });
+      (plosFigure || plosEquation || plosTiff);
+    const request = async credentials => {
+      await outboundPrivacy.assertResource();
+      return fetch(url.href, {
+        method: 'GET',
+        redirect: plosImage && credentials === 'omit' ? 'follow' : 'error',
+        cache: automaticPreview ? 'default' : 'no-store',
+        credentials,
+        referrer: referrer || undefined,
+        referrerPolicy: automaticPreview ? 'no-referrer' : 'strict-origin-when-cross-origin',
+        signal: deadline.signal
+      });
+    };
     let response = await request('omit');
     let privateResponse = false;
     if (plosImage && response.url !== url.href) {
@@ -3083,7 +3296,8 @@ async function fetchExportImageResourceUncached(message = {}, options = {}) {
       if (!['https://corpus-prod.f505aadad1e46610c8f8563037eb3c4b.r2.cloudflarestorage.com',
             'https://plos-corpus-prod.storage.googleapis.com'].includes(delivered.origin) ||
           delivered.username || delivered.password || parts.length !== 5 || parts[1] !== doiPrefix ||
-          parts[2] !== journalId || !/^\d+$/.test(parts[3]) || !parts[4].startsWith(leaf + '.')) {
+          parts[2] !== journalId || !/^\d+$/.test(parts[3]) || !parts[4].startsWith(leaf + '.') ||
+          (plosTiff && !/^tiff?$/i.test(parts[4].slice(leaf.length + 1)))) {
         await response.body?.cancel();
         throw Object.assign(new Error('期刊图像地址与原图编号不符'), {code:'EXPORT_IMAGE_FETCH_FAILED'});
       }
@@ -3161,6 +3375,7 @@ async function fetchExportSnapshotResource(message = {}, options = {}) {
   const deadline = exportResourceDeadline(options.signal, 15000);
   if (options.signal?.aborted) { deadline.close(); throw exportAbortError(); }
   try {
+    await outboundPrivacy.assertResource();
     const response = await fetch(url.href, {
       method: 'GET', credentials: 'omit', redirect: 'error',
       referrerPolicy: 'no-referrer', signal: deadline.signal
@@ -3351,6 +3566,7 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
         return { success: false, code, ...details };
       }
       try {
+        await outboundPrivacy.assertSources([senderUrl,message.sourceUrl,message.expectedParentUrl,publisherPdfUrl]);
         const sourceResponse = await fetch(publisherPdfUrl, {
           method: 'GET',
           credentials: 'include',
@@ -3389,6 +3605,7 @@ async function relayPdfFromPublisherTab(message = {}, sender = {}) {
             contentType: String(sourceResponse.headers.get('content-type') || '')
           });
         }
+        await outboundPrivacy.assertSources([senderUrl,message.sourceUrl,message.expectedParentUrl,signedUploadUrl]);
         const uploadResponse = await fetch(signedUploadUrl, {
           method: 'PUT', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
           body: bytes
@@ -3491,7 +3708,8 @@ async function handleJournalMetrics(message, sender) {
   if (brevessJournalMetricsEnabled === false) return { disabled:true };
   const profiles = page === chrome.runtime.getURL('workbench/index.html') && message.profiles === true;
   const oa = profiles && message.doaj === true;
-  const offline = (await outboundPrivacy.current()).blockAll;
+  const rules = await outboundPrivacy.current();
+  const offline = rules.blockAll || rules.strictLocal;
   const [result,directory] = await Promise.all([
     journalMetrics(items,mode,offline,profiles), oa ? journalDirectory(mode,offline) : null
   ]);
@@ -3511,6 +3729,20 @@ async function handleJournalMetrics(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (typeof message?.type === 'string' && message.type.startsWith('WEB_RETENTION_')) {
+    SciLLM.keepAliveUntil(webRetention.handle(message, sender), chrome).then(
+      data => sendResponse({success:true, data}),
+      failure => sendResponse({success:false, error:{code:failure.code || 'WEB_RETENTION_UNAVAILABLE'}}));
+    return true;
+  }
+  if (message?.type === 'BREVESS_PAGE_ACCESS_GET') {
+    if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id)) return false;
+    // Resolve the browser-owned top-level URL, including for cross-origin
+    // frames. No caller-supplied URL or linkage between tabs is exposed.
+    chrome.tabs.get(sender.tab.id).then(tab => BrevessPageAccess.read(tab.url))
+      .then(mode => sendResponse({mode}), () => sendResponse({mode:'all'}));
+    return true;
+  }
   if (message?.type === 'BREVESS_CITATIONS') {
     SciLLM.keepAliveUntil(handleCitations(message,sender), chrome).then(sendResponse,
       () => sendResponse({failed:true}));
@@ -3519,6 +3751,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'BREVESS_JOURNAL_METRICS') {
     SciLLM.keepAliveUntil(handleJournalMetrics(message, sender), chrome).then(sendResponse,
       () => sendResponse({ failed:true }));
+    return true;
+  }
+  if (message?.type === 'BREVESS_VIDEO_PUBLICATION') {
+    BrevessVideoPublication.resolve(message, sender, chrome, outboundPrivacy).then(
+      published => sendResponse({published}), () => sendResponse({published:null}));
+    return true;
+  }
+  if (message?.type === 'BREVESS_SELECTION_TRANSLATION') {
+    credentialStorageReady.then(() => SciLLM.createSelectionTranslationRoutes({storage:chrome.storage.local}).handle(message,sender))
+      .then(data => sendResponse({success:true,data}), error => sendResponse({success:false,error:{code:error?.code}}));
+    return true;
+  }
+  if (message?.type === 'BREVESS_SELECTION_LOOKUP') {
+    SciLLM.handleSelectionLookup(message, sender, chrome, outboundPrivacy).then(
+      data => sendResponse({success:true, data}),
+      error => sendResponse({success:false, error:error.message}));
     return true;
   }
   if (message?.type === 'BREVESS_OPEN_TRANSLATOR_SETUP') {
@@ -3850,6 +4098,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'BREVESS_OPEN_FIGURE_CHAT') {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
+        !sender.documentId || !/^https?:\/\//i.test(sender.url || '')) return false;
+    // Open while the click still carries a gesture. Bind only to the browser's
+    // current top frame, never a tab or URL supplied in the message.
+    const tab = {id:sender.tab.id, windowId:sender.tab.windowId, url:sender.url};
+    const opening = beginToolbarSidePanelOpen(tab);
+    handleToolbarAction(tab, opening, sender.documentId)
+      .then(() => sendResponse({success:true}), () => sendResponse({success:false}));
+    return true;
+  }
   if (message?.type === 'SIDE_PANEL_RESTORE_FROM_USER_GESTURE' && sender.tab?.id) {
     const tabId = sender.tab.id;
     Promise.all([
@@ -4059,8 +4318,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return url.protocol === allowed.protocol && url.host === allowed.host && url.pathname === allowed.pathname;
       })) throw Object.assign(new Error('LIBRARY_SENDER_INVALID'), {code:'LIBRARY_SENDER_INVALID'});
     };
-    SciLLM.keepAliveUntil(authorizeLibraryQuery().then(() => loadLocalReadingLibrary()).then(library =>
-      SciLLM.queryLocalReadingLibrary(library, {
+    SciLLM.keepAliveUntil(authorizeLibraryQuery().then(async () => {
+      if (Object.hasOwn(message,'readingEvidence')) {
+        if (new URL(sender.url).pathname !== '/workbench/index.html' || new URL(sender.url).search) {
+          throw Object.assign(new Error('LIBRARY_SENDER_INVALID'), {code:'LIBRARY_SENDER_INVALID'});
+        }
+        const response = await SciLLM.searchLibraryReadings({store:articleWorkspaceStore, documents:documentStore,
+          local:chrome.storage.local, collect:SciLLM.collectLibraryReadingSources}, message.readingEvidence);
+        await getRuntimeWorkbenchBridge().authorize(sender);
+        return response;
+      }
+      return SciLLM.queryLocalReadingLibrary(await loadLocalReadingLibrary(), {
         kind: message.kind,
         abbreviationId: message.abbreviationId,
         query: message.query,
@@ -4069,7 +4337,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tagMode: message.tagMode,
         page: message.page,
         pageSize: message.pageSize
-      })), chrome)
+      });
+    }), chrome)
       .then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({
         success: false,
@@ -4211,10 +4480,20 @@ BrevessRadar.installRadarBackground({ fetch:async (url,options) => {await outbou
 
 importScripts('core/reading-focus-model.js','core/reading-focus-classifier.js','core/reading-focus-background.js','core/web-reading-core.js','core/web-reading-background.js','core/page-storage-policy.js','core/workspace-storage.js');
 const BrevessExperimentSharedStore=BrevessWebReading.createStore({store:articleWorkspaceStore,workspaceApi:SciLLM,directorySync});
-const BrevessWebReadingController=BrevessWebReading.createWebController({browser:chrome,core:BrevessWebReading,focus:BrevessReadingFocusController,persistence:BrevessExperimentSharedStore,createTask:options=>llmRouter.createWebReadingTask(options),deletePaper:(m,tab)=>BrevessWorkspaceStorage.deletePaper({browser:chrome,store:articleWorkspaceStore,directory:directorySync,documentStore,api:SciLLM,coordinate:coordinateOpenArticleWorkspaceTabs,withNoteDeletion:llmRouter.withNoteDeletion},m,tab)});
+importScripts('core/web-retention.js');
+const webRetention = BrevessWebRetention.create({
+  browser:chrome, store:articleWorkspaceStore, documents:documentStore, api:SciLLM, directory:directorySync,
+  catalog:() => (libraryHtmlCatalogStore ||= BrevessLibraryCatalog.createLibraryCatalogStore()).read(),
+  projects:() => getRuntimeWorkbenchStore().listProjects(),
+  usage:tokenUsageStore, coordinate:coordinateOpenArticleWorkspaceTabs, safety:BrevessWorkspaceStorage,
+  withNoteDeletion:llmRouter.withNoteDeletion, active:url => BrevessExperimentSharedStore.isActive(url),
+  withDocumentLock:(id, operation) => SciLLM.withDocumentArchiveLock(indexedDB, id, operation)
+});
+webRetention.install();
+const BrevessWebReadingController=BrevessWebReading.createWebController({browser:chrome,core:BrevessWebReading,focus:BrevessReadingFocusController,persistence:BrevessExperimentSharedStore,createTask:options=>llmRouter.createWebReadingTask(options),deletePaper:(m,tab,legacy)=>BrevessWorkspaceStorage.deletePaper({browser:chrome,clearCurrent:webRetention.clearCurrent,legacy,store:articleWorkspaceStore,directory:directorySync,documentStore,api:SciLLM,coordinate:coordinateOpenArticleWorkspaceTabs,withNoteDeletion:llmRouter.withNoteDeletion},m,tab)});
 BrevessWebReadingController.register();
 
-importScripts('web-filters-general/schema.js','web-filters-general/model.js','web-filters-general/background.js','web-filters-general/research.js','web-filters-general/pdf-research-source.js','web-filters-general/multitab.js','web-filters-general/ux-context.js','web-filters-general/ux-background.js','web-filters-general/reading-modules.js','web-filters-general/reading-pubmed.js','web-filters-general/reading-background.js','web-filters-general/generalization.js');
+importScripts('web-filters-general/schema.js','web-filters-general/model.js','web-filters-general/background.js','web-filters-general/research.js','web-filters-general/pdf-research-source.js','web-filters-general/multitab.js','web-filters-general/ux-context.js','web-filters-general/filter-agent.js','web-filters-general/ux-background.js','web-filters-general/reading-modules.js','web-filters-general/reading-pubmed.js','web-filters-general/reading-background.js','web-filters-general/generalization.js');
 globalThis.WFGUX_CONTENT_FILES=['schema.js','engine.js','reading-modules.js','reading-pubmed.js','reading-page.js','ux-page.js','ux-entry.js'].map(f=>'web-filters-general/'+f);
 const BrevessGeneralBroker=WFGBackground.install({browser:chrome,createTask:options=>llmRouter.createWebReadingTask(options)});
 const BrevessMultiController=WFGMulti.install({browser:chrome,broker:BrevessGeneralBroker,persistence:BrevessExperimentSharedStore,core:BrevessWebReading,store:articleWorkspaceStore,classify:async tab=>(await BrevessReadingFocusController.preview(tab)).type,createTask:options=>llmRouter.createWebReadingTask(options)});

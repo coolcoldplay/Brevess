@@ -47,15 +47,6 @@ body:not(.figure-demo) #contextbar {
   max-height: none;
   z-index: 12;
 }
-/* The host positions its own fixed menus. The studio runs in a separate
-   document with a non-scrolling toolbar, so anchor this menu to its trigger. */
-#contextbar details.menu.graph-menu > div {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: auto;
-  right: 0;
-  max-height: min(70dvh, calc(100dvh - 90px));
-}
 .figure-demo .studio-save:not(.saving) {
   position: absolute;
   width: 1px;
@@ -83,12 +74,9 @@ body:not(.figure-demo) #property-split {
 
 #alignment-control input { accent-color: var(--wb-accent); }
 #contextbar #context-actions { margin-inline-start: auto; }
-#contextbar .graph-menu > summary { font-size: 13px; font-weight: 550; }
-#contextbar .graph-menu > div button { padding: 7px 10px; font-size: 13px; }
 .object-menu > div { border-radius: 9px; box-shadow: var(--wb-float); }
 #right .pane-title .pane-link { color: var(--wb-accent); font-weight: 550; }
 
-#export-scope { display:block; max-width:230px; white-space:normal; padding:8px 10px; color:var(--bv-text-muted); }
 .node-palette,.node-palette label,.ref-tags {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .node-palette { margin-bottom:10px;justify-content:space-between; }
 .node-palette input { width:36px; height:25px; padding:1px; cursor:pointer; }
@@ -106,8 +94,7 @@ body:not(.figure-demo) #property-split {
 .studio-show #board-svg * {pointer-events:none!important}
 .studio-show #board-svg {cursor:grab}
 
-#study-count,.studio-save {font-size:12px;color:var(--bv-text-muted);white-space:nowrap}
-#study-count{padding:6px 10px}
+.studio-save {font-size:12px;color:var(--bv-text-muted);white-space:nowrap}
 @media(max-width:900px){#context-actions {flex-wrap:wrap}}
 /* Only the read-only hover targets and pan gestures are live while presenting. */
 .studio-show #board-svg .edge .edge-hit { pointer-events:stroke!important; stroke-width:18; vector-effect:non-scaling-stroke; cursor:help }

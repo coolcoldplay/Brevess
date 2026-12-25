@@ -1,6 +1,36 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('reader', install);
+})(function installCatalog() {
 (function(root) {
   const api = root.SciLLM || (typeof module === 'object' ? require('./i18n.js') : {});
   const entries = Object.fromEntries(`
+当前是 BREVESS 设置页。切换到文献网页或 PDF 后，侧栏会自动显示对应内容。	You are in BREVESS settings. Switch to an article or PDF to see it in the sidebar.
+返回刚才的文献	Return to the previous article
+删除整页本地记录	Delete all local page data
+取消全选	Deselect all
+已删除本页的本地记录	Local data for this page deleted
+已全选。将删除本页的本地记录、离线副本和全部阅读成果。保留课题、独立附件及导出文件。无法撤销。	All selected. Local records, offline copies and reading results for this page will be permanently deleted. Projects, independent attachments and exports will be kept.
+删除当前资料	Delete local page data
+从大纲隐藏标题？	Hide this heading from the outline?
+删除这条记录？	Delete this item?
+确认隐藏	Confirm hide
+只清除此图的 AI 解读、自动证据块和未完成进度。原图、图注、人工编辑、追问和机制图会保留。	Clear only this figure’s AI analysis, automatic evidence and unfinished progress. Keep the image, caption, manual edits, follow-ups and mechanism diagram.
+删除这次划选的全部片段和关联备注，保留原文。	Delete this selection and its comments. The original text will remain.
+清空这个笔记字段及其证据，保留模板和其他字段。	Clear this note field and its evidence. Keep the template and all other fields.
+从当前大纲隐藏这个标题，保留原文和子标题。可在问答中要求恢复隐藏的标题。	Hide this heading from the current outline. Keep the source text and subheadings. Ask in chat to show hidden headings again.
+正在调整大纲显示	Adjusting the outline view
+等待确认删除	Waiting for deletion confirmation
+已取消删除，未修改本次选择的内容。	Deletion cancelled. The selected content is unchanged.
+网页正文与离线副本	Page content and offline copies
+只删除当前资料中勾选的内容。删除后无法撤销。	Only the selected data for this page will be removed. This cannot be undone.
+删除所选内容	Delete selected data
+大纲分析、缩略词表与翻译	Outline analysis, abbreviations and translations
+高亮和备注	Highlights and comments
+删除全部解图结果…	Delete all figure analyses…
+译文大纲	Translated outline
+/提示词，@段落，@@跨网页，@@@论文模块	/ prompts, @ paragraphs, @@ other pages, @@@ article tools
 删除全部解图结果（可先用 Ctrl / ⌘ 或 Shift 选择部分图）	Delete all figure analyses (Ctrl / ⌘ or Shift to select figures first)
 请先结束当前解图任务或完成编辑。	Finish editing or stop the current figure analysis first.
 图表已变化，请重新选择。	The figures have changed. Select them again.
@@ -417,6 +447,10 @@ Panel 名称	Panel name
 核对原图	Check original figure
 图片标注	Annotate image
 图片笔记	Image notes
+记录这张图的发现或疑问…	Note a finding or question about this figure…
+拖动标题栏移动笔记	Drag the title bar to move the note
+先前内容已保存；还有未保存修改	Earlier edits saved. New changes are unsaved.
+保存失败，草稿已保留	Could not save. Your draft is preserved.
 标注整图	Annotate full figure
 整图笔记	Full figure notes
 提取 Panel	Extract panels
@@ -670,10 +704,43 @@ Figure 名称	Figure name
 已排队，等待上一轮完成	Queued; waiting for the previous turn
 已保留已完成的回答片段；模型续写后仍达到实际输出上限	Completed answer sections are preserved. Continuation still reached the model's actual output limit.
 已保留通过校验的回答片段；模型续写后仍未形成完整回答	Validated answer sections are preserved. Continuation still did not produce a complete answer.
+回答或引文中疑似混入 PDF 页边印刷字符。请核对原页，勿直接采信其中的数字。	The answer or a citation may contain printer marks from the PDF margin. Check the original page before relying on these numbers.
+回答尚未完成，已保留收到的片段。请核对原文和引用，必要时重新生成。	The answer is incomplete. The received sections have been saved. Check the original text and citations, and regenerate if needed.
+回答尚未完成，请重新生成。	The answer is incomplete. Please regenerate.
 已取消；已完成的回答块已保留	Cancelled; completed answer blocks are preserved
 已中断；已完成的回答块已保留，可手动重新生成	Interrupted; completed answer blocks are preserved. You can regenerate manually.
 回答已删除，可以重新生成	Answer deleted; ready to regenerate
 过程 · 展开查看	Progress · Expand to view
+单击查看问答大纲，双击仅显示提问	Show chat outline. Double-click for questions only
+单击返回问答，双击仅显示提问	Return to chat. Double-click for questions only
+查看回答原文	Show answer
+处理记录	Activity
+思考与处理记录	Thinking and activity
+等待上一轮完成	Waiting for the previous turn
+正在保存回答	Saving answer
+正在生成回答 · 待核验	Drafting answer · Unverified
+正在推理	Reasoning
+思考摘要	Thinking summary
+正在联网检索	Searching the web
+正在连接模型	Connecting to the model
+未找到可核验的引用，正在重新检索	No verifiable citations found. Searching again
+未找到可核验的引用，正在重新检索。	No verifiable citations found. Searching again.
+检索完成 · 来源待核验	Search complete · Sources unverified
+正在阅读来源	Reading sources
+正在准备问答	Preparing question
+正在判断是否需要联网	Deciding whether to search
+正在调用网页工具	Using a page tool
+正在整理回答格式	Formatting answer
+正在继续生成	Continuing answer
+正在保存问题	Saving question
+正在准备原文和图表	Preparing the article and figures
+等待模型响应	Waiting for a response
+正在调用阅读工具	Using a reading tool
+问题已保存，正在调用 Agent	Question saved. Contacting agent
+工具已返回，等待 Agent 响应	Tool completed. Waiting for the agent
+已准备可用原文；等待模型回答	Article ready. Waiting for a response
+查看本轮步骤和服务返回的公开思考	View steps and public reasoning for this turn
+较早的过程已省略，显示最近的步骤	Only the most recent steps are shown
 已排队，等待上一轮完成。	Queued; waiting for the previous turn to finish.
 等待模型响应；当前服务尚未提供实时过程文本。	Waiting for the model. This service has not provided live progress text.
 过程文本达到展示上限，部分内容未显示。	Progress text exceeded the display limit. Some content is not shown.
@@ -691,6 +758,20 @@ Figure 名称	Figure name
 问题已加入队列，将使用提交时选择的模型。	Question queued. It will use the model selected at submission.
 问题已发送。	Question sent.
 智能检索已加入队列；匹配完成后会直接在原文中高亮。	Semantic search queued. Matches will be highlighted directly in the article.
+查找并高亮 · 在问答中描述要高亮的正文	Find & highlight · Describe the passages to mark in chat
+正文高亮	Highlight text
+描述要找的句子，可指定颜色。发送后只标出正文中核验通过的原句。	Describe the sentences and optionally a color. Only verified passages in the text will be marked.
+请描述想在正文中高亮的内容，例如作者为验证假设而设计实验的句子。	Describe what to highlight, for example sentences about experiments designed to test a hypothesis.
+正文高亮不使用附件或划句引用，请先移除后再发送。	Remove attachments and selected passages before requesting highlights.
+请在下拉框中选择可用的高亮类别，或修改指令中的类别。	Select a valid highlight category or change the category in your instruction.
+请缩短草稿后再插入高亮指令。	Shorten the draft to make room for the highlight instruction.
+等待 PDF 正文定位完成。	Waiting for the PDF text to be located.
+未找到可核验的匹配原句，未新增高亮。	No matching passages could be verified. No highlights were added.
+每句独立引用完整原文。没有匹配时，明确说明未找到，证据列表留空，不要引用反例。	Quote each matching sentence verbatim and separately. If none match, say so and leave the evidence list empty. Do not cite counterexamples.
+已核对匹配的正文原句。	The matching passages have been verified.
+模型未返回有效的原文引文，未新增高亮。	The model returned no valid quotations. No highlights were added.
+未能完成高亮保存，请检查正文。	Some highlights could not be saved. Check the original text.
+当前隐私设置仅允许发送选中内容。	Current privacy settings only allow sending selected content.
 读取超时：15 秒内未完成文献与已保存进度读取	Read timed out: article and saved progress did not load within 15 seconds
 PDF 原始阅读 · 不消耗 MinerU 额度	Native PDF reading · Uses no MinerU quota
 当前论文	Current article
@@ -1071,6 +1152,33 @@ TIFF 与附件目录未能唯一对应。	TIFF files could not be uniquely match
 ；请等待页面稳定后重新提取文献，再重试图解，已保存结果保留。	; wait for the page to stabilize, extract the article again, then retry figure analysis. Saved results are preserved.
 来源保存回执未确认	Source save receipt unconfirmed
 图解界面归属已变化，请重新打开侧栏后继续。	The figure analysis view's article association changed. Reopen the sidebar to continue.
+选择要解读的图	Choose figures to analyze
+网页推荐	Web
+PDF 推荐	PDF
+解图说明	Analysis options
+用原图	Use image
+按列全选	Select all
+原图不可用时改用文字	Use text if an image is unavailable
+不选原图时，只用正文和图注。已有解读和人工录入默认跳过。	Without images, only captions and article text are used. Existing analyses and manual entries are skipped by default.
+恢复推荐	Reset to suggestions
+仅文字 · 未找到原图	Text only · No image found
+建议文字 · 图页待核对	Text suggested · Unconfirmed pages
+建议文字 · 设计说明充分	Text suggested · Design described
+建议用图 · 需确认图页	Image suggested · Confirm pages
+建议用图 · 含视觉信息	Image suggested · Visual evidence
+建议用图 · 文字证据少	Image suggested · Limited text
+建议用图 · 图页已定位	Image suggested · Pages located
+建议用图 · 核对图中细节	Image suggested · Check details
+AI 解图 · 选择图表和解图依据	AI analysis · Choose figures and sources
+原图无法读取时，允许仅用图注与正文解读	Allow caption and text only if the image cannot be read
+不勾选「使用 Figure」时，只使用正文和图注。	Clear “Use image” to use only the article and caption.
+全选解图	Select all figures to analyze
+全选使用 Figure	Use images for all selected figures
+使用 Figure	Use image
+解图	Analyze
+人工录入	Manual
+已解读	Analyzed
+解图范围有变，请重新选择图表。	The figure selection changed. Please choose the figures again.
 选择本次解图依据	Choose sources for this figure analysis
 本次批量解图	This batch of figure analysis
 该 Figure	This Figure
@@ -1335,6 +1443,18 @@ Figure 解读已暂停；已保存结果保留。	Figure analysis paused. Saved 
 缩小原图	Zoom out of the original image
 放大原图	Zoom into the original image
 适配窗口	Fit to window
+标注快捷键	Annotation shortcuts
+选中标注后滚轮调粗细 · 拖动端点改形 · 空格移动	Scroll to resize a selected stroke · Drag endpoints to reshape · Hold Space to pan
+标注颜色	Annotation color
+画笔粗细	Stroke width
+图片标注工具	Figure annotation tools
+标注文字	Annotation text
+输入文字后点击图片放置	Enter text and click the image to place it
+撤销标注	Undo annotation
+重做标注	Redo annotation
+保存标注	Save annotations
+重试保存标注	Retry saving annotations
+橡皮擦：删除整条标注	Eraser: remove an entire annotation
 使原图适配窗口	Fit the original image to the window
 高清原图加载失败，请关闭后重试。	The high-resolution original image failed to load. Close it and retry.
 ←/→ 相邻 Figure　↑ 第一张　↓ 最后一张　1–9/0 直达 Figure	←/→ Adjacent Figure　↑ First　↓ Last　1–9/0 Jump to Figure
@@ -1359,6 +1479,7 @@ Figure 内容已变化，请先重新生成标准解读	Figure content changed. 
 模型连续达到输出上限。插件已自动提高额度并续写，但仍未形成完整回答；请把问题拆成两个更具体的问题，或检查当前 Profile 的“自动上限”是否过低。	The model repeatedly reached its output limit. Automatic increases and continuation still did not produce a complete answer. Split the question into two specific questions or check whether this profile's automatic limit is too low.
 回答格式或引用校验未通过，自动修复未成功。可以重新生成本轮，或将较长的表格、清单分成几次提问；此前已完成的回答会保留。	Answer format or citation validation failed and automatic repair was unsuccessful. Regenerate this turn or split long tables and lists into several questions. Previous completed answers are preserved.
 当前模型上下文不足以同时容纳问题、证据和回答，请提高该 Profile 的上下文窗口设置或缩小问题范围。	The model context cannot fit the question, evidence, and answer together. Increase this profile's context window or narrow the question.
+模型的上下文容不下问题、证据和回答。请缩小提问范围，或换用支持更长上下文的模型。	The question, evidence, and answer exceed the model's context window. Narrow your question or switch to a model with a larger context window.
 插件专用 Codex 会话未登录或已过期。请打开设置 → 模型设置，在“本机 Codex”中点击“登录 / 重新登录”。	The extension's Codex session is signed out or expired. Open Settings → Model settings, then choose Sign in / Sign in again under Local Codex.
 未找到本机 Codex。请先安装 Codex，并重新安装本机桥。	Local Codex was not found. Install Codex and reinstall the local bridge.
 本机 Codex 桥未安装、未注册或已断开。请重新安装本机桥并重载扩展。	The local Codex bridge is missing, unregistered, or disconnected. Reinstall it and reload the extension.
@@ -1537,3 +1658,4 @@ Figure 高清原图切换失败	Could not switch high-resolution Figure images
   api.registerInterfaceTranslations?.(entries);
   if(typeof module==='object'&&module.exports)module.exports={entries};
 })(globalThis);
+});

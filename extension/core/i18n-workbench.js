@@ -1,3 +1,8 @@
+(function load(install) {
+  const once = globalThis.SciLLM?.loadInterfaceCatalog;
+  if (typeof module === 'object' && module.exports || !once) install();
+  else once('workbench', install);
+})(function installCatalog() {
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SciLLM?.registerInterfaceTranslations?.(api.entries,api.patterns);})(globalThis,function(){
 'use strict';
 const entries=Object.fromEntries(`Agent · 编辑课题	Agent · Edit project
@@ -823,7 +828,7 @@ write scope 授权窗口已关闭	Write-scope authorization window closed
 Object.assign(entries,Object.fromEntries(`创建课题后，在这里组织假说与组图方案。	Create a project to organize hypotheses and figure plans here.
 从一个空课题开始，整理假说、绑定文献证据，再规划可编辑的 Figure。	Start with an empty project, organize hypotheses, link literature evidence, and plan editable Figures.
 开始一个课题后，这里显示所选对象的内容、依据和布局。	Start a project to see the selected object’s content, evidence, and layout here.
-顶部切换假说梳理与组图规划。左侧管理课题结构，右侧浏览文献并编辑所选对象。	Switch between hypothesis mapping and figure planning at the top. Manage project structure on the left; browse literature and edit selected objects on the right.
+顶部切换文献雷达、文献总库、假说梳理与组图规划。左侧管理课题结构，右侧浏览文献并编辑所选对象。	Switch between literature radar, the library, hypothesis mapping and figure planning at the top. Manage project structure on the left; browse literature and edit selected objects on the right.
 拖动对象移动，空白左拖平移；滚轮围绕指针缩放，Shift 拖动空白框选。	Drag objects to move them. Drag empty space to pan, scroll to zoom around the pointer, and Shift-drag empty space to select an area.
 假说节点四面有连接点，拖到另一节点或连接点创建联系；拖动所选联系端点可以重新连接。	Drag from any of a node’s four ports to another node or port to create a relationship. Drag a selected relationship’s endpoint to reconnect it.
 将论文拖为背景卡片；将证据块或 Panel 拖到联系，记录证据分类与条件。	Drag papers into background cards. Drag evidence blocks or Panels onto relationships to record evidence categories and conditions.
@@ -1179,5 +1184,16 @@ Object.assign(entries,{
   '此文献存在 DOI 或 PMID 冲突，请先在总库核对。':'Check the conflicting DOI or PMID in the library before adding this paper.',
   '此文献已从总库移除，请先在总库恢复条目。':'Restore the removed library item before adding this paper.'
 });
+Object.assign(entries,{
+  '匹配方式':'Match mode','包含':'Contains','精确匹配':'Exact match','检索覆盖情况':'Search coverage',
+  '检索标签组':'Search tag group','全部标签组':'All tag groups','检索字段':'Search fields','全部字段':'All fields','匹配任一字段':'Match any selected field','完成':'Done',
+  '输入检索词':'Search term','标签':'Tags','摘要':'Abstract','全文':'Full text','方法':'Methods','图注':'Captions',
+  '发表日期':'Publication date','添加日期':'Date added','导航':'Outline','摘句':'Excerpts','图解':'Figures',
+  '问答':'Q&A','笔记':'Notes','正文高亮':'Highlighted text','正文备注':'Inline comments','来源旧标签':'Source tags',
+  '精确匹配会逐一比对完整字段或段落。':'Exact matching compares entire fields or paragraphs.',
+  '查询命中':'Search hits','命中范围：':'Matches in: ','可检索内容：':'Searchable content: ',
+  '尚无已知覆盖':'No known coverage','检索内容正在更新，请重新搜索。':'The content changed. Please search again.'
+});
 return {entries,patterns,templates};
+});
 });

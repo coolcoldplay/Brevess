@@ -21,7 +21,12 @@
         const reasoningEffort=BrevessAgentConnections.checkEffort(entry,a.reasoningEffort);
         const reasoning=reasoningEffort==='auto'?{}:{reasoningEffort,reasoningEnabled:!['none','off','disabled'].includes(reasoningEffort)};
         const config={...profile.config,model:entry.id,...reasoning};
-        const adapter=SciLLM.createProviderAdapter({providerId:profile.providerId,config,fetchImpl:fetch});
+        // The workbench already reserved usage. Check again just before transmission.
+        const fetchImpl=async (url,options)=>{
+          await SciLLM.outboundPrivacy.assertSources([String(url)]);
+          return fetch(url,{...options,credentials:'omit',referrerPolicy:'no-referrer'});
+        };
+        const adapter=SciLLM.createProviderAdapter({providerId:profile.providerId,config,fetchImpl});
         let text='',complete=false;
         for await(const e of adapter.generateTextStream({systemPrompt:a.systemPrompt,userPrompt:a.userPrompt,model:entry.id,...reasoning,jsonObject:true,images:a.images,timeoutMs:280000,maxOutputTokens:8192,signal:controller.signal})){
           if(e.type==='text_delta'){text+=e.text||'';if(text.length>262144)throw Error('OUTPUT_TOO_LARGE');}

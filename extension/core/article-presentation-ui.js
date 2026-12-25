@@ -7,19 +7,20 @@
   let configuredPromise=null;
   let checkedAt=-Infinity;
   function discoverClients(force=false){
+    if(globalThis.BrevessPageAccess && document.body.dataset.pageAccess !== 'normal')return;
     if(configuredPromise)return configuredPromise;
     if(!force && Date.now()-checkedAt<30000)return;
     checkedAt=Date.now();
-    configuredPromise=chrome.runtime.sendMessage({type:'BREVESS_ARTICLE_PRESENTATION',op:'clients'}).then(response=>{
-      if(!response?.success || !Array.isArray(response.data))return;
-      const available=new Set(response.data.filter(id=>Object.hasOwn(api.agents,id)));
+    configuredPromise=globalThis.BrevessAgentConnections.externalClients().then(({ids,known})=>{
+      const available=new Set(ids.filter(id=>Object.hasOwn(api.agents,id)));
+      if(!known)for(const id of configured)available.add(id);
       if(available.size===configured.size && [...available].every(id=>configured.has(id)))return;
       const select=document.getElementById('articleChatProfile');
       const previous=select?.value;
       configured.clear();
       for(const id of available)configured.add(id);
       renderArticleChatProfileOptions();
-      if(select && select.value!==previous)select.dispatchEvent(new Event('change',{bubbles:true}));
+      if(select && select.value!==previous)select.dispatchEvent(new CustomEvent('change',{bubbles:true,detail:{discovery:true}}));
     }).catch(()=>{}).finally(()=>{configuredPromise=null;});
     return configuredPromise;
   }
@@ -29,7 +30,8 @@
   window.addEventListener('focus',refreshChatClients);
   document.addEventListener('visibilitychange',refreshChatClients);
   chrome.storage?.onChanged?.addListener((changes,area)=>{
-    if(area!=='local' || !('brevess-mcp-bridge-v1' in changes || 'brevess-mcp-paused-v1' in changes))return;
+    if(area!=='local' || !('brevess-mcp-bridge-v1' in changes || 'brevess-mcp-paused-v1' in changes ||
+        Object.keys(changes).some(key=>key.startsWith('brevessAgentActive.'))))return;
     // A pairing change can land while a request for the previous registration is in flight.
     if(configuredPromise)void configuredPromise.then(refreshChatClients);
     else refreshChatClients();
@@ -46,6 +48,10 @@
       const label=el('label',tr('Agent','Agent')),select=el('select');
       for(const [id,name] of Object.entries(api.agents)){select.add(new Option(name,id));}
       select.value=Object.hasOwn(api.agents,profile)?profile:profile==='codex-local'?'codex':profile==='deepseek-harness'?'dsh':'workbuddy';label.append(select);
+      if (globalThis.BrevessAgentLogin) {
+        const syncLogo = () => globalThis.BrevessAgentLogin.picker(select);
+        syncLogo(); select.addEventListener('change', syncLogo);
+      }
       const note=el('p',chat?tr('发送本篇正文和图注。还要附上哪些阅读材料？','Share this paper’s text and captions. Include any reading materials?'):tr('发送本篇正文、原图和原始图注。还要使用哪些阅读材料？','Share this paper’s text, original figures and captions. Which reading materials should the agent also use?'));
       const option=(text)=>{const l=el('label'),input=el('input');input.type='checkbox';l.append(input,document.createTextNode(text));return [l,input];};
       const [history,h]=option(tr('本篇问答历史','This paper’s Q&A history'));
@@ -59,6 +65,7 @@
   }
   let busy=false;
   async function submit(input,external=''){
+    if(globalThis.BrevessPageAccess && document.body.dataset.pageAccess !== 'normal')return;
     if(busy)return;busy=true;const ctx=capturePanelContext(),question=input.value.trim();
     try{
       const selected=llmSettingsState?.settings?.profiles?.[document.getElementById('articleChatProfile')?.value];
@@ -155,6 +162,7 @@
       const update=()=>{send.disabled=submitting||!api.answersFor(q,read());skip.disabled=submitting;};
       card.addEventListener('input',update);
       async function respond(dismissed){
+        if(globalThis.BrevessPageAccess && document.body.dataset.pageAccess !== 'normal')return;
         if(submitting||!isCurrentPanelContext(ctx))return;
         const current=currentWorkspaceSnapshot?.chat?.turns?.find(t=>t.turnId===turn.turnId);
         const bound=current?.readerJob||current?.presentation||current?.agentDialogue;

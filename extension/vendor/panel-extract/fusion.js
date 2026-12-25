@@ -7,6 +7,32 @@ const PaperFusion=(()=>{
   const glyphBox=(p,m,box)=>p.anchor&&[
     box[0]+p.anchor[0]/m.w*(box[2]-box[0]),box[1]+p.anchor[1]/m.h*(box[3]-box[1]),
     box[0]+(p.anchor[0]+p.anchor[2])/m.w*(box[2]-box[0]),box[1]+(p.anchor[1]+p.anchor[3])/m.h*(box[3]-box[1])];
+  // With the legend on the following page the visual block may end inside
+  // the PDF's overlaid panel letters or tick labels. Do not cross body text.
+  function labelledPageBox(meta,box,run){
+    if(run.length<3 || meta.tables.length || meta.caps.some(c=>c.b[1]<box[3]-2))return null;
+    const groups=new Map();
+    for(const l of meta.letters){
+      if(!run.includes(l.s)||l.size<4||l.b[0]<box[0]-15||l.b[2]>box[2]+15||
+         l.b[1]<box[1]-15||l.b[3]>box[3]+15)continue;
+      const key=l.font;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(l);
+    }
+    const matches=[...groups.values()].filter(g=>g.length===run.length&&
+      g.every(l=>Math.abs(l.size-g[0].size)<g[0].size*.08)&&g.map(l=>l.s).sort().join('')===run);
+    if(matches.length!==1)return null;
+    const letters=matches[0];
+    if(!letters.some(l=>l.b[0]<box[0]||l.b[1]<box[1]||l.b[2]>box[2]||l.b[3]>box[3]))return null;
+    const [x,y,r,b]=box,margin=letters[0].size*2;
+    const extra=meta.textBoxes.concat(meta.angledBoxes||[]).filter(t=>t.b[0]>=x-margin&&t.b[2]<=r+margin&&
+      t.b[1]>=y-margin&&t.b[3]<=b+margin*2&&!meta.caps.some(c=>t.b[3]>c.b[1]-1)&&!meta.proseBoxes.some(p=>t.b[1]<p[3]&&t.b[3]>p[1]));
+    const boxes=[...letters,...extra].map(t=>t.b);
+    const result=[Math.max(0,Math.min(x,...boxes.map(t=>t[0]-3))),Math.max(0,Math.min(y,...boxes.map(t=>t[1]-3))),
+      Math.min(meta.w,Math.max(r,...boxes.map(t=>t[2]+3))),Math.min(meta.h,Math.max(b,...boxes.map(t=>t[3]+3)))];
+    if(meta.proseBoxes.some(p=>p[1]<result[3]&&p[3]>result[1]&&(p[1]>=b||p[3]<=y)))return null;
+    return result;
+  }
   async function analyze(doc,rec,pages,alive=()=>true,analyzeRaster=PanelEngine.analyze){
     const evidence=rec.evidence,original=rec.box.slice(),meta=pages[rec.page-1];
     const expected=evidence?.expected.join('')||'',run=evidence?.run||'';
@@ -27,6 +53,25 @@ const PaperFusion=(()=>{
       if(rec.fusion){return await read(rec.box,rec.fusion.captionRun,rec.fusion.scale,rec.fusion.neutralGlyphs,rec.fusion.plate);}
       best=initial=await read(original);
       const baseline=letters(initial.model);
+      if(rec.composite && !rec.manualRegion && evidence?.complete && evidence.sequential && run &&
+         baseline.length<run.length && run.startsWith(baseline)){
+        const alt=await read(rec.composite);
+        if(letters(alt.model)===run){
+          best=alt;
+          changes.push({code:'composite',message:'整页渲染可见底图外的其他 Panel，已按完整字母序列扩展图框。',after:rec.composite});
+        }else dispose(alt.source);
+      }
+      const adjacent=rec.captionPage===rec.page+1 || (rec.captionPage===rec.page && evidence?.lineSections && baseline!==run);
+      if(best===initial && !rec.manualRegion && adjacent && evidence?.complete && evidence.sequential && run){
+        const box=labelledPageBox(meta,original,run);
+        if(box){
+          const alt=await read(box,run);
+          if(letters(alt.model)===run && alt.model.items.every(p=>p.error<.25)){
+            best=alt;
+            changes.push({code:'page-labels',message:'已按图页上独立排印的字母和坐标文字补齐边缘。',after:box});
+          }else dispose(alt.source);
+        }
+      }
       const captionBox=evidence?.sources.find(s=>s.page===rec.captionPage)?.box;
       const samePage=rec.page===rec.captionPage&&captionBox;
       const groups=new Map();
@@ -36,7 +81,7 @@ const PaperFusion=(()=>{
       }
       const alternatives=[...groups.values()].filter(g=>g.length===expected.length&&[...expected].every(l=>g.filter(p=>upper(p.s)===l).length===1));
       const coherent=alternatives.length===1?alternatives[0]:[];
-      if(!rec.manualRegion&&evidence?.complete&&samePage&&evidence.sequential&&run&&coherent.length>=3&&
+      if(best===initial&&!rec.manualRegion&&evidence?.complete&&samePage&&evidence.sequential&&run&&coherent.length>=3&&
         upper(baseline)!==expected&&coherent.some(p=>p.b[1]>=original[1]&&p.b[3]<=original[3])&&
         coherent.some(p=>p.b[1]<original[1]-p.size)){
         const top=Math.max(0,Math.min(...coherent.map(p=>p.b[1]-.75*p.size)));
@@ -51,9 +96,28 @@ const PaperFusion=(()=>{
           else{dispose(alt.source);issue('expansion-conflict','原框外有图注所列字母，但新范围的分割仍有冲突。',{box:[original[0],top,original[2],original[3]]});}
         }
       }
-      if(evidence?.complete&&run&&evidence.sequential&&baseline.length>=2*expected.length&&best===initial){
+      const caseMismatch=run&&baseline&&baseline[0]!==run[0]&&evidence.lineSections?.length&&baseline.length>run.length;
+      // Short text inside the final plot can resemble the next letters.
+      // Require a uniform, explicitly captioned prefix and a separate smaller
+      // type size. A later real panel of the same size must be preserved.
+      if(best===initial && !rec.manualRegion && rec.resolution && evidence?.complete && evidence.sequential &&
+         run.length>=4 && baseline.startsWith(run) && baseline.length>run.length){
+        const head=initial.model.items.slice(0,run.length),tail=initial.model.items.slice(run.length);
+        const heights=head.map(p=>p.anchor?.[3]||0),min=Math.min(...heights);
+        if(min>0 && Math.max(...heights)<=min*1.1 && tail.every(p=>p.anchor?.[3]<min*.9) &&
+           head.every(p=>p.error<.2 && PaperCaption.panel(evidence,p.label).matched) &&
+           tail.every(p=>!PaperCaption.panel(evidence,p.label).matched)){
+          const alt=await read(original,run);
+          if(letters(alt.model)===run && alt.model.items.every((p,i)=>
+            p.anchor?.every((v,j)=>Math.abs(v-head[i].anchor[j])<=1))){
+            best=alt;
+            changes.push({code:'plot-text',message:'图尾小字与作者标号字号不符，已保留在原图内，不另行分块。'});
+          }else dispose(alt.source);
+        }
+      }
+      if(evidence?.complete&&run&&evidence.sequential&&(baseline.length>=2*expected.length||caseMismatch)&&best===initial){
         const alt=await read(original,run);
-        if(letters(alt.model)===run){best=alt;changes.push({code:'candidates',message:'按作者图注和原页字形重新选择候选：'+baseline.length+' 块 → '+run+'。'});}
+        if(letters(alt.model)===run&&(!caseMismatch||alt.model.items.every(p=>p.error<.27))){best=alt;changes.push({code:'candidates',message:'按作者图注和原页字形重新选择候选：'+baseline.length+' 块 → '+run+'。'});}
         else{dispose(alt.source);issue('candidate-conflict','图内候选过多，按图注仍无法得到完整且一致的字母。');}
       }
       if(evidence?.complete&&run&&evidence.sequential&&letters(best.model)===run&&best.model.items.some(p=>p.error>.30)){

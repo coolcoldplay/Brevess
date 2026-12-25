@@ -53,3 +53,12 @@ body .file-menu:not(.graph-menu) > summary::after,body .file-menu:not(.graph-men
   body.left-collapsed #directory { height:48px; min-height:48px; flex:0 0 48px }
   body.left-collapsed #directory > .pane-title { justify-content:flex-end }
 }
+
+.brandbar .file-menu .project-switch {
+  display:grid; gap:5px; width:min(248px, 72vw); padding:6px 10px;
+  color:var(--wb-muted); font-size:12px;
+}
+.brandbar .file-menu #project-select {
+  width:100%; min-width:0; max-width:100%; font-size:13px;
+  font-weight:500; color:var(--wb-ink); padding:6px 8px;
+}

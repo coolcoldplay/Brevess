@@ -203,7 +203,7 @@ function normalizeArticleChatMarkdown(value) {
 }
 
 function isArticleChatMarkdownBlockStart(line) {
-    return /^(?:#{1,4}\s+|>\s?|```|[-*+]\s+|\d+[.)]\s+)/.test(line) ||
+    return /^(?:#{1,6}\s+|>\s?|```|[-*+]\s+|\d+[.)]\s+)/.test(line) ||
         /^\|?.+\|.+\|?$/u.test(line);
 }
 
@@ -357,9 +357,10 @@ function renderArticleChatMarkdown(value, context = {}) {
             ));
             continue;
         }
-        const heading = line.match(/^(#{1,4})\s+(.+)$/);
+        const heading = line.match(/^(#{1,6})\s+(.+)$/);
         if (heading) {
             const element = createWorkspaceElement(`h${Math.min(4, heading[1].length + 2)}`);
+            element.dataset.markdownLevel = String(heading[1].length);
             appendArticleChatInlineMarkdown(element, heading[2], renderContext);
             root.appendChild(element);
             index += 1;

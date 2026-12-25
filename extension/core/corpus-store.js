@@ -49,9 +49,60 @@
     return stats;
   }
 
+  function migrationError(code) {
+    return Object.assign(new Error(code), { code });
+  }
+
+  // Unlike live feedback, imported rows must have stable identities. Do not
+  // generate a fresh ID or convert a malformed action to "accepted" on retry.
+  async function planMigrationFeedback(inputs, exportedAt, read, insert) {
+    const ids = new Set();
+    const candidates = inputs.map(input => {
+      if (!ACTIONS.has(input?.userAction) || ids.has(input.sampleId) ||
+          ['sampleId', 'documentHash', 'paragraphId', 'categoryId'].some(key =>
+            typeof input[key] !== 'string' || !input[key].trim()) ||
+          (input.createdAt !== undefined && (typeof input.createdAt !== 'string' ||
+            !Number.isFinite(Date.parse(input.createdAt))))) {
+        throw migrationError('INVALID_MIGRATION_FEEDBACK');
+      }
+      ids.add(input.sampleId);
+      const row = normalizeFeedbackSample({
+        ...input, createdAt: input.createdAt ?? exportedAt, confidence: input.confidence ?? undefined
+      });
+      if (EXPORT_FIELDS.some(key => input[key] !== undefined && input[key] !== row[key])) {
+        throw migrationError('INVALID_MIGRATION_FEEDBACK');
+      }
+      return row;
+    });
+    const current = ids.size ? await read([...ids]) : [];
+    const additions = candidates.filter((row, index) => {
+      const previous = current[index];
+      if (previous === undefined) return true;
+      if (!previous || Object.keys(previous).length !== Object.keys(row).length ||
+          Object.keys(row).some(key => previous[key] !== row[key])) {
+        throw migrationError('MIGRATION_FEEDBACK_CONFLICT');
+      }
+      return false;
+    });
+    return {
+      ids: additions.map(row => row.sampleId),
+      async commit() { if (additions.length) await insert(additions); }
+    };
+  }
+
   function createMemoryCorpusStore() {
     const samples = [];
     return {
+      planFeedbackImport(inputs, exportedAt) {
+        return planMigrationFeedback(inputs, exportedAt, ids => {
+          const current = new Map(samples.map(row => [row.sampleId, row]));
+          return ids.map(id => current.get(id));
+        }, additions => {
+          const seen = new Set(samples.map(row => row.sampleId));
+          if (additions.some(row => seen.has(row.sampleId))) throw migrationError('MIGRATION_FEEDBACK_CONFLICT');
+          for (const row of additions) samples.push({ ...row });
+        });
+      },
       async add(sample) {
         samples.push(normalizeFeedbackSample(sample));
         return samples.at(-1);
@@ -116,7 +167,27 @@
     async function stats() {
       return summarize(await list());
     }
-    return { add, list, stats };
+    async function migrationBatch(mode, rows, request) {
+      const database = await openDatabase();
+      const tx = database.transaction('samples', mode);
+      const done = transactionDone(tx);
+      try {
+        const store = tx.objectStore('samples');
+        const result = await Promise.all(rows.map(row => requestToPromise(request(store, row))));
+        await done;
+        return result;
+      } catch (error) {
+        try { tx.abort(); } catch (_) {}
+        await done.catch(() => undefined);
+        throw error;
+      }
+    }
+    function planFeedbackImport(inputs, exportedAt) {
+      return planMigrationFeedback(inputs, exportedAt,
+        ids => migrationBatch('readonly', ids, (store, id) => store.get(id)),
+        additions => migrationBatch('readwrite', additions, (store, row) => store.add(row)));
+    }
+    return { add, list, stats, planFeedbackImport };
   }
 
   function csvCell(value) {

@@ -36,7 +36,7 @@
   /** Exact public metadata only: no publisher fetch, credentials, body text or title search. */
   function createPdfMetadataEnrichment({fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 6000} = {}) {
     const cache = new Map();
-    async function lookup(doi) {
+    async function lookup(doi, authorize) {
       const empty = (status, reason = '') => ({doi, status, reason, checkedAt: new Date(now()).toISOString(), provider: '',
         fields: Object.fromEntries(['title', 'authors', 'journal', 'publisherUrl'].map(name => [name, metadata.pdfMetadataField(name, '', '')])),
         dates: Object.fromEntries(['published', 'print', 'online', 'cover'].map(name => [name, metadata.pdfMetadataField(name, '', '')]))});
@@ -46,6 +46,9 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Math.min(8000, Math.max(1, timeoutMs)));
       const get = async url => {
+        // Check again before the fallback and never attach browser credentials.
+        if (typeof authorize !== 'function') throw Error('PDF_METADATA_OFFLINE');
+        await authorize(url);
         const response = await fetchImpl(url, {method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
           headers: {Accept: 'application/json'}, signal: controller.signal});
         if (!response.ok) { await response.body?.cancel?.(); throw Error(`PDF_METADATA_HTTP_${response.status}`); }

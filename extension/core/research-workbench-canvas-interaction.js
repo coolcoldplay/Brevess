@@ -1,6 +1,43 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;Object.assign(root.SciLLM ||= {},api);})(globalThis,()=>{
   'use strict';
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+  // Chromium sends trackpad pinches as Ctrl+wheel. WheelEvent has no
+  // device type, so prefer pixel scrolling for ambiguous smooth streams.
+  function canvasWheelMotion(){
+    let smoothUntil=-Infinity;
+    return event=>{
+      const {deltaMode=0,deltaX=0,deltaY=0,ctrlKey,metaKey,shiftKey,timeStamp=0}=event;
+      const dy=deltaY*(deltaMode===1?32:deltaMode===2?160:1);
+      if(ctrlKey||metaKey){
+        const speed=Math.abs(dy)<40&&!deltaMode ? .012 : .0025;
+        return {factor:Math.exp(clamp(-dy*speed,-1,1))};
+      }
+      const tick=!deltaX && deltaY && (deltaMode!==0||
+        (timeStamp>=smoothUntil && (Math.abs(deltaY)%100===0||Math.abs(deltaY)%120===0||
+          (Math.abs(event.wheelDeltaY)===120 && Math.abs(deltaY)>=40))));
+      if(tick&&!shiftKey)return {factor:Math.exp(clamp(-dy*.002,-1,1))};
+      if(!tick)smoothUntil=timeStamp+180;
+      return shiftKey&&!deltaX?{x:-dy,y:0}:{x:-deltaX,y:-dy};
+    };
+  }
+  // Temporary hand tool. Native inputs, dialogs, keyboard-focused controls
+  // and a lost window focus must never leave the canvas in drag mode.
+  function canvasNavigation(surface){
+    const doc=surface.ownerDocument;
+    const release=()=>surface.classList.remove('canvas-hand');
+    const held=()=>surface.classList.contains('canvas-hand');
+    doc.addEventListener('keydown',e=>{
+      if(e.code!=='Space'||e.metaKey||e.ctrlKey||e.altKey||e.isComposing||e.defaultPrevented||
+        !surface.matches(':hover')||doc.querySelector('dialog[open]')||
+        e.target.isContentEditable||e.target.closest?.('input,textarea,select,button:focus-visible,[contenteditable="true"],[role="textbox"]'))return;
+      e.preventDefault();
+      surface.classList.add('canvas-hand');
+    },true);
+    doc.addEventListener('keyup',e=>{if(e.code==='Space')release();},true);
+    doc.defaultView.addEventListener('blur',release);
+    doc.addEventListener('visibilitychange',release);
+    return {held,wheel:canvasWheelMotion()};
+  }
   function canvasWorldPoint(point,bounds,view){return {x:(point.x-bounds.left-view.x)/view.zoom,y:(point.y-bounds.top-view.y)/view.zoom};}
   function canvasRouteDistance(points,point){let distance=Infinity;for(let i=1;i<(points||[]).length;i++){const a=points[i-1],b=points[i],dx=b.x-a.x,dy=b.y-a.y,f=clamp(((point.x-a.x)*dx+(point.y-a.y)*dy)/(dx*dx+dy*dy||1),0,1);distance=Math.min(distance,Math.hypot(point.x-a.x-f*dx,point.y-a.y-f*dy));}return distance;}
   function canvasProjectRoutePoint(points,point){
@@ -9,7 +46,7 @@
     return best;
   }
   function canvasRouteTarget(routes,point,zoom,{radius=24,ambiguity=4,explicitId}={}){if(explicitId&&routes.some(r=>r.id===explicitId&&!r.blocked))return {id:explicitId,ambiguous:false};const candidates=routes.filter(r=>!r.blocked).map(r=>({id:r.id,distance:canvasRouteDistance(r.points,point)})).filter(r=>r.distance<=radius/zoom).sort((a,b)=>a.distance-b.distance);const ambiguous=!!(candidates[1]&&candidates[1].distance-candidates[0].distance<ambiguity/zoom);return {id:candidates.length&&!ambiguous?candidates[0].id:null,ambiguous};}
-  function canvasGestureMode({presentation,pan,middle,port,reconnect,resize,object,edge,shift}={}){return presentation||pan||middle?'pan':port||reconnect?'connect':resize?'resize':object?'move':edge?'edge':shift?'marquee':'pan';}
+  function canvasGestureMode({presentation,pan,middle,port,reconnect,resize,object,edge,shift,touch}={}){return presentation||pan||middle?'pan':port||reconnect?'connect':resize?'resize':object?'move':edge?'edge':touch&&!shift?'pan':'marquee';}
   function canvasToggleSelection(selection,id,shift){return !shift?[id]:selection.includes(id)?selection.filter(x=>x!==id):[...new Set([...selection,id])];}
   function canvasPan(view,start,point){return {...view,x:view.x+point.x-start.x,y:view.y+point.y-start.y};}
   function canvasPortTarget(boxes,point,zoom=1,{radius=18,exclude=[]}={}){
@@ -89,5 +126,5 @@
     const axis=g.axis,size=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',rows=[...g.pair,p].sort((a,b)=>a[axis]-b[axis]),level=Math.min(...rows.map(r=>r[cross]))-14;
     return rows.slice(1).map((r,i)=>{const start=rows[i][axis]+rows[i][size],end=r[axis];return axis==='x'?`M ${start} ${level} H ${end} M ${start} ${level-4} V ${level+4} M ${end} ${level-4} V ${level+4}`:`M ${level} ${start} V ${end} M ${level-4} ${start} H ${level+4} M ${level-4} ${end} H ${level+4}`;}).join(' ');
   }
-  return {canvasWorldPoint,canvasRouteDistance,canvasProjectRoutePoint,canvasRouteTarget,canvasGestureMode,canvasToggleSelection,canvasPan,canvasPortTarget,canvasEditRoute,canvasSimplifyRoute,canvasSnapBox,canvasSnapGuidePath};
+  return {canvasWheelMotion,canvasNavigation,canvasWorldPoint,canvasRouteDistance,canvasProjectRoutePoint,canvasRouteTarget,canvasGestureMode,canvasToggleSelection,canvasPan,canvasPortTarget,canvasEditRoute,canvasSimplifyRoute,canvasSnapBox,canvasSnapGuidePath};
 });

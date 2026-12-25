@@ -33,7 +33,9 @@
         return (tag==='OL'?((li.hasAttribute('value')?Number(li.getAttribute('value')):(Number(n.getAttribute('start'))||1)+i))+'. ':'- ')+body+
           nested.map(e=>'\n'+walk(e).trim().split('\n').map(l=>'  '+l).join('\n')).join('');
       }).join('\n')+'\n';
-      if(tag==='P'||tag==='DIV') return s+'\n\n';
+      // Chromium can leave the first line as bare text and wrap only
+      // subsequent lines in divs. Keep that first paragraph break on reload.
+      if(tag==='P'||tag==='DIV') return '\n\n'+s+'\n\n';
       return s;
     }
     return children(root).replace(/\n{3,}/g,'\n\n').trim();

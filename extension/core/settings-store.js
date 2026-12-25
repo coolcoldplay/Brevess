@@ -165,46 +165,62 @@
       prompt: '在揭示结果前，先列出两种合理解释，以及它们对同一实验的预测。再指出哪个 Panel 最能区分两者。若两种解释都能产生图中的结果，说明实验回答了什么、什么问题仍然开放。' },
     { id: 'shared_evidence', name: '哪些证据可能一起出错？',
       prompt: '选一项由多张图支持的核心结论。检查这些图是否共享样本、测量方法或分析假设。指出哪些证据可能一起出错，以及哪一项独立证据最能让你放心。原文未交代的地方标为未知。' },
-    { id: 'transferable_decision', name: '学走作者最聪明的一步',
-      prompt: '只挑一个最值得借鉴的研究决策。还原作者面对的困难、一个直觉上会尝试的做法，以及作者实际怎么做。解释这一步多获得了什么信息，并提炼出一条能迁移到其他课题的原则。' },
-    { id: 'pi_guided_reading', name: 'PI 带我精读',
-      prompt: '一次只问我一个问题，等我回答再继续。先让我预测关键实验，再让我解释真实结果，最后让我判断结论边界。反馈时指出我用对了哪条证据、哪一步推断走远了，以及值得回看的 Panel。现在只提出第一个问题。' },
-    { id: 'journal_club_outline', name: '10 分钟组会大纲',
-      prompt: '为没读过本文的组员设计一场 10 分钟、最多 8 页的汇报。逐页给出一句可直接使用的标题、建议展示的原图或材料、过渡句和用时。把最多时间留给决定结论的实验。' },
-    { id: 'three_panels', name: '只讲三个 Panel',
-      prompt: '如果汇报临时缩到 5 分钟，只能展示三个 Panel，你会留哪三个？按听众能跟上的顺序排列，说明每个 Panel 必须指给大家看的对照，以及删掉它会让哪一步论证断掉。另留一张答疑备用图。' },
-    { id: 'agent_journal_club_ppt', name: '让 Agent 制作组会 PPT',
-      prompt: '请让已连接的 Agent 为当前论文制作并下载可编辑的组会 PPT（.pptx）。默认 10 分钟，讲给尚未读过本文的同事。先用一句话讲清背景中的知识缺口和研究问题，再按“问题 → 实验与对照 → 观察 → 判断”组织证据，最后交代结论边界和可讨论的问题。以证据块为最小排图单位：为每个判断列出所需的比较对象、对照和原始 Figure/Panel。同一证据块的实验设计、代表图和定量 Panel 尽量同页；图太密、投影时标签难以辨认才拆页，续页沿用证据块编号并保留关键对照。每个结果页用一句可验证的判断作标题，标注 Figure、Panel 和来源页码或原文位置。原图按比例完整适应图框，允许留白，保留坐标轴、图例、比例尺和 Panel 字母。图与文字可分别编辑。缺图或数据不明时标记待核对，不补画实验数据。只结合我为本次制作授权的本篇问答、高亮、备注、笔记和解图；清楚区分原文观察、作者解释和我的推断。逐页写讲者备注，指出先看哪个 Panel、如何读对照、怎样过渡到下一页。交付前逐页对照每张原图的四边，核查引用、图文对应和投影可读性。' },
-    { id: 'builtin_figure_map_v1', name: '图表梳理草图', prompt: `依据当前论文正文及已解读的 Figure/Panel 摘要，生成图表梳理草图。
-先用不超过三句话说明核心发现、适用条件和证据范围，再输出可导入的草图。
-节点写清具体分子、细胞、过程或结果。每个节点的 label 必须独立带上所属物种、细胞或样本体系；不能把这些条件仅放在单独的分组标题节点或说明段中。不同物种、细胞类型、处理条件不要合并。若不同干预并未联合施加，不得合成为联合条件；共用结果节点只保留各实验共同满足的条件，干预名称写在各自起点。优先保留主要机制，不凑节点数，证据少时只需两个节点，最多 24 个节点、36 条联系。优先画观察到的“干预 → 观测结果”：只有阻断/抑制实验时，使用阻断/抑制处理节点，不自动倒推一个未直接观察的激活机制。允许几组独立的干预—结果，不必拼成一条完整机制链。
-每条联系必须引用提供的 figure_analysis_context 中真实存在的 Panel key。促进用 positive，抑制用 negative，仅相关时用 neutral；不要把相关性画成已证实的因果。联系方向必须与起点含义一致：若证据是阻断 R 降低 K，应画“R 阻断 → K”负联系，不能画“R 激活 → K”负联系。无差异或未增加不等于抑制，应写在局限段，不强行画负联系。不同物种、细胞或条件之间不得为凑连通图而连线；观察性关联应使用该观察体系自身的两个节点。可以有多组相互独立的子图。联系文字可为空。不凭常识补缺失机制。
-在普通回答中给出一个完整的 brevess-map 代码块。JSON只含 schema、documentHash、sourceDigest、nodes、edges；schema固定为 brevess.chat-figure-map.v1，两个来源字段逐字复制上下文。节点为 {"id":"n1","label":"实体与条件"}；联系为 {"id":"e1","from":"n1","to":"n2","label":"关系或空字符串","polarity":"positive|negative|neutral","evidenceKeys":["上下文中的真实key"]}。节点ID唯一，每个端点都必须存在，每个节点至少参与一条联系。不要在JSON内放解释、引文标记、URL或操作指令。
-遵守问答模块外层 NDJSON 协议：每行是一个合法 JSON 记录。markdown 的换行只转义一次为 \u005cn，内嵌图谱 JSON 的引号只转义一次为 \u005c"；不要二次转义整个 markdown，不要在普通说明中使用未转义的英文双引号。图谱代码块单独放在一个 answer_block，evidence为空数组，图谱内容不另加引文标记。
-输出前检查：先确定有证据的 edges，再只保留这些 edges 端点实际使用的 nodes，删除没有连线的节点。无差异、未增加或未观察到效应的结果全部只放在局限段，既不画 negative，也不画 neutral，相关节点不得加入 nodes。neutral 仅用于明确观察到的关联，其两个端点必须各自在 label 写明观察样本体系。节点与联系 label 使用纯文字，不用 HTML 标签。
-代码块后逐条简述证据与局限，按问答模块的规则引用原文；解图摘要仅作辅助，不是独立证明。不输出“已保存/已应用”：这里只生成待核对草图。最后输出 turn_summary 和 final 记录。
-若没有已解读图表的辅助上下文，或它不足以支撑一条有证据的联系，明确指出需要先解读哪些图，不编造 key、来源字段或草图。` },
-    { id: 'audit_talk', name: '汇报前核查',
-      prompt: '逐句核对我提供的讲稿或 PPT 结论。用表格列出原句、对应原文或 Panel、证据是否支持、建议改写。优先找数字或方向说反、研究对象被偷换、把相关性讲成因果的问题。若还没有草稿，请先让我贴入。' }
+    { id: 'builtin_figure_map_v1', name: '图表梳理草图', prompt: `依据正文、图注和已有图解，还原作者如何用实验逐步证明一个生物学机制。先用一句话交代核心问题和实际覆盖范围，紧接着给出可导入的图表梳理草图。
+首屏聚焦作者的核心比较，优先 6–9 个实体或过程、5–11 条短关系。不同方法或重复读数可共挂同一命题，差异留在证据中。时间、剂量、组间差异优先写入 context，显式核对相对对照的方向。未显著不能推出等效、反例或趋势。确有独立命题可增加分支，不为凑数添边或截断证据。
+先找关键生物学实体和状态，沿“干预或比较 → 分子、细胞或过程的变化 → 下游读数或表型 → 有依据的解释”组织主链。节点用可复用的短名，表示实体、过程或状态，通常不超过 12 字。可选 parentId 指向上级节点，仅分层，无环，不产生作用或继承证据。可给节点加 evidenceKeys 挂定位、定义与测量证据。明确共享的中间节点，让上游实验的结果成为下游实验的起点。保留各自的物种、样本、剂量及条件，不将不同队列拼成同一实验。只有现象证据时就止于现象，按脑区、剂量、时间等组织互补的具体发现。不要用总结段、方法步骤、图号或泛称做节点，不要把每组实验拆成互不相干的起止对，也不要让所有线汇入一个大结论。
+逐个核对所有主图、补图的证据块和 Panel。把每个可用证据块的真实 key 挂在它实际验证的节点或边上，同一关系可有多块依据。优先使用 ::block: 键。定位、建模验证、对照和统计若能核实一项观察，和结果一起挂到对应边上，不当作单独作用。避免漏掉次要但改变判断的证据。每条边用短语说明变化或推理作用。role 取下列之一。
+observation 表示直接观察，polarity 为 positive 升高、negative 降低或 neutral 相关。只有明确报告方向才用正负。方法、统计星号、无差异不能推断升降或具体组间差异。
+support 表示独立证据支持某个具体判断，counter 表示真实反例，未显著不自动算反证，inference 表示原文有根据的推断。以上三种逻辑边均用 neutral，从依据指向判断，不能冒充生物学作用。方法局限写在图外。无可靠桥梁可独立成组并解释原因。
+每条边用 2–8 字关系短语。加 kind 区分干预 intervention、相关或时序 association、估算 estimate、待检 hypothesis、条件对照 comparison。除干预外用 neutral，将读数方向写入 context.response。加 stance 标记证据对命题的立场 support、against、limit 或 unknown。不同立场分开。context 为对象，已知字段用短字符串，species 物种、compartment 区室、time 时间、treatment 处理、control 对照、endpoint 终点、operation 操作方向、response 响应方向、dependency 共用样本或曲线标识、limit 局限。未知省略。同组 Panel 不重复计为独立实验。分别检查流入、扩散、残留和净清除，勿互相替代。根对象可加 unlinked 数组，每项 {"key":"未挂接的真实键","reason":"原因"}。
+输出一个完整的 brevess-map 代码块。JSON 格式如下，逐字复制 figure_analysis_context 中的 documentHash、sourceDigest 和实际支持各条边的 rows[].key，替换所有示例值。
+{"schema":"brevess.chat-figure-map.v1","documentHash":"原值","sourceDigest":"原值","spine":["n1","n2","n3"],"nodes":[{"id":"n1","label":"处理状态"},{"id":"n2","label":"观测过程"},{"id":"n3","label":"下游过程"}],"edges":[{"id":"e1","from":"n1","to":"n2","role":"observation","kind":"intervention","stance":"support","context":{"endpoint":"实测终点"},"label":"干预后增加","polarity":"positive","evidenceKeys":["真实键"]},{"id":"e2","from":"n2","to":"n3","role":"inference","kind":"hypothesis","stance":"unknown","label":"可能介导","polarity":"neutral","evidenceKeys":["真实键"]}]}
+自查 spine 是有向主链节点 ID，通常 3–5 个，不重复，每对相邻节点必须有同方向的边。检查每个分支接入哪一项具体判断。2–24 个节点，1–36 条边，每条 1–32 个真实 key。ID 唯一，纯文字标签，无自环或重复边。若外层使用 answer_block，代码块完整放入一个 markdown，evidence 为空数组。
+图后按分支各用一句话概述依据与局限，就近引用原文。未使用的证据块简述原因。缺少 key 的图只列待解读图号。若没有可核实联系就说明缺什么，省略草图。不要声称已保存。` },
+    { id: 'builtin_argument_mermaid_v1', name: '论文论证路线图', prompt: `用 Mermaid 将当前论文的完整论证路线画成一张纵向流程图。结合正文、图注和已有图解，先用一句话说明论文试图改变哪个判断。按问题、假设、关键对照与实验、直接观察、推断、替代解释、结论和适用边界组织内容，说明前一步为何需要下一步。让相互独立的证据分支在共同结论处汇合。保留关键补图、阴性结果和矛盾证据。无依据的步骤留空并在图外说明。
+只输出一个可渲染的 mermaid 代码块，以 flowchart TD 开头。节点用简短的 ASCII 编号和双引号包裹的短标签，例如 E1["图1A · 处理与对照"]。每行一条语句，节点先定义再引用。实线箭头 --> 表示直接支持的论证步骤，虚线箭头 -.-> 表示推断或待验证环节。图号和 Panel 写在对应节点里，不编造编号。标签内部不要用双引号、换行、HTML、引文标记或链接，不用样式、脚本或初始化指令。优先简短清晰的标签，避免一行过宽。
+一次写完整图。图后按论证分支各用一句话概括关键证据与局限，就近引用原文。多个节点可共用同一条直接支持它们的依据，保留不同来源，避免逐节点复述。明确区分观测、解释和因果结论，标出本轮看不到的材料。代码块放在同一个回答段中，图外再放引文。` },
   ].map(Object.freeze));
 
-  const LEGACY_PPT_PROMPT_V3 = '请让已连接的 Agent 为当前论文制作并下载可编辑的组会 PPT（.pptx）。默认 10 分钟，讲给尚未读过本文的同事。先用一句话讲清背景中的知识缺口和研究问题，再按“问题 → 实验与对照 → 观察 → 判断”组织证据，最后交代结论边界和可讨论的问题。以证据块为最小排图单位：为每个判断列出所需的比较对象、对照和原始 Figure/Panel。同一证据块的实验设计、代表图和定量 Panel 尽量同页；图太密、投影时标签难以辨认才拆页，续页沿用证据块编号并保留关键对照。每个结果页用一句可验证的判断作标题，标注 Figure、Panel 和来源页码或原文位置。使用可核对的原图，保留比例、轴、图例、比例尺和字母，图与文字可分别编辑。缺图或数据不明时标记待核对，不补画实验数据。只结合我为本次制作授权的本篇问答、高亮、备注、笔记和解图；清楚区分原文观察、作者解释和我的推断。逐页写讲者备注，指出先看哪个 Panel、如何读对照、怎样过渡到下一页。交付前检查引用、图文对应和投影可读性。';
+  // FNV-1a over NFKC(name + newline + prompt), using UTF-16 code units.
+  // Match the exact shipped pairs (Chinese, English and the v3 PPT wording).
+  // IDs survive edits, so the ID alone must never delete a reader's work.
+  const CHAT_PROMPT_CATALOG_VERSION = 10;
+  const retiredQuickPrompts = new Map([
+    ['audit_talk', ['628871d5bd8c68b1','cab1fa341980a79f']],
+    ['transferable_decision', ['8d659529f12ae809','b8b70825d534ca46']],
+    ['pi_guided_reading', ['bbcf3c4124bfe7c6','d544e48e9ce37e2f']],
+    ['journal_club_outline', ['971253ffe7abfdee','60cd83a979a5d416']],
+    ['three_panels', ['5d374beee5e58b03','ee5fd395c346234e']],
+    ['agent_journal_club_ppt', ['ff78c5a716f1100a','b42767b45a830348','f42fdb83310faec8']]
+  ]);
+  function quickPromptHash(row) {
+    if (typeof row?.name !== 'string' || typeof row.prompt !== 'string') return '';
+    const text = (row.name + '\n' + row.prompt).normalize('NFKC');
+    let hash = 0xcbf29ce484222325n;
+    for (let i = 0; i < text.length; i++) {
+      hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(i))) * 0x100000001b3n);
+    }
+    return hash.toString(16);
+  }
+  function retiredDefault(row) {
+    return retiredQuickPrompts.get(row?.id)?.includes(quickPromptHash(row)) || false;
+  }
 
   function migrateArticleChatQuickPrompts(settings) {
-    const rows = settings.articleChatQuickPrompts;
-    if (!Array.isArray(rows) || !rows.length || settings.articleChatPromptCatalogVersion >= 5) return rows;
+    const saved = settings.articleChatQuickPrompts;
+    const version = settings.articleChatPromptCatalogVersion;
+    if (!Array.isArray(saved) || !saved.length || version >= CHAT_PROMPT_CATALOG_VERSION) return saved;
+    // Replace only the exact shipped figure prompt. Renames, user edits, empty
+    // menus, custom-only menus and the last row of a full list must survive.
     const draft = DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.find(row => row.id === 'builtin_figure_map_v1');
-    const withDraft = items => items.some(row => row?.id === draft.id) ? items : [...items, draft];
-    if (settings.articleChatPromptCatalogVersion === 4) return withDraft(rows);
-    if (settings.articleChatPromptCatalogVersion === 3) {
-      const next = DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.find(row => row.id === 'agent_journal_club_ppt');
-      const previous = LEGACY_PPT_PROMPT_V3.normalize('NFKC');
-      return withDraft(rows.map(row => row?.id === next.id && typeof row.prompt === 'string' &&
-        row.prompt.normalize('NFKC') === previous ? {...row, prompt: next.prompt} : row));
-    }
-    if (settings.articleChatPromptCatalogVersion === 2) {
-      const ppt = DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.find(row => row.id === 'agent_journal_club_ppt');
-      return withDraft(rows.some(row => row?.id === ppt.id) ? rows : [...rows, ppt]);
+    const route = DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.find(row => row.id === 'builtin_argument_mermaid_v1');
+    const rows = saved.filter(row => !retiredDefault(row)).map(row =>
+      row?.id === draft.id && ['c11827f1b1a09210','5272d059a0f1e890','d61bd278f1a80d22','150fe73884aca875','4653e8c59a034c3c'].includes(quickPromptHash(row)) ? draft : row);
+    if (rows.length < 42 && !rows.some(row => row?.id === route.id) &&
+        rows.some(row => DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.some(item => item.id === row?.id))) rows.push(route);
+    if (version >= 5) return rows;
+    if (version >= 2) {
+      return rows.some(row => row?.id === draft.id) ? rows : [...rows, draft];
     }
     const canonical = text => String(text || '').normalize('NFKC').trim();
     const custom = rows.filter(row => !LEGACY_ARTICLE_CHAT_QUICK_PROMPTS.some(old =>
@@ -233,7 +249,8 @@
   function normalizeArticleChatQuickPrompts(value, defaults = DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS) {
     const source = Array.isArray(value) ? value : defaults;
     const seen = new Set();
-    const limit = defaults === DEFAULT_DISPLAY_QUICK_PROMPTS ? 30 : 30 + DEFAULT_ARTICLE_CHAT_QUICK_PROMPTS.length;
+    // Preserve the old capacity when the bundled catalog shrinks.
+    const limit = defaults === DEFAULT_DISPLAY_QUICK_PROMPTS ? 30 : 42;
     return source.slice(0, limit).map((item, index) => {
       const raw = item && typeof item === 'object' ? item : {};
       const fallback = defaults[index] || {};
@@ -940,7 +957,7 @@
       figureExtraction: normalizeFigureExtraction(),
       figurePanelFollowupPrompts: normalizeStoredPanelFollowupPrompts({}),
       figurePanelFollowupPresets: normalizePanelFollowupPresets(),
-      articleChatPromptCatalogVersion: 5,
+      articleChatPromptCatalogVersion: CHAT_PROMPT_CATALOG_VERSION,
       articleChatQuickPrompts: normalizeArticleChatQuickPrompts(),
       displayQuickPrompts: normalizeArticleChatQuickPrompts(undefined, DEFAULT_DISPLAY_QUICK_PROMPTS),
       literatureNoteTemplates: shared.normalizeLiteratureNoteTemplates
@@ -1083,7 +1100,7 @@
       if (preset.topic) merged.figurePanelFollowupPrompts[preset.topic] = preset.prompt;
     });
     merged.articleChatQuickPrompts = normalizeArticleChatQuickPrompts(migrateArticleChatQuickPrompts(saved));
-    merged.articleChatPromptCatalogVersion = 5;
+    merged.articleChatPromptCatalogVersion = CHAT_PROMPT_CATALOG_VERSION;
     merged.displayQuickPrompts = normalizeArticleChatQuickPrompts(saved.displayQuickPrompts, DEFAULT_DISPLAY_QUICK_PROMPTS);
     merged.literatureNoteTemplates = shared.normalizeLiteratureNoteTemplates
       ? shared.normalizeLiteratureNoteTemplates(saved.literatureNoteTemplates)
@@ -1121,7 +1138,7 @@
     if (Number.isFinite(savedVersion) && savedVersion > 5) return null;
     const normalized = mergeSettings(saved, options);
     if (normalized.version !== 6) return null;
-    const backup = cloneJsonLike(normalized);
+    const backup = stripCredentialFields(normalized);
     backup.version = 5;
     backup.taskRoutes = savedVersion >= 5
       ? normalizeTaskRoutes(saved.taskRoutes, backup.profiles)
@@ -1166,6 +1183,23 @@
     });
   }
 
+  // Preserve downgrade settings and user content without retaining old secrets.
+  function stripCredentialFields(value) {
+    if (Array.isArray(value)) return value.map(stripCredentialFields);
+    if (!isPlainObject(value)) return value;
+    const secret = /^(?:apikey|apikeymask|hasapikey|customheaders|customheadernames|authorization|authheaders|token|accesstoken|refreshtoken|bearertoken|minerutoken|password|passphrase|clientsecret|secretkey|privatekey)$/;
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !secret.test(key.toLowerCase().replace(/[^a-z0-9]/g,'')))
+      .map(([key,item]) => [key,stripCredentialFields(item)]));
+  }
+
+  async function scrubLegacyCredentials(storageArea) {
+    const previous = (await callStorage(storageArea,'get',V5_SETTINGS_BACKUP_KEY))?.[V5_SETTINGS_BACKUP_KEY];
+    if (!previous) return;
+    const safe = stripCredentialFields(previous);
+    if (JSON.stringify(previous) !== JSON.stringify(safe)) await callStorage(storageArea,'set',{[V5_SETTINGS_BACKUP_KEY]:safe});
+  }
+
   async function saveSettings(storageArea, settings) {
     const normalized = mergeSettings(settings);
     const payload = { [STORAGE_KEY]: normalized };
@@ -1186,6 +1220,10 @@
       if (previous?.[V5_SETTINGS_BACKUP_KEY] === undefined) {
         const backup = createV5BackupPayload(previous?.[STORAGE_KEY] ?? settings);
         if (backup) payload[V5_SETTINGS_BACKUP_KEY] = backup;
+      } else {
+        const existing = previous[V5_SETTINGS_BACKUP_KEY];
+        const safe = stripCredentialFields(existing);
+        if (JSON.stringify(existing) !== JSON.stringify(safe)) payload[V5_SETTINGS_BACKUP_KEY] = safe;
       }
     }
     await callStorage(storageArea, 'set', payload);
@@ -1278,7 +1316,9 @@
     const normalized = mergeSettings(settings);
     const configured = isPlainObject(normalized.profiles) &&
       Object.values(normalized.profiles).some(isConfiguredProfile);
-    return normalized.consentGranted === true && configured;
+    return normalized.consentGranted === true && (configured ||
+      Object.entries(normalized.taskPolicies || {}).some(([task,policy]) =>
+        policy.mode === 'profile' && shared.moduleClientProfile?.(policy.profileId,task)));
   }
 
   function getEffectiveMode(settings) {
@@ -1310,7 +1350,7 @@
     normalizeTaskPolicy,
     normalizeTaskPolicies,
     migrateLegacyTaskRoutes,
-    createV5BackupPayload,
+    createV5BackupPayload, scrubLegacyCredentials, stripCredentialFields,
     normalizeProfile,
     legacyProfileId,
     deriveViewOverride,

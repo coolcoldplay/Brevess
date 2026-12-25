@@ -31,6 +31,18 @@
     }
   }
 
+  // The local guard can reject before a response exists. Convert only its
+  // public codes and never forward a transport exception or its message.
+  function isOutboundPolicyCode(code) {
+    return code === 'OUTBOUND_DENIED' || code === 'OUTBOUND_BUDGET';
+  }
+
+  function policyRequestError(code) {
+    return new ProviderRequestError(code, code === 'OUTBOUND_DENIED'
+      ? 'Local privacy settings blocked the request'
+      : 'The configured usage limit has been reached', { diagnosticStage: 'request' });
+  }
+
   class ResponseLimitError extends Error {
     constructor() {
       super(RESPONSE_LIMIT_MESSAGE);
@@ -69,7 +81,27 @@
     }
   })();
 
+  // Match explicit input-window failures only. Do not expose the provider
+  // payload, or suggest an output-token retry for an oversized prompt.
+  function rejectedContextWindow(body) {
+    let message = String(body || '').slice(0, 16 * 1024);
+    try {
+      const data = JSON.parse(message);
+      const error = data?.error ?? data;
+      if ([error?.code, error?.type].some(code =>
+        code === 'context_length_exceeded' || code === 'exceed_context_size_error')) return true;
+      message = typeof error === 'string' ? error : String(error?.message || '');
+    } catch {
+      // A local compatible server may return plain text.
+    }
+    return /^request \(\d+ tokens\) exceeds the available context size \(\d+ tokens\)/i.test(message.trim());
+  }
+
   function errorFromStatus(status, options = {}) {
+    if (status === 400 && rejectedContextWindow(options.responseBody)) {
+      return new ProviderRequestError('CONTEXT_BUDGET_EXCEEDED',
+        'The selected model context window cannot fit this request', { status, ...options });
+    }
     const tokenLimit = status === 400 ? extractTokenLimitSuggestion(options.responseBody) : null;
     if (tokenLimit !== null) {
       return new ProviderRequestError('TOKEN_LIMIT_REJECTED', 'Provider rejected the requested output token limit', {
@@ -630,6 +662,9 @@
           error
         );
       }
+      if (diagnosticStage === 'request' && isOutboundPolicyCode(error?.code)) {
+        throw policyRequestError(error.code);
+      }
       if (error instanceof ProviderRequestError) throw error;
       if (error?.name === 'AbortError') {
         throw new ProviderRequestError('CANCELLED', 'Provider request was cancelled', {
@@ -694,18 +729,27 @@
     };
   }
 
-  async function* readableResponseChunks(response) {
+  // DeepSeek repeats the envelope on every reasoning token. Count wire bytes
+  // separately from decoded content, and only for the official streaming route.
+  function streamWireLimit(url, method, contentType) {
+    return method === 'POST' && /^https:\/\/api\.deepseek\.com\/(?:v1\/)?chat\/completions\/?$/iu.test(url) &&
+      /^text\/event-stream(?:\s*;|$)/iu.test(contentType || '') ? 32 * 1024 * 1024 : MAX_NON_STREAM_RESPONSE_BYTES;
+  }
+
+  async function* readableResponseChunks(response, url, method) {
+    const maximumBytes = response?.body?.getReader
+      ? streamWireLimit(url, method, response.headers?.get?.('Content-Type')) : MAX_NON_STREAM_RESPONSE_BYTES;
     const boundedSuccess = response?.ok === true;
     if (boundedSuccess) {
       const declaredBytes = declaredResponseBytes(response);
-      if (declaredBytes !== null && declaredBytes > MAX_NON_STREAM_RESPONSE_BYTES) {
+      if (declaredBytes !== null && declaredBytes > maximumBytes) {
         cancelResponseBodyWithoutWaiting(response);
         throw new ResponseLimitError();
       }
     }
     if (!response?.body?.getReader) {
       const body = String(await response.text());
-      if (boundedSuccess && utf8ByteLength(body) > MAX_NON_STREAM_RESPONSE_BYTES) {
+      if (boundedSuccess && utf8ByteLength(body) > maximumBytes) {
         throw new ResponseLimitError();
       }
       for (let offset = 0; offset < body.length; offset += MAX_PROVIDER_STREAM_EVENT_CHARS) {
@@ -726,7 +770,7 @@
         }
         const bytes = item.value instanceof Uint8Array
           ? item.value : new Uint8Array(item.value || []);
-        if (boundedSuccess && bytesRead + bytes.length > MAX_NON_STREAM_RESPONSE_BYTES) {
+        if (boundedSuccess && bytesRead + bytes.length > maximumBytes) {
           throw new ResponseLimitError();
         }
         bytesRead += bytes.length;
@@ -756,7 +800,7 @@
         ok: Boolean(response?.ok),
         status: Number(response?.status) || 0,
         headers: response?.headers || { get() { return null; } },
-        chunks: readableResponseChunks(response),
+        chunks: readableResponseChunks(response, url, fetchOptions.method),
         close() { cancelResponseBodyWithoutWaiting(response); }
       };
     }
@@ -792,7 +836,7 @@
       close() { closeIteratorWithoutWaiting(iterator); },
       chunks: (async function* transportChunks() {
         const byteCounter = successful
-          ? createUtf8ByteCounter(MAX_NON_STREAM_RESPONSE_BYTES) : null;
+          ? createUtf8ByteCounter(streamWireLimit(url, fetchOptions.method, started.contentType)) : null;
         try {
           while (true) {
             const item = await iterator.next();
@@ -1179,6 +1223,7 @@
     markActivity();
     const startedAt = Date.now();
     const requestBytes = requestByteLength(fetchOptions.body);
+    let extendedEnvelope = false;
     let responseStatus = 0;
     try {
       throwIfAborted();
@@ -1206,6 +1251,9 @@
         });
       }
 
+      extendedEnvelope = streamWireLimit(url, fetchOptions.method,
+        transport.headers?.get?.('Content-Type')) > MAX_NON_STREAM_RESPONSE_BYTES;
+      const decoded = extendedEnvelope ? createUtf8ByteCounter(MAX_NON_STREAM_RESPONSE_BYTES) : null;
       const decoder = createSseFrameDecoder();
       let fallback = '';
       let sawSse = false;
@@ -1255,6 +1303,7 @@
                 );
               }
               if (text) {
+                decoded?.add(text);
                 sawText = true;
                 yield { type: 'text_delta', text };
               }
@@ -1301,6 +1350,7 @@
         throwIfAborted();
       }
 
+      decoded?.finish();
       if (!sawSse) {
         let data;
         try { data = JSON.parse(fallback.trim()); } catch {
@@ -1378,11 +1428,14 @@
         yield { type: 'error', error: publicStreamError(timeoutError) };
       } else if (error?.name === 'AbortError' || error?.code === 'CANCELLED') {
         yield { type: 'cancelled' };
+      } else if (!responseStatus && isOutboundPolicyCode(error?.code)) {
+        yield { type: 'error', error: publicStreamError(policyRequestError(error.code)) };
       } else {
         const responseLimit = error?.name === 'ResponseLimitError' ||
           error?.code === 'RESPONSE_BODY_TOO_LARGE';
         const normalized = responseLimit
-          ? new ProviderRequestError('INVALID_RESPONSE', RESPONSE_LIMIT_MESSAGE, {
+          ? new ProviderRequestError(extendedEnvelope ? 'RESPONSE_BODY_TOO_LARGE' : 'INVALID_RESPONSE',
+              extendedEnvelope ? 'Provider stream or decoded text exceeded its limit' : RESPONSE_LIMIT_MESSAGE, {
               status: responseStatus,
               retryable: false,
               diagnosticStage: responseStatus ? 'response-body' : 'request',
@@ -1498,7 +1551,8 @@
         original[1]?.role !== 'user' || repaired[1]?.role !== 'user') return null;
     const originalSystem = original[0].content, repairedSystem = repaired[0].content;
     if (typeof originalSystem !== 'string' || typeof repairedSystem !== 'string') return null;
-    const schemaMarker = '\nThe response must satisfy this JSON schema exactly.\nRESPONSE_JSON_SCHEMA=';
+    const schemaMarker = originalSystem.includes(FIGURE_TEMPLATE_MARKER) ? FIGURE_TEMPLATE_MARKER :
+      '\nThe response must satisfy this JSON schema exactly.\nRESPONSE_JSON_SCHEMA=';
     const schemaAt = originalSystem.indexOf(schemaMarker);
     if (schemaAt < 0 || repairedSystem.slice(repairedSystem.indexOf(schemaMarker)) !== originalSystem.slice(schemaAt)) return null;
     const oldParts = original[1].content, newParts = repaired[1].content;
@@ -1554,8 +1608,10 @@
         JSON.stringify(binding.messages) !== context.inputMeasurement.messagesJson) return null;
     try {
       const messages = JSON.parse(context.inputMeasurement.messagesJson);
+      const guide = figureJsonGuide(request);
       if (messages.length !== 2 || messages[0]?.role !== 'system' || messages[1]?.role !== 'user' ||
           JSON.stringify(messages[1].content) !== JSON.stringify(openAIChatUserContent(request.userPrompt, request.images)) ||
+          !(guide && messages[0].content.endsWith(guide)) &&
           !messages[0].content.includes('\nRESPONSE_JSON_SCHEMA=' + JSON.stringify(request.responseSchema) + '\nJSON_OUTPUT_EXAMPLE=')) return null;
       const input = JSON.parse(request.userPrompt);
       if (input.analysis_depth !== 'standard' || typeof input.figure_id !== 'string' || !input.figure_id) return null;
@@ -1582,7 +1638,7 @@
         if (typeof value === 'number' && !Number.isFinite(value)) return null;
         tokens.push({ kind: 'primitive', value, at }); at += match[0].length;
       }
-      let cursor = 0; const insertions = [], basisRemovals = [], rootEdits = [], rootFieldRepairs = [];
+      let cursor = 0; const insertions = [], removals = [], basisRemovals = [], rootEdits = [], rootFieldRepairs = [];
       const rootTextKeys = ['figure_title_zh', 'figure_question_zh', 'remaining_question_zh'];
       let titleCopy;
       const allowBasisRemoval = request.schemaName === 'figure_synthesis_standard' &&
@@ -1613,6 +1669,19 @@
               (key.value === 'basis' || rootTextKeys.includes(key.value)))) return invalid();
           keys.add(key.value); lastKey = key.value; cursor++;
           lastValue = parse([...path, key.value], depth + 1);
+          // A stray ']' after a scalar object property cannot close any
+          // open array. Only remove it between two known, required Panel
+          // fields. Leave the key, value, commas and all strings untouched.
+          if (path.length === 2 && path[0] === 'panels' && Number.isSafeInteger(path[1]) &&
+              lastValue.kind === 'scalar' && is(']') && tokens[cursor+1]?.value === ',' &&
+              tokens[cursor+2]?.kind === 'string' && tokens[cursor+3]?.value === ':' &&
+              !tokens[cursor+1].kind && !tokens[cursor+3].kind) {
+            const panel = request.responseSchema?.properties?.panels?.items;
+            if (panel?.properties?.[key.value]?.type !== 'string' ||
+                !panel.required?.includes(tokens[cursor+2].value) || removals.length >= 4) return invalid();
+            removals.push({ offset: tokens[cursor].at, path: [...path, key.value], character: ']' });
+            cursor++;
+          }
           if (path.length === 0 && key.value === 'basis') {
             if (duplicate) {
               if (!firstBasis || firstBasis.value !== input.analysis_basis || lastValue.kind !== 'scalar' ||
@@ -1640,7 +1709,8 @@
           if (is('}')) break;
           const nextGroup = is(',') && tokens[cursor + 1]?.value === '{' && !tokens[cursor + 1]?.kind;
           const finalGroup = is(']') && tokens[cursor + 1]?.value === ',' && !tokens[cursor + 1]?.kind &&
-            tokens[cursor + 2]?.kind === 'string' && tokens[cursor + 2].value === 'logic_bridges' &&
+            tokens[cursor + 2]?.kind === 'string' && ['logic_bridges', 'argument_chain'].includes(tokens[cursor + 2].value) &&
+            request.responseSchema?.properties?.[tokens[cursor + 2].value]?.type === 'array' &&
             tokens[cursor + 3]?.value === ':' && !tokens[cursor + 3]?.kind;
           // At this typed boundary an object cannot consume either token as
           // its next member. Close only this complete group, never its data.
@@ -1649,7 +1719,7 @@
               lastValue.lastKey === 'source_refs' && lastValue.lastValue?.kind === 'array' && lastValue.lastValue.closed === true) {
             if (insertions.length >= 8) return invalid();
             insertions.push({ offset: tokens[cursor].at, path: [...path], character: '}',
-              boundary: nextGroup ? 'next_group' : 'logic_bridges' });
+              boundary: nextGroup ? 'next_group' : tokens[cursor + 2].value });
             return { kind: 'object', closed: true, lastKey, lastValue };
           }
           if (!is(',')) return invalid();
@@ -1664,9 +1734,10 @@
         rootFieldRepairs.push({ field: 'figure_title_zh', action: 'copy_last_text', count: 1 });
       }
       if (root.kind !== 'object' || !root.closed || cursor !== tokens.length ||
-          basisRemovals.length + rootEdits.length > 8 || !(insertions.length + basisRemovals.length + rootEdits.length)) return null;
+          basisRemovals.length + rootEdits.length > 8 || !(insertions.length + removals.length + basisRemovals.length + rootEdits.length)) return null;
       let repairedText = text;
       const edits = [...insertions.map(item => ({ offset: item.offset, end: item.offset, replacement: '}' })),
+        ...removals.map(item => ({ offset: item.offset, end: item.offset + 1, replacement: '' })),
         ...basisRemovals.map(item => ({ ...item, replacement: '' })), ...rootEdits].sort((a, b) => b.offset - a.offset);
       for (const edit of edits) {
         repairedText = repairedText.slice(0, edit.offset) + edit.replacement + repairedText.slice(edit.end);
@@ -1694,11 +1765,12 @@
       if (value.figure_id !== input.figure_id || value.analysis_depth !== 'standard') return null;
       if (rootEdits.length && value.basis !== input.analysis_basis) return null;
       const candidate = { value, originalText: text, repairedText, insertions,
-        offset: edits.at(-1).offset, kind: rootEdits.length ? 'figure_synthesis_root_text_recovered' :
+        offset: edits.at(-1).offset, kind: removals.length ? 'figure_panel_bracket_removed' : rootEdits.length ? 'figure_synthesis_root_text_recovered' :
           basisRemovals.length ? 'figure_synthesis_basis_redundancy_removed' : 'figure_group_closure_inserted',
-        count: insertions.length + basisRemovals.length + rootEdits.length,
+        count: edits.length,
+        ...(removals.length ? { removals } : {}),
         ...(basisRemovals.length ? { basisRemovals } : {}), ...(rootFieldRepairs.length ? { rootFieldRepairs } : {}) };
-      if (['figure_walkthrough_standard', 'figure_synthesis_standard'].includes(request.schemaName) && value.basis === input.analysis_basis) {
+      if (!removals.length && ['figure_walkthrough_standard', 'figure_synthesis_standard'].includes(request.schemaName) && value.basis === input.analysis_basis) {
         // This never admits a Figure. Whole responses may salvage independent
         // Panels; synthesis candidates still need bounded root projection and
         // the router's complete strict scientific validation.
@@ -1711,16 +1783,26 @@
 
   // Notes cannot silently choose between duplicate field/map keys. Walk only
   // already-valid note JSON; quoted braces/escaped keys are decoded correctly.
-  function assertUniqueNoteJsonKeys(text, parsed, allObjects = false) {
+  function assertUniqueNoteJsonKeys(text, parsed, allObjects = false, compactFigure = false) {
     const note = parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
       ['values', 'statuses', 'sources'].every(key => Object.hasOwn(parsed, key));
     if (!parsed || typeof parsed !== 'object' || (!allObjects && !note)) return;
     const label = note ? 'Note' : 'Structured';
+    // Only a measured, compact Figure response can repeat an identical
+    // string or empty list. Never choose between two different values.
+    const primitive = /\s*:\s*("(?:[^"\\]|\\.)*"|\[\s*\])(?=\s*[,}])/y;
+    function identical(at, previous) {
+      if (!compactFigure || note) return false;
+      primitive.lastIndex = at;
+      const token = primitive.exec(text)?.[1];
+      primitive.lastIndex = previous;
+      return !!token && token === primitive.exec(text)?.[1];
+    }
     const stack = [];
     for (let at = 0; at < text.length;) {
       const c = text[at++];
       if (c === '{' || c === '[') {
-        stack.push(c === '{' ? { keys: new Set(), key: true } : null);
+        stack.push(c === '{' ? { keys: new Map(), key: true } : null);
         if (stack.length > 32) throw new ProviderRequestError('INVALID_RESPONSE', `${label} JSON nesting exceeded its limit`);
       } else if (c === '}' || c === ']') stack.pop();
       else if (c === ',') { const top = stack.at(-1); if (top) top.key = true; }
@@ -1733,9 +1815,9 @@
         const top = stack.at(-1);
         if (top?.key) {
           const key = JSON.parse(text.slice(start, at));
-          if (top.keys.has(key)) throw new ProviderRequestError('INVALID_RESPONSE', `${label} JSON contains duplicate keys`,
+          if (top.keys.has(key) && !identical(at, top.keys.get(key))) throw new ProviderRequestError('INVALID_RESPONSE', `${label} JSON contains duplicate keys`,
             { diagnosticType: note ? 'duplicate_note_key' : 'duplicate_json_key' });
-          top.keys.add(key); top.key = false;
+          top.keys.set(key, at); top.key = false;
         }
       }
     }
@@ -1814,17 +1896,20 @@
     const inputMeasurement = measuredInput && typeof measuredInput.model === 'string' && measuredInput.model &&
         typeof measuredInput.messagesJson === 'string' && Number.isSafeInteger(measuredInput.promptTokens) && measuredInput.promptTokens > 0
       ? { model: measuredInput.model, messagesJson: measuredInput.messagesJson, promptTokens: measuredInput.promptTokens } : null;
-    let measuredSynthesis = false;
+    let measuredFigure = false, compactFigure = false;
     if (options.captureFormatFailure === true && inputMeasurement) try {
       const messages = JSON.parse(inputMeasurement.messagesJson);
       const content = messages[1]?.content;
       const prompt = typeof content === 'string' ? content : content?.find(item => item.type === 'text')?.text;
       const input = JSON.parse(prompt);
-      measuredSynthesis = messages.length === 2 && messages[0]?.role === 'system' && messages[1]?.role === 'user' &&
-        messages[0].content.includes('\nRESPONSE_JSON_SCHEMA=') && input.pass === 'figure_synthesis' &&
-        input.analysis_depth === 'standard' && typeof input.figure_id === 'string' && !!input.figure_id &&
-        ['vision_text', 'caption_context'].includes(input.analysis_basis) && Array.isArray(input.panel_evidence);
-    } catch (_) { /* Missing measured synthesis identity cannot enable private capture. */ }
+      const system = messages[0]?.content;
+      const synthesis = system.includes('\nRESPONSE_JSON_SCHEMA=') && input.pass === 'figure_synthesis' &&
+        Array.isArray(input.panel_evidence);
+      measuredFigure = messages.length === 2 && messages[0]?.role === 'system' && messages[1]?.role === 'user' &&
+        (synthesis || system.includes(FIGURE_TEMPLATE_MARKER)) && input.analysis_depth === 'standard' &&
+        typeof input.figure_id === 'string' && !!input.figure_id && ['vision_text', 'caption_context'].includes(input.analysis_basis);
+      compactFigure = measuredFigure && system.includes(FIGURE_TEMPLATE_MARKER);
+    } catch (_) { /* Missing measured Figure identity cannot enable private capture. */ }
     let duplicateError;
     const candidates = [...new Set([text, ...balancedObjects(text)].filter(Boolean))];
     candidateLoop: for (const candidate of candidates) {
@@ -1837,17 +1922,17 @@
       for (const repaired of repairs) {
         try {
           const parsed = JSON.parse(repaired);
-          assertUniqueNoteJsonKeys(repaired, parsed, measuredSynthesis);
+          assertUniqueNoteJsonKeys(repaired, parsed, measuredFigure, compactFigure);
           if (typeof parsed === 'string') {
             try {
-              const inner = JSON.parse(parsed); assertUniqueNoteJsonKeys(parsed, inner, measuredSynthesis); return inner;
+              const inner = JSON.parse(parsed); assertUniqueNoteJsonKeys(parsed, inner, measuredFigure, compactFigure); return inner;
             } catch (error) { if (error?.code === 'INVALID_RESPONSE') throw error; /* Try the next candidate. */ }
           } else {
             return parsed;
           }
         } catch (error) {
           if (error?.code === 'INVALID_RESPONSE') {
-            if (!measuredSynthesis) throw error;
+            if (!measuredFigure) throw error;
             duplicateError = error; break candidateLoop;
           }
           // Keep checking bounded, deterministic repairs.
@@ -2004,7 +2089,76 @@
     };
   }
 
-  function withStructuredSchemaPrompt(request) {
+  // DeepSeek JSON mode reads the schema as ordinary prompt text. A single
+  // typed template is enough for the closed, all-required Figure contracts.
+  // Never project an unfamiliar constraint or simplify the local validator.
+  const FIGURE_TEMPLATE_MARKER = '\nFIGURE_JSON_TEMPLATE_V1\n';
+  function figureJsonGuide(request) {
+    if (!/^figure_(?:walkthrough|synthesis|blocks|panel_batch|unlabeled_overview)_standard$/u.test(request.schemaName) ||
+        request.responseSchema?.properties?.analysis_depth?.enum?.[0] !== 'standard') return null;
+    const limits = [];
+    function template(node, path) {
+      const only = keys => Object.keys(node).every(key => key === 'type' || keys.includes(key));
+      if (node?.type === 'string' && only(['enum', 'minLength', 'maxLength'])) {
+        if (node.minLength || node.maxLength) limits.push(path + '=' + (node.minLength || 0) + '..' + (node.maxLength ?? ''));
+        if (!node.enum) return '';
+        if (!node.enum.length || node.enum.some(v => typeof v !== 'string' || v.includes('|'))) return null;
+        return node.enum.join('|');
+      }
+      if (node?.type === 'array' && only(['items', 'minItems', 'maxItems'])) {
+        if (node.minItems || node.maxItems) limits.push(path + '[]=' + (node.minItems || 0) + '..' + (node.maxItems ?? ''));
+        const item = template(node.items, path + '[]');
+        return item === null ? null : [item];
+      }
+      if (node?.type !== 'object' || node.additionalProperties !== false ||
+          !only(['additionalProperties', 'properties', 'required']) || !Array.isArray(node.required) ||
+          Object.keys(node.properties || {}).length !== node.required.length) return null;
+      const out = {};
+      for (const key of node.required) {
+        if (!Object.hasOwn(node.properties, key) || Object.hasOwn(out, key)) return null;
+        const field = template(node.properties[key], path ? path + '.' + key : key);
+        if (field === null) return null;
+        out[key] = field;
+      }
+      return out;
+    }
+    const shape = template(request.responseSchema, '');
+    if (!shape) return null;
+    return FIGURE_TEMPLATE_MARKER + [
+      'JSON 模板中所有键必填，无额外键。""填文本，竖线分隔的候选值每处只选其一，数组按实际项数填写。figure_id、analysis_depth、basis 分别照抄输入的 figure_id、analysis_depth、analysis_basis。仅输出紧凑 JSON，勿缩进。保留实验事实、定量及例外，文字不重复。',
+      limits.length ? '字符或数组项数限制 ' + limits.join(',') : '',
+      'JSON_TEMPLATE=' + JSON.stringify(shape)
+    ].filter(Boolean).join('\n');
+  }
+
+  function canIllustrateEmptyMarkers(request) {
+    const schema = request.responseSchema;
+    const field = schema.properties?.panel_marker_inventory;
+    const markers = field?.properties?.markers;
+    if (schema.type !== 'object' || schema.additionalProperties !== false ||
+        schema.required?.length !== 1 || schema.required[0] !== 'panel_marker_inventory' ||
+        Object.keys(schema.properties || {}).length !== 1 ||
+        field?.type !== 'object' || field.additionalProperties !== false ||
+        field.properties?.inventory_complete?.type !== 'boolean' ||
+        markers?.type !== 'array' || markers.minItems !== 0 ||
+        markers.items?.type !== 'object' || markers.items.additionalProperties !== false ||
+        markers.items.properties?.label?.type !== 'string' ||
+        markers.items.properties?.clarity?.type !== 'string' ||
+        field !== request.responseFieldSchema) return false;
+    try {
+      const input = JSON.parse(request.userPrompt);
+      return input?.mode === 'standalone' && Array.isArray(input.caption_known_panel_labels) &&
+        input.caption_known_panel_labels.length === 0 && Boolean(input.figure_identity?.figure_id);
+    } catch { return false; }
+  }
+
+  function withStructuredSchemaPrompt(request, {
+    compactFigure = false, illustrateEmptyClaims = false, illustrateEmptyMarkers = false
+  } = {}) {
+    if (compactFigure) {
+      const guide = figureJsonGuide(request);
+      if (guide) return String(request.systemPrompt || '') + guide;
+    }
     if (!request?.responseSchema || request.schemaName === 'scientific_annotations') {
       return String(request?.systemPrompt || '');
     }
@@ -2024,11 +2178,30 @@
       }
       return null;
     }
+    const example = exampleFor(request.responseSchema);
+    // A placeholder marker has an invalid empty label and may suggest that at
+    // least one marker is required. Keep real labels and the schema untouched.
+    const emptyMarkers = illustrateEmptyMarkers && canIllustrateEmptyMarkers(request) &&
+      Array.isArray(example?.panel_marker_inventory?.markers);
+    if (emptyMarkers) example.panel_marker_inventory.markers = [];
+    const claims = request.responseSchema.properties?.evidence_steps?.items?.properties?.scientific_claims;
+    // Showing a populated relation in every example encourages some JSON
+    // models to invent interventions for workflow diagrams. Keep the full
+    // schema, including the claim format for actual measured comparisons.
+    const overview = illustrateEmptyClaims && claims?.type === 'array' && !claims.minItems &&
+      request.responseSchema.properties.evidence_steps.items.properties.evidence_level?.enum?.includes('other') &&
+      Array.isArray(example?.evidence_steps?.[0]?.scientific_claims);
+    if (overview) {
+      example.evidence_steps[0].scientific_claims = [];
+      example.evidence_steps[0].evidence_level = 'other';
+    }
     return [
       String(request.systemPrompt || ''),
       'The response must satisfy this JSON schema exactly.',
       `RESPONSE_JSON_SCHEMA=${JSON.stringify(request.responseSchema)}`,
-      `JSON_OUTPUT_EXAMPLE=${JSON.stringify(exampleFor(request.responseSchema))}`
+      `JSON_OUTPUT_EXAMPLE=${JSON.stringify(example)}`,
+      ...(emptyMarkers ? ['只记录实际印在独立子图旁的字母或数字标记。单张条形图的各行、流程图的方框都不是分图。看不到分图标记时，markers 填 []，inventory_complete 填 false。不可按字母表补全。'] : []),
+      ...(overview ? ['先读图，分清图中标注和正文补充，保留关键数字。流程图请在 established_zh 顺着箭头逐个写出各框原始标签和先后次序，用一个条目即可。此时 scientific_claims 必须为空数组，evidence_level 选 other。只有实测关系才按 schema 填写关系对象。claim_boundary_zh 指明无法由图证实的内容。禁止多个字段重复同一句话。figure_id、analysis_depth、basis 分别照抄输入的 figure_id、analysis_depth、analysis_basis。只输出紧凑 JSON。'] : [])
     ].join('\n');
   }
 
@@ -2041,6 +2214,7 @@
   return {
     MAX_NON_STREAM_RESPONSE_BYTES,
     ProviderRequestError,
+    isOutboundPolicyCode,
     getProviderTransportLease,
     parseRetryAfter,
     requestText,

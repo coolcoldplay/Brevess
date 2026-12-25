@@ -125,6 +125,13 @@ function postStreamEvent(requestId, type, value = {}) {
   self.postMessage({ requestId, type, ...value });
 }
 
+// DeepSeek repeats the envelope on every reasoning token. Count wire bytes
+// separately from decoded content, and only for the official streaming route.
+function streamWireLimit(url, method, contentType) {
+  return method === 'POST' && /^https:\/\/api\.deepseek\.com\/(?:v1\/)?chat\/completions\/?$/iu.test(url) &&
+    /^text\/event-stream(?:\s*;|$)/iu.test(contentType || '') ? 32 * 1024 * 1024 : MAX_NON_STREAM_RESPONSE_BYTES;
+}
+
 async function streamResponseBody(message, response, controller) {
   postStreamEvent(message.requestId, 'started', {
     status: response.status,
@@ -133,7 +140,9 @@ async function streamResponseBody(message, response, controller) {
     contentType: response.headers.get('Content-Type') || ''
   });
   const successful = response.ok === true;
-  const maximumBytes = successful ? MAX_NON_STREAM_RESPONSE_BYTES : MAX_STREAM_ERROR_BYTES;
+  const maximumBytes = !successful ? MAX_STREAM_ERROR_BYTES : response.body?.getReader
+    ? streamWireLimit(message.url, message.options?.method, response.headers.get('Content-Type'))
+    : MAX_NON_STREAM_RESPONSE_BYTES;
   let bytesRead = 0;
   let reader = null;
   let completed = false;
@@ -194,7 +203,7 @@ async function streamResponseBody(message, response, controller) {
         ? {
             name: 'ResponseLimitError',
             code: 'RESPONSE_BODY_TOO_LARGE',
-            message: RESPONSE_LIMIT_MESSAGE
+            message: maximumBytes === MAX_NON_STREAM_RESPONSE_BYTES ? RESPONSE_LIMIT_MESSAGE : 'Event stream exceeded the 32 MiB limit'
           }
         : {
             name: error?.name || 'TypeError',

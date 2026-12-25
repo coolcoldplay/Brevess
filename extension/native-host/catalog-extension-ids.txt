@@ -1,4 +1,6 @@
-# Microsoft Edge Add-ons / local stable extension ID
+# Local development extension ID
 finhfnjbpidfakpmkghkfjlfcfpoandh
 # Microsoft Edge Add-ons catalog CRX ID
 lamcjfhklhdljkhmcadnkcbngdlboihp
+# Chrome Web Store / BREVESS
+ffnmoilpmkeobbdpjbhmafmpcjhdbikj

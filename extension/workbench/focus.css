@@ -237,3 +237,7 @@ body .menu > div :is(button:enabled,a):hover { background: var(--wb-soft); }
     background:url("../icons/Brevess-logo.svg") center / contain no-repeat;
   }
 }
+
+#board-svg, #stage:has(#canvas) { overscroll-behavior: contain; }
+#board-svg.canvas-hand, #board-svg.canvas-hand *, #stage.canvas-hand #canvas, #stage.canvas-hand #canvas * { cursor: grab !important; }
+#board-svg.canvas-hand:active, #board-svg.canvas-hand:active *, #stage.canvas-hand:active #canvas, #stage.canvas-hand:active #canvas * { cursor: grabbing !important; }

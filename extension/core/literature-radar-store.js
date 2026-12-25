@@ -4,6 +4,22 @@
   Object.assign(root.BrevessRadar ||= {}, api);
 })(globalThis, function(m) {
   'use strict';
+  // Notify extension pages only after the transaction commits. No project,
+  // query, credential or result data ever travels on this channel.
+  const channel = 'brevess-radar-committed-v1';
+  function subscribeRadarChanges(callback) {
+    if (!globalThis.BroadcastChannel) return () => {};
+    const listener = new BroadcastChannel(channel);
+    listener.onmessage = () => callback();
+    return () => listener.close();
+  }
+  function notifyRadarChanges() {
+    try {
+      const sender = new BroadcastChannel(channel);
+      sender.postMessage(1);
+      sender.close();
+    } catch { /* Reopening the page also reconciles the persistent state. */ }
+  }
   function createMemoryRadarBackend(initial) {
     let state = m.radarClone(initial), tail = Promise.resolve();
     return { transaction(fn) {
@@ -30,12 +46,15 @@
         };
       });
     }
-    return { async transaction(fn) {
+    return { async transaction(fn, readOnly = false) {
       const db = await open();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction('state', 'readwrite'), store = tx.objectStore('state');
+        const tx = db.transaction('state', readOnly ? 'readonly' : 'readwrite'), store = tx.objectStore('state');
         let result, fault;
-        tx.oncomplete = () => resolve(result.value);
+        tx.oncomplete = () => {
+          if (!readOnly && result.notify) notifyRadarChanges();
+          resolve(result.value);
+        };
         tx.onabort = () => reject(fault || tx.error || m.radarError('RADAR_STORAGE_ABORTED'));
         tx.onerror = () => {};
         const request = store.get('radar');
@@ -43,18 +62,20 @@
           try {
             result = fn(request.result);
             if (result?.then) throw m.radarError('RADAR_ASYNC_TRANSACTION');
-            store.put(result.state, 'radar');
+            if (!readOnly) store.put(result.state, 'radar');
           } catch (error) { fault = error; tx.abort(); }
         };
       });
     } };
   }
   function createRadarStore({ backend = createIndexedDbRadarBackend(), now = Date.now } = {}) {
-    const transact = fn => backend.transaction(raw => {
+    const run = (fn, readOnly) => backend.transaction(raw => {
       const state = raw === undefined ? m.emptyRadarState() : m.validateRadarState(raw);
       const value = fn(state); if (value?.then) throw m.radarError('RADAR_ASYNC_TRANSACTION');
-      m.validateRadarState(state); return { state, value: m.radarClone(value) };
-    });
+      if (!readOnly) m.validateRadarState(state);
+      return { state, value: m.radarClone(value), notify: !readOnly && !(state.active?.expiresAt > now()) };
+    }, readOnly);
+    const transact = fn => run(fn, false);
     const find = (state, id) => {
       const radar = state.radars.find(r => r.id === id);
       if (!radar) throw m.radarError('RADAR_NOT_FOUND'); return radar;
@@ -64,7 +85,7 @@
         baselineAt: null, lastSuccessAt: null, lastAttemptAt: null, nextRetryAt: null, lastNewCount: 0,
         articles: [], warnings: [], queryTranslation: '', error: null };
     }
-    return { transact, find, read: () => transact(state => state), get: id => transact(state => find(state, id)),
+    return { transact, find, read: () => run(state => state, true), get: id => run(state => find(state, id), true),
       save(input, expectedVersion) {
         const config = m.validateRadarConfig(input);
         return transact(state => {
@@ -124,5 +145,5 @@
       }
     };
   }
-  return { createMemoryRadarBackend, createIndexedDbRadarBackend, createRadarStore };
+  return { subscribeRadarChanges, createMemoryRadarBackend, createIndexedDbRadarBackend, createRadarStore };
 });

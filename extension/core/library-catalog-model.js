@@ -638,7 +638,7 @@
       references: state.entries.flatMap(entry => entry.attachments.filter(item => item.assetId === assetId).map(attachment => ({
         entryId: entry.id, entryRemoved: entry.removedAt !== null, attachmentId: attachment.id, associationRemoved: attachment.removedAt !== null }))) };
   }
-  return { CATALOG_SCHEMA_VERSION, createEmptyLibraryCatalog, normalizeLibraryCatalog, normalizeCatalogAttachment,
+  return { CATALOG_SCHEMA_VERSION, libraryCatalogConditionPredicate:conditionPredicate, createEmptyLibraryCatalog, normalizeLibraryCatalog, normalizeCatalogAttachment,
     normalizeCatalogDoi, normalizeCatalogPmid, libraryCatalogIdentityAliases, applyLibraryCatalogCommand,
     buildLibraryCatalogRows, queryLibraryCatalog, exportLibraryCatalog, importLibraryCatalog, previewLibraryCatalogAssetDeletion };
 });

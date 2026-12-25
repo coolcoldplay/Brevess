@@ -98,12 +98,12 @@ const PanelPlate=(()=>{
     return tiles;
   }
 
-  function cornerLetters(source,a,tiles,height,alphabet,{makeCanvas,components,templates,shape}){
+  function cornerLetters(source,a,tiles,height,alphabet,{makeCanvas,components,templates,shape},timestamp=false){
     const sx=source.width/a.w,sy=source.height/a.h;
     const scale=Math.min(3,sx,sy),canvas=makeCanvas(1,1),ctx=canvas.getContext('2d',{willReadFrequently:true});
     const library=templates().filter(t=>alphabet.includes(t.letter)),pool=new Map();
     const seen=new Set();
-    for(const tile of tiles)for(const side of ['left','right','top','margin']){
+    for(const tile of tiles)for(const side of timestamp?['left']:['left','right','top','margin']){
       const right=side==='right',alongTop=side==='top',margin=side==='margin';
       if(alongTop&&tile.r-tile.x<height*5)continue;
       const width=alongTop?tile.r-tile.x:Math.min(tile.r-tile.x,Math.ceil(height*3.3));
@@ -116,7 +116,7 @@ const PanelPlate=(()=>{
       const w=canvas.width=Math.ceil(width*scale),h=canvas.height=Math.ceil(depth*scale);
       ctx.drawImage(source,x0*sx,y0*sy,width*sx,depth*sy,0,0,w,h);
       const rgba=ctx.getImageData(0,0,w,h).data,mask=new Uint8Array(w*h);
-      for(const threshold of margin?[-95,-165]:[222,175,124,86,57,-85,-145]){
+      for(const threshold of timestamp?[224,200,180,158,138,118,100,86,71,56,41]:margin?[-95,-165]:[222,175,124,86,57,-85,-145]){
         const light=threshold>0;
         for(let i=0;i<mask.length;i++){
           const r=rgba[i*4],g=rgba[i*4+1],b=rgba[i*4+2];
@@ -133,7 +133,7 @@ const PanelPlate=(()=>{
           if((!alongTop&&inset>height*1.65)||b.y/scale>height*1.3)continue;
           const follows=boxes.some(q=>q!==b&&q.x>=b.x+b.w-1&&q.x<=b.x+b.w+b.h*.40&&
             q.y<b.y+b.h*.55&&q.y+q.h>b.y+b.h*.65&&q.h>b.h*.49&&q.h<b.h*1.45);
-          if(follows)continue;
+          if(follows&&!timestamp)continue;
           const subscript=boxes.some(q=>q!==b&&q.x>=b.x+b.w-b.h*.12&&q.x<b.x+b.w+b.h*.48&&
             q.y>b.y+b.h*.47&&q.y<b.y+b.h*1.10&&q.h>=b.h*.28&&q.h<=b.h*.79);
           const vec=shape(mask,w,b),ratio=b.w/b.h,best=new Map();

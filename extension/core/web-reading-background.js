@@ -1,6 +1,6 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.BrevessWebReading=Object.assign(root.BrevessWebReading||{},api);})(globalThis,function(){
  'use strict';
- function createWebController({browser,core,focus,persistence,createTask,deletePaper}){
+ function createWebController({browser,core,focus,persistence,createTask,deletePaper,api=globalThis.SciLLM}){
   const operations=new Map(),bindings=new Map(),knownContexts=new Map();const fail=c=>{throw Error(c);};
   const trusted=s=>s?.id===browser.runtime.id&&!s.tab&&s.url?.split(/[?#]/)[0]===browser.runtime.getURL('popup.html');
   const active=async windowId=>(await browser.tabs.query({active:true,windowId:Number(windowId)}))[0];
@@ -24,9 +24,22 @@
    if(m.command==='CANCEL'){const op=operations.get(m.operationId);if(op&&op.windowId===windowId){op.controller.abort();return{cancelled:true};}return{cancelled:false};}
    if(m.command==='PAPER_DELETE'){
     const tab=await active(windowId);if(!tab||typeof deletePaper!=='function')fail('PAPER_PATH_REQUIRED');
+    // An offline reader already owns a verified document. Never inject the
+    // ordinary web reader into an extension page or fall back after navigation.
+    if(m.readerUrl){
+      const reader=api?.parseOfflineArticleReaderUrl?.(tab.url,browser.runtime.getURL(''));
+      if(!reader||reader.readerUrl!==m.readerUrl||reader.workspaceId!==m.workspaceId||
+        tab.id!==m.tabId||tab.pendingUrl)fail('WEB_CONTEXT_CHANGED');
+      return deletePaper(m,tab,null);
+    }
     const legacyContext=await current(windowId),legacy=legacyContext.paper?null:await persistence.read(legacyContext.snapshot);
     if([...operations.values()].some(o=>o.context.sourceUrl===legacyContext.snapshot?.sourceUrl))fail('WEB_OPERATION_ACTIVE');
-    const result=await deletePaper(m,tab);
+    const result=await deletePaper(m,tab,legacy);
+    if(result.wholePage){
+      if(legacy?.asset) await page(tab,'RESTORE',{annotations:[]}).catch(()=>{result.needsReload=true;});
+      for(const [key,value] of knownContexts)if(value.tab.id===tab.id)knownContexts.delete(key);
+      return result;
+    }
     if(legacy?.asset && (m.deletePage || m.deleteUserData || m.deleteModules?.some(key => ['highlights','notes','chat'].includes(key)))){try{
       await current(windowId,legacyContext.context);
       const saved=await persistence.save(legacyContext.snapshot,{deletePage:m.deletePage===true,deleteUserData:m.deleteUserData===true && m.deleteModules===undefined,deleteModules:m.deleteModules},legacy.asset.revision);
@@ -62,8 +75,9 @@
    }
    if(m.command==='SAVE')return persistence.save(c.snapshot,{...(Object.hasOwn(m,'notes')?{notes:m.notes}:{}),...(Object.hasOwn(m,'expectedNotes')?{expectedNotes:m.expectedNotes}:{}),savePage:m.savePage===true},Number(m.expectedRevision)||0);
    if(typeof m.operationId!=='string'||m.operationId.length>100||operations.has(m.operationId)||[...operations.values()].some(o=>o.windowId===windowId))fail('WEB_OPERATION_ACTIVE');
-   const controller=new AbortController(),op={controller,windowId,context:c.context};operations.set(m.operationId,op);let questionSaved=false;
+   const controller=new AbortController(),op={controller,windowId,context:c.context};operations.set(m.operationId,op);let questionSaved=false,release;
    try{
+    release=persistence.beginActivity?.(c.snapshot,m.operationId);
     const pending={turnId:m.operationId,question:String(m.question||'').trim(),answer:'',status:'pending',scope:m.scope,sourceUrl:c.snapshot.sourceUrl,sourceRevision:c.snapshot.revision,sources:[]};
     if(!pending.question||pending.question.length>8000)fail('WEB_QUESTION_REQUIRED');
     core.selectScope(c.snapshot,{scope:m.scope,sectionId:m.sectionId,turnId:m.turnId,selection:m.selection});
@@ -74,17 +88,18 @@
     const request={question:m.question,scope:m.scope,sectionId:m.sectionId,turnId:m.turnId,selection:m.selection,history:history.items||[],maxCharacters:task.maxCharacters,maxOutputTokens:task.maxOutputTokens};
     core.prepareRequest(c.snapshot,request);await current(windowId,c.context);
     const saved=initial;
-    const result=await core.runAnswer({adapter:task.adapter,snapshot:c.snapshot,request,signal:controller.signal,
+    const startedAt=Date.now(),usageTracker=globalThis.SciLLM?.chatUsageTransport?.(task.adapter);
+    const result=await core.runAnswer({adapter:usageTracker||task.adapter,snapshot:c.snapshot,request,signal:controller.signal,
      onPrepared:p=>publish({windowId,operationId:m.operationId,context:c.context,coverage:p.coverage}),
      onDelta:delta=>publish({windowId,operationId:m.operationId,context:c.context,delta})});
     await current(windowId,c.context);if(controller.signal.aborted)fail('WEB_CANCELLED');
     const cited=new Set([...result.text.matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1])));
-    const turn={turnId:m.operationId,question:String(m.question).trim(),answer:result.text,status:'complete',scope:m.scope,sectionId:m.sectionId||null,turnIdSource:m.turnId||null,sourceUrl:c.snapshot.sourceUrl,sourceRevision:c.snapshot.revision,sources:result.sources.filter(ref=>cited.has(ref.citation)),coverage:result.coverage,usage:result.usage};
+    const turn={turnId:m.operationId,question:String(m.question).trim(),answer:result.text,status:'complete',scope:m.scope,sectionId:m.sectionId||null,turnIdSource:m.turnId||null,sourceUrl:c.snapshot.sourceUrl,sourceRevision:c.snapshot.revision,sources:result.sources.filter(ref=>cited.has(ref.citation)),coverage:result.coverage,usage:usageTracker?.receipt(startedAt)||result.usage};
     try{const committed=await persistence.append(c.snapshot,turn);return{turn,saved:committed?.asset||saved.asset,sync:committed?.sync};}catch(e){return{turn,saved:saved.asset,saveError:e.message};}
    }catch(e){
     if(questionSaved)try{await persistence.append(c.snapshot,{turnId:m.operationId,question:String(m.question||'').trim(),answer:'',status:controller.signal.aborted?'cancelled':'failed',error:e.code||e.message,scope:m.scope,sourceUrl:c.snapshot.sourceUrl,sourceRevision:c.snapshot.revision,sources:[]});}catch(_){}
     throw e;
-   }finally{operations.delete(m.operationId);}
+   }finally{release?.();operations.delete(m.operationId);}
   }
   function register(){
    browser.runtime.onMessage.addListener((m,s,reply)=>{

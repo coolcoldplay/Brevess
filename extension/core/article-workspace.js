@@ -61,6 +61,60 @@
     }
   }
 
+  // An inventory can be dirty from attaching a binding or discovering panels.
+  // Exempt only a structural seed reconstructed from IDs. Even a deliberately
+  // cleared field has review metadata and must survive an interrupted delete.
+  function hasWorkspaceDeletionDraft(draft, createDraft) {
+    if (draft?.revision !== 0 || !draft.figures || typeof createDraft !== 'function') return true;
+    try {
+      const { binding, ...content } = draft;
+      const inventory = Object.values(content.figures).map(figure => ({
+        figureId: figure.figureId, figureLabel: figure.figureLabel, isSupplemental: figure.isSupplemental,
+        panels: Object.keys(figure.panels).map(panelId => ({ panelId }))
+      }));
+      return JSON.stringify(content) !== JSON.stringify(createDraft(inventory));
+    } catch (_) { return true; }
+  }
+
+  function workspaceDeletionMessage(error) {
+    const code = String(error?.code || error?.message || error || '');
+    switch (code) {
+      case 'WEB_OPERATION_ACTIVE':
+      case 'WORKSPACE_OPEN_TAB_TASK':
+        return '这篇文章仍有任务在运行，请在打开它的标签页中等待任务完成或停止任务后重试。';
+      case 'WORKSPACE_OPEN_TAB_DRAFT':
+        return '这篇文章有未保存的编辑，请检查打开它的标签页和侧栏，保存草稿后重试。';
+      case 'WORKSPACE_OPEN_TAB_SAVING':
+        return '这篇文章正在保存或恢复，请等待操作完成后重试。';
+      case 'WORKSPACE_OPEN_TAB_TIMEOUT':
+        return '这篇文章的标签页响应超时，请切回该页，等待页面恢复后重试。';
+      case 'WORKSPACE_OPEN_TAB_LOADING':
+        return '这篇文章仍有页面正在加载，请等待页面就绪后重试。';
+      case 'WORKSPACE_OPEN_TAB_STALE':
+        return '这篇文章的标签页仍在使用旧版阅读器，请保存编辑后刷新该页再重试。';
+      case 'WEB_PAGE_UNAVAILABLE':
+      case 'WORKSPACE_OPEN_TAB_MISSING':
+        return '未找到当前文章对应的阅读页面，请回到原标签页并重新打开侧栏后重试。';
+      case 'WORKSPACE_OPEN_TAB_BUSY':
+        return '其他标签页仍在使用这篇文章，请检查任务和未保存的编辑后重试。';
+      case 'WORKSPACE_NOT_FOUND':
+        return '未找到这篇文章的本地记录，请重新查看保存状态。';
+      case 'WORKSPACE_GENERATION_CONFLICT':
+      case 'WORKSPACE_DELETION_CONFLICT':
+      case 'WORKSPACE_DOCUMENT_IDENTITY_CONFLICT':
+      case 'WEB_CONTEXT_CHANGED':
+        return '页面或本地记录已变化，请重新核对要删除的文章后重试。';
+      case 'DIRECTORY_PARTIAL_CLEANUP':
+        return '浏览器主记录已保留，本地目录可能只清理了一部分，请核对后重试。';
+      case 'DIRECTORY_SYNC_UNRESOLVED':
+        return '本地目录中有尚未同步或不同版本的资料。请先核对并完成同步，再重试删除。';
+      case 'DIRECTORY_PERMISSION_REQUIRED':
+        return '需要资料目录的读写权限，请重新授权后重试。';
+      default:
+        return code || '请重新查看本地记录后重试。';
+    }
+  }
+
   function normalizeDoi(value, canonicalUrl = '') {
     let doi = normalizeText(value, 500);
     if (!doi && canonicalUrl) {
@@ -437,6 +491,8 @@
     WORKSPACE_MANIFEST_KIND,
     WORKSPACE_INDEX_KIND,
     normalizeWorkspaceCanonicalUrl,
+    hasWorkspaceDeletionDraft,
+    workspaceDeletionMessage,
     normalizeWorkspaceRelativePath,
     normalizeWorkspaceDoi: normalizeDoi,
     normalizeWorkspaceSiteId: normalizeSiteId,

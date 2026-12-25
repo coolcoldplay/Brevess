@@ -1,5 +1,5 @@
 (function attach(root, factory) {
-  if (root.SciLLM?.INTERFACE_I18N_REVISION === 'r17-action-icons' && !(typeof module === 'object' && module.exports)) return;
+  if (root.SciLLM?.INTERFACE_I18N_REVISION === 'r108-catalogs' && !(typeof module === 'object' && module.exports)) return;
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.SciLLM = Object.assign(root.SciLLM || {}, api);
@@ -16,7 +16,7 @@
     "上个月": "Previous month",
     "下个月": "Next month",
     "项目链接": "Project links",
-    "BREVESS 官网 ↗": "BREVESS website \u2197",
+    "BREVESS 官网": "BREVESS website",
     "划句弹窗": "Selection popup",
     "语义检索": "Semantic search",
     "历史会话": "Chat history",
@@ -57,6 +57,29 @@
     "翻译全文": "Translate the full text",
     "高亮设置": "Highlight settings",
     "图表梳理 · 单击打开画板，双击或 Shift+Enter 用 AI 生成": "Figure board · Click to open, double-click or press Shift+Enter to generate with AI",
+    "打开图表梳理": "Open figure board",
+    "正在核对图表梳理": "Checking the figure map",
+    "正在调整图表连线": "Adjusting figure map connections",
+    "仅删除本文图表中的这条连线和它的证据关联，保留节点、原图和解图。在图表梳理中可撤销。": "Remove this connection and its evidence links from this article only. Keep the nodes, original figures and interpretations. You can undo this on the figure board.",
+    "添加到图表梳理": "Add to figure board",
+    "草图超出画布容量。节点和连线各最多 {limit} 个。请按分支拆分草图，原始数据已保留。": "This draft exceeds the board limit of {limit} nodes or {limit} connections. Split it into branches. The original data is still available.",
+    "本轮没有可核对的图表证据记录。请先解读相关图表，再生成草图。": "This reply has no verifiable figure evidence. Interpret the relevant figures before generating a draft.",
+    "图表证据已更新。请用当前证据重新核对草图。": "Figure evidence has changed. Check this draft against the current evidence.",
+    "部分联系引用了无法核对的证据。请让模型修正这些引用后再添加。": "Some connections cite evidence that could not be verified. Ask the model to correct the references before adding the draft.",
+    "草图结构格式有误。结构数据已保留，可在问答中要求修正格式，无需重做解图。": "The draft format is invalid. The data is still available. Ask the model to correct the format without repeating figure interpretation.",
+    "草图暂不能添加，结构数据已保留。": "This draft cannot be added yet. The data is still available.",
+    "已添加": "Added",
+    "查看完整连线": "View full graph",
+    "适应侧栏": "Fit to sidebar",
+    "按起点分组显示联系": "Connections grouped by origin",
+    "在问答中生成图表梳理草图": "Generate a figure synthesis draft in chat",
+    "发送图表梳理提示词到问答": "Send the figure synthesis prompt to chat",
+    "请先保存当前编辑，再发送图表梳理请求。": "Save the current edit before requesting a figure synthesis.",
+    "当前资料已变化，请检查侧栏后重试。": "The article changed. Check the sidebar and try again.",
+    "当前网页不允许使用问答。": "Chat is unavailable on this page.",
+    "问答正在生成，请完成后再试。": "Chat is generating a reply. Try again when it finishes.",
+    "问答中已有选区、附件或限定范围，请处理后再生成整篇图表梳理。": "Resolve the current selection, attachment or scope in chat before generating a figure map of the whole paper.",
+    "图表梳理提示词不可用，请重新打开侧栏。": "The figure synthesis prompt is unavailable. Reopen the sidebar.",
     "AI 解读全部大纲": "Analyze the full outline with AI",
     "AI 解读全部图表": "Analyze all figures with AI",
     "AI 填写全文笔记": "Fill the selected note fields with AI",
@@ -163,7 +186,11 @@
     '复制邮箱': 'Copy email address',
     '复制反馈邮箱': 'Copy feedback email address',
     '赞赏支持': 'Support development',
-    '感谢你支持 BREVESS 的持续开发。': 'Thank you for supporting continued BREVESS development.',
+    '本插件所有个人使用的功能均免费，实验工作台模块正在开发，感谢你的支持与 star': 'All features are free for personal use. The experiment workbench is in development. Thank you for your support and GitHub star!',
+    '微信赞赏二维码': 'WeChat support QR code',
+    '支付宝赞赏二维码': 'Alipay support QR code',
+    '邮箱已复制。': 'Email address copied.',
+    '复制未完成；可选中邮箱后手动复制。': 'Could not copy. Select the email address and copy it manually.',
     '微信赞赏': 'WeChat support',
     '使用微信扫描二维码': 'Scan the QR code with WeChat',
     '支付宝赞赏': 'Alipay support',
@@ -483,6 +510,15 @@
     '正在读取附件，请稍候。': 'Reading attachments. Please wait.',
     '附件仍在读取，请稍候再发送。': 'Attachments are still being read. Wait before sending.',
     '每轮最多添加 4 个附件。': 'Add up to 4 attachments per turn.',
+    '正在添加图片…': 'Adding image…',
+    '正在添加 Panel 图片…': 'Adding panel image…',
+    '正在添加 Figure 整图…': 'Adding the full figure…',
+    '已添加图片，可继续输入问题。': 'Image attached. Enter your question.',
+    '图片来源已变化，请重新选择。': 'The image changed. Select it again.',
+    '无法添加图片，请重试。': 'Unable to attach the image. Try again.',
+    '无法打开研读侧栏，请先打开侧栏再试。': 'Open the reading sidebar and try again.',
+    '侧栏尚未就绪，请重新点击带图提问。': 'The sidebar is still loading. Click Ask about this image again.',
+    '无法读取这张图片，请检查图片访问权限，或下载后作为附件添加。': 'Check image permissions or download the image and attach it manually.',
     '联网关闭': 'Web search off',
     '联网开启': 'Web search on',
     '按需联网': 'Automatic web search',
@@ -1154,7 +1190,7 @@
     'Panel 标题显示字段': 'Panel title display fields',
     '清空该网页的本地文件夹保存': 'Clear this webpage from local folder storage',
     '导出 PPT 材料包': 'Export PowerPoint materials',
-    '导出 Journal Club PPT 草稿': 'Export Journal Club PowerPoint draft',
+    '导出 Journal Club PPT': 'Export Journal Club PowerPoint',
     '导出增强网页和笔记到 Zotero': 'Export enhanced webpage and notes to Zotero',
     '高亮视觉家族': 'Highlight visual family',
     '按名称或 ID 搜索': 'Search by name or ID',
@@ -1756,7 +1792,27 @@
     '返回上处': 'Back to previous location',
     '适宽': 'Fit width',
     '适合阅读宽度': 'Fit to reading width',
+    '开启全文翻译并显示对照栏': 'Translate the PDF and show the translation pane',
+    '关闭对照栏，保留已有译文': 'Close the translation pane and keep translations',
+    '显示已有译文': 'Show existing translations',
+    '请先结束图像核对': 'Finish reviewing the image first',
+    '正在准备 PDF 文字': 'Preparing PDF text',
+    '当前页面无法使用翻译': 'Translation is unavailable on this page',
+    '无法打开翻译对照栏': 'Could not open the translation pane',
+    '调整原文与译文宽度': 'Resize the original and translation panes',
+    '左右拖动调整宽度，双击恢复默认比例。方向键微调，按住 Shift 加快。': 'Drag to resize. Double-click to reset. Use the arrow keys to fine-tune or hold Shift for larger steps.',
+    '原文 {left}% · 译文 {right}%': 'Original {left}% · Translation {right}%',
+    '译文显示方式': 'Translation display',
+    '中英对照': 'Bilingual',
+    '仅中文': 'Chinese only',
+    '同步滚动': 'Sync scrolling',
+    '两栏同步滚动，点击后可分别阅读': 'Scrolling is linked. Click to scroll each pane independently.',
+    '以原文当前位置恢复同步滚动': 'Resume synced scrolling from the original text',
+    '此处暂无译文': 'No translation here yet',
+    '正在翻译本段…': 'Translating this paragraph…',
+    '译文已隐藏': 'Translation hidden',
     '阅读缩放': 'Reading zoom',
+    '编辑备注': 'Edit note',
     '解析设置': 'Parsing settings',
     '原始 PDF': 'Original PDF',
     '可选择文字的原始 PDF': 'Selectable original PDF',
@@ -2491,13 +2547,24 @@
     const changed = selected !== language;
     language = selected;
     interfaceRoot = rootNode;
-    applyTree(rootNode);
-    if (rootNode) observeInterfaceRoot(rootNode);
-    for (const root of observedRoots.keys()) applyTree(root);
+    if (rootNode) {
+      if (typeof MutationObserver === 'function') observeInterfaceRoot(rootNode);
+      else applyTree(rootNode);
+    }
+    for (const root of observedRoots.keys()) if (root !== rootNode) applyTree(root);
     if (changed) for (const listener of languageListeners) {
       try { listener(language); } catch (_) { /* A view must not block other views. */ }
     }
     return language;
+  }
+
+  // The registry belongs to this isolated world. Mark only after successful
+  // initialization so an interrupted load remains retryable on reinjection.
+  const catalogs = new Set();
+  function loadInterfaceCatalog(id, install) {
+    if (catalogs.has(id)) return;
+    install();
+    catalogs.add(id);
   }
 
   function registerInterfaceTranslations(entries = {}, patterns = []) {
@@ -2511,7 +2578,10 @@
         .replace(/\[[^\]]*\]/g, '').replace(/\\[dDsSwWbB]/g, '').replace(/[^\p{L}\p{N} ]/gu, '');
       return (literal.match(/[\u3400-\u9fff]/gu)?.length || 0) * 8 + literal.length;
     };
-    additionalPatterns.sort((a, b) => specificity(b[0]) - specificity(a[0]));
+    if (patterns.length) {
+      const weights = new Map(additionalPatterns.map(([pattern]) => [pattern, specificity(pattern)]));
+      additionalPatterns.sort(([a], [b]) => weights.get(b) - weights.get(a));
+    }
     for (const root of observedRoots.keys()) applyTree(root);
   }
 
@@ -2543,11 +2613,12 @@
   }
 
   return {
-    INTERFACE_I18N_REVISION: 'r17-action-icons',
+    INTERFACE_I18N_REVISION: 'r108-catalogs',
     INTERFACE_TRANSLATIONS_EN: EN,
     normalizeInterfaceLanguage: normalizeLanguage,
     translateInterfaceText: translateString,
     registerInterfaceTranslations,
+    loadInterfaceCatalog,
     compileInterfaceTemplate,
     applyInterfaceTranslations: applyTree,
     observeInterfaceRoot,

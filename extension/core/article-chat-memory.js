@@ -94,16 +94,25 @@
     const queryTokens = new Set(shared.tokenizeRetrievalQuery(query, 128));
     if (!queryTokens.size) return [];
     const limit = Math.max(1, Number(options.limit) || 6);
-    return memory.entries.map(entry => {
-      const entryTokens = new Set(entry.tokens || []);
+    const phrase = normalize(query, 4000).toLowerCase();
+    const matches = [];
+    for (const entry of memory.entries) {
+      const tokens = entry.tokens || [];
       let overlap = 0;
-      queryTokens.forEach(token => { if (entryTokens.has(token)) overlap += 1; });
-      const phrase = normalize(query, 4000).toLowerCase();
-      const searchable = `${entry.question} ${entry.answer}`.toLowerCase();
-      const phraseBoost = phrase.length >= 4 && searchable.includes(phrase) ? 4 : 0;
+      // Most questions have only a few terms. Avoid building one temporary
+      // Set per turn, retaining the bounded lookup for long queries.
+      if (Array.isArray(tokens) && queryTokens.size <= 8) {
+        for (const token of queryTokens) if (tokens.includes(token)) overlap += 1;
+      } else {
+        const entryTokens = new Set(tokens);
+        for (const token of queryTokens) if (entryTokens.has(token)) overlap += 1;
+      }
+      const phraseBoost = phrase.length >= 4 &&
+        `${entry.question} ${entry.answer}`.toLowerCase().includes(phrase) ? 4 : 0;
       const score = overlap * 2 + phraseBoost;
-      return { ...entry, score };
-    }).filter(entry => entry.score > 0)
+      if (score > 0) matches.push({ ...entry, score });
+    }
+    return matches
       .sort((left, right) => right.score - left.score || left.order - right.order)
       .slice(0, limit);
   }

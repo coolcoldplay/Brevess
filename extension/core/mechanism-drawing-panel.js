@@ -7,6 +7,7 @@
   function createMechanismDrawingPanel(options) {
     const shared = options.shared || root.SciLLM;
     let owner = null, history = null, generation = 0, lastFingerprint = '';
+    const chatGuards = new WeakMap();
     function current() {
       return owner && owner.contextKey === shared.mechanismDrawingContextKey(options.getContext());
     }
@@ -59,7 +60,11 @@
             await options.flushEdits();
             if (owner !== requestedOwner || !current()) throw new Error('MECHANISM_DRAWING_CONTEXT_CHANGED');
             if (options.getDraft()?.revision !== expectedRevision) throw new Error('MECHANISM_DRAWING_REVISION_CHANGED');
-            return options.persist({ type: 'apply_mechanism_canvas_command', command }, options.getContext());
+            const guard = chatGuards.get(command);
+            if (guard) await guard.authorize();
+            guard?.assertCurrent();
+            return options.persist({ type: 'apply_mechanism_canvas_command', command,
+              ...(guard ? { expectedRevision } : {}) }, options.getContext(), guard);
           } });
       }
       const token = generation;
@@ -70,6 +75,56 @@
         close(); throw new Error(response?.code || 'MECHANISM_DRAWING_OPEN_FAILED');
       }
       lastFingerprint = JSON.stringify(snapshot);
+    }
+    // The Q&A service works against the article's own canvas. The model never
+    // receives a session ID, a persistence target, or a generic canvas command.
+    function readFigureMap() {
+      const context = options.getContext(), draft = options.getDraft();
+      if (!draft?.mechanismChain?.nodes?.length) return null;
+      const binding = draft.binding;
+      if (!binding?.workspaceId || binding.workspaceId !== context.workspaceId ||
+          binding.workspaceGeneration !== context.workspaceGeneration ||
+          !Number.isSafeInteger(draft.revision) || !draft.mechanismChain.initialized) {
+        throw Error('图表梳理尚未与当前文献同步。');
+      }
+      const { nodes, edges, drawing } = getView();
+      if (nodes.length !== draft.mechanismChain.nodes.length || edges.length !== draft.mechanismChain.edges?.length) {
+        throw Error('图表梳理未能完整读取，请刷新核对。');
+      }
+      return { nodes, edges, studio: drawing.studio || {}, binding: { ...binding },
+        sessionId: current() ? owner.sessionId : '',
+        revision: draft.revision, workspaceLifecycle: context.workspaceLifecycle,
+        contextKey: shared.mechanismDrawingContextKey(context) };
+    }
+    async function applyFigureMapEdge(command, before, permission) {
+      if (!['add_edge','update_edge','remove_edge'].includes(command?.type)) throw Error('仅可调整图表梳理的连线。');
+      const assertCurrent = () => {
+        permission.assertCurrent();
+        if ((before.sessionId && before.sessionId !== owner?.sessionId) ||
+            before.contextKey !== shared.mechanismDrawingContextKey(options.getContext()) ||
+            before.revision !== options.getDraft()?.revision) throw Error('图表梳理已变化，请重新读取。');
+      };
+      assertCurrent();
+      await permission.authorize();
+      assertCurrent();
+      // Share the live history so the ordinary Undo button reverses this edit.
+      if (!current()) await open();
+      assertCurrent();
+      const active = history;
+      if (!current() || !active || active.isBusy()) throw Error('图表梳理正在编辑，请稍后重试。');
+      chatGuards.set(command, { authorize: permission.authorize, assertCurrent() {
+        assertCurrent();
+        if (history !== active || !current()) throw Error('图表梳理已关闭或切换。');
+      } });
+      try {
+        const after = await active.run(command, before.revision);
+        permission.assertCurrent();
+        if (history !== active || !current() || !after.canUndo || after.revision !== before.revision + 1) {
+          throw Error('未能确认图表梳理保存结果，请刷新核对。');
+        }
+        sync();
+        return after;
+      } finally { chatGuards.delete(command); }
     }
     function sync() {
       if (!owner) return;
@@ -92,6 +147,27 @@
         return { success: false, code: 'MECHANISM_DRAWING_CONTEXT_CHANGED' };
       }
       if (message.kind === 'studioRead' && studio) return {success:true,snapshot:studioView(requestedHistory.view())};
+      if (message.kind === 'studioMergePaper' && studio) {
+        await options.flushEdits();
+        const draft = options.getDraft(), binding = draft?.binding;
+        if (!stillCurrent() || requestedHistory.isBusy() || !binding?.workspaceId ||
+            binding.workspaceId !== owner.context.workspaceId ||
+            binding.workspaceGeneration !== owner.context.workspaceGeneration ||
+            draft.revision !== message.expectedRevision) {
+          return { success:false, code:'MECHANISM_DRAWING_REVISION_CHANGED' };
+        }
+        return { success:true, paper:{
+          workspaceId:binding.workspaceId, workspaceGeneration:binding.workspaceGeneration,
+          revision:draft.revision, title:options.getTitle?.() || ''
+        }};
+      }
+      if (message.kind === 'studioAskFigureMap' && studio && typeof options.askFigureMap === 'function') {
+        await options.flushEdits();
+        if (!stillCurrent() || options.getDraft()?.revision !== message.expectedRevision) {
+          return { success: false, code: 'MECHANISM_DRAWING_REVISION_CHANGED' };
+        }
+        return options.askFigureMap(requestedOwner.context);
+      }
       if (message.kind === 'studioMaterial' && studio) {
         try {
           await options.flushEdits();
@@ -163,7 +239,7 @@
           element.querySelector('.workspace-evidence-block-panels')?.textContent || element.textContent);
       });
     }
-    return Object.freeze({ open, close, sync, handle, accepts, bindMaterialDrag });
+    return Object.freeze({ open, close, sync, handle, accepts, bindMaterialDrag, readFigureMap, applyFigureMapEdge });
   }
   return { createMechanismDrawingPanel };
 });

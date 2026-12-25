@@ -21,7 +21,7 @@
     };
     let saved = null;
     try { saved = sessionStorage.getItem(key); } catch {}
-    update(saved === null ? (memory === 'radar' && innerWidth < 980) : saved === '1');
+    update(saved === null ? (memory === 'hypothesis' || memory === 'radar' && innerWidth < 980) : saved === '1');
     control.addEventListener('click', () => {
       const collapsed = control.getAttribute('aria-expanded') === 'true';
       update(collapsed);

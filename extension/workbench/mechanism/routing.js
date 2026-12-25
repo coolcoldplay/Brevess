@@ -30,6 +30,68 @@
     a.x + a.width + p > b.x &&
     a.y < b.y + b.height + p &&
     a.y + a.height + p > b.y;
+  // Weak connectivity is independent of arrow direction. A selection induces
+  // its own graph: two members linked only through a third, unselected node
+  // are not neighbours for either layout or routing.
+  function components(nodes, edges, selection) {
+    const members = selection == null ? null : new Set(selection);
+    const links = new Map(nodes.filter(n => !members || members.has(n.id)).map(n => [n.id, []]));
+    for (const e of edges) {
+      if (!links.has(e.from) || !links.has(e.to)) continue;
+      links.get(e.from).push(e.to);
+      links.get(e.to).push(e.from);
+    }
+    const parts = [], owner = new Map();
+    for (const id of links.keys()) {
+      if (owner.has(id)) continue;
+      const ids = new Set([id]), part = { ids, nodes: [], edges: [] };
+      for (const key of ids) {
+        owner.set(key, part);
+        for (const neighbour of links.get(key)) ids.add(neighbour);
+      }
+      parts.push(part);
+    }
+    // Keep host order. It determines which parallel edge owns each lane.
+    for (const n of nodes) owner.get(n.id)?.nodes.push(n);
+    for (const e of edges) if (owner.has(e.to)) owner.get(e.from)?.edges.push(e);
+    return parts;
+  }
+  // Find the nearest clear translation on one axis. Merge the forbidden
+  // intervals rather than walking a grid, including when coordinates are
+  // fractional or a hand-drawn path is much longer than the viewport.
+  function clearOffset(box, occupied, gap = 12) {
+    if (!occupied.some(o => overlaps(box, o, gap))) return { x: 0, y: 0 };
+    const move = (axis, span, cross, breadth) => {
+      const ranges = occupied.filter(o => box[cross] < o[cross] + o[breadth] + gap &&
+        o[cross] < box[cross] + box[breadth] + gap).map(o =>
+          [Math.floor(o[axis] - gap - box[span] - box[axis]), Math.ceil(o[axis] + o[span] + gap - box[axis])]);
+      let left = Infinity, right = -Infinity;
+      for (const [a,b] of ranges.sort((x,y) => x[0] - y[0])) {
+        if (a > right) {
+          if (a > 0) break;
+          left = a;
+        }
+        right = Math.max(right,b);
+      }
+      return right <= -left ? right : left;
+    };
+    const x = move('x','width','y','height'), y = move('y','height','x','width');
+    return Math.abs(x) < Math.abs(y) ? { x, y: 0 } : { x: 0, y };
+  }
+  function reservedPaths(routes, edges, members) {
+    const outside = new Set(edges.filter(e => e.routing && !(members.has(e.from) && members.has(e.to))).map(e => e.id));
+    const boxes = [];
+    for (const r of routes) {
+      if (!outside.has(r.edgeId) || !r.manual || r.blocked) continue;
+      if (r.labelBox?.width) boxes.push(r.labelBox);
+      for (let i = 1; i < r.points.length; i++) {
+        const a = r.points[i-1], b = r.points[i];
+        boxes.push({x:Math.min(a.x,b.x)-1,y:Math.min(a.y,b.y)-1,
+          width:Math.abs(a.x-b.x)+2,height:Math.abs(a.y-b.y)+2});
+      }
+    }
+    return boxes;
+  }
   function outward(a, b, side) {
     const dir = directions[side];
     return (
@@ -834,6 +896,9 @@
       .map((c) => c.candidate);
   }
   const api = {
+    components,
+    clearOffset,
+    reservedPaths,
     overlaps,
     anchor,
     portOn,

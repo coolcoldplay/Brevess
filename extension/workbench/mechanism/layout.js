@@ -662,12 +662,13 @@
     }
     return best;
   }
-  function branchLayouts(graph, quick) {
+  function branchLayouts(graph, quick, root = null) {
     const { nodes, ids, adj, links } = graph,
       order = [],
       placed = new Set(),
       options = [];
     const degreeOrder = ids.slice().sort((a, b) => adj[b].size - adj[a].size || a - b);
+    if (root != null) { order.push(root); placed.add(root); }
     while (order.length < nodes.length) {
       const next = degreeOrder
         .filter((i) => !placed.has(i))
@@ -1035,23 +1036,288 @@
   }
   const arrangementVersion = 3;
   const geometryKeys = ['routing', 'sourcePort', 'targetPort', 'labelFraction'];
-  function* layoutTrials(
+
+  // Compare what is drawn, not the trial order or the solver flags. A global translation
+  // disappears on fit. A different connector is not a different node arrangement.
+  function layoutKey(nodes, routes, routesOnly) {
+    const origin = nodes[0];
+    const xy = (p) => [Math.round(p.x - origin.x), Math.round(p.y - origin.y)];
+    return JSON.stringify(routesOnly
+      ? routes.map((r) => [r.edgeId, r.blocked ? null : R.mergeCollinear(r.points).map(xy)])
+      : nodes.map((n) => [n.id, ...xy(n)]));
+  }
+
+  // Compare the fitted drawing, not absolute coordinates. On a large map one
+  // sliding label or one nudged intermediate box should not consume a click.
+  function fittedCenters(nodes) {
+    const box = G.extent({ nodes }, []), scale = Math.max(1, box.width, box.height);
+    return nodes.map(n => ({
+      x: (center(n).x - box.x - box.width / 2) / scale,
+      y: (center(n).y - box.y - box.height / 2) / scale,
+      w: n.width / scale, h: n.height / scale
+    }));
+  }
+  function distinctArrangement(a, b, movable) {
+    const minimum = movable > 2 ? Math.max(2,Math.ceil(movable/5)) : 1;
+    // Also reject near-reflections where one label changed the spacing a little.
+    for (const [sx,sy] of [[1,1],[-1,1],[1,-1],[-1,-1]]) {
+      let moved = 0;
+      for (let i = 0; i < a.length; i++) {
+        const dx = Math.abs(a[i].x - sx*b[i].x), dy = Math.abs(a[i].y - sy*b[i].y);
+        if (dx >= Math.max(0.05, Math.min(a[i].w,b[i].w)/3) ||
+            dy >= Math.max(0.05, Math.min(a[i].h,b[i].h)/3)) moved++;
+      }
+      if (moved < minimum) return false;
+      if (movable === 1) break;
+    }
+    return true;
+  }
+
+  // Rank the centres of identified nodes. Neither zoom, margins, spacing, reversing
+  // a lane nor exchanging the two axes creates a new arrangement of the graph.
+  function ranks(points) {
+    const axis = k => {
+      const values = points.map(p=>p[k]);
+      const order = new Map([...new Set(values)].sort((a,b)=>a-b).map((v,i)=>[v,i]));
+      return values.map(v=>order.get(v));
+    };
+    const xs = axis('x'), ys = axis('y');
+    return xs.map((x,i)=>({x, y:ys[i]}));
+  }
+  const gridOf = nodes => ranks(nodes.map(n=>({x:Math.round(center(n).x),y:Math.round(center(n).y)})));
+  function structureKey(slots) {
+    const axis = k => {
+      const values = slots.map(p=>p[k]), max = Math.max(...values);
+      return [values.join(','),values.map(v=>max-v).join(',')].sort()[0];
+    };
+    return [axis('x'),axis('y')].sort().join('/');
+  }
+  function sameStructure(a,b,movable) {
+    const minimum = movable>4 ? 2 : 1;
+    for (const [u,v] of [['x','y'],['y','x']]) {
+      const right = Math.max(...b.map(p=>p[u])), bottom = Math.max(...b.map(p=>p[v]));
+      for (const flipX of [true,false]) for (const flipY of [true,false]) {
+        let changed = 0;
+        for (let i=0; i<a.length && changed<minimum; i++) {
+          const x = flipX ? right-b[i][u] : b[i][u];
+          const y = flipY ? bottom-b[i][v] : b[i][v];
+          if (a[i].x!==x || a[i].y!==y) changed++;
+        }
+        if (changed<minimum) return true;
+      }
+    }
+    return false;
+  }
+  // Grow alternatives from several different embeddings, including the existing
+  // drawing. Move elbows between lanes and fold terminal branches around their
+  // junction. Only the real router (below) may admit a proposal to the cycle.
+  function* embeddings(state, best, fixed, seeds) {
+    const graph = graphIndex(state), { nodes, links, adj } = graph;
+    const labels = new Map(state.edges.map(e => [e.id, {
+      ...G.drawnLabel(state,e), reserved:G.routingLabelSize(e,best.labelWidths,state)
+    }]));
+    const options = [], seen = new Set();
+    function propose(slots) {
+      if (new Set(slots.map(p => p.x+','+p.y)).size !== nodes.length) return;
+      const key = structureKey(ranks(slots));
+      if (seen.has(key)) return;
+      seen.add(key);
+      // Avoid spending the router budget on diagonals when there are
+      // sufficient rectilinear embeddings. Try both portrait and landscape.
+      const diagonals = links.filter(([a,b])=>slots[a].x!==slots[b].x && slots[a].y!==slots[b].y).length;
+      options.push({ slots, diagonals });
+    }
+    const slots = gridOf(best.nodes);
+    seen.add(structureKey(slots));
+    for (const {slots: grid} of seeds) propose(grid);
+    if (nodes.length <= 18) {
+      // Vary the root of the beam search, not the compass orientation of the answer.
+      const roots = [graph.layers[0][0],graph.layers.at(-1)[0],
+        graph.ids.filter(i=>adj[i].size>=3).at(-1)];
+      for (const root of new Set(roots)) for (const grid of branchLayouts(graph,false,root)) propose(grid);
+    }
+    for (const i of graph.ids) {
+      if (nodes[i].locked || fixed.has(nodes[i].id)) continue;
+      const [a,b] = [...adj[i]].map(j=>slots[j]);
+      if (!a || adj[i].size > 2) continue;
+      const points = b ? [{x:a.x,y:b.y},{x:b.x,y:a.y}]
+        : [{x:a.x+1,y:a.y},{x:a.x,y:a.y+1},{x:a.x-1,y:a.y},{x:a.x,y:a.y-1}];
+      for (const point of points) propose(slots.with(i,point));
+    }
+    const pool = [];
+    for (const {slots} of options.sort((a,b)=>a.diagonals-b.diagonals).slice(0,24)) {
+      for (const grid of [slots,slots.map(({x,y})=>({x:y,y:x}))]) {
+        const boxes = place(state,grid,fixed,labels,1.18,true);
+        const pattern = links.map(([a,b])=>grid[a].x===grid[b].x?'v':grid[a].y===grid[b].y?'h':'d').join('');
+        pool.push({boxes,pattern,cost:proxy(boxes,links)});
+      }
+    }
+    pool.sort((a,b)=>a.cost-b.cost);
+    const variants = new Map();
+    for (const entry of pool) if (!variants.has(entry.pattern)) variants.set(entry.pattern,entry.boxes);
+    yield* [...variants.values()].slice(0,nodes.length>24?6:16);
+  }
+
+  function* alternatePositions(nodes, edges, fixed) {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const adjacent = new Map(nodes.map((n) => [n.id, []]));
+    for (const e of edges) {
+      adjacent.get(e.from).push(['out', e.to]);
+      adjacent.get(e.to).push(['in', e.from]);
+    }
+    const free = nodes.filter((n) => !n.locked && !fixed.has(n.id));
+    // Swap complete parallel paths between a split and a join. Their
+    // individual nodes need not share either immediate neighbour.
+    const lanes = new Map();
+    for (const head of free) {
+      const links = adjacent.get(head.id);
+      const parent = links.find(([dir]) => dir === 'in')?.[1];
+      if (parent === undefined || adjacent.get(parent).filter(([dir]) => dir === 'out').length < 2) continue;
+      const lane = [], visited = new Set();
+      let n = head;
+      while (n && !visited.has(n.id) && !n.locked && !fixed.has(n.id)) {
+        const links = adjacent.get(n.id), out = links.filter(([dir]) => dir === 'out');
+        if (links.length !== 2 || out.length !== 1) break;
+        visited.add(n.id);
+        lane.push(n);
+        n = byId.get(out[0][1]);
+      }
+      if (!n || lane.length < 2 || visited.has(n.id)) continue;
+      const key = JSON.stringify([parent, n.id, lane.length]);
+      const other = lanes.get(key);
+      if (other) {
+        const slots = new Map();
+        for (const [i, a] of lane.entries()) {
+          slots.set(a.id, center(other[i]));
+          slots.set(other[i].id, center(a));
+        }
+        yield nodes.map(v => {
+          const p = slots.get(v.id);
+          return p ? { ...v, x: p.x - v.width / 2, y: p.y - v.height / 2 } : v;
+        });
+      }
+      lanes.set(key, lane);
+    }
+    // Parallel branches (including isolated nodes) can exchange slots.
+    const families = new Map();
+    for (const n of free) {
+      const key = JSON.stringify(adjacent.get(n.id).sort());
+      if (!families.has(key)) families.set(key, []);
+      families.get(key).push(n);
+    }
+    for (const siblings of families.values()) {
+      for (let i = 1; i < siblings.length; i++) {
+        const a = siblings[i - 1], b = siblings[i];
+        const dx = center(b).x - center(a).x, dy = center(b).y - center(a).y;
+        yield nodes.map((n) => n === a ? { ...n, x: n.x + dx, y: n.y + dy }
+          : n === b ? { ...n, x: n.x - dx, y: n.y - dy } : n);
+      }
+    }
+    // On a straight run, shift an intermediate node toward either neighbour.
+    // Check the actual label clearance again, including the evidence counts.
+    for (const n of free) {
+      const links = adjacent.get(n.id);
+      if (links.length !== 2) continue;
+      const [a, b] = links.map(([, id]) => center(byId.get(id)));
+      const p = center(n);
+      for (const axis of ['x', 'y']) {
+        const cross = axis === 'x' ? 'y' : 'x';
+        if (Math.abs(p[cross] - a[cross]) + Math.abs(p[cross] - b[cross]) > 1 ||
+            (p[axis] - a[axis]) * (p[axis] - b[axis]) >= 0) continue;
+        for (const t of [0.4, 0.6]) {
+          const delta = a[axis] + (b[axis] - a[axis]) * t - p[axis];
+          if (Math.abs(delta) < 24) continue;
+          const moved = { ...n, [axis]: n[axis] + delta };
+          if (!nodes.some((other) => other !== n && G.overlap(moved, other, 8)))
+            yield nodes.map((other) => other === n ? moved : other);
+        }
+      }
+    }
+  }
+
+  function* alternatePaths(nodes, edges, routes) {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const elbows = [];
+    function reroute(i, points, sides = routes[i]) {
+      const edge = edges[i];
+      if (!R.clear(points, sides, nodes)) return null;
+      const routing = R.save(points, sides, byId.get(edge.from), byId.get(edge.to), true);
+      return { ...edge, routing, sourcePort: routing.sourcePort, targetPort: routing.targetPort };
+    }
+    for (const [i, r] of routes.entries()) {
+      if (r.blocked || r.points.length < 3) continue;
+      const edge = edges[i], from = byId.get(edge.from), to = byId.get(edge.to);
+      if (r.points.length === 3) {
+        // The two L-shaped paths between diagonally separated boxes often tie.
+        const a = center(from), b = center(to), horizontal = R.horizontal(r.points[0], r.points[1]);
+        const sourceSide = horizontal ? (b.y > a.y ? 'bottom' : 'top') : (b.x > a.x ? 'right' : 'left');
+        const targetSide = horizontal ? (a.x > b.x ? 'right' : 'left') : (a.y > b.y ? 'bottom' : 'top');
+        const start = R.anchor(from, { side: sourceSide, offset: 0.5 });
+        const end = R.anchor(to, { side: targetSide, offset: 0.5 });
+        const turn = horizontal ? { x: start.x, y: end.y } : { x: end.x, y: start.y };
+        const swapped = reroute(i, [start, turn, end], { sourceSide, targetSide });
+        if (swapped) yield edges.with(i, swapped);
+        // Two opposing off-centre elbows can share the available space differently
+        // without increasing the total track length or combined port deviation.
+        const axis = horizontal ? 'x' : 'y';
+        const offset = r.points[2][axis] - b[axis];
+        if (Math.abs(offset) >= 12) elbows.push({ i, axis, offset, span: horizontal ? to.width : to.height });
+        continue;
+      }
+      // An aligned pair separated by an obstacle may have two equally clear
+      // paths around it. Reflect the ports as well as the intermediate bends.
+      for (const axis of ['x', 'y']) {
+        const at = center(from)[axis];
+        if (Math.abs(center(to)[axis] - at) > 0.001) continue;
+        const reverse = axis === 'x' ? { left: 'right', right: 'left' } : { top: 'bottom', bottom: 'top' };
+        const mirrored = reroute(i, r.points.map((p) => ({ ...p, [axis]: 2 * at - p[axis] })), {
+          sourceSide: reverse[r.sourceSide] || r.sourceSide, targetSide: reverse[r.targetSide] || r.targetSide
+        });
+        if (mirrored) yield edges.with(i, mirrored);
+      }
+      const peers = routes.filter((other) => other !== r && !other.blocked);
+      for (const alt of R.alternatives(r, nodes, peers)) {
+        if (alt.points.length !== r.points.length) continue;
+        const next = reroute(i, alt.points);
+        if (next) yield edges.with(i, next);
+      }
+    }
+    for (const a of elbows) {
+      const b = elbows.find((b) => b.i > a.i && b.axis === a.axis && b.offset * a.offset < 0);
+      if (!b) continue;
+      for (const delta of [-24, 24]) {
+        const shift = ({ i, axis, offset, span }) => {
+          if (Math.abs(offset + delta) > span * 0.45) return null;
+          const points = routes[i].points.map((p, j) => j ? { ...p, [axis]: p[axis] + delta } : p);
+          return reroute(i, points);
+        };
+        const first = shift(a), second = shift(b);
+        if (first && second) yield edges.with(a.i, first).with(b.i, second);
+      }
+    }
+  }
+
+  function* componentTrials(
     state,
     {
       anchors = [],
       quick = false,
       routesOnly = false,
       rebuildRoutes = !quick && !routesOnly,
-      adaptive = false
+      adaptive = false,
+      diverse = false,
+      choices = null,
+      obstacles = []
     } = {}
   ) {
     const fixed = new Set([...anchors, ...state.nodes.filter((n) => n.layoutPinned).map((n) => n.id)]),
       spine = principalChain(state);
     const boxes = new Map(state.nodes.map((n) => [n.id, n]));
-    const axes = state.edges.map((e) => R.axisConnection(boxes.get(e.from), boxes.get(e.to), state.nodes, 8));
+    const withObstacles = nodes => obstacles.length ? nodes.concat(obstacles) : nodes;
+    const axes = state.edges.map((e) => R.axisConnection(boxes.get(e.from), boxes.get(e.to), withObstacles(state.nodes), 8));
     const aligned = axes.filter(Boolean).length;
     const measure = (drawing) => {
-      const routes = G.routeEdges(drawing);
+      const routes = G.routeEdges(obstacles.length ? {...drawing,nodes:withObstacles(drawing.nodes)} : drawing);
       return { routes, quality: measureLayout(drawing, routes, spine) };
     };
     const initial = measure(state);
@@ -1079,6 +1345,8 @@
         ((localAdjustment || (quick && fixed.size && state.arrangementVersion === arrangementVersion)) &&
           aligned >= 0.75 * axes.length));
     const measuredRoutes = new WeakMap();
+    const evaluated = choices && [];
+    let seeds = [];
     const check = (
       nodes,
       order,
@@ -1087,20 +1355,120 @@
       labelWidths = state.labelWidths,
       { routes, quality } = measure({ ...state, nodes, edges, routeOrder: order, refineRoutes, labelWidths })
     ) => {
-      if (localAdjustment || (quick && fixed.size))
-        quality.score[quality.score.length - 1] +=
-          0.045 * sum(nodes.map((n, i) => length(n, state.nodes[i])));
       if (localAdjustment) quality.score.splice(-1, 0, quality.shortLabels + quality.detached);
       if (preserveAxes) {
         const lost = routes.filter(
-          (r, i) => axes[i] && (r.points.length !== 2 || r.sourceSide !== axes[i].sourceSide)
+          (r, i) => axes[i] && (r.points.length !== 2 ||
+            r.sourceSide !== axes[i].sourceSide)
         ).length;
         quality.score.splice(quality.score.length - 1, 0, lost);
       }
+      // Movement is a preference for the first result. It is not a property of
+      // the finished drawing and must not change the tie set after each click.
+      const score = choices && quality.score.slice();
+      if (localAdjustment || (quick && fixed.size))
+        quality.score[quality.score.length - 1] +=
+          0.045 * sum(nodes.map((n, i) => length(n, state.nodes[i])));
       const candidate = { nodes, order, edges, quality, refineRoutes, labelWidths, strategy };
       measuredRoutes.set(candidate, routes);
+      if (choices) evaluated.push({ candidate, score });
       return candidate;
     };
+    // Only explicit toolbar actions request alternatives. Keep automatic imports,
+    // dragging and plan generation on the original single-winner path.
+    function* finish() {
+      if (!choices) return best;
+      let remaining = count > 64 || state.nodes.length > 80 ? 0 : count > 32 ? 4 : 16;
+      // If a variant improves the optimum, spend the remaining budget on its
+      // alternatives instead of returning only the old winner's (worse) peers.
+      while (remaining) {
+        const base = best;
+        const variants = routesOnly
+          ? alternatePaths(withObstacles(base.nodes), base.edges, measuredRoutes.get(base))
+          : alternatePositions(base.nodes, base.edges, fixed);
+        for (const variant of variants) {
+          const next = check(routesOnly ? base.nodes : variant, base.order,
+            routesOnly ? variant : base.edges, base.refineRoutes, base.labelWidths);
+          if (compare(next.quality.score, best.quality.score) < 0) best = next;
+          yield best;
+          if (!--remaining) break;
+        }
+        if (best === base) break;
+      }
+      let winner = evaluated.find((item) => item.candidate === best);
+      const movable = best.nodes.filter(n => !n.locked && !fixed.has(n.id)).length;
+      const vary = diverse && !routesOnly && movable >= 2 && count > 0;
+      if (vary && count <= 48 && state.nodes.length <= 40) {
+        // Bend coordinates belong to the previous positions. Keep the local
+        // winner intact and solve a fresh route for each new embedding, even
+        // when the initial drawing was clean enough to skip the global pass.
+        const fresh = best.edges.map(e => {
+          if (!geometryKeys.some(k=>e[k]!=null)) return e;
+          const next = {...e};
+          for (const k of geometryKeys) delete next[k];
+          return next;
+        });
+        for (const nodes of embeddings(state,best,fixed,seeds)) {
+          check(nodes,best.order,fresh,best.refineRoutes,best.labelWidths);
+          yield best;
+        }
+      }
+      // Preserve the preference for local edits. On another click optimise for
+      // readability and number of straight links, with packing cost as a tie-break.
+      const seen = new Set(), structures = [], accepted = [];
+      const peers = evaluated.filter(({candidate,score}) => {
+        const q = candidate.quality, w = best.quality;
+        if (compare(readabilityDefects(q),readabilityDefects(w)) !== 0) return false;
+        if (!compare(score,winner.score)) return true;
+        return vary && q.bends <= w.bends && q.straight >= w.straight &&
+          q.detached <= w.detached && q.shortLabels <= w.shortLabels &&
+          q.manualDetours <= w.manualDetours && q.overlaps <= w.overlaps &&
+          q.sharedTracks <= w.sharedTracks && q.portCollisions <= w.portCollisions;
+      });
+      if (vary) {
+        const lineRank = ({candidate:{quality:q}})=>[q.bends,-q.straight];
+        peers.sort((a,b)=>compare(lineRank(a),lineRank(b)) || compare(a.score,b.score));
+        if (compare(lineRank(peers[0]),lineRank(winner))<0 ||
+            (!localAdjustment && compare(peers[0].score,winner.score)<0)) {
+          winner = peers[0];
+          best = winner.candidate;
+          yield best;
+        }
+        // Show the most different equally legible option next. Keep the cheaper
+        // embedding of each structure except when another shape reads across
+        // the page instead of down. Never spend two clicks on one structure.
+        const axis = ({candidate}) => {
+          const box = G.extent({nodes:candidate.nodes},[]);
+          return box.width / box.height;
+        };
+        const wide = item => axis(item)>2.5;
+        const initialWide = wide(winner);
+        peers.sort((a,b)=>Number(wide(a)===initialWide)-Number(wide(b)===initialWide));
+      }
+      for (const { candidate, score } of [winner, ...peers]) {
+        if (vary && (candidate.quality.bends!==best.quality.bends ||
+            candidate.quality.straight!==best.quality.straight)) continue;
+        const key = layoutKey(candidate.nodes, measuredRoutes.get(candidate), routesOnly);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!routesOnly) {
+          const centers = fittedCenters(candidate.nodes);
+          if (accepted.some(a => !distinctArrangement(a, centers, movable))) continue;
+          if (movable >= 2) {
+            const structure = gridOf(candidate.nodes);
+            if (structures.some(other=>sameStructure(other,structure,movable))) continue;
+            structures.push(structure);
+          }
+          accepted.push(centers);
+        }
+        // Trials share node/edge objects with the input. Snapshot the finalists so
+        // committing a later choice cannot mutate the path back to the first one.
+        const pathKey = routesOnly ? key : layoutKey(candidate.nodes, measuredRoutes.get(candidate), true);
+        choices.push(M.clone({ ...candidate, key, pathKey, quality: { ...candidate.quality, score } }));
+        if (choices.length >= (vary ? 6 : 12)) break;
+      }
+      return best;
+    }
     let best = check(
       state.nodes,
       state.routeOrder,
@@ -1124,23 +1492,20 @@
               }
             : state;
         let winner;
-        for (const trial of layoutTrials(freeState, { quick: false, rebuildRoutes: true })) {
+        const freeChoices = choices && [];
+        for (const trial of componentTrials(freeState, { quick: false, rebuildRoutes: true, diverse, choices: freeChoices })) {
           winner = trial;
           yield best;
         }
-        const origin = winner.nodes.find((n) => n.id === pin.id);
-        const translated = winner.nodes.map((n) =>
-          n.id === pin.id
-            ? pin
-            : {
-                ...n,
-                x: pin.x + (n.x - origin.x),
-                y: pin.y + (n.y - origin.y)
-              }
-        );
-        const placed = check(translated, winner.order, winner.edges, winner.refineRoutes, winner.labelWidths);
-        if (compare(placed.quality.score, best.quality.score) < 0) best = placed;
-        yield best;
+        for (const option of freeChoices || [winner]) {
+          const origin = option.nodes.find((n) => n.id === pin.id);
+          const translated = option.nodes.map((n) =>
+            n.id === pin.id ? pin : { ...n, x: pin.x + (n.x - origin.x), y: pin.y + (n.y - origin.y) }
+          );
+          const placed = check(translated, option.order, option.edges, option.refineRoutes, option.labelWidths);
+          if (compare(placed.quality.score, best.quality.score) < 0) best = placed;
+          yield best;
+        }
         if (best.quality.shortLabels || best.quality.detached || best.quality.obscuredLabels) {
           const fitted = check(
             best.nodes,
@@ -1152,7 +1517,7 @@
           if (compare(fitted.quality.score, best.quality.score) < 0) best = fitted;
           yield best;
         }
-        return best;
+        return yield* finish();
       }
     }
     const hasHints =
@@ -1201,6 +1566,7 @@
       const options = candidateLayouts(state, fixed, quick || state.nodes.length > 64, spine),
         limit = state.nodes.length > 50 ? 2 : quick ? 3 : 8;
       const seen = new Set();
+      if (diverse) seeds = options;
       let genericCount = 0;
       for (const candidate of options) {
         const key = candidate.boxes.map((n) => n.x + ',' + n.y).join('|');
@@ -1427,36 +1793,190 @@
       const remaining = readabilityDefects(best.quality);
       if (remaining.some(Boolean) && state.nodes.some((n) => !n.locked && !fixed.has(n.id))) {
         let whole;
-        for (const trial of layoutTrials(state, { anchors, rebuildRoutes: true })) {
+        const alternatives = choices && [];
+        for (const trial of componentTrials(state, { anchors, rebuildRoutes: true, diverse, choices: alternatives })) {
           whole = trial;
           yield best;
         }
         if (compare(readabilityDefects(whole.quality), remaining) < 0) {
           best = whole;
+          if (choices) choices.push(...alternatives);
           yield best;
+          return best;
         }
       }
     }
-    return best;
+    return yield* finish();
+  }
+  // Solve the induced components independently, then translate each complete
+  // drawing as a unit. A disjoint graph must not invent a shared reading order.
+  function packComponents(state, solved, members, fixed, reserved) {
+    const placed = [...state.nodes.filter(n => !members.has(n.id) || fixed.has(n.id)), ...reserved];
+    const byId = new Map();
+    const pinned = item => item.part.nodes.some(n => fixed.has(n.id));
+    const ordered = solved.slice().sort((a,b) => Number(pinned(b))-Number(pinned(a)) ||
+      b.part.nodes.length-a.part.nodes.length);
+    for (const {part,option} of ordered) {
+      const nodes = option.nodes;
+      const drawing = {...state, nodes, edges:option.edges, routeOrder:option.order,
+        refineRoutes:option.refineRoutes,labelWidths:option.labelWidths};
+      const routes = option.edges.length ? G.routeEdges(drawing) : [];
+      const envelope = G.extent(drawing,routes);
+      if (part.nodes.some(n=>fixed.has(n.id))) {
+        // Anchored components cannot translate. Only displace a movable box
+        // if its proposed position would cover a fixed box or another group.
+        const blockers = placed.slice();
+        for (const n of nodes) {
+          if (fixed.has(n.id)) continue;
+          const {x,y} = R.clearOffset(n,blockers);
+          const next = x || y ? {...n,x:n.x+x,y:n.y+y} : n;
+          byId.set(n.id,next);
+          blockers.push(next);
+        }
+        placed.push(envelope,...nodes.map(n=>byId.get(n.id)||n));
+      } else {
+        const before = center(G.extent(part, [])), after = center(G.extent(drawing, []));
+        const dx = before.x-after.x, dy = before.y-after.y;
+        const box = {...envelope,x:envelope.x+dx,y:envelope.y+dy};
+        const shift = R.clearOffset(box,placed,part.edges.length ? 44 : 20);
+        for (const n of nodes) byId.set(n.id,{...n,x:n.x+dx+shift.x,y:n.y+dy+shift.y});
+        placed.push({...box,x:box.x+shift.x,y:box.y+shift.y});
+      }
+    }
+    return state.nodes.map(n => byId.get(n.id)||n);
+  }
+  function assemble(state, solved, members, fixed, reserved, partial, routesOnly) {
+    const nodes = routesOnly ? state.nodes : packComponents(state,solved,members,fixed,reserved);
+    const byId = new Map(), order = [...new Set([...(state.routeOrder||[]), ...state.edges.map(e=>e.id)])];
+    const slots = new Map(order.map((id,i)=>[id,i]));
+    const labelWidths = {...state.labelWidths};
+    for (const {part,option} of solved) {
+      for (const edge of option.edges) {
+        byId.set(edge.id,edge);
+        if (option.labelWidths?.[edge.id]) labelWidths[edge.id] = option.labelWidths[edge.id];
+        else delete labelWidths[edge.id];
+      }
+      // Only permute this group's slots. Other components and boundary edges
+      // retain their order, even when the selection cuts across a component.
+      const ids = part.edges.map(e=>e.id);
+      if (ids.length < 2) continue;
+      const positions = ids.map(id=>slots.get(id)).sort((a,b)=>a-b);
+      const next = [...new Set([...(option.order||[]),...ids])];
+      positions.forEach((slot,i)=>{order[slot]=next[i];});
+    }
+    const routeOrder = order.some((id,i)=>i!==slots.get(id)) ? order : state.routeOrder;
+    const edges = state.edges.map(e => byId.get(e.id)||e);
+    return {...state,nodes,edges,routeOrder,labelWidths:Object.keys(labelWidths).length?labelWidths:undefined,
+      refineRoutes:partial ? state.refineRoutes : solved.some(({option})=>option.refineRoutes)};
+  }
+  function* layoutTrials(state, options = {}) {
+    const {nodeIds,choices,routesOnly=false,anchors=[]} = options;
+    const parts = R.components(state.nodes,state.edges,nodeIds);
+    const members = new Set(parts.flatMap(part=>part.nodes.map(n=>n.id)));
+    const partial = members.size < state.nodes.length;
+    if (!partial && parts.length <= 1) return yield* componentTrials(state,options);
+    const fixed = new Set([...anchors,...state.nodes.filter(n=>n.locked||n.layoutPinned).map(n=>n.id)]);
+    const baseline = G.routeEdges(state);
+    const reserved = partial ? R.reservedPaths(baseline,state.edges,members) : [];
+    const protectedRoutes = new Set();
+    if (partial) for (const [i,e] of state.edges.entries()) {
+      if (!e.routing || !baseline[i].manual || (members.has(e.from)&&members.has(e.to))) continue;
+      protectedRoutes.add(e.id);
+      // A boundary connector has one movable endpoint. Treat that endpoint
+      // as an anchor rather than stretching an authored bend out of shape.
+      if (members.has(e.from)) fixed.add(e.from);
+      if (members.has(e.to)) fixed.add(e.to);
+    }
+    const candidate = (drawing,routes) => {
+      const key = layoutKey(drawing.nodes,routes,routesOnly);
+      return {nodes:drawing.nodes, edges:drawing.edges, order:drawing.routeOrder,refineRoutes:drawing.refineRoutes,
+        labelWidths:drawing.labelWidths, strategy:'components', componentCount:parts.length,
+        ...(partial ? {nodeIds:[...members]} : {}), quality:measureLayout(drawing,routes),
+        key,pathKey:routesOnly?key:layoutKey(drawing.nodes,routes,true)};
+    };
+    const initial = candidate(state,baseline);
+    yield initial;
+    const solutions = [];
+    let lastYield = Date.now();
+    for (const part of parts) {
+      const {nodes,edges,ids} = part;
+      if (!edges.length) {
+        solutions.push({part,variants:[{nodes,edges}]});
+        continue;
+      }
+      const variants = choices ? [] : null;
+      const edgeIds = new Set(edges.map(e=>e.id));
+      const local = {...state,nodes,edges,routeOrder:state.routeOrder?.filter(id=>edgeIds.has(id)),
+        spine:state.spine?.filter(id=>ids.has(id))};
+      const bounds = routesOnly && G.extent(part,baseline.filter(r=>edgeIds.has(r.edgeId)));
+      const constraints = {...options,anchors:[...ids].filter(id=>fixed.has(id)),choices:variants,
+        obstacles:routesOnly?state.nodes.filter(n=>!ids.has(n.id)&&G.overlap(bounds,n,120)):[]};
+      let winner;
+      for (const trial of componentTrials(local,constraints)) {
+        winner = trial;
+        if (Date.now()-lastYield >= 12) {
+          yield initial;
+          lastYield = Date.now();
+        }
+      }
+      solutions.push({part,variants:variants?.length?variants:[winner]});
+    }
+    const accepted = [], keys = new Set();
+    const count = Math.max(1,...solutions.map(s=>s.variants.length));
+    for (let i=0;i<count;i++) {
+      // Zip alternatives rather than enumerating a Cartesian product.
+      const solved = solutions.map(({part,variants})=>({part,option:variants[i%variants.length]}));
+      const drawing = assemble(state,solved,members,fixed,reserved,partial,routesOnly);
+      const routes = G.routeEdges(drawing), next = candidate(drawing,routes);
+      if (keys.has(next.key) || routes.some(r=>protectedRoutes.has(r.edgeId)&&!r.manual)) continue;
+      const q = next.quality, old = initial.quality;
+      // The global aspect ratio includes arbitrary distances between separate
+      // components. It must not reward a long detour that fills empty space.
+      if (q.overlaps > old.overlaps || q.blocked > old.blocked ||
+          (routesOnly && compare(readabilityDefects(q),readabilityDefects(old))>0)) continue;
+      if (accepted.length && (routesOnly || !options.diverse) && compare(q.score,accepted[0].quality.score)) continue;
+      if (accepted.length && compare(readabilityDefects(q),readabilityDefects(accepted[0].quality))>0) continue;
+      accepted.push(next);
+      keys.add(next.key);
+      yield accepted[0];
+    }
+    if (!accepted.length) accepted.push(initial);
+    if (choices) for (const item of accepted) choices.push(M.clone(item));
+    yield accepted[0];
+    return accepted[0];
   }
   function applyLayout(graph, best, routesOnly = false) {
     if (!best) return;
     if (best.labelWidths) graph.labelWidths = best.labelWidths;
+    else delete graph.labelWidths;
     if (best.refineRoutes) graph.refineRoutes = true;
     else delete graph.refineRoutes;
-    if (!routesOnly) graph.arrangementVersion = arrangementVersion;
+    if (!routesOnly && !best.nodeIds) graph.arrangementVersion = arrangementVersion;
+    const selected = best.nodeIds && new Set(best.nodeIds);
     const positions = new Map(best.nodes.map((n) => [n.id, n]));
     for (const n of graph.nodes) {
       const p = positions.get(n.id);
-      if (!routesOnly && p && !n.locked && !n.layoutPinned) {
+      if (!routesOnly && p && !n.locked && !n.layoutPinned && (!selected || selected.has(n.id))) {
         n.x = p.x;
         n.y = p.y;
       }
     }
-    if (best.edges && best.edges !== graph.edges) graph.edges = M.clone(best.edges);
+    if (best.edges && best.edges !== graph.edges) {
+      const byId = new Map(best.edges.map((e) => [e.id, e]));
+      for (const edge of graph.edges) {
+        if (selected && !(selected.has(edge.from) && selected.has(edge.to))) continue;
+        const replacement = byId.get(edge.id);
+        if (!replacement) continue;
+        for (const k of geometryKeys) {
+          if (replacement[k] === undefined) delete edge[k];
+          else edge[k] = M.clone(replacement[k]);
+        }
+      }
+    }
     if (best.order) graph.routeOrder = best.order.filter((id) => graph.edges.some((e) => e.id === id));
+    else delete graph.routeOrder;
   }
-  const api = { measureLayout, layoutTrials, applyLayout, arrangementVersion };
+  const api = { measureLayout, layoutTrials, layoutKey, applyLayout, arrangementVersion };
   Object.assign((root.MechanismStudio ||= {}), api);
   if (local) module.exports = api;
 })(globalThis);

@@ -1656,10 +1656,10 @@
     const edgeIds = new Set();
     const signatures = new Set();
     let drawing;
+    const contracts = typeof host.SciLLM?.readMechanismDrawing === 'function'
+      ? host.SciLLM : (typeof require === 'function' ? require('./mechanism-canvas-model.js') : null);
     if (Object.hasOwn(source, 'drawing')) {
       try {
-        const contracts = typeof host.SciLLM?.readMechanismDrawing === 'function'
-          ? host.SciLLM : (typeof require === 'function' ? require('./mechanism-canvas-model.js') : null);
         drawing = contracts.readMechanismDrawing(source.drawing, { chain: source });
       } catch (_) { invalidImport(); }
     }
@@ -1677,7 +1677,7 @@
       const polarity = Object.hasOwn(edge, 'polarity') ? edge.polarity : 'neutral';
       if (!nodeIds.has(from) || !nodeIds.has(to) ||
           !['neutral', 'positive', 'negative'].includes(polarity) ||
-          (from === to && polarity === 'neutral') || edgeIds.has(id)) invalidImport();
+          (from === to && polarity === 'neutral' && !contracts?.mechanismAttributeLoop?.(edge.label)) || edgeIds.has(id)) invalidImport();
       edgeIds.add(id);
       const label = safeEditable(edge.label, 4000, strictCanonical);
       const signature = JSON.stringify([from, to, polarity, label.value,

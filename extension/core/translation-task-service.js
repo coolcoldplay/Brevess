@@ -143,7 +143,7 @@
     throw fault('TRANSLATION_DOCUMENT_IDENTITY_REQUIRED');
   }
   function createTranslationTaskService({ storageArea, cryptoImpl = globalThis.crypto,
-    loadSettings, resolveTranslationTaskRoute, publicRoute, requireLlmReady,
+    loadSettings, resolveTranslationTaskRoute, resolveSelection, publicRoute, requireLlmReady,
     createTaskAdapter, validateTranslation, checkpointStore, concurrency = 2 } = {}) {
     if (!storageArea?.get || !storageArea?.set || !loadSettings || !resolveTranslationTaskRoute ||
         !publicRoute || !requireLlmReady || !createTaskAdapter || !validateTranslation) {
@@ -224,30 +224,34 @@
       if (expected && canonical(identity) !== canonical(expected)) throw fault('TRANSLATION_CONTEXT_STALE');
       return identity;
     }
-    async function resolve(taskId) {
+    async function resolve(taskId, binding) {
       validTask(taskId);
-      const settings = await loadSettings();
-      const route = resolveTranslationTaskRoute(settings, taskId);
+      const base = await loadSettings();
+      const selection = binding?.kind === 'selection';
+      if (selection && (taskId !== 'full_text_translation' || !resolveSelection)) throw fault('TRANSLATION_TASK_NOT_ALLOWED');
+      const scoped = selection ? await resolveSelection(base,binding) : null;
+      const settings = scoped?.settings || base;
+      const route = scoped?.route || resolveTranslationTaskRoute(settings, taskId);
       if (!route || !['local', 'global', 'profile'].includes(route.mode)) throw fault('TRANSLATION_ROUTE_INVALID');
       if (route.mode === 'local') return { settings, route, engineSignature: await titleApi.glossary.signature(await titleApi.glossary.read(false, storageArea), 'en', 'zh', cryptoImpl),
         routePublic: safeRoute({ taskType: taskId, providerId: null, effectiveProfileId: null,
           capabilityMode: 'local_translation', name: 'Browser Translator' }) };
       const index = taskId === 'navigation_title_translation' ? await titleApi.glossary.read(false, storageArea) : null;
-      const engineSignature = await digest({ taskId, mode: route.mode,
+      const engineSignature = await digest({ taskId, mode: route.mode, ...(selection ? {selection:true} : {}),
         ...(index?.identity ? {headingGlossary:await titleApi.glossary.signature(index, 'en', 'zh', cryptoImpl)} : {}),
         effectiveProfileId: route.effectiveProfileId, providerId: route.providerId, model: route.model,
-        config: route.config, taskPolicy: settings.taskPolicies?.[taskId] || {},
+        config: route.config, taskPolicy: scoped?.createAgent ? {} : settings.taskPolicies?.[taskId] || {},
         tokenPolicy: route.tokenPolicy || {}, effectiveTokenPolicyCap: route.effectiveTokenPolicyCap ?? null,
         effectiveReasoning: route.effectiveReasoning || {}, capabilityMode: route.capabilityMode || '',
         sourceLanguage: 'en', targetLanguage: 'zh' });
-      return { settings, route, engineSignature, headingIndex:index, routePublic: safeRoute(publicRoute(route)) };
+      return { settings, route, engineSignature, createAgent:scoped?.createAgent, headingIndex:index, routePublic: safeRoute(publicRoute(route)) };
     }
     async function currentRoute(message, context, identity, { ready = false } = {}) {
       await verify(message, context, identity);
-      if (ready) await requireLlmReady(await loadSettings());
+      if (ready && message.documentBinding.kind !== 'selection') await requireLlmReady(await loadSettings());
       // Consent/availability hooks can yield. Always read the saved route again.
-      const resolved = await resolve(message.taskId);
-      if (ready) await requireLlmReady(resolved.settings);
+      const resolved = await resolve(message.taskId,message.documentBinding);
+      if (ready && !resolved.createAgent) await requireLlmReady(resolved.settings);
       if (resolved.route.mode === 'local') throw fault('LOCAL_TRANSLATION_SELECTED');
       if (resolved.engineSignature !== message.expectedEngineSignature) throw fault('TRANSLATION_CONFIGURATION_CHANGED');
       await verify(message, context, identity);
@@ -399,7 +403,8 @@
         }
         const adapterContext = { ...job.context, operationId: job.message.operationId,
           signal: job.controller.signal, translationOwner: job.identity };
-        const task = await createTaskAdapter({ ...resolved.settings, language: 'zh-CN' },
+        const task = resolved.createAgent ? await resolved.createAgent({...adapterContext, request:job.message}) :
+          await createTaskAdapter({ ...resolved.settings, language: 'zh-CN' },
           job.message.taskId, adapterContext, { maxTokenLimitRetries: 0, maxTruncationRetries: 0 });
         if (typeof task?.adapter?.generateJson !== 'function') throw fault('CAPABILITY_MISMATCH');
         await currentRoute(job.message, job.context, job.identity, { ready: true });
@@ -616,13 +621,14 @@
     async function dispatch(input, context = {}) {
       const message = snapshot(input), identity = await verify(message, context);
       if (message.type === 'TRANSLATION_TASK_ROUTE_GET') {
-        const route = await resolve(message.taskId);
+        const route = await resolve(message.taskId,message.documentBinding);
         await verify(message, context, identity);
         return { taskId: message.taskId, mode: route.route.mode, engineSignature: route.engineSignature, route: route.routePublic };
       }
       if (message.type === 'LLM_CONTROL_OPERATION') return cancel(message, identity);
       if (message.type === 'LLM_TRANSLATE_TEXT') return translate(message, context, identity);
       if (message.type === 'TRANSLATION_RECEIPT_GET') return receipt(message, context, identity);
+      if (message.documentBinding.kind === 'selection') throw fault('TRANSLATION_TASK_NOT_ALLOWED');
       if (!checkpointStore?.read || !checkpointStore?.write) throw fault('TRANSLATION_CHECKPOINT_UNAVAILABLE');
       const entries = message.type === 'TRANSLATION_CHECKPOINT_WRITE' ? checkpointEntries(message) : null;
       await checkpointRoute(message);
